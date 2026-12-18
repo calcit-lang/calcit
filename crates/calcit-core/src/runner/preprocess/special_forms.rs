@@ -20,7 +20,7 @@ pub(super) fn lambda_arity(form: &Calcit, allow_hint: bool) -> Option<usize> {
     .iter()
     .all(|parameter| matches!(parameter, Calcit::Symbol { sym, .. } if !matches!(sym.as_ref(), "&" | "?")));
   let hinted = items.iter().skip(2).any(|item| {
-    matches!(item, Calcit::List(body) if matches!(body.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "hint-fn")
+    matches!(item, Calcit::List(body) if matches!(body.first(), Some(Calcit::Symbol { sym, .. }) if CalcitSyntax::is_fn_type_head(sym.as_ref()))
       || matches!(body.first(), Some(Calcit::Syntax(CalcitSyntax::HintFn, _))))
   });
   (plain && (allow_hint || !hinted) && items.len() > 2).then_some(parameters.len())
@@ -339,9 +339,9 @@ pub(super) fn symbol_uses<'a>(forms: impl Iterator<Item = &'a Calcit>, sym: &str
   (count, called)
 }
 
-/// A source `hint-fn` form, which annotates the function rather than returning a value.
+/// A source `fn-type` (or legacy `hint-fn`) form, which annotates the function rather than returning a value.
 pub(super) fn is_source_hint_form(form: &Calcit) -> bool {
-  matches!(form, Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "hint-fn")
+  matches!(form, Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if CalcitSyntax::is_fn_type_head(sym.as_ref()))
     || matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::HintFn, _))))
 }
 

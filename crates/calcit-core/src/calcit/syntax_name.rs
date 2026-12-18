@@ -13,6 +13,9 @@ pub struct SyntaxTypeSignature {
   pub return_type: Arc<CalcitTypeAnnotation>,
 }
 
+pub const FN_TYPE_SYNTAX_NAME: &str = "fn-type";
+pub const LEGACY_HINT_FN_SYNTAX_NAME: &str = "hint-fn";
+
 /// core syntax inside Calcit
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumString, EnumIter, strum_macros::Display, AsRefStr, PartialOrd, Ord)]
 pub enum CalcitSyntax {
@@ -59,8 +62,8 @@ pub enum CalcitSyntax {
   /// `reset!` value to atom
   #[strum(serialize = "reset!")]
   Reset,
-  /// a hint mark inside function, currently only used for `async`
-  #[strum(serialize = "hint-fn")]
+  /// Function type / effect / async specification inside a function body (`fn-type`; short-term compatibility alias `hint-fn`).
+  #[strum(to_string = "fn-type", serialize = "hint-fn")]
   HintFn,
   /// special call for handling `&` spreading
   #[strum(serialize = "&call-spread")]
@@ -131,6 +134,11 @@ impl CalcitSyntax {
   /// check is given name is a syntax name
   pub fn is_valid(s: &str) -> bool {
     s.parse::<CalcitSyntax>().is_ok()
+  }
+
+  /// True when `s` names the `fn-type` syntax form (or its short-term legacy alias `hint-fn`).
+  pub fn is_fn_type_head(s: &str) -> bool {
+    matches!(s, FN_TYPE_SYNTAX_NAME | LEGACY_HINT_FN_SYNTAX_NAME)
   }
 
   pub fn get_type_signature(self) -> Option<SyntaxTypeSignature> {
@@ -306,5 +314,18 @@ mod tests {
         CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T"
       ));
     }
+  }
+
+  #[test]
+  fn fn_type_parses_both_canonical_and_legacy_names_and_displays_fn_type() {
+    assert_eq!(CalcitSyntax::HintFn.to_string(), "fn-type");
+    assert_eq!(CalcitSyntax::HintFn.as_ref(), "fn-type");
+    assert_eq!("fn-type".parse::<CalcitSyntax>(), Ok(CalcitSyntax::HintFn));
+    assert_eq!("hint-fn".parse::<CalcitSyntax>(), Ok(CalcitSyntax::HintFn));
+    assert!(CalcitSyntax::is_valid("fn-type"));
+    assert!(CalcitSyntax::is_valid("hint-fn"));
+    assert!(CalcitSyntax::is_fn_type_head("fn-type"));
+    assert!(CalcitSyntax::is_fn_type_head("hint-fn"));
+    assert!(!CalcitSyntax::is_fn_type_head("assert-type"));
   }
 }

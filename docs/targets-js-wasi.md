@@ -35,7 +35,7 @@ Calcit 以同一份 [Core Language（静态核心）](core-language.md) 驱动�
 | **类型与数据** | `Struct`/`Enum`/`Union`/`Tuple`、`Option`/`Result`、`List`/`Map`/`Set`、`Buffer` | 完整核心类型 + `edn:parse` / `json:parse` / `try-decode-map-as` / `Any` | 闭合单态核心类型 + `JsonValue` / `EdnValue` / 闭合 EDN 编解码 |
 | **状态模型** | 不可变持久化数据 | 顶层 `defref`（宿主 GC 托管，允许具体 `Ref<T>` 持有闭包/`Any`/`(Dyn Trait)`）+ 显式 `dispatch!` 驱动渲染与热重载 | 无环 `RefSafe` 顶层/局部状态（`E_SCHEMA_DEF_MISMATCH`）或单次请求隔离；HTTP / Realtime 宿主管理实例复用与快照 |
 | **宿主互操作** | 禁止直接裸调宿主 | `:js-ffi` + `defexternal` + `js-cast` / `try-js-cast` + `try-js` + `JsNullish` + `:ffi :js` | `defwasm-import` / `defwasm-export`、`--world http` / `--world realtime` + `wss.wasi` |
-| **异步与流** | 纯同步状态转移 | `hint-fn Async` + `js-await` / `js-for-await` 对接 JS `Promise` | Component async adapter + `ReadableByteStream` 流式分块处理 |
+| **异步与流** | 纯同步状态转移 | `fn-type Async` + `js-await` / `js-for-await` 对接 JS `Promise` | Component async adapter + `ReadableByteStream` 流式分块处理 |
 | **典型场景** | 共享协议、校验与纯算法 | Respo Web 页面、实时协同前端、Node 工具链 | `wasmtime serve` 微型 API、零 Rust 实时状态组件（`wss.wasi`）、沙箱工具命令 |
 
 ## 2. 共享静态契约层（两端直接共用）
@@ -53,7 +53,7 @@ let
       (:err msg) (raise msg)
     item $ TodoItem :id sample-id :title |Init
     validate-req $ fn (title prio)
-      hint-fn $ Fn String Number $ -> (Result CreateTodoReq ApiError)
+      fn-type $ Fn String Number $ -> (Result CreateTodoReq ApiError)
       if (.blank? title)
         Result :err $ ApiError :empty-title
         match (number->uint8 prio)
@@ -88,7 +88,7 @@ defexternal StorageHost (:target :browser)
   .set-item! $ Fn StorageHost String String $ -> Unit
 
 defn load-draft (raw-storage key)
-  hint-fn $ Fn JsObject String
+  fn-type $ Fn JsObject String
     -> $ Option String
     :features :js-ffi
   let
@@ -96,7 +96,7 @@ defn load-draft (raw-storage key)
     js-nullish->option $ storage .get-item key
 
 defn show-hud! (raw-hud text)
-  hint-fn $ Fn JsObject String
+  fn-type $ Fn JsObject String
     -> $ Result Unit String
     :features :js-ffi
   let
@@ -111,7 +111,7 @@ defexternal FetchResponseHost (:target :browser) (:status Number)
   .text $ Fn FetchResponseHost $ -> JsObject
 
 defn fetch-json-value (url)
-  hint-fn $ Fn String
+  fn-type $ Fn String
     -> $ Result JsonValue String
     :async
     :features :js-ffi
@@ -169,7 +169,7 @@ defwasm-import send-upstream (method path body timeout-ms limit) |calcit:http/up
   -> $ Result UpstreamResp UpstreamErr
 
 defn handle-http (req)
-  hint-fn $ Fn HttpRequest $ -> (Result HttpResponse String)
+  fn-type $ Fn HttpRequest $ -> (Result HttpResponse String)
   match (:path req)
     |/health $ Result :ok $ HttpResponse (:status 200)
       :headers $ []
@@ -206,12 +206,12 @@ wasmtime serve --addr 127.0.0.1:8080 target/http-service/program.wasm
 
 ```cirru.no-check
 defn on-chunk (chunk)
-  hint-fn $ Fn Buffer $ -> Bool
+  fn-type $ Fn Buffer $ -> Bool
   ; "返回" true "继续读取下一块，返回" false "提前结束"
   <= (&buffer:count chunk) 65536
 
 defwasm-export ingest-stream (stream)
-  hint-fn $ Fn ReadableByteStream
+  fn-type $ Fn ReadableByteStream
     -> $ Result Unit StreamConsumeError
     :async
   consume-readable-byte-stream stream 1048576 65536 on-chunk
@@ -223,7 +223,7 @@ defwasm-export ingest-stream (stream)
 
 ```cirru.no-check
 defn main! ()
-  hint-fn $ Fn (-> Unit) (:features :io)
+  fn-type $ Fn (-> Unit) (:features :io)
   let
       now $ unix-time-ms
       conf-path $ fs:path |config.edn
@@ -289,7 +289,7 @@ defstruct OrderResultWire (:ok? Bool)
 ; app.browser（calcit js 适配器，返回 Result<OrderResp, AppError>，不泄漏 Dynamic）
 
 defn submit-order (raw-client req)
-  hint-fn $ Fn JsObject app.contract/CreateOrderReq
+  fn-type $ Fn JsObject app.contract/CreateOrderReq
     -> $ Result app.contract/OrderResp app.contract/AppError
     :async
     :features :js-ffi
@@ -303,7 +303,7 @@ defn submit-order (raw-client req)
 ; app.service（calcit wasi 微服务入口，复用同一份 CreateOrderReq / OrderResultWire）
 
 defn handle-order-json (raw)
-  hint-fn $ Fn String (-> String) (:open :decode)
+  fn-type $ Fn String (-> String) (:open :decode)
   let
       outcome $ match (decode-order-req raw)
         (:err err) (Result :err err)
@@ -323,7 +323,7 @@ defenum AppError (:empty-title) (:invalid-quantity String)
 
 let
     fulfill-order $ fn (req)
-      hint-fn $ Fn CreateOrderReq $ -> (Result OrderResp AppError)
+      fn-type $ Fn CreateOrderReq $ -> (Result OrderResp AppError)
       let
           title $ .trim (:title req)
           qty $ :quantity req

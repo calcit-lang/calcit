@@ -548,7 +548,7 @@ pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit
       };
       make_warning(
         format!(
-          "unhinted local function in `{ns}/{def}` ({detail}) is outside an FFI (`:features :js-ffi`) or `(:open ...)` boundary; add `hint-fn $ Fn <ParamTypes> (-> <ReturnType>)`, pass it directly to a typed higher-order function, or use `Any` / `JsValue`"
+          "unhinted local function in `{ns}/{def}` ({detail}) is outside an FFI (`:features :js-ffi`) or `(:open ...)` boundary; add `fn-type $ Fn <ParamTypes> (-> <ReturnType>)`, pass it directly to a typed higher-order function, or use `Any` / `JsValue`"
         ),
         loc,
       )

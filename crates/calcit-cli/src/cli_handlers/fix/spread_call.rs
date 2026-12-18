@@ -9,7 +9,7 @@ fn collect_spread_calls(node: &Cirru, path: &mut Vec<usize>, calls: &mut Vec<Vec
   let parameter_index = match list_head(node) {
     Some("defn" | "defwasm-export" | "defwasm-import") => Some(2),
     Some("fn") => Some(1),
-    Some("hint-fn") => return,
+    Some(op) if CalcitSyntax::is_fn_type_head(op) => return,
     _ => None,
   };
   if items

@@ -24,6 +24,13 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 即将推出的变更：`hint-fn` 重命名为 `fn-type`
+
+局部函数签名标注关键字从 `hint-fn` 重命名为更贴合语义的 `fn-type`（例如 `fn-type $ Fn Number (-> Number)`、`fn-type Async`）。
+
+- **自动化迁移**：对目标 Snapshot 执行 `calcit edit format`，会自动把源码、示例与测试中的 `hint-fn` 改写为 `fn-type`（保留 `quote` 字面量数据中的符号）。
+- **短期兼容与提示**：旧名 `hint-fn` 在过渡期内仍可正常解析并通过类型检查，同时会在项目源码中报告一条非阻塞提示 `[W_LEGACY_SYNTAX]`，引导使用 `calcit edit format` 完成迁移。
+
 ## 0.66.0 正式版：诊断编码收敛、`:trap` / `:ambient-io` 策略、效果多态与 wasmCloud v2
 
 升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.66.0`（npm 正式渠道 `latest`）。本版本将诊断编码收敛至 99 个正交编码，新增面向无状态 WASI / 云原生组件的 `:feature-policy (:trap ...)` 与 `(:ambient-io ...)` 门禁，补齐高阶集合回调的效果多态与词法 `:js-ffi` 能力继承，将 wasmCloud 示例迁移至 wasmCloud v2 / Kubernetes `WorkloadDeployment`，并完成 Core IR 脱糖、类型关系引擎与测试套件的深度统一。
@@ -126,7 +133,7 @@ related:
 ### 破坏性变更与迁移
 
 - **禁止用户代码中的 `Nil` / `:nil` 类型注解**（Snapshot 加载与预处理直接报 `E_NIL_LITERAL_FORBIDDEN`）：
-  - 在非 `calcit.core` 命名空间的 `:schema`、`deftype`、`defstruct` 字段、`defenum` 负载、`defunion` 成员、`deftrait` 方法、`assert-type`、`unsafe-coerce`、`hint-fn`、函数内联返回类型与解码目标类型中不再允许书写 `Nil` 或 `:nil`；数据字面量 `:nil`（`Tag`）与 `defenum` 变体名不受影响。
+  - 在非 `calcit.core` 命名空间的 `:schema`、`deftype`、`defstruct` 字段、`defenum` 负载、`defunion` 成员、`deftrait` 方法、`assert-type`、`unsafe-coerce`、`fn-type`、函数内联返回类型与解码目标类型中不再允许书写 `Nil` 或 `:nil`；数据字面量 `:nil`（`Tag`）与 `defenum` 变体名不受影响。
   - **迁移方式**：缺失值统一使用 `Option<T>`，无返回值统一使用 `Unit`，JS `null`/`undefined` 边界使用 `JsNullish<T>`。
 - **禁止普通用户表达式中的裸 `nil` 字面量**（预处理直接报 `E_NIL_LITERAL_FORBIDDEN`）：
   - 在非 `calcit.core` 命名空间中，普通表达式（`let` 绑定、`if` 分支、函数返回值、集合元素或函数实参）不再允许直接写裸 `nil` 字面量；仅在显式标注 `:features :js-ffi`、`(:open :host)` 或 `(:open :reflect)` 的边界函数内（以及 `quote nil` 与 `calcit.core` 内部）保留。
@@ -260,7 +267,7 @@ related:
 - **按目标作用域执行的健全性守卫与类型推导增强**：
   - `E_SCHEMA_DEF_MISMATCH`（`RefSafe` 无环校验）按目标后端作用域在 `calcit wasm`、`calcit wasi` 与 `--static-core` 下执行；默认 Native 与 Browser JS 目标允许具体 `Ref<T>` 持有闭包、`Any` 或 `Dyn Trait`（现有 `(:open :cache)` 保持解析兼容并给出非阻断 `W_DEPRECATED_LEGACY_DYNAMIC` 提示）。
   - `E_FN_ARG_TYPE_MISMATCH` 在编译期拒绝将函数/闭包作为 `Map` 键或 `Set` 元素。
-  - `hint-fn` 支持展开 `deftype` 定义的函数类型别名，并在 `match` 分支中统一 `Option<Union>` 结果类型；TypedIR 在调用点统一补全缺省尾部 `Option :none` 参数。
+  - `fn-type` 支持展开 `deftype` 定义的函数类型别名，并在 `match` 分支中统一 `Option<Union>` 结果类型；TypedIR 在调用点统一补全缺省尾部 `Option :none` 参数。
 - **纯度感知优化、Native 严格验证与跨端测试**：
   - `TypedProgram` 接入基于 `:features` 的纯度感知优化管线（`typed_ir_opt`），并新增 `--strict-typed-ir` / `CALCIT_NATIVE_TYPED_IR=1` Native Typed Core IR 严格验证原型。
   - definition `:tests` 新增 `:expect-trap` 断言，统一验证 Native / JS / WASM 下的预期运行时 trap 行为。
@@ -354,7 +361,7 @@ related:
 
 ```cirru.no-check
 defn call-hud! (raw-hud)
-  hint-fn $ Fn JsObject (-> Number) (:features :js-ffi)
+  fn-type $ Fn JsObject (-> Number) (:features :js-ffi)
   let
       hud $ js-cast raw-hud (Fn String Number (-> Number))
     hud |ok~ 4
@@ -383,7 +390,7 @@ defn call-hud! (raw-hud)
 ```cirru.no-check
 ; Native dylib FFI：将 `&call-dylib-edn` 替换为 `&try-call-dylib-edn` 并在恢复后重抛原始错误（零 `try`）
 defn run-with-restore! (lib-path expected)
-  hint-fn $ Fn String String (-> Unit) (:features :io) (:open :decode)
+  fn-type $ Fn String String (-> Unit) (:features :io) (:open :decode)
   let
       original $ decode-map-as (&call-dylib-edn lib-path |paste) 'String
       res $ &try-call-dylib-edn lib-path |copy expected
@@ -397,7 +404,7 @@ defn run-with-restore! (lib-path expected)
 
 ; Native C-FFI 异步回调：用 `try-struct->map` 替代 `struct?` + `&struct:to-map`（零 `W_RUNTIME_TYPE_PREDICATE`）
 defn decode-wire-event (raw-event)
-  hint-fn $ Fn Raw (-> FswatchEvent) (:generics Raw) (:open :decode)
+  fn-type $ Fn Raw (-> FswatchEvent) (:generics Raw) (:open :decode)
   match (try-struct->map raw-event)
     (:some raw-map) (decode-map-as raw-map FswatchEvent)
     (:none) (raise "|expected a Struct event")
@@ -432,7 +439,7 @@ defn decode-wire-event (raw-event)
 
 ```cirru.no-check
 defn read-panel-width (raw-root)
-  hint-fn $ Fn Dynamic (-> Number)
+  fn-type $ Fn Dynamic (-> Number)
   let
       box $ .!querySelector raw-root |.panel
     if (nil? box) 0 (.-clientWidth box)
@@ -450,7 +457,7 @@ defexternal DomPanel (:target :browser)
   :client-width Number
 
 defn read-panel-width (raw-root)
-  hint-fn $ Fn JsObject (-> Number) (:features :js-ffi)
+  fn-type $ Fn JsObject (-> Number) (:features :js-ffi)
   match (try-js-cast raw-root DomQueryRoot)
     (:some root)
       match (js-nullish->option (root .query |.panel))
@@ -468,7 +475,7 @@ defn read-panel-width (raw-root)
 
 ```cirru.no-check
 defn setup-plugin-and-code! (raw-host raw-plugin title)
-  hint-fn $ Fn Dynamic Dynamic String (-> Dynamic) (:features :js-ffi)
+  fn-type $ Fn Dynamic Dynamic String (-> Dynamic) (:features :js-ffi)
   do
     .!use raw-host (unsafe-coerce raw-plugin JsObject)
     .!charCodeAt (.!toUpperCase title) 0
@@ -481,7 +488,7 @@ defexternal AppHost (:target :browser)
   .use $ Fn AppHost JsCallable (-> Unit)
 
 defn setup-plugin-and-code! (raw-host raw-plugin title)
-  hint-fn $ Fn JsObject JsObject String (-> (Option Number)) (:features :js-ffi)
+  fn-type $ Fn JsObject JsObject String (-> (Option Number)) (:features :js-ffi)
   let
       host $ js-cast raw-host AppHost
       plugin $ js-callable raw-plugin
@@ -496,7 +503,7 @@ defn setup-plugin-and-code! (raw-host raw-plugin title)
 
 ```cirru.no-check
 defn read-cached-port (cache)
-  hint-fn $ Fn (Map Tag Dynamic) (-> Number)
+  fn-type $ Fn (Map Tag Dynamic) (-> Number)
   let
       raw $ &map:get cache :port
     if (number? raw) raw 8080
@@ -508,7 +515,7 @@ defn read-cached-port (cache)
 let
     cache $ &{} :port (any:box 3000) :host (any:box |localhost)
     read-port $ fn (store key)
-      hint-fn $ Fn (Map Tag Any) Tag (-> Number)
+      fn-type $ Fn (Map Tag Any) Tag (-> Number)
       match (.get store key)
         (:some boxed)
           .unwrap-or (any:downcast boxed Number) 8080
@@ -518,17 +525,17 @@ let
   assert= 8080 $ read-port cache :missing
 ```
 
-#### 模式三（补充）：任意未知 JS 值收窄与开放解析 / 局部函数收敛 → `JsValue` + `json:parse` / `edn:parse` + `hint-fn`
+#### 模式三（补充）：任意未知 JS 值收窄与开放解析 / 局部函数收敛 → `JsValue` + `json:parse` / `edn:parse` + `fn-type`
 
 迁移前（在 `:js-ffi` 中调用 `string?` / `type-of` 触发 `W_RUNTIME_TYPE_PREDICATE`，或在未标注 `(:open ...)` 的普通函数体内调用 `json-parse` / 未标注局部 `fn`，在 `:dynamic :error` 或 `calcit js` 下报 `E_DYNAMIC_BOUNDARY_REQUIRED`）：
 
 ```cirru.no-check
 defn expect-str (raw)
-  hint-fn $ Fn T (-> String) (:generics T) (:features :js-ffi) (:open :decode)
+  fn-type $ Fn T (-> String) (:generics T) (:features :js-ffi) (:open :decode)
   if (string? raw) raw (raise |expected-string)
 
 defn count-json-payload (text)
-  hint-fn $ Fn String (-> Number)
+  fn-type $ Fn String (-> Number)
   let
       _raw $ json-parse text
       fmt $ fn (x) (str x)
@@ -537,11 +544,11 @@ defn count-json-payload (text)
     , 0
 ```
 
-迁移后（`:js-ffi` 适配层使用封闭 `JsValue` + `js-value:as-*`；纯核心逻辑使用返回闭合 `JsonValue` / `EdnValue` 的 `json:parse` / `edn:parse` 或具名 `try-parse-cirru-edn-as`，并为独立绑定的局部 `fn` 补齐 `hint-fn`）：
+迁移后（`:js-ffi` 适配层使用封闭 `JsValue` + `js-value:as-*`；纯核心逻辑使用返回闭合 `JsonValue` / `EdnValue` 的 `json:parse` / `edn:parse` 或具名 `try-parse-cirru-edn-as`，并为独立绑定的局部 `fn` 补齐 `fn-type`）：
 
 ```cirru.no-check
 defn expect-str (raw)
-  hint-fn $ Fn JsValue (-> String) (:features :js-ffi)
+  fn-type $ Fn JsValue (-> String) (:features :js-ffi)
   match (js-value:as-string raw)
     (:some s) s
     (:none) (raise |expected-string)
@@ -550,10 +557,10 @@ defn expect-str (raw)
 ```cirru
 let
     count-json-payload $ fn (text)
-      hint-fn $ Fn String (-> Number)
+      fn-type $ Fn String (-> Number)
       let
           bump $ fn (x)
-            hint-fn $ Fn Number (-> Number)
+            fn-type $ Fn Number (-> Number)
             + x 1
         match (json:parse text)
           (:ok _val) (bump 0)
@@ -648,10 +655,10 @@ calcit config set --entry <name> feature-policy.global-state error
   - 导入规则前缀或 `:refer` 名称列表中的 `[]`（如 `[] respo.cursor :refer $ [] update-state-tree`）不再只打印 warning，而是直接被 `extract_import_rule` / `validate_import_rules` 及 `edit imports` / `edit add-import` / `edit ns` 拒绝（`;` 注释行除外）。
   - **迁移方式**：请直接写成 `respo.core :refer $ render! clear-cache!`、`respo.cursor :refer $ update-state-tree`；已有 Snapshot 可一键执行 `calcit <entry.cirru> edit format` 自动剥离全部遗留 `[]`。
 - **封堵 `-> Dynamic` 返回与顶层 `def` 初始化中的单分支 `if`（`&unit` 混入值位置）逃生口（#3144）**：
-  - 即使函数显式声明了 `-> Dynamic` 返回类型（含 `:cases` 与 `hint-fn`），也不再允许缺少 else 分支的单分支 `(if cond val)`（隐式在 false 时返回 `&unit`）逃逸；顶层 `(def name (if cond val))` 同样在值位置被阻断，报 `E_NIL_LITERAL_FORBIDDEN`。
+  - 即使函数显式声明了 `-> Dynamic` 返回类型（含 `:cases` 与 `fn-type`），也不再允许缺少 else 分支的单分支 `(if cond val)`（隐式在 false 时返回 `&unit`）逃逸；顶层 `(def name (if cond val))` 同样在值位置被阻断，报 `E_NIL_LITERAL_FORBIDDEN`。
   - **迁移方式**：仅执行副作用的 `Unit` 分支（如 `(if flag (println |ok))`）或 `(when flag ...)` 仍保留；在 `-> Dynamic` 中明确需要 `nil` 时，请改用 `(if cond val nil)`、`(Option :some val)` / `None` 或显式 `else` 分支。
 - **值式类型别名从提示 `W_VALUE_TYPE_ALIAS` 升级为阻断错误 `E_UNKNOWN_TYPE_NAME`（#3144）**：
-  - 在 `schema`、`hint-fn` 或 `assert-type` 中引用带非 `Dynamic` schema 的 `def` / `defn`（例如 `def Vec3 ([] 0 0 0)` 配合 `:schema $ Tuple Number Number Number`）将直接阻断检查与运行。
+  - 在 `schema`、`fn-type` 或 `assert-type` 中引用带非 `Dynamic` schema 的 `def` / `defn`（例如 `def Vec3 ([] 0 0 0)` 配合 `:schema $ Tuple Number Number Number`）将直接阻断检查与运行。
   - **迁移方式**：请改为 `deftype Vec3 $ Tuple Number Number Number` 并清理原定义上的旧 `:schema`（详见下方 [0.43.0 类型别名用 `deftype` 声明](#0430-类型别名用-deftype-声明2725)）。
 - **集合契约收紧、显式 `:open :cache` 与 JS 封闭代码生成特化（#3120, #3125, #3135–#3139, #3152, #3158, #3126, #3110）**：
   - 收紧集合遍历/更新/谓词与 `pairs-map`、`apply`、索引读取别名展开的静态接收者与实参检查。
@@ -798,7 +805,7 @@ calcit test --entry <your-entry>
 ## 0.47.0 核心 `nil` / `?` 收口、运行时严格化与迁移工具链（#2973）
 
 - **两参数 `if-let` 返回 `&unit`（`Unit`）且移除旧式 `?` 参数**：三参数 `(if-let (x opt) then else)` 行为不变；两参数 `(if-let (x opt) effect)` 仅执行 `then` 的副作用并返回 `&unit`，不再隐式返回 `nil`；`if-let` 参数列表不再包含 `?`，同时编译器也移除了对 `calcit.core/if-let` 的 `?` 例外放行。
-- **`hint-fn` 与 `&inspect-type` 返回 `&unit`（`Unit`）**：两者的返回值与静态推断类型均收口为 `Unit`（JS 端 `hint-fn` 输出 `void 0`），不再返回 `nil`。
+- **`fn-type` 与 `&inspect-type` 返回 `&unit`（`Unit`）**：两者的返回值与静态推断类型均收口为 `Unit`（JS 端 `fn-type` 输出 `void 0`），不再返回 `nil`。
 - **`assoc-in` / `update-in` 对非空路径显式拒绝 `nil`、`&get-raw` 缺失改为报错**：`assoc-in` 与 `update-in` 在非空路径下不再将 `nil` 隐式视作 `{}`，与 `assoc` 一致显式报错（请显式传入 `{}` 作为根集合；`update-in nil [] f` 空路径行为保留不变）；内部 `&get-raw` 在 map 缺键或 string 越界时改为显式报错而非返回 `nil`（`&get-in` 与 `dissoc-in` 已同步补充边界保护）。
 - **`Nil` 移除 `ToString`，并收口运行时集合/字符串 `nil` 透传**：`Nil` 改为使用不包含 `ToString` 的 `&core-scalar-impls`（`to-string nil` / `nil .to-string` 触发 `E_GENERIC_WHERE_BOUND_MISMATCH`，`&turn-string nil` 在 Native/JS/WASM 显式拒绝）；`&str:concat` 与多参数 `str` 在 Native/JS/WASM 均拒绝 `nil`（仅单参数 `str nil` / `&str nil` 保留调试格式化输出 `""`）；Native/JS 的 `&list:butlast`、`&list:reverse`、`&merge`，以及 JS 的 `&list:slice`、`&list:concat`、`sort`、`blank?` 不再将 `nil` 隐式当作空集合/空串透传，JS `&include`/`&exclude` 也与 Native 对齐，不再静默忽略 `nil`。字符串拼接与转换请使用 `Option` 配合 `.unwrap-or` 或显式空串/空集合。
 - **`\` 短函数宏按实际占位符展开精确元数**：不再生成 `defn %\ (? % %2)` 的旧式 `?` 注入 `nil` 参数，而是依据函数体是否出现 `%2` / `%` 分别展开为 `defn %\ ()`、`defn %\ (%)` 与 `defn %\ (% %2)`；需要省略尾参请改用 `Option` 尾参或显式传参。
@@ -849,15 +856,15 @@ assert= 5 $ (\ + 2 %) 3
 
 ```cirru
 defn is-legacy-false? (value)
-  hint-fn $ Fn Dynamic (-> Bool)
+  fn-type $ Fn Dynamic (-> Bool)
   if (bool? value) (= value false) false
 
 defn is-dynamic-equal-false? (value)
-  hint-fn $ Fn Dynamic (-> Bool)
+  fn-type $ Fn Dynamic (-> Bool)
   &= value false
 
 defn is-same-dynamic-false? (value)
-  hint-fn $ Fn Dynamic (-> Bool)
+  fn-type $ Fn Dynamic (-> Bool)
   identical? value false
 
 , true
@@ -961,9 +968,9 @@ struct `Handler` field `:on-click` expects type `fn(:number) -> :unit`, but got 
 
 - 存起来以后调用的回调，例如事件处理函数，在位置的类型上写出允许的效果：`Fn Number (-> Unit) (:features :io)`。
 - 项目自己的高阶函数如果在返回前就调用回调，在回调参数上写 `(:features :pass)`。core 的 `map`、`each`、`foldl` 等已经这样标注。
-- 没有自己 `hint-fn` 的 lambda 不带效果，不受影响。
+- 没有自己 `fn-type` 的 lambda 不带效果，不受影响。
 
-`:pass` 位置接受任意效果，效果算在调用方上：自带 `hint-fn` 声明了 `:io` 的 lambda，或类型带 `:io` 的局部 `Fn`，传给 `each` 等函数时，外层函数也要声明 `:io`。`calcit fix --rule effect-features-v1` 会一并补上。`add-watch!` 的 watcher 位置声明了 `:state :io`。
+`:pass` 位置接受任意效果，效果算在调用方上：自带 `fn-type` 声明了 `:io` 的 lambda，或类型带 `:io` 的局部 `Fn`，传给 `each` 等函数时，外层函数也要声明 `:io`。`calcit fix --rule effect-features-v1` 会一并补上。`add-watch!` 的 watcher 位置声明了 `:state :io`。
 
 ## 0.43.0 trait 方法签名用 `Self`（#2727）
 
@@ -1029,7 +1036,7 @@ deftype Pair (:generics A B) (Tuple A B)
 
 预处理阶段原来有 50 处诊断没有编码，只靠消息文字区分（例如参数个数不对、调用非函数值、`match` 不完整、未知符号）。0.42.0 起它们都带编码，前缀按通道统一：`E_` 阻断检查，`W_` 默认列在 `Notes:` 中、检查仍通过（`--warn-dyn-method` 打开的 `W_STRUCT_INDEX_RAW_ACCESS`、`W_JS_FFI_UNTYPED_ACCESS` 在该模式下会让检查失败），`I_` 是报告与证据，`P_` 只在 `--warn-dyn-method` 等按需分析下出现。消息正文不变，`--format json` 里原来 `code` 为空的条目现在有值。全部编码见 [诊断编码索引](../diagnostic-codes.md)，该文件由 `yarn generate-diagnostic-codes` 从源码生成，CI 检查它与源码同步。
 
-中断预处理的错误（`CalcitErr`）原来也有 66 处没有编码，例如 `if` 参数个数、`match` 分支形状、`&let` 绑定形状、`hint-fn` 写法、未知方法、未知定义。现在它们也都带编码，错误首行从 `[Syntax Error] if expects 2 or 3 arguments, got 4` 变成 `[Syntax Error] [E_IF_ARITY] if expects 2 or 3 arguments, got 4`。`query type-at` 等 JSON 输出不再回退成按错误种类生成的 `E_SYNTAX` / `E_TYPE`，而是给出具体编码。按完整错误文本匹配的脚本需要改成匹配消息正文或编码。
+中断预处理的错误（`CalcitErr`）原来也有 66 处没有编码，例如 `if` 参数个数、`match` 分支形状、`&let` 绑定形状、`fn-type` 写法、未知方法、未知定义。现在它们也都带编码，错误首行从 `[Syntax Error] if expects 2 or 3 arguments, got 4` 变成 `[Syntax Error] [E_IF_ARITY] if expects 2 or 3 arguments, got 4`。`query type-at` 等 JSON 输出不再回退成按错误种类生成的 `E_SYNTAX` / `E_TYPE`，而是给出具体编码。按完整错误文本匹配的脚本需要改成匹配消息正文或编码。
 
 ## 0.42.0 阻断检查的 `W_` 诊断改名为 `E_`（#2699）
 
@@ -1109,7 +1116,7 @@ defenum Result (:generics T E) (:ok T) (:err E)
 
 ## 0.41.1 trait 写在类型位置报 `E_INVALID_TRAIT_SCHEMA`（#2696）
 
-schema、`hint-fn` 和 `assert-type` 里直接写普通 trait 名（例如 `Fn Labeled (-> String)`）现在报 `E_INVALID_TRAIT_SCHEMA`。以前这种写法能通过定义检查，但调用时会拒绝所有实现了该 trait 的值，文档描述的“接收者必须实现该 trait”并不成立。改成泛型参数加 `:where` 约束：
+schema、`fn-type` 和 `assert-type` 里直接写普通 trait 名（例如 `Fn Labeled (-> String)`）现在报 `E_INVALID_TRAIT_SCHEMA`。以前这种写法能通过定义检查，但调用时会拒绝所有实现了该 trait 的值，文档描述的“接收者必须实现该 trait”并不成立。改成泛型参数加 `:where` 约束：
 
 ```cirru.no-check
 ; 旧
@@ -1123,13 +1130,13 @@ Fn T (-> String) (:generics T)
 
 ## 0.41.1 解析不到的类型名报 `E_UNKNOWN_TYPE_NAME`（#2691）
 
-schema、`hint-fn` 和 `assert-type` 里写了不存在的类型名（例如把 `Number` 拼成 `Nubmer`）时，检查现在报 `E_UNKNOWN_TYPE_NAME`，并给出编辑距离最近的候选名。以前这个名字被当成一个新的名义类型，函数体不依赖参数类型时检查一直通过，调用方才收到 ``expected `'Nubmer` `` 这样的不匹配。按提示改成正确的名字，或者补上 `:refer` / `:as` 引入。只在别的 entry 里加载的模块不受影响。
+schema、`fn-type` 和 `assert-type` 里写了不存在的类型名（例如把 `Number` 拼成 `Nubmer`）时，检查现在报 `E_UNKNOWN_TYPE_NAME`，并给出编辑距离最近的候选名。以前这个名字被当成一个新的名义类型，函数体不依赖参数类型时检查一直通过，调用方才收到 ``expected `'Nubmer` `` 这样的不匹配。按提示改成正确的名字，或者补上 `:refer` / `:as` 引入。只在别的 entry 里加载的模块不受影响。
 
-## 0.41.1 `edit format` 也缩短 `assert-type` / `hint-fn` 里的类型全名（#2682）
+## 0.41.1 `edit format` 也缩短 `assert-type` / `fn-type` 里的类型全名（#2682）
 
-`calcit edit format` 现在用和 schema 相同的规则缩短代码、examples 和测试里的类型全名：`assert-type x 'app.main/Task` 改成 `assert-type x Task`，已 `:refer` 的名字改成短名，`:as` 引入的命名空间改成 `alias/Task`，单个名字的 quote 一并去掉；`hint-fn $ Fn app.lib/Pt (-> Number)` 里的全名也改短。以下情况保留原写法：短名被局部绑定（如 `let` 里同名变量）遮住，或者短名和 `calcit.core` 里的定义重名。`unsafe-coerce` 的目标类型不改。
+`calcit edit format` 现在用和 schema 相同的规则缩短代码、examples 和测试里的类型全名：`assert-type x 'app.main/Task` 改成 `assert-type x Task`，已 `:refer` 的名字改成短名，`:as` 引入的命名空间改成 `alias/Task`，单个名字的 quote 一并去掉；`fn-type $ Fn app.lib/Pt (-> Number)` 里的全名也改短。以下情况保留原写法：短名被局部绑定（如 `let` 里同名变量）遮住，或者短名和 `calcit.core` 里的定义重名。`unsafe-coerce` 的目标类型不改。
 
-同时 `assert-type x lib/Task` 现在能解析 `:as` 引入的命名空间，与 schema 和 `hint-fn` 一致；以前这个写法在断言里解析不到。含义不变，格式化后 diff 里会出现这类单行变化。
+同时 `assert-type x lib/Task` 现在能解析 `:as` 引入的命名空间，与 schema 和 `fn-type` 一致；以前这个写法在断言里解析不到。含义不变，格式化后 diff 里会出现这类单行变化。
 
 ## 0.41.0 Struct 字面量自动包装 Option 字段（#2652）
 
@@ -1189,7 +1196,7 @@ Struct 定义在项目里时，`calcit fix --rule named-struct-constructor-v1` �
 
 普通值定义的 `:schema` 现在也接受短名：`Store` 定义在同一个命名空间、或用 `(app.schema :refer $ Store)` 引入时，写 `quote Store` 即可；用 `:as` 引入时写 `schema/Store`。以前这个位置只认 `app.schema/Store` 这样的全名，而 `Fn`、`assert-type` 等位置早就能用短名。短名按定义所在命名空间解析，顺序是本地定义、`:refer`、`calcit.core`。`calcit edit schema` 遇到解析不到的短名会报错，防止拼错的名字被当成新类型。
 
-`calcit edit format` 会把 schema 里能无歧义缩短的全名改短：同命名空间的 `my.ns/Foo` 和已 `:refer` 的 `lib.ns/Foo` 改成 `Foo`；本地或 `:refer` 里没有同名定义时，`calcit.core/Option` 改成 `Option`；用 `:as` 引入的命名空间改成 `alias/Foo`。本地有同名定义遮住时保留原写法，例如本地定义了 `Result`，`calcit.core/Result` 不会被缩短。0.41.0 只改 `:schema`；从 0.41.1 起代码里的 `assert-type` / `hint-fn` 也会缩短，见下文 #2682。含义不变，格式化后 diff 里会出现这类单行变化。
+`calcit edit format` 会把 schema 里能无歧义缩短的全名改短：同命名空间的 `my.ns/Foo` 和已 `:refer` 的 `lib.ns/Foo` 改成 `Foo`；本地或 `:refer` 里没有同名定义时，`calcit.core/Option` 改成 `Option`；用 `:as` 引入的命名空间改成 `alias/Foo`。本地有同名定义遮住时保留原写法，例如本地定义了 `Result`，`calcit.core/Result` 不会被缩短。0.41.0 只改 `:schema`；从 0.41.1 起代码里的 `assert-type` / `fn-type` 也会缩短，见下文 #2682。含义不变，格式化后 diff 里会出现这类单行变化。
 
 ## 0.41.0 删除 `--compat-types`（#2655）
 
@@ -1246,13 +1253,13 @@ Struct 定义在项目里时，`calcit fix --rule named-struct-constructor-v1` �
 
 函数声明的返回类型是 `Fn` 时，写在返回位置的 lambda（含 `let`/`do` 末尾和 `if` 分支）按该签名得到参数类型；
 `let` 绑定后只使用一次的 lambda 按那次使用的期望类型推断。以前这些参数是开放的，现在类型错误会被报告，
-例如对 `Task` 参数做数值运算。按报告修正 lambda 体，或在确实需要开放参数时写 `hint-fn $ Fn Dynamic …`。
+例如对 `Task` 参数做数值运算。按报告修正 lambda 体，或在确实需要开放参数时写 `fn-type $ Fn Dynamic …`。
 
-## 0.39.0 删除重复的 `hint-fn`（#2636）
+## 0.39.0 删除重复的 `fn-type`（#2636）
 
 lambda 直接传给已声明 callback 类型的位置、写在返回位置，或被 `let` 绑定后只使用一次时，参数类型已能从上下文推断。
 `--check-only` 通过后的
-`[W_REDUNDANT_HINT_FN]` 汇总列出与上下文完全重复的 `hint-fn`，可用
+`[W_REDUNDANT_HINT_FN]` 汇总列出与上下文完全重复的 `fn-type`，可用
 `calcit fix --rule redundant-hint-fn-v1 --format json` 预览，再 `--apply --expect-revision <revision>` 删除。
 这只是提示，不会让检查失败。详见 [calcit fix](fix.md)。
 
@@ -1266,7 +1273,7 @@ lambda 直接传给已声明 callback 类型的位置、写在返回位置，或
 
 0.36.x 用 Notes 提示的两种旧写法，0.37.0 起加载 Snapshot 时直接报 `E_LEGACY_SYNTAX`，依赖库也算：
 
-- `:schema` 里 `Fn` / `Macro` 的 rest 参数写成裸的 `& T`（如 `Fn Number & Number (-> Number)`），要写成分组 `Fn Number (& Number) (-> Number)`。`W_FN_REST_SPELLING` 随之移除。函数体里 `hint-fn` 等类型位置的旧写法暂时照常读取。
+- `:schema` 里 `Fn` / `Macro` 的 rest 参数写成裸的 `& T`（如 `Fn Number & Number (-> Number)`），要写成分组 `Fn Number (& Number) (-> Number)`。`W_FN_REST_SPELLING` 随之移除。函数体里 `fn-type` 等类型位置的旧写法暂时照常读取。
 - entry 的 `:type-slots` 绑定写成字符串（`|app.schema/Op`）或 tag `:dynamic`，或 slot 名不是 tag，要写成 `:dispatch-op 'app.schema/Op` / `Dynamic`。`W_TYPE_SLOT_STRING` 随之移除。
 
 迁移：用 0.37.0 运行 `calcit calcit.cirru edit format`，两种写法都会自动改写。新写法从 0.36.0 起可用，迁移后的库仍能被 0.36.x 加载。
@@ -1281,7 +1288,7 @@ lambda 直接传给已声明 callback 类型的位置、写在返回位置，或
 
 ## 0.36.x 变长参数写成 `(& T)` 分组（#2612）
 
-`Fn` / `Macro` 的 rest 参数改为分组写法：`Fn Number (& Number) (-> Number)`，取代 `Fn Number & Number (-> Number)`。旧写法在 0.36.x 仍能读取，含义不变；Snapshot 里的 `:schema` 还用旧写法时，检查会报一条 `W_FN_REST_SPELLING` Notes，给出数量和第一处位置。0.37.0 起改为加载错误，见上文。运行 `calcit edit format` 会把 schema 改写成 `(& T)`。函数体里 `hint-fn` 的旧写法照常读取，`edit format` 不会改写函数体，需要时手工改。
+`Fn` / `Macro` 的 rest 参数改为分组写法：`Fn Number (& Number) (-> Number)`，取代 `Fn Number & Number (-> Number)`。旧写法在 0.36.x 仍能读取，含义不变；Snapshot 里的 `:schema` 还用旧写法时，检查会报一条 `W_FN_REST_SPELLING` Notes，给出数量和第一处位置。0.37.0 起改为加载错误，见上文。运行 `calcit edit format` 会把 schema 改写成 `(& T)`。函数体里 `fn-type` 的旧写法照常读取，`edit format` 不会改写函数体，需要时手工改。
 
 同一版本起，固定元数函数也可以传给变长参数的函数类型：`fn(Number, Number) -> Number` 满足 `Fn (& Number) (-> Number)`，见 [静态分析](../features/static-analysis.md)。
 
@@ -1427,7 +1434,7 @@ map (&{} :a 1) $ fn (pair)
 ; => Map String Number
 ```
 
-回调最后一个表达式是 `[] k v` 字面量时（包括包在 `let` / `let[]` 里的情况），检查器按位置推出 `Tuple K2 V2`，不需要写 `hint-fn`。运行时的值不变。
+回调最后一个表达式是 `[] k v` 字面量时（包括包在 `let` / `let[]` 里的情况），检查器按位置推出 `Tuple K2 V2`，不需要写 `fn-type`。运行时的值不变。
 
 会报错的写法：回调显式声明为 `Fn (List Dynamic) …` 或 `Fn (List String) …`，或 `map` 回调返回一个只知道是 `List` 的值（例如另一个函数的结果）。
 
@@ -1435,7 +1442,7 @@ map (&{} :a 1) $ fn (pair)
 [W_FN_ARG_TYPE_MISMATCH] [Warn] Function `calcit.core/map` arg 2 expects type `fn(tuple<:tag, :number>) -> tuple<'K2, 'V2>`, but got `fn(list<dynamic>) -> list<dynamic>` ...
 ```
 
-改法：把回调参数写成 `Tuple K V`（或去掉 `hint-fn` 让检查器推断），用 `let[]` / `&list:nth` 读取；`map` 回调最后返回 `[] key value`，或声明返回 `Tuple K2 V2`。
+改法：把回调参数写成 `Tuple K V`（或去掉 `fn-type` 让检查器推断），用 `let[]` / `&list:nth` 读取；`map` 回调最后返回 `[] key value`，或声明返回 `Tuple K2 V2`。
 
 ## 0.34.4 预告 0.35.0 收紧的 core 返回类型（#2564）
 
@@ -1504,7 +1511,7 @@ calcit <snapshot> edit format
   - app.main/legacy :schema `Optional String`
 ```
 
-覆盖的位置包括函数与 `def` 值的 `:schema`、`defstruct` 字段、`defenum` 变体 payload、局部 `hint-fn` 的参数与返回、`assert-type` / `unsafe-coerce` 的目标类型，以及 `parse-cirru-edn-as` / `decode-map-as` 等解码目标。Map 或宏合同里名为 `:optional` 的键不算命中，只检查它的值。
+覆盖的位置包括函数与 `def` 值的 `:schema`、`defstruct` 字段、`defenum` 变体 payload、局部 `fn-type` 的参数与返回、`assert-type` / `unsafe-coerce` 的目标类型，以及 `parse-cirru-edn-as` / `decode-map-as` 等解码目标。Map 或宏合同里名为 `:optional` 的键不算命中，只检查它的值。
 
 同时删除的还有：
 
@@ -1526,7 +1533,7 @@ calcit <snapshot> edit format
 | struct 字段 `(:value $ quote $ Optional Number)` | `(:value $ quote $ Option Number)`，缺省时写 `Option :none`，构造时可用 `nil->option` 包装已有的可能为 nil 的值 |
 | 返回 `quote $ Fn T (-> $ Optional T) (:generics T)`（来自 nil 的结果） | `quote $ Fn T (-> $ Option T) (:generics T)`，函数体里用 `nil->option` 转换 |
 | 读取 JS 宿主属性的 `Optional<T>` | `JsNullish<T>`，转换时用 `js-nullish->option` |
-| `hint-fn $ Fn (Optional Number) ...` 的局部函数 | 参数改为 `Option Number`，或去掉可空声明并在调用前用 `when` / `nil?` 收窄 |
+| `fn-type $ Fn (Optional Number) ...` 的局部函数 | 参数改为 `Option Number`，或去掉可空声明并在调用前用 `when` / `nil?` 收窄 |
 
 参数或字段从 `Optional<T>` 改为 `Option<T>` 后，函数体也要一起改：`Option :none` 不是 `nil`，`nil? (Option :none)` 为 false，原来的 `nil?` / `some?` / `if value` 判断会静默走错分支而不报类型错误。把这类判断改成 `match`（`(:some v)` / `(:none)`）或 `Option` 的方法（如 `.fold`、`.unwrap-or`）。如果旧代码曾把 `nil` 当作“有值”传递，改写后要显式决定它对应 `Option :none` 还是 `Option :some nil`。
 
@@ -1603,7 +1610,7 @@ let
 
 ## 0.33.0 按调用点检查 let 绑定的 lambda（#1655）
 
-`let` 绑定的 lambda 字面量如果没有写 `hint-fn`，参数没有类型。以前调用它时不会用实参类型检查函数体，
+`let` 绑定的 lambda 字面量如果没有写 `fn-type`，参数没有类型。以前调用它时不会用实参类型检查函数体，
 下面的代码能通过严格检查，运行时才在 `inc` 里出错：
 
 ```cirru.no-check
@@ -1622,11 +1629,11 @@ let
 
 只报告实参在函数体里被拒绝的情况（参数类型不匹配、把非函数当函数调用）；同一个 lambda 可以被不同类型的实参调用，
 所以函数体自身的其他提示（例如某个模式匹配不到这一次的输入）不会因此重复报告。以下情况不做这一步：
-实参类型都未知；调用时用 `&` 展开参数；lambda 的参数里有 `?` 可选参数或 `&` 剩余参数；lambda 里已经写了 `hint-fn`。
+实参类型都未知；调用时用 `&` 展开参数；lambda 的参数里有 `?` 可选参数或 `&` 剩余参数；lambda 里已经写了 `fn-type`。
 lambda 体里再调用别的 let lambda 时会继续逐层检查，遇到递归回到自身或嵌套超过 4 层就停止。
 
 升级时如果出现这类新告警，先确认调用点传入的值和函数体期望的类型是否一致：多数情况下是运行时确实会出错，
-也可能只是和推断出的类型冲突（见下面 map 的例子，运行时能通过）。按实际意图修改实参，或给 lambda 写 `hint-fn`。
+也可能只是和推断出的类型冲突（见下面 map 的例子，运行时能通过）。按实际意图修改实参，或给 lambda 写 `fn-type`。
 
 已有的规则同样会作用到函数体里：例如 `data $ {} (:x 1) (:y 2)` 推断为值是 `:number` 的 map，
 直接写 `assoc data :step1 true` 本来就会报 `W_FN_ARG_TYPE_MISMATCH`，现在通过 let lambda 间接调用也会报。
@@ -1702,8 +1709,8 @@ calcit <snapshot> edit format
 ```
 
 它把 `:schema` 改为 `quote $ Fn String (-> Number)`，把 `assert-type`、`defstruct`、`defenum`、`deftrait`
-里的类型改为 `quote $ List Number`，把 `hint-fn` 改为不带 quote 的 `hint-fn $ Fn String (-> Number)`
-（只标记异步时为 `hint-fn Async`）。值引用（如 `:: 'List Person`）和只写部分字段的 hint 保持原样。
+里的类型改为 `quote $ List Number`，把 `fn-type` 改为不带 quote 的 `fn-type $ Fn String (-> Number)`
+（只标记异步时为 `fn-type Async`）。值引用（如 `:: 'List Person`）和只写部分字段的 hint 保持原样。
 `calcit edit schema` 等编辑命令仍接受旧写法，写回时存为精简写法，并提示 `W_LEGACY_SYNTAX`。
 （0.35.0 起复合类型也可以不写 quote，见上文 #2581、#2582。）
 
@@ -1725,7 +1732,7 @@ calcit <snapshot> edit format
 ```cirru
 let
     invoke $ fn (callback)
-      hint-fn $ Fn
+      fn-type $ Fn
         Fn Number $ -> Number
         -> Number
       callback 7
@@ -1756,22 +1763,22 @@ let
 比较内容改用 `=`；保留元素身份比较时先解包 Option，再对元素调用 `identical?`。没有改变内容的
 `decode-map-as` 继续返回原值，`identical?` 保持成立。
 
-## 0.32.0 删除两参数 `hint-fn f schema`（#2378）
+## 0.32.0 删除两参数 `fn-type f schema`（#2378）
 
 0.31.0 在 `--check-only` 的 `Notes:` 中以 `W_LEGACY_HINT_FN_TARGET` 提示的两参数形式现已删除。写出
-`hint-fn f schema` 会在预处理时于目标 `f` 的源码位置报 `E_LEGACY_SYNTAX`，不再运行或生成代码。
+`fn-type f schema` 会在预处理时于目标 `f` 的源码位置报 `E_LEGACY_SYNTAX`，不再运行或生成代码。
 迁移方式不变：把类型移到定义 `f` 的函数体内。
 
 ```cirru
 let
     double $ fn (n)
-      hint-fn $ Fn Number (-> Number)
+      fn-type $ Fn Number (-> Number)
       &* n 2
   assert= 6 $ double 3
 ```
 
 升级前可以先用 0.31.x 运行 `calcit calcit.cirru --check-only`，确认 `Notes:` 中没有 `W_LEGACY_HINT_FN_TARGET`。
-函数体内的单参数 `hint-fn $ Fn …` 与 `hint-fn Async` 不受影响。
+函数体内的单参数 `fn-type $ Fn …` 与 `fn-type Async` 不受影响。
 
 ## 0.31.0 读取旧存档中的 CirruQuote
 
@@ -2020,7 +2027,7 @@ Enum 定义。已知类型不符的接收者（例如声明为 `List<String>` �
 ```text
 let
     good $ fn (xs)
-      hint-fn $ Fn Enum (-> Tag)
+      fn-type $ Fn Enum (-> Tag)
       &enum:nth xs 0
   good $ :: :ns |demo
 ```
@@ -2133,7 +2140,7 @@ defn call-value (f args)
 ### 限制
 
 - `fn?` 只证明值是函数；需要具体回调参数、返回值或 async 合同时，仍须提供并验证完整函数类型。
-- 变量重绑或可能修改捕获变量的调用会使临时证据失效，后加 `assert-type` / `hint-fn` 不延长证据寿命。
+- 变量重绑或可能修改捕获变量的调用会使临时证据失效，后加 `assert-type` / `fn-type` 不延长证据寿命。
 - 可能逃逸的闭包不继承捕获变量的临时证据；可在守卫后绑定独立的已检查值，再为闭包声明真实输入与返回合同。
 - 自定义同名谓词或正常返回的拒绝分支不能提供内置谓词的类型证据。
 
@@ -2306,21 +2313,21 @@ assert= (&{} :a 1)
 
 ## 0.31.0 匿名定义使用自身函数合同
 
-Snapshot 中以 `fn` 为根节点的定义可以直接使用自身 CodeEntry 的 `Fn` schema；普通检查和完整 strict workflow 都会把其中的参数类型与 trait 约束用于函数体推断，无需为了通过 strict 在函数体重复写相同的 `hint-fn`。
+Snapshot 中以 `fn` 为根节点的定义可以直接使用自身 CodeEntry 的 `Fn` schema；普通检查和完整 strict workflow 都会把其中的参数类型与 trait 约束用于函数体推断，无需为了通过 strict 在函数体重复写相同的 `fn-type`。
 例如 Number 参数可直接参与数值运算，带 `Countable` 约束的泛型参数可直接调用 `.count`。
 `query type-at` 同样使用这些参数信息，查询方法调用时不再把已有 trait 约束误报成 Unknown 或动态派发错误。
 
 返回类型仍由实现校验：声明返回 `Option<Nil>` 的函数应返回 `Option :none`、`Option :some nil` 或另一个符合合同的 Option，不能直接返回 `nil`；声明返回 Number 也不能掩盖实际返回的 String。
 错误会在原定义位置报告，不必等到 JS 调用时排查。
 
-函数体中的 `hint-fn $ {} (:async true)` 继续声明异步调用；JS 中得到 Promise，schema 的返回类型描述其完成值。异步函数仍不能用作要求同步返回的回调。
+函数体中的 `fn-type $ {} (:async true)` 继续声明异步调用；JS 中得到 Promise，schema 的返回类型描述其完成值。异步函数仍不能用作要求同步返回的回调。
 这些校验不代表普通检查与 strict 的所有开放类型证明已统一；显式 Dynamic 的具体使用仍应运行完整 strict workflow 验证。
 
-## 0.31.0 校验 hint-fn 的实际合同位置
+## 0.31.0 校验 fn-type 的实际合同位置
 
-需要为局部实现补充签名时，在函数体开头使用 `hint-fn $ {} (:args $ [] 'String) (:return 'String)`。两参数形式 `hint-fn f $ {} ...` 暂时保留兼容：已有完整签名必须能证明请求的合同，无签名 `fn` 仍走旧的元数据补充路径。迁移时把合同移到实际函数体，随后直接传递或调用 `f`。
-函数体的 Map 不包 `:: 'Fn`。0.32.0 起 CodeEntry schema 改用 `quote $ Fn …`，函数体写 `hint-fn $ Fn …`，见本页开头的说明。
-旧版静默接受的错误 schema、非函数目标、与已有签名矛盾的注解、零参数或多余参数现在会在预处理时报错；`hint-fn schema (fn ...)` 不是回调包装器。
+需要为局部实现补充签名时，在函数体开头使用 `fn-type $ {} (:args $ [] 'String) (:return 'String)`。两参数形式 `fn-type f $ {} ...` 暂时保留兼容：已有完整签名必须能证明请求的合同，无签名 `fn` 仍走旧的元数据补充路径。迁移时把合同移到实际函数体，随后直接传递或调用 `f`。
+函数体的 Map 不包 `:: 'Fn`。0.32.0 起 CodeEntry schema 改用 `quote $ Fn …`，函数体写 `fn-type $ Fn …`，见本页开头的说明。
+旧版静默接受的错误 schema、非函数目标、与已有签名矛盾的注解、零参数或多余参数现在会在预处理时报错；`fn-type schema (fn ...)` 不是回调包装器。
 将这种旧写法迁移为直接传递 `fn`，并把正确 Map 注解写进它的函数体；不要加 unsafe 或假设返回声明能证明一个 Dynamic 可调用。
 合法元数据表达式继续返回 Nil，这不是业务缺失值，不需要迁移为 Option。
 
@@ -2330,16 +2337,16 @@ CodeEntry 已有 `Fn` 合同时，函数体 Map 中省略的 `:args`、`:return`
 泛型只出现在返回类型时也保留其关系：声明 `Fn<T>() -> List<T>`、实际返回空 List 的函数，可以只补相同的 `:return`，或重复完整的同一份合同，不需要增加虚构参数或改成 Dynamic。
 两处同时写出的合同不能互相矛盾：函数体不能把公开 Number 输入当作 String，也不能自行增加调用方没有承诺的 trait 能力。冲突以 `E_SCHEMA_DEF_MISMATCH` 定位到实际 hint 调用；宏生成的声明使用项目调用来源。
 显式 `:args` / `:rest` 还须符合真实参数列表；固定参数不能靠注解变成收集剩余实参的 List。现有 async 和 feature 声明继续保留。
-每个函数只写一份直接的 body Map 注解；重复的 `hint-fn $ {} ...` 会报 `E_SCHEMA_DEF_MISMATCH`，即使内容相同也不再只取第一份。将 `:args`、`:return`、`:where`、`:async` 等字段合并到同一份 Map；不同嵌套函数各自的注解和已有局部函数的两参数形式不合并。
+每个函数只写一份直接的 body Map 注解；重复的 `fn-type $ {} ...` 会报 `E_SCHEMA_DEF_MISMATCH`，即使内容相同也不再只取第一份。将 `:args`、`:return`、`:where`、`:async` 等字段合并到同一份 Map；不同嵌套函数各自的注解和已有局部函数的两参数形式不合并。
 已有局部函数的两参数兼容形式暂时保留；需要给新函数增加类型信息时，优先在其实际函数体声明 Map，不用外部注解补造未知函数的签名。
-目标已有签名时，两参数形式只能收窄到该签名能证明的合同：可以把开放的 Dynamic 参数写成具体类型，但不能把 Dynamic 返回改写成 Number，也不能把已声明的 Number 参数放宽为 Dynamic。此类注解以“hint-fn schema conflicts with the existing local function signature”在预处理时报错；迁移方法是在函数体内收窄并声明真实返回类型，而不是在外部改写合同。
+目标已有签名时，两参数形式只能收窄到该签名能证明的合同：可以把开放的 Dynamic 参数写成具体类型，但不能把 Dynamic 返回改写成 Number，也不能把已声明的 Number 参数放宽为 Dynamic。此类注解以“fn-type schema conflicts with the existing local function signature”在预处理时报错；迁移方法是在函数体内收窄并声明真实返回类型，而不是在外部改写合同。
 
-两参数形式 `hint-fn f schema` 已在 0.32.0 删除：0.32.0 起写出时报 `E_LEGACY_SYNTAX`，在运行和代码生成之前停止（见上方 0.32.0 一节）。在 0.31.x 中，项目源码中的每处用法会在 `calcit calcit.cirru --check-only` 的 `Notes:` 中列出 `W_LEGACY_HINT_FN_TARGET`，带定义与源码坐标；这只是 0.31.x 的提示，检查、运行和代码生成照常通过，core 与宏生成代码不报告。Notes 只覆盖从 init / reload 入口可达的定义。迁移方式是把 schema Map 移到定义 `f` 的函数体开头。迁移前：
+两参数形式 `fn-type f schema` 已在 0.32.0 删除：0.32.0 起写出时报 `E_LEGACY_SYNTAX`，在运行和代码生成之前停止（见上方 0.32.0 一节）。在 0.31.x 中，项目源码中的每处用法会在 `calcit calcit.cirru --check-only` 的 `Notes:` 中列出 `W_LEGACY_HINT_FN_TARGET`，带定义与源码坐标；这只是 0.31.x 的提示，检查、运行和代码生成照常通过，core 与宏生成代码不报告。Notes 只覆盖从 init / reload 入口可达的定义。迁移方式是把 schema Map 移到定义 `f` 的函数体开头。迁移前：
 
 ```cirru.no-check
 let
     double $ fn (n) (&* n 2)
-  hint-fn double $ {} (:args $ [] 'Number) (:return 'Number)
+  fn-type double $ {} (:args $ [] 'Number) (:return 'Number)
   assert= 6 $ double 3
 ```
 
@@ -2348,7 +2355,7 @@ let
 ```cirru
 let
     double $ fn (n)
-      hint-fn $ Fn Number (-> Number)
+      fn-type $ Fn Number (-> Number)
       &* n 2
   assert= 6 $ double 3
 ```
@@ -2550,7 +2557,7 @@ WASM / WASI：`&list:first`、`&list:last`、`&map:get`、`&map:destruct`、`&se
 
 ```cirru
 defn report-message (message)
-  hint-fn $ Fn String (-> Unit)
+  fn-type $ Fn String (-> Unit)
   println message
 ```
 
@@ -2575,9 +2582,9 @@ WASI 使用标准 stdout/stderr；core WASM 的单值宿主日志接口仍有通
 
 ```cirru
 defn update-counter (data path)
-  hint-fn $ Fn Dynamic (List Tag) (-> Dynamic)
+  fn-type $ Fn Dynamic (List Tag) (-> Dynamic)
   update-in data path $ fn (current)
-    hint-fn $ Fn (Option Dynamic) (-> Number)
+    fn-type $ Fn (Option Dynamic) (-> Number)
     match current
       (:none) 1
       (:some value)
@@ -3027,7 +3034,7 @@ defn replace-second (k)
 
 trait 的 where 约束现在使用能力证明，而不是把未绑定泛型静默当作通过。若 helper 约束的是 Enum 的 payload 类型，空变体没有 payload 可供推断时，应补充确切的类型。例如已知接下来使用 `Maybe1<Number>`，可对直接空构造器写 `assert-type (Maybe1 :none) (:: 'Maybe1 'Number)`；这是编译期验证空构造器的类型，不是强转开放 Dynamic。单纯 `count (Option :none)` 约束的是整个 Enum 的计数能力，仍不需要补 payload 类型。
 
-`loop` 初始值和 `apply` 的无 spread 字面量实参保留各位置的类型，立即调用的固定参数函数可从输入推断参数。显式 `hint-fn` 优先，不能因为调用点传入 List 就把已声明的 Dynamic 参数悄悄改成 List 或 Countable；这种开放合同仍须在函数内部收窄。合法 typed loop 不需要为了通过检查改用低层计数或重复插入断言。
+`loop` 初始值和 `apply` 的无 spread 字面量实参保留各位置的类型，立即调用的固定参数函数可从输入推断参数。显式 `fn-type` 优先，不能因为调用点传入 List 就把已声明的 Dynamic 参数悄悄改成 List 或 Countable；这种开放合同仍须在函数内部收窄。合法 typed loop 不需要为了通过检查改用低层计数或重复插入断言。
 
 ## NaN 的相等、排序与哈希
 
@@ -3463,7 +3470,7 @@ calcit calcit.cirru fix --rule core-non-nil-predicate-v1 --format edn
 
 ## 开放值进入具体参数
 
-严格模式下，显式开放的值进入具体参数前需要证明。显式开放的值指由 `hint-fn` 或 schema 声明为
+严格模式下，显式开放的值进入具体参数前需要证明。显式开放的值指由 `fn-type` 或 schema 声明为
 `Dynamic`、`List<Dynamic>`、`Map<K,Dynamic>` 等开放类型的函数参数，以及用 `&let`/`let` 从这些参数计算出的开放值，
 例如从 `List<Dynamic>` 参数中取出的元素；具体参数包括带 `Number`、`String`、`List<T>` 等合同的函数参数（含
 `+`、`inc` 等 core 函数）和闭合 Enum 的 payload，例如 `Data :number`。缺少证明时在调用点报告
@@ -3472,10 +3479,10 @@ calcit calcit.cirru fix --rule core-non-nil-predicate-v1 --format edn
 ```cirru.no-check
 let
     number-only $ fn (value)
-      hint-fn $ Fn Number (-> Number)
+      fn-type $ Fn Number (-> Number)
       &+ value 1
     from-open $ fn (items)
-      hint-fn $ Fn (List Dynamic) (-> Number)
+      fn-type $ Fn (List Dynamic) (-> Number)
       number-only $ &list:nth items 0
   from-open $ [] |wrong
 ```
@@ -3486,10 +3493,10 @@ let
 ```cirru
 let
     number-only $ fn (value)
-      hint-fn $ Fn Number (-> Number)
+      fn-type $ Fn Number (-> Number)
       &+ value 1
     from-open $ fn (items)
-      hint-fn $ Fn (List Dynamic) (-> Number)
+      fn-type $ Fn (List Dynamic) (-> Number)
       &let
         v $ &list:nth items 0
         if (number? v) (number-only v) 0
@@ -3523,12 +3530,12 @@ let
 ```
 
 如果排序键位于值内部，例如 `Task.sort-id`，仍可对条目使用 `sort`，但当前对嵌套的比较函数
-不会自动从泛型容器推断 `a`、`b` 的精确类型；在比较函数内声明 `hint-fn` 的 `:args` 为
+不会自动从泛型容器推断 `a`、`b` 的精确类型；在比较函数内声明 `fn-type` 的 `:args` 为
 `MapEntry<K,V>`，再读取 `(:sort-id $ :value a)`。例如，`Task` 是项目中的具名 Struct 时：
 
 ```cirru.no-check
 sort entries $ fn (a b)
-  hint-fn $ Fn (MapEntry String app.schema/Task) (MapEntry String app.schema/Task) (-> Number)
+  fn-type $ Fn (MapEntry String app.schema/Task) (MapEntry String app.schema/Task) (-> Number)
   &compare
     :sort-id $ :value a
     :sort-id $ :value b
@@ -3893,7 +3900,7 @@ git diff -- calcit.cirru
 calcit calcit.cirru --check-only
 ```
 
-`edit format` 只改写 schema、`hint-fn`、`assert-type`、`unsafe-coerce`、`defstruct` 和 `defenum`
+`edit format` 只改写 schema、`fn-type`、`assert-type`、`unsafe-coerce`、`defstruct` 和 `defenum`
 等类型位置，并将 entry schema 重新序列化为 canonical symbols；它不会猜测或加强实际类型契约。
 提交前检查 diff，尤其是具有手写 tag 数据的宏或 DSL。
 
@@ -3959,7 +3966,7 @@ FFI value 在 adapter 边界完成 validate/convert。显式声明的 `Dynamic` 
 let
     xs $ [] 1 2 3
     predicate $ fn (x)
-      hint-fn $ Fn Number (-> Bool)
+      fn-type $ Fn Number (-> Bool)
       > x 1
   let
       idx $ find-index xs predicate

@@ -7536,7 +7536,7 @@ fn dynamic_policy_catches_unisolated_open_calls_and_unhinted_local_lambdas() {
             let
                 *acc $ ref 10
                 bump $ fn (n)
-                  hint-fn $ Fn Number (-> Number)
+                  fn-type $ Fn Number (-> Number)
                   + n 1
                 items $ map ([] 1 2) $ fn (x) (+ x 5)
                 _ $ swap! *acc $ fn (cur) (+ cur (count items))
@@ -7564,7 +7564,7 @@ fn dynamic_policy_catches_unisolated_open_calls_and_unhinted_local_lambdas() {
     ("app.main/bad-json", "json:parse"),
     ("app.main/bad-try-edn", "edn:parse"),
     ("app.main/bad-open-call", "open-wire-reader"),
-    ("app.main/bad-local-fn", "hint-fn"),
+    ("app.main/bad-local-fn", "fn-type"),
   ] {
     assert!(
       warn_advisories.iter().any(|d| {
@@ -7601,7 +7601,7 @@ fn dynamic_policy_catches_unisolated_open_calls_and_unhinted_local_lambdas() {
     ("app.main/bad-json", "json:parse"),
     ("app.main/bad-try-edn", "edn:parse"),
     ("app.main/bad-open-call", "open-wire-reader"),
-    ("app.main/bad-local-fn", "hint-fn"),
+    ("app.main/bad-local-fn", "fn-type"),
   ] {
     let row = defs.iter().find(|r| r["definition"] == def_id).expect("row exists");
     assert_eq!(row["status"], "failed", "{def_id} must fail under :dynamic :error: {row}");
@@ -8379,5 +8379,100 @@ fn union_match_foldl_empty_map_assoc_does_not_leak_recursive_input_slot() {
   assert!(
     !combined.contains("@calcit:recursive-input/"),
     "conflicting foldl diagnostic must never leak internal recursive-input placeholder, got:\n{combined}"
+  );
+}
+
+#[test]
+fn fn_type_and_legacy_hint_fn_compatibility_and_format_migration() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  let source = r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'async-worker $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn async-worker ()
+            fn-type Async
+            , 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:async)
+        'canonical-fn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn canonical-fn (x)
+            let
+                inc-n $ fn (n)
+                  fn-type $ Fn Number (-> Number)
+                  + n 1
+              inc-n x
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            canonical-fn 3
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#;
+  fs::write(&snapshot, source).expect("write canonical fn-type snapshot");
+
+  let check_canonical = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+  assert_success(&check_canonical, "canonical fn-type must pass strict check");
+  let canonical_diag = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&check_canonical.stdout),
+    String::from_utf8_lossy(&check_canonical.stderr)
+  );
+  assert!(
+    !canonical_diag.contains("W_LEGACY_SYNTAX"),
+    "canonical fn-type must not emit W_LEGACY_SYNTAX:\n{canonical_diag}"
+  );
+
+  let legacy_source = source
+    .replace("fn-type $ Fn Number (-> Number)", "hint-fn $ Fn Number (-> Number)")
+    .replace("fn-type Async", "hint-fn Async")
+    .replace(
+      "canonical-fn 3",
+      "let\n                kept-quote $ quote (hint-fn $ Fn Number (-> Number))\n              canonical-fn 3",
+    );
+  fs::write(&snapshot, legacy_source).expect("write legacy hint-fn snapshot");
+
+  let check_legacy = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+  assert_success(&check_legacy, "legacy hint-fn remains short-term compatible");
+  let legacy_diag = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&check_legacy.stdout),
+    String::from_utf8_lossy(&check_legacy.stderr)
+  );
+  assert!(
+    legacy_diag.contains("[W_LEGACY_SYNTAX]") && legacy_diag.contains("hint-fn") && legacy_diag.contains("fn-type"),
+    "legacy hint-fn should emit non-blocking W_LEGACY_SYNTAX guiding migration to fn-type:\n{legacy_diag}"
+  );
+
+  let fmt = run_calcit(&snapshot, &["edit", "format"]);
+  assert_success(&fmt, "calcit edit format should migrate hint-fn to fn-type");
+  let fmt_out = format!("{}\n{}", String::from_utf8_lossy(&fmt.stdout), String::from_utf8_lossy(&fmt.stderr));
+  assert!(fmt_out.contains("Rewrote 2 legacy `hint-fn` form(s) to `fn-type`"), "{fmt_out}");
+  let after_fmt = fs::read_to_string(&snapshot).expect("read formatted snapshot");
+  assert!(
+    after_fmt.contains("kept-quote $ quote $ hint-fn"),
+    "quoted form must stay untouched:\n{after_fmt}"
+  );
+
+  let recheck = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+  assert_success(&recheck, "formatted fn-type passes clean check");
+  let recheck_diag = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&recheck.stdout),
+    String::from_utf8_lossy(&recheck.stderr)
+  );
+  assert!(
+    !recheck_diag.contains("W_LEGACY_SYNTAX"),
+    "W_LEGACY_SYNTAX must disappear after calcit edit format:\n{recheck_diag}"
   );
 }

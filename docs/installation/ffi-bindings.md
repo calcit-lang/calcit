@@ -79,7 +79,7 @@ Calcit 侧调用（动态库实例按路径自动缓存）：
 
 ```cirru.no-check
 defn hash-text (payload)
-  hint-fn $ Fn String (-> String) (:features :ffi)
+  fn-type $ Fn String (-> String) (:features :ffi)
   let
       raw $ &call-dylib-edn (get-dylib-path |/dylibs/libcrypto_ext) |sha256_hex payload
     if (string? raw) raw $ raise |invalid-dylib-response

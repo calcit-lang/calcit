@@ -1407,7 +1407,7 @@ pub fn preprocess_defn(
         let hint_annotation = Arc::new(CalcitTypeAnnotation::Fn(signature.clone()));
         validate_annotation_types(
           &owner_name,
-          "hint-fn",
+          "fn-type",
           &hint_annotation,
           ctx.file_ns,
           ctx.scope_types,

@@ -117,7 +117,7 @@ world root {
   :schema $ quote $ Ref app.wasi-model/Store
 
 defwasm-export init-state (snapshot-text)
-  hint-fn $ Fn String
+  fn-type $ Fn String
     -> $ Result Unit EngineError
     :features :state
   if (.blank? snapshot-text) (Result :ok &unit)
@@ -128,7 +128,7 @@ defwasm-export init-state (snapshot-text)
         Result :err $ EngineError :invalid-snapshot msg
 
 defwasm-export on-connect (sid now-ms)
-  hint-fn $ Fn UInt32 UInt64
+  fn-type $ Fn UInt32 UInt64
     -> $ Result StepResult EngineError
     :features :state
   let
@@ -136,7 +136,7 @@ defwasm-export on-connect (sid now-ms)
     Result :ok $ StepResult :frames ([] frame) :dirty false :reel-length $ assert-type 0 UInt32
 
 defwasm-export on-message (sid payload op-id now-ms)
-  hint-fn $ Fn UInt32 String String UInt64
+  fn-type $ Fn UInt32 String String UInt64
     -> $ Result StepResult EngineError
     :features :state
   match (decode-op payload)
@@ -150,11 +150,11 @@ defwasm-export on-message (sid payload op-id now-ms)
         Result :ok $ StepResult :frames ([] frame) :dirty true :reel-length $ assert-type 0 UInt32
 
 defwasm-export on-disconnect (sid now-ms)
-  hint-fn $ Fn UInt32 UInt64 $ -> (Result StepResult EngineError)
+  fn-type $ Fn UInt32 UInt64 $ -> (Result StepResult EngineError)
   Result :ok $ StepResult :frames ([]) :dirty false :reel-length $ assert-type 0 UInt32
 
 defwasm-export export-snapshot ()
-  hint-fn $ Fn (-> String) (:features :state)
+  fn-type $ Fn (-> String) (:features :state)
   encode-snapshot @*store
 ```
 
@@ -168,11 +168,11 @@ defref *host-task $ assert-type None $ Option FfiTask
 defref *ctrl-c-task $ assert-type None $ Option FfiTask
 
 defn main! ()
-  hint-fn $ Fn (-> Unit) (:features :state :io)
+  fn-type $ Fn (-> Unit) (:features :state :io)
   let
       config $ wss.wasi/RealtimeHostConfig :component-path |.calcit/wasi-out/program.wasm :storage-path (Some |storage/calcit.cirru) :host |127.0.0.1 :port 5021 :max-memory-bytes 67108864
       on-event $ fn (ev)
-        hint-fn $ Fn wss.wasi/RealtimeHostEvent (-> Unit) (:features :io)
+        fn-type $ Fn wss.wasi/RealtimeHostEvent (-> Unit) (:features :io)
         match ev
           (:listening addr health) (println |listening: addr health)
           (:snapshot-saved reel-length) (println "|snapshot saved, reel length:" reel-length)

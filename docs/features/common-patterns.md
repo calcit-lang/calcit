@@ -44,7 +44,7 @@ defstruct User (:id String) (:age Number)
 
 let
     find-adult-age $ fn (users target-id)
-      hint-fn $ Fn (List User) String $ -> (Result Number String)
+      fn-type $ Fn (List User) String $ -> (Result Number String)
       match
         find users $ fn (u)
           = (:id u) target-id
@@ -112,7 +112,7 @@ let
     counter $ ref 0
     history $ ref $ assert-type ([]) (List Number)
     update-counter! $ fn (next)
-      hint-fn $ Fn Number (-> Unit)
+      fn-type $ Fn Number (-> Unit)
       reset! counter next
       swap! history $ fn (xs) (xs .append next)
       , &unit
@@ -128,14 +128,14 @@ let
 ```cirru
 let
     fib $ fn (n)
-      hint-fn $ Fn Number $ -> Number
+      fn-type $ Fn Number $ -> Number
       loop
           a 0
           b 1
           rem n
         if (<= rem 0) a $ recur b (&+ a b) (&- rem 1)
     clamp $ fn (x lo hi)
-      hint-fn $ Fn Number Number Number $ -> Number
+      fn-type $ Fn Number Number Number $ -> Number
       -> x (&max lo) (&min hi)
   assert= 55 $ fib 10
   assert= 100 $ clamp 240 0 100

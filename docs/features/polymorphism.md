@@ -35,11 +35,11 @@ Calcit 不采用类继承，而是按**集合是否封闭**与**编译期是否�
 ```cirru
 let
     format-pair $ fn (a b)
-      hint-fn $ Fn T U (-> String) (:generics T U)
+      fn-type $ Fn T U (-> String) (:generics T U)
         :where (T Debug) (U Debug)
       str (a .debug) "| -> " $ b .debug
     keep-max $ fn (left right)
-      hint-fn $ Fn T T (-> T) (:generics T)
+      fn-type $ Fn T T (-> T) (:generics T)
         :where $ T Compare
       if
         >= (compare left right) 0
@@ -56,7 +56,7 @@ let
 ```cirru
 let
     parse-positive $ fn (raw)
-      hint-fn $ Fn String $ -> (Result Number String)
+      fn-type $ Fn String $ -> (Result Number String)
       .and-then (.parse-float raw)
         fn (n)
           if (> n 0) (Result :ok n) (Result :err |must-be-positive)
@@ -83,13 +83,13 @@ let
 ```cirru
 let
     double $ fn (x)
-      hint-fn $ Fn Number $ -> Number
+      fn-type $ Fn Number $ -> Number
       &* x 2
     inc1 $ fn (x)
-      hint-fn $ Fn Number $ -> Number
+      fn-type $ Fn Number $ -> Number
       &+ x 1
     sub $ fn (a b)
-      hint-fn $ Fn Number Number $ -> Number
+      fn-type $ Fn Number Number $ -> Number
       &- a b
     composed $ double .map inc1
     bound $ double .bind sub

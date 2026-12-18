@@ -72,10 +72,10 @@ defmacro unless-zero (num-expr & body)
 ```cirru
 let
     validate-non-empty $ fn (s)
-      hint-fn $ Fn String $ -> (Result String String)
+      fn-type $ Fn String $ -> (Result String String)
       if (.blank? s) (Result :err |empty) (Result :ok s)
     build-greeting $ fn (raw-name raw-score)
-      hint-fn $ Fn String String $ -> (Result String String)
+      fn-type $ Fn String String $ -> (Result String String)
       let?
           name $ validate-non-empty raw-name
           _ $ if (> (.len name) 1) (Result :ok true) (Result :err |too-short)
@@ -83,7 +83,7 @@ let
         assert= false $ .blank? name
         Result :ok $ str name |: score
     pick-pair $ fn (m)
-      hint-fn $ Fn (Map Tag Number) $ -> (Option Number)
+      fn-type $ Fn (Map Tag Number) $ -> (Option Number)
       let-some?
           a $ m .get :a
           _ $ m .get :ok

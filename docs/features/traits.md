@@ -35,7 +35,7 @@ let
     tags $ sort $ [] :c :a :b
     uniq $ distinct $ [] 3 1 3 2
     empty-keep $ fn (xs)
-      hint-fn $ Fn T (-> T) (:generics T)
+      fn-type $ Fn T (-> T) (:generics T)
         :where $ T Emptyable
       xs .empty
   assert= ([] :a :b :c) tags
@@ -118,11 +118,11 @@ defstruct IntBox (:value Number) (:impls Container)
 defimpl IntBox Container
   :types (Item Number)
   .first-item $ fn (self)
-    hint-fn $ Fn IntBox (-> Number)
+    fn-type $ Fn IntBox (-> Number)
     :value self
 
 defn take-first (c)
-  hint-fn $ Fn T (-> T::Item) (:generics T)
+  fn-type $ Fn T (-> T::Item) (:generics T)
     :where $ T Container
   .first-item c
 ```
@@ -144,11 +144,11 @@ defn take-first (c)
 ```cirru
 let
     head-of $ fn (seq)
-      hint-fn $ Fn T (-> (Option T::Item)) (:generics T)
+      fn-type $ Fn T (-> (Option T::Item)) (:generics T)
         :where $ T Sequence
       first seq
     fetch $ fn (coll k)
-      hint-fn $ Fn T T::Key (-> (Option T::Value)) (:generics T)
+      fn-type $ Fn T T::Key (-> (Option T::Value)) (:generics T)
         :where $ T Lookup
       .get coll k
   assert= (Some 10) (head-of ([] 10 20 30))

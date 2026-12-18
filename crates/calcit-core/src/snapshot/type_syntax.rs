@@ -221,7 +221,7 @@ pub(super) fn canonicalize_code_type_syntax_in(node: &Cirru, decoders: bool, quo
         }
       }
     }
-    Some("hint-fn") => {
+    Some(op) if crate::calcit::CalcitSyntax::is_fn_type_head(op) => {
       for index in 1..items.len() {
         if is_bare_hint_fn_type(&items[index]) {
           continue;
@@ -367,8 +367,8 @@ pub(super) fn compact_code_type_syntax(node: &Cirru) -> (Cirru, usize) {
   }
   let single = match head {
     Some("assert-type" | "unsafe-coerce") if items.len() >= 3 => compact_type_form(&rewritten[2]).map(|compact| (2, compact)),
-    // The payload is last: `hint-fn schema` or the legacy `hint-fn target schema`.
-    Some("hint-fn") if matches!(items.len(), 2 | 3) => {
+    // The payload is last: `fn-type schema` (or legacy `hint-fn schema` / `target schema`).
+    Some(op) if crate::calcit::CalcitSyntax::is_fn_type_head(op) && matches!(items.len(), 2 | 3) => {
       let index = items.len() - 1;
       compact_hint_fn_map(&rewritten[index])
         .or_else(|| unquote_hint_fn_type(&rewritten[index]))
@@ -1016,6 +1016,61 @@ pub(super) fn unquote_declared_type(node: &Cirru) -> Option<Cirru> {
   }
 }
 
+/// Rewrite legacy `hint-fn` form heads in code, examples, and tests to `fn-type`.
+/// Quoted data (`quote ...`) is left untouched. Used by `calcit edit format`.
+pub fn canonicalize_snapshot_hint_fn(snapshot: &mut Snapshot) -> usize {
+  let mut changed = 0;
+  for file in snapshot.files.values_mut() {
+    for entry in file.defs.values_mut() {
+      let (code, count) = canonicalize_code_hint_fn(&entry.code);
+      if count > 0 {
+        entry.code = code;
+        changed += count;
+      }
+      for example in entry.examples.iter_mut() {
+        let (next, count) = canonicalize_code_hint_fn(example);
+        if count > 0 {
+          *example = next;
+          changed += count;
+        }
+      }
+      for test in entry.tests.iter_mut() {
+        let (next, count) = canonicalize_code_hint_fn(&test.code);
+        if count > 0 {
+          test.code = next;
+          changed += count;
+        }
+      }
+    }
+  }
+  changed
+}
+
+fn canonicalize_code_hint_fn(node: &Cirru) -> (Cirru, usize) {
+  let Cirru::List(items) = node else {
+    return (node.clone(), 0);
+  };
+  let head = items.first().and_then(|item| match item {
+    Cirru::Leaf(value) => Some(value.as_ref()),
+    _ => None,
+  });
+  if head == Some("quote") {
+    return (node.clone(), 0);
+  }
+  let mut rewritten = Vec::with_capacity(items.len());
+  let mut changed = 0;
+  for item in items {
+    let (next, count) = canonicalize_code_hint_fn(item);
+    rewritten.push(next);
+    changed += count;
+  }
+  if head == Some(crate::calcit::LEGACY_HINT_FN_SYNTAX_NAME) && rewritten.len() >= 2 {
+    rewritten[0] = Cirru::leaf(crate::calcit::FN_TYPE_SYNTAX_NAME);
+    changed += 1;
+  }
+  (Cirru::List(rewritten), changed)
+}
+
 /// Rewrite legacy `[]` markers in `:require` import rules and `:refer` name lists.
 /// Used by `calcit edit format` to migrate existing snapshots to canonical syntax lists.
 pub fn canonicalize_snapshot_require_lists(snapshot: &mut Snapshot) -> usize {
@@ -1272,7 +1327,9 @@ pub(super) fn shorten_code_type_names(node: &Cirru, shorten: &dyn Fn(&str) -> Op
     ("assert-type", [_, _, compound @ Cirru::List(_)]) => {
       rewritten[2] = shorten_compact(compound);
     }
-    ("hint-fn", [_, signature @ Cirru::List(parts)]) if matches!(parts.first(), Some(Cirru::Leaf(fn_head)) if fn_head.as_ref() == "Fn") =>
+    (head_name, [_, signature @ Cirru::List(parts)])
+      if crate::calcit::CalcitSyntax::is_fn_type_head(head_name)
+        && matches!(parts.first(), Some(Cirru::Leaf(fn_head)) if fn_head.as_ref() == "Fn") =>
     {
       rewritten[1] = shorten_compact(signature);
     }

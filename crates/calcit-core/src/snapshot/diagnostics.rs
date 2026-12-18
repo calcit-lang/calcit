@@ -272,7 +272,7 @@ pub(super) fn find_legacy_any_in_code(node: &Cirru) -> Option<&Cirru> {
     Some(op) if is_decoder_type_head(Some(op)) && items.len() == 3 => {
       type_slots.push(&items[2]);
     }
-    Some("hint-fn") => {
+    Some(op) if crate::calcit::CalcitSyntax::is_fn_type_head(op) => {
       type_slots.extend(items.iter().skip(1));
     }
     Some(kind @ ("defstruct" | "defenum" | "defunion" | "deftrait")) => {
@@ -463,7 +463,7 @@ pub(super) fn find_forbidden_nil_in_code(node: &Cirru) -> Option<&Cirru> {
     Some(op) if is_decoder_type_head(Some(op)) && items.len() == 3 => {
       type_slots.push(&items[2]);
     }
-    Some("hint-fn") => {
+    Some(op) if crate::calcit::CalcitSyntax::is_fn_type_head(op) => {
       type_slots.extend(items.iter().skip(1));
     }
     Some(kind @ ("defstruct" | "defenum" | "defunion" | "deftrait")) => {
@@ -606,7 +606,7 @@ pub(super) fn forbidden_nil_type_error(hits: &[String], path: &str) -> Result<()
 
 /// Find a legacy `Optional<T>` in code: a `'Optional` symbol literal, or any
 /// legacy spelling inside a quoted form or a code type position
-/// (`assert-type`, `unsafe-coerce`, `hint-fn`, struct/enum/trait slots).
+/// (`assert-type`, `unsafe-coerce`, `fn-type`/`hint-fn`, struct/enum/trait slots).
 pub(super) fn find_legacy_optional_in_code(node: &Cirru) -> Option<&Cirru> {
   let Cirru::List(items) = node else {
     return matches!(node, Cirru::Leaf(value) if value.starts_with('\'') && is_legacy_optional_leaf(value)).then_some(node);
@@ -618,7 +618,7 @@ pub(super) fn find_legacy_optional_in_code(node: &Cirru) -> Option<&Cirru> {
   let type_slots: Vec<&Cirru> = match head {
     Some("quote") => items.iter().skip(1).collect(),
     Some("assert-type" | "unsafe-coerce") => items.get(2).into_iter().collect(),
-    Some("hint-fn") if items.len() >= 2 => items.last().into_iter().collect(),
+    Some(op) if crate::calcit::CalcitSyntax::is_fn_type_head(op) && items.len() >= 2 => items.last().into_iter().collect(),
     Some("::") if matches!(items.get(1), Some(Cirru::Leaf(value)) if value.starts_with('\'') && is_legacy_optional_leaf(value)) => {
       vec![node]
     }
@@ -1247,7 +1247,7 @@ pub(super) fn code_type_slots(items: &[Cirru]) -> Vec<Vec<u16>> {
   match head {
     Some("assert-type" | "unsafe-coerce") if items.len() >= 3 => vec![vec![2]],
     _ if is_decoder_type_head(head) && items.len() == 3 => vec![vec![2]],
-    Some("hint-fn") => (1..items.len()).map(|index| vec![index as u16]).collect(),
+    Some(op) if crate::calcit::CalcitSyntax::is_fn_type_head(op) => (1..items.len()).map(|index| vec![index as u16]).collect(),
     Some("defstruct") => member_types(true),
     Some("defenum" | "deftrait") => member_types(false),
     Some("defunion") => (2..items.len()).map(|index| vec![index as u16]).collect(),

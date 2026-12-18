@@ -339,7 +339,7 @@ let
 ```cirru
 let
     pick $ fn (flag n)
-      hint-fn $ Fn Bool Number (-> $ Option Number)
+      fn-type $ Fn Bool Number (-> $ Option Number)
       if flag (Some n) None
   assert= (Option :some 2) (pick true 2)
   assert= (Option :none) (pick false 2)
@@ -416,7 +416,7 @@ defenum Result0 (:err String) (:ok)
 
 let
     takes-result $ fn (r)
-      hint-fn $ Fn Result0 (-> Tag)
+      fn-type $ Fn Result0 (-> Tag)
       match r
         (:ok) :ok
         (:err msg) :err
@@ -444,7 +444,7 @@ defenum Filter (:all) (:active) (:done) (:tagged String)
 
 let
     show-filter $ fn (f)
-      hint-fn $ Fn Filter (-> String)
+      fn-type $ Fn Filter (-> String)
       match f
         (:all) |all
         (:active) |active
@@ -459,7 +459,7 @@ defstruct View (:filter Filter) (:title String)
 
 %{} View (:filter :done) (:title |todo)   ; 字段：Filter :done
 defn default-filter () :all               ; 返回值声明为 Filter：Filter :all
-  hint-fn $ Fn (-> Filter)
+  fn-type $ Fn (-> Filter)
 ```
 
 规则：

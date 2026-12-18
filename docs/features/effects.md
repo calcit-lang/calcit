@@ -31,7 +31,7 @@ calcit edit schema 'app.main/render!' --add-feature io
 
 ## 什么算使用
 
-函数体里“出现即使用”。下面任一项出现在函数体中（包括没有自己 `hint-fn` 的 lambda），函数就需要对应的 feature：
+函数体里“出现即使用”。下面任一项出现在函数体中（包括没有自己 `fn-type` 的 lambda），函数就需要对应的 feature：
 
 1. 原始操作。`:state`：`deref`、`reset!`、`swap!`、`generate-id!`（旧 `add-watch!` / `remove-watch!` 已在 `0.63.0` 移除并报 `E_REMOVED_CORE_FUNCTION`）。`:io`：`println`、`eprintln`、`echo`、`&display-stack`、`get-env`、`get-args`、文件与目录读写、`read-stdin-text`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes`、`quit!`。
 2. 调用一个 schema 声明了 `:state` / `:io` 的定义。
@@ -46,13 +46,13 @@ calcit edit schema 'app.main/render!' --add-feature io
 - 以 `raise` 结尾的代码块里的 `eprintln`，即失败报告。`assert=` 等断言宏展开后就是这个形状。
 - `dbg`，见下文。
 
-自己带 `hint-fn` 且声明了 `:state` / `:io` 的 lambda 按自己的声明检查，创建它不算外层函数的使用，调用它才算。这样一个不打印的渲染函数里可以放一个打印的事件处理函数：
+自己带 `fn-type` 且声明了 `:state` / `:io` 的 lambda 按自己的声明检查，创建它不算外层函数的使用，调用它才算。这样一个不打印的渲染函数里可以放一个打印的事件处理函数：
 
 ```cirru.no-check
 defcomp comp-button ()
   button $ {}
     :on-click $ fn (e d!)
-      hint-fn $ Fn Dynamic DispatchFn (-> Unit) (:features :io)
+      fn-type $ Fn Dynamic DispatchFn (-> Unit) (:features :io)
       println |clicked
 ```
 
@@ -81,8 +81,8 @@ defstruct Handler (:on-click $ Fn Number (-> Unit) (:features :io))
 ```
 
 - 具名函数在引用处就算（见上文第 3 条）。
-- 自带 `hint-fn` 并声明了效果的 lambda，或类型带 feature 的局部 `Fn`（包括经局部 `each` / `map` 别名、内联 `:pass` lambda、`foldl` / `sort` 等集合高阶特化调用、`where` trait 方法、`&trait-call` 或条件/局部表达式传入的回调），传进 `:pass` 位置时都算外层函数的使用。
-- 没有自己 `hint-fn` 的 lambda 不带 `:state` / `:io`，它的效果本来就算在外层函数上，因此可以放进任何 `Fn` 位置。
+- 自带 `fn-type` 并声明了效果的 lambda，或类型带 feature 的局部 `Fn`（包括经局部 `each` / `map` 别名、内联 `:pass` lambda、`foldl` / `sort` 等集合高阶特化调用、`where` trait 方法、`&trait-call` 或条件/局部表达式传入的回调），传进 `:pass` 位置时都算外层函数的使用。
+- 没有自己 `fn-type` 的 lambda 不带 `:state` / `:io`，它的效果本来就算在外层函数上，因此可以放进任何 `Fn` 位置。
 - 类型声明为 `(:features :pass)` 的回调参数只能在当前函数内直接调用（含变参展开调用）或继续转发给另一个 `(:features :pass)` 槽位，不能逃逸并保存到不带 `:pass` 的 `Fn` 或 `AnyFn` 字段、参数或返回值中。
 
 项目自己的高阶函数如果也是在返回前调用回调，可以在回调参数上写 `(:features :pass)`。存起来以后再调用的回调（例如保存在结构体中的事件处理函数或定时回调）不要用 `:pass`，应在位置上写出它允许的效果。
@@ -128,7 +128,7 @@ calcit fix --rule effect-features-v1 --format json
 calcit fix --rule effect-features-v1 --apply --expect-revision <revision>
 ```
 
-每条建议的 `origin_chain` 说明原因：`direct-effect` 是函数体自己的操作，`dependency` 是用到的另一个定义。`--ns` / `--def` 只筛选输出的建议，传递关系仍按整个项目计算。规则只添加 feature，不删除已有声明，也不修改 lambda 自己的 `hint-fn`。
+每条建议的 `origin_chain` 说明原因：`direct-effect` 是函数体自己的操作，`dependency` 是用到的另一个定义。`--ns` / `--def` 只筛选输出的建议，传递关系仍按整个项目计算。规则只添加 feature，不删除已有声明，也不修改 lambda 自己的 `fn-type`。
 
 ## `dbg`
 

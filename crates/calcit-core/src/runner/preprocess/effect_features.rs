@@ -1646,8 +1646,10 @@ fn scan_core_code(code: &Calcit, found: &mut HashSet<Effect>, visiting: &mut Has
           CalcitSyntax::Quote | CalcitSyntax::HintFn | CalcitSyntax::AssertType,
           _
         ))
-      ) || matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "quote" | "hint-fn" | "assert-type"))
-      {
+      ) || matches!(
+        items.first(),
+        Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "quote" || CalcitSyntax::is_fn_type_head(sym.as_ref()) || sym.as_ref() == "assert-type"
+      ) {
         return;
       }
       for item in items.iter() {

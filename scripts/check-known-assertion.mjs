@@ -1275,7 +1275,7 @@ try {
           assert.equal(scalarTailTests.length, 1);
           const stepCode = scalarTailTests[0].code[1][0][1];
           assert.equal(stepCode[0], "fn");
-          assert.equal(stepCode[2][0], "hint-fn");
+          assert.equal(stepCode[2][0], "fn-type");
           const [closureSnap, namedSnap, emptyFmtSnap] = await Promise.all([
             makeEvidenceSnap("ev-tail-closure.cirru", scalarTailTests.map(t => t.code)),
             makeEvidenceSnap("ev-tail-named.cirru", [["assert=", "0", ["tail-step", "4"]]], [

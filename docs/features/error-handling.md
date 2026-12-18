@@ -34,12 +34,12 @@ Calcit 将错误明确分为两层：**可恢复的业务/解析/IO 失败使用
 ```cirru
 let
     safe-div $ fn (a b)
-      hint-fn $ Fn Number Number $ -> (Result Number String)
+      fn-type $ Fn Number Number $ -> (Result Number String)
       if (= b 0)
         Result :err |division-by-zero
         Result :ok (/ a b)
     render $ fn (res)
-      hint-fn $ Fn (Result Number String) $ -> String
+      fn-type $ Fn (Result Number String) $ -> String
       match res
         (:ok value) (str "|ok: " value)
         (:err message) (str "|err: " message)
@@ -52,7 +52,7 @@ let
 ```cirru
 let
     parse-positive-int $ fn (text)
-      hint-fn $ Fn String $ -> (Result Number String)
+      fn-type $ Fn String $ -> (Result Number String)
       -> text
         .parse-float
         .and-then $ fn (value)
@@ -71,14 +71,14 @@ let
 ```cirru
 let
     lookup-port $ fn (cfg)
-      hint-fn $ Fn (Map Tag String) $ -> (Result Number String)
+      fn-type $ Fn (Map Tag String) $ -> (Result Number String)
       let?
           raw $ (cfg .get :port) .ok-or |missing-port
           parsed $ parse-float raw
           _ $ if (> parsed 0) (Result :ok true) (Result :err |non-positive-port)
         Result :ok parsed
     extract-port $ fn (cfg)
-      hint-fn $ Fn (Map Tag String) $ -> (Option Number)
+      fn-type $ Fn (Map Tag String) $ -> (Option Number)
       let-some?
           p $ (lookup-port cfg) .ok
           _ $ if (< p 65536) (Some true) None
@@ -103,7 +103,7 @@ defenum ParseError
 
 let
     parse-port $ fn (raw)
-      hint-fn $ Fn String $ -> (Result Number ParseError)
+      fn-type $ Fn String $ -> (Result Number ParseError)
       if (blank? raw)
         Result :err (ParseError :empty)
         match (.parse-float raw)
@@ -169,7 +169,7 @@ defn shape-area (shape)
 ```cirru
 let
     safe-wrap $ fn (a b)
-      hint-fn $ Fn Number Number $ -> (Result Number String)
+      fn-type $ Fn Number Number $ -> (Result Number String)
       try
         Result :ok
           if (= b 0) (raise |division-by-zero) (/ a b)
@@ -192,7 +192,7 @@ let
 ## 限制
 
 - WASI 与 WASM 目标不支持任何形式的可恢复异常捕获（用户代码报 `E_REMOVED_SYNTAX`，豁免路径在 WASM/WASI 后端报 `E_WASM_TARGET`），调用旧测试断言 `throws?` / `is-throws` 或含 `try` 的定义仅限 native 与 JavaScript。
-- 变参 `try` handler 仅可通过自身的 `hint-fn :rest 'String` 描述错误列表，`List<String>` 与固定参数尾部省略 `Option` 的规则也仅作用于 native 与 JavaScript。
+- 变参 `try` handler 仅可通过自身的 `fn-type :rest 'String` 描述错误列表，`List<String>` 与固定参数尾部省略 `Option` 的规则也仅作用于 native 与 JavaScript。
 - `try` 的 `Dynamic` 返回值仍需在消费者边界通过 `try-decode-map-as` 或类型谓词提供证明，且不会向处理器授予 `:js-ffi` 权限。
 - 已有业务代码中借助 `raise` + `try` 表达的异常流不会自动提供 `calcit fix` 一键改写规则，需结合接口返回契约人工重构为 `Result<T, E>`。
 

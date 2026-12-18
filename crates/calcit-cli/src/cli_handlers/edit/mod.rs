@@ -272,6 +272,7 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
     snapshot::load_snapshot_data_for_format(&original_edn, snapshot_file).map_err(|e| format!("Failed to load snapshot: {e}"))?;
   let advisories = collect_format_advisories(snapshot_file, &snapshot);
   let stripped_require_lists = snapshot::canonicalize_snapshot_require_lists(&mut snapshot);
+  let rewritten_hint_fns = snapshot::canonicalize_snapshot_hint_fn(&mut snapshot);
   let canonicalized_type_forms = snapshot::canonicalize_snapshot_type_syntax(&mut snapshot);
   let shortened_options = snapshot::shorten_snapshot_option_constructors(&mut snapshot);
   let dependency_namespaces = load_dependency_namespaces(&snapshot, snapshot_file);
@@ -289,6 +290,9 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
       "{} Stripped legacy `[]` marker(s) from {stripped_require_lists} `:require` rule(s)",
       "✓".green()
     );
+  }
+  if rewritten_hint_fns > 0 {
+    println!("{} Rewrote {rewritten_hint_fns} legacy `hint-fn` form(s) to `fn-type`", "✓".green());
   }
   if canonicalized_type_forms > 0 {
     println!(

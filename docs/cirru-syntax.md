@@ -42,10 +42,10 @@ range 3           => ["range", "3"]        ; 正确：调用 range
 ```cirru
 let
     pick-or-zero $ fn (flag x)
-      hint-fn $ Fn Bool Number $ -> Number
+      fn-type $ Fn Bool Number $ -> Number
       if flag x 0
     keep-self $ fn (v)
-      hint-fn $ Fn Number $ -> Number
+      fn-type $ Fn Number $ -> Number
       , v
   assert= 9 $ pick-or-zero true $ &+ 4 5
   assert= 9 $ keep-self 9
@@ -84,15 +84,15 @@ let
 
 ## 5. 函数参数保持纯结构，类型写在签名上
 
-参数列表内不内联类型标注；局部函数使用 `hint-fn` 精简类型表达式，顶层 Snapshot 定义使用 `:schema`：
+参数列表内不内联类型标注；局部函数使用 `fn-type` 精简类型表达式，顶层 Snapshot 定义使用 `:schema`：
 
 ```cirru
 let
     square $ fn (n)
-      hint-fn $ Fn Number $ -> Number
+      fn-type $ Fn Number $ -> Number
       &* n n
     add $ fn (a b)
-      hint-fn $ Fn Number Number $ -> Number
+      fn-type $ Fn Number Number $ -> Number
       &+ a b
   assert= 25 $ square 5
   assert= 7 $ add 3 4

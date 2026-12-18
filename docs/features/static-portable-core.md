@@ -38,7 +38,7 @@ related:
 | `dynamic-boundary` | 显式弱类型、`(:open ...)` 边界与运行时反射边界 | `Dynamic`、`AnyFn`/`AnyStruct`、`(:open :decode)` / `(:open :reflect)` / `(:open :host)`、`unsafe-coerce`、`struct-match`、`try-struct->map`、`list?`/`nil?` 等运行时谓词、`::`/`%::`、`to-tag`/`turn-symbol`、`try`/`eval`/`&inspect-*`、裸 `nil` |
 | `js-ffi-boundary` | 浏览器 / Node JavaScript 宿主互操作边界 | `defexternal`、`js-cast`、`try-js-cast`、`JsObject`、`JsNullish<T>`、`JsString`、`js-string`、`JsCallable`、`js-callable`、`js-nullish?`、`js/*`、`.-`/`.!`/`.?-`/`.?!`、`to-js-data`、`to-calcit-data`、`js-array`、`&js-object`、`:features :js-ffi`、`:ffi :target :browser/:node` |
 | `wasi-host-boundary` | WASI / WASM Component 宿主边界 | `defwasm-import`、`defwasm-export`、`ReadableByteStream`、`FsPath`、`read-stdin-text`、`get-args`、`get-env`、`wait-ms`、`secure-random-bytes`、`:ffi :target :wasm` |
-| `compile-time-macro` | 仅在预处理展开的编译期宏与语法形式 | `defmacro`、`quasiquote`、`~`、`~@`、`gensym`、`quote`、`hint-fn`、`assert-type`、`assert-traits`、`macroexpand*` |
+| `compile-time-macro` | 仅在预处理展开的编译期宏与语法形式 | `defmacro`、`quasiquote`、`~`、`~@`、`gensym`、`quote`、`fn-type`、`assert-type`、`assert-traits`、`macroexpand*` |
 | `native-ffi-boundary` | Native Rust C ABI 动态库宿主边界 | `FfiResource`、`FfiTask`、`FfiResponse`、`ffi:task`、`ffi:response`、`&call-dylib-edn`、`:ffi :target :native` |
 
 查询示例：
@@ -59,7 +59,7 @@ defenum OrderError $ :non-positive
 
 let
     check-amount $ fn (amount currency)
-      hint-fn $ Fn Number Currency $ -> (Result Number OrderError)
+      fn-type $ Fn Number Currency $ -> (Result Number OrderError)
       match currency
         (:usd)
           if (> amount 0) (Result :ok amount)

@@ -266,7 +266,7 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
   此规则须使用严格类型模式，不进入默认 preset 或 strict workflow 的自动改写集合；只检查 definition `:code`，
   每个 definition 在首个编译错误停止。修复后重新运行以发现后续错误；`:tests` / `:examples` 仍需独立验证。
   不相关错误、依赖或所选 scope 外的错误、缺少源码定位的错误直接失败，不猜定位或隐藏问题。
-- `redundant-hint-fn-v1`（0.39.0，#2636）删除与上下文重复的 `hint-fn`：lambda 直接作为实参传给已声明 callback 类型的位置
+- `redundant-hint-fn-v1`（0.39.0，#2636）删除与上下文重复的 `fn-type`：lambda 直接作为实参传给已声明 callback 类型的位置
   （`.map` / `.filter` / `.foldl`、带 `Fn` 参数的用户函数、声明为 `Fn` 的 enum 载荷等）、写在返回类型为 `Fn` 的函数的返回位置，或被 `let` 绑定后
   只使用一次（#2637）时，编译器已经从上下文得到参数类型。若 hint 的参数与返回
   和上下文给出的具体类型完全相同（返回位置是 callee 的泛型时，以推断出的函数体返回为准），`--check-only` 通过后会打印一行
@@ -276,7 +276,7 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
 - `effect-features-v1`（0.42.0，#2710）给带 `Fn` schema 的项目函数补齐缺少的 `:state` / `:io`。编译时记录每个函数
   自己造成的效果和它用到的项目定义，再沿调用关系算到不动点，所以一次 `--apply` 就能消除整条调用链上的
   `E_STATE_FEATURE_REQUIRED` / `E_IO_FEATURE_REQUIRED`（entry 设为 `:warn` 时是对应的 `W_` 编码）。建议的 `origin_chain` 标出 `direct-effect` 或 `dependency`。
-  `--ns` / `--def` 只筛选输出，传递关系仍按整个项目计算。只添加 feature，不删除已有声明，不改 lambda 的 `hint-fn`；
+  `--ns` / `--def` 只筛选输出，传递关系仍按整个项目计算。只添加 feature，不删除已有声明，不改 lambda 的 `fn-type`；
   依赖模块里的定义按其 schema 已声明的 feature 计算。该规则只按显式 `--rule` 运行。
 - `concrete-return-proof-v1` 复用同一 compiler proof，显式检查函数实现是否证明了声明的具体返回类型。
   运行 `calcit fix --rule concrete-return-proof-v1 --ns app.main --def run --format edn`。

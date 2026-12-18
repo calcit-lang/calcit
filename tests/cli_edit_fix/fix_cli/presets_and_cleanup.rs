@@ -815,7 +815,7 @@ fn redundant_hint_fn_rule_reports_and_removes_only_hints_the_context_repeats() {
 
   let check = run_calcit(&snapshot, &["--check-only"]);
   assert_success(&check, "redundant hints are advisory");
-  assert!(String::from_utf8_lossy(&check.stderr).contains("[W_REDUNDANT_HINT_FN] 7 `hint-fn`"));
+  assert!(String::from_utf8_lossy(&check.stderr).contains("[W_REDUNDANT_HINT_FN] 7 `fn-type`"));
 
   let base = ["--rule", "redundant-hint-fn-v1", "--format", "json"];
   let report = run_fix_json(&snapshot, &base, "preview redundant hint removal");
@@ -858,6 +858,22 @@ fn redundant_hint_fn_rule_reports_and_removes_only_hints_the_context_repeats() {
   let recheck = run_calcit(&snapshot, &["--check-only"]);
   assert_success(&recheck, "inferred callbacks still check");
   assert!(!String::from_utf8_lossy(&recheck.stderr).contains("W_REDUNDANT_HINT_FN"));
+
+  // Also verify redundant-hint-fn-v1 works identically after `edit format` rewrites `hint-fn` to `fn-type`.
+  let (_dir2, formatted_snapshot) = copy_fixture("tests/fixtures/redundant-hint-fn.cirru");
+  let fmt_out = run_calcit(&formatted_snapshot, &["edit", "format"]);
+  assert_success(&fmt_out, "edit format succeeds");
+  let fmt_report = run_fix_json(&formatted_snapshot, &base, "preview redundant fn-type removal");
+  assert_eq!(fmt_report["data"]["suggestions"].as_array().unwrap().len(), 7);
+  apply_fix_json(
+    &formatted_snapshot,
+    &base,
+    fmt_report["revision"].as_str().unwrap(),
+    "apply redundant fn-type removal",
+  );
+  let formatted_after = fs::read_to_string(&formatted_snapshot).unwrap();
+  assert_eq!(formatted_after.matches("fn-type").count(), 1, "{formatted_after}");
+  assert!(formatted_after.contains("fn-type $ Fn Dynamic $ -> Number"), "{formatted_after}");
 }
 
 #[test]

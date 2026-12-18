@@ -23,7 +23,7 @@ Calcit 使用 2 空格缩进的 Cirru 语法直接表达语法树，项目源码
 ```cirru
 let
     fibo $ fn (n)
-      hint-fn $ Fn Number $ -> Number
+      fn-type $ Fn Number $ -> Number
       loop
           i n
           a 0

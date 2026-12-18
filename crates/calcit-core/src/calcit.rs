@@ -65,7 +65,7 @@ pub use proc_name::{CalcitProc, ProcArity, ProcTypeSignature};
 pub use struct_value::{CalcitStructValue, empty_struct_values};
 pub use sum_type::{CalcitEnumDef, EnumVariant};
 pub use symbol::{CalcitImport, CalcitSymbolInfo, ImportInfo};
-pub use syntax_name::{CalcitSyntax, SyntaxTypeSignature};
+pub use syntax_name::{CalcitSyntax, FN_TYPE_SYNTAX_NAME, LEGACY_HINT_FN_SYNTAX_NAME, SyntaxTypeSignature};
 pub use thunk::{CalcitThunk, CalcitThunkInfo};
 pub(crate) use type_annotation::checkpoint_type_slot_declarations;
 #[cfg(test)]

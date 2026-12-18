@@ -27,7 +27,7 @@ defenum Op (:add String String) (:toggle String) (:clear-done)
 
 let
     updater $ fn (store op)
-      hint-fn $ Fn Store Op $ -> Store
+      fn-type $ Fn Store Op $ -> Store
       let
           next-rev $ &+ (:revision store) 1
           todos $ :todos store
