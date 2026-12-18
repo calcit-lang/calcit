@@ -219,6 +219,11 @@ pub fn display_stack_with_docs(
   eprintln!("\nFailure: {failure}");
   if let Some(l) = fallback_location.as_deref() {
     eprintln!("  at {l}");
+    if let Some(snippet) = crate::data::cirru_snippet::render_location_snippet(l) {
+      for line in snippet.lines() {
+        eprintln!("    {line}");
+      }
+    }
   }
   if let Some(h) = hint {
     eprintln!("\n{h}");

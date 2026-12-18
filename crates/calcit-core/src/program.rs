@@ -263,6 +263,34 @@ static PROGRAM_RUNTIME_DATA_STATE: RwLock<ProgramRuntimeData> = RwLock::new(Vec:
 static PROGRAM_COMPILED_DATA_STATE: LazyLock<RwLock<ProgramCompiledData>> = LazyLock::new(|| RwLock::new(HashMap::new()));
 /// raw code information before program running
 pub static PROGRAM_CODE_DATA: LazyLock<ProgramCodeLock> = LazyLock::new(ProgramCodeLock::default);
+type ProgramSourceCirruMap = HashMap<Arc<str>, HashMap<Arc<str>, Cirru>>;
+
+/// Raw Snapshot Cirru AST per `(ns, def)`, retained for human-readable diagnostic snippets.
+static PROGRAM_SOURCE_CIRRU: LazyLock<RwLock<ProgramSourceCirruMap>> = LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// Register raw Snapshot Cirru ASTs so human diagnostics can render context snippets at `@coord`.
+pub fn register_program_source(snapshot: &Snapshot) {
+  let mut next: ProgramSourceCirruMap = HashMap::with_capacity(snapshot.files.len());
+  for (ns, file) in &snapshot.files {
+    if ns.ends_with(".$meta") {
+      continue;
+    }
+    let defs = file
+      .defs
+      .iter()
+      .map(|(def, entry)| (Arc::from(def.as_str()), entry.code.clone()))
+      .collect();
+    next.insert(Arc::from(ns.as_str()), defs);
+  }
+  let mut guard = PROGRAM_SOURCE_CIRRU.write().unwrap_or_else(|error| error.into_inner());
+  *guard = next;
+}
+
+/// Look up the raw Snapshot Cirru AST for `(ns, def)`, if registered.
+pub fn lookup_def_cirru(ns: &str, def: &str) -> Option<Cirru> {
+  let guard = PROGRAM_SOURCE_CIRRU.read().unwrap_or_else(|error| error.into_inner());
+  guard.get(ns)?.get(def).cloned()
+}
 
 /// The lock around [`ProgramCodeData`]. Every write access bumps a generation
 /// counter, so derived facts about the source (such as whether `calcit.core`
@@ -2017,6 +2045,44 @@ pub fn apply_code_changes(changes: &snapshot::ChangesDict) -> Result<(), String>
     }
   }
   drop(program_code);
+  {
+    let mut source_cirru = PROGRAM_SOURCE_CIRRU.write().unwrap_or_else(|error| error.into_inner());
+    for (ns, file) in &changes.added {
+      if ns.ends_with(".$meta") {
+        continue;
+      }
+      let defs = file
+        .defs
+        .iter()
+        .map(|(def, entry)| (Arc::from(def.as_str()), entry.code.clone()))
+        .collect();
+      source_cirru.insert(ns.to_owned(), defs);
+    }
+    for ns in &changes.removed {
+      source_cirru.remove(ns);
+    }
+    for (ns, info) in &changes.changed {
+      if let Some(defs) = source_cirru.get_mut(ns) {
+        for (def, change) in &info.added_defs {
+          let code = match change {
+            snapshot::DefinitionChange::Entry(entry) => entry.code.clone(),
+            snapshot::DefinitionChange::Code(code) => code.clone(),
+          };
+          defs.insert(Arc::from(def.as_str()), code);
+        }
+        for def in &info.removed_defs {
+          defs.remove(def.as_str());
+        }
+        for (def, change) in &info.changed_defs {
+          let code = match change {
+            snapshot::DefinitionChange::Entry(entry) => entry.code.clone(),
+            snapshot::DefinitionChange::Code(code) => code.clone(),
+          };
+          defs.insert(Arc::from(def.as_str()), code);
+        }
+      }
+    }
+  }
   if !seed_ids.is_empty() {
     let affected = {
       let compiled = PROGRAM_COMPILED_DATA_STATE.read().expect("read compiled program data");

@@ -6,6 +6,7 @@ use crate::{
 };
 
 pub mod cirru;
+pub mod cirru_snippet;
 pub mod edn;
 pub(crate) mod edn_decode;
 pub(crate) mod map_encode;
