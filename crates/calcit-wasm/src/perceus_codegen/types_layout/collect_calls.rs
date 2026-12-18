@@ -574,7 +574,7 @@ impl TypeRegistry {
     if clean_m == "union" && ty_has_heap_set_elem(recv_eff.as_ref()) {
       self.uses_heap_set = true;
     }
-    if clean_m == "ok-or" {
+    if matches!(clean_m, "ok-or" | "or" | "zip") {
       self.collect_type(eff_expr_ty.as_ref());
     }
     if clean_m == "contains-field?" {

@@ -6570,6 +6570,9 @@
               Fn T $ -> $ Option U
               -> $ Option U
               :generics T U
+            .or $ Fn (Option T) (Option T)
+              -> $ Option T
+              :generics T
             .or-else $ Fn (Option T)
               Fn $ -> $ Option T
               -> $ Option T
@@ -6578,6 +6581,9 @@
               Fn T (-> Bool) (:features :pass)
               -> $ Option T
               :generics T
+            .zip $ Fn (Option T) (Option U)
+              -> $ Option $ Tuple T U
+              :generics T U
             .ok-or $ Fn (Option T) E
               -> $ Result T E
               :generics T E
@@ -6594,7 +6600,7 @@
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'OptionOpsImpl $ %{} 'CodeEntry (:doc "|Internal Option method implementation.")
-          :code $ quote $ defimpl Option OptionOps (.some? option:some?) (.none? option:none?) (.unwrap option:unwrap) (.unwrap-or option:unwrap-or) (.unwrap-or-else option:unwrap-or-else) (.and-then option:and-then) (.or-else option:or-else) (.filter option:filter) (.ok-or option:ok-or) (.ok-or-else option:ok-or-else) (.fold option:fold)
+          :code $ quote $ defimpl Option OptionOps (.some? option:some?) (.none? option:none?) (.unwrap option:unwrap) (.unwrap-or option:unwrap-or) (.unwrap-or-else option:unwrap-or-else) (.and-then option:and-then) (.or option:or) (.or-else option:or-else) (.filter option:filter) (.zip option:zip) (.ok-or option:ok-or) (.ok-or-else option:ok-or-else) (.fold option:fold)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
@@ -6691,6 +6697,7 @@
               -> $ Option E
               :generics T E
             .unwrap $ Fn (Result T E) (-> T) (:generics T E)
+            .unwrap-err $ Fn (Result T E) (-> E) (:generics T E)
             .unwrap-or $ Fn (Result T E) T (-> T) (:generics T E)
             .unwrap-or-else $ Fn (Result T E)
               Fn E (-> T) (:features :pass)
@@ -6702,6 +6709,9 @@
               :generics T U E
             .map-err $ Fn (Result T E)
               Fn E $ -> F
+              -> $ Result T F
+              :generics T E F
+            .or $ Fn (Result T E) (Result T F)
               -> $ Result T F
               :generics T E F
             .or-else $ Fn (Result T E)
@@ -6717,7 +6727,7 @@
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'ResultOpsImpl $ %{} 'CodeEntry (:doc "|Internal Result method implementation.")
-          :code $ quote $ defimpl Result ResultOps (.ok? result:ok?) (.err? result:err?) (.ok result:ok) (.err result:err) (.unwrap result:unwrap) (.unwrap-or result:unwrap-or) (.unwrap-or-else result:unwrap-or-else) (.and-then result:and-then) (.map-err result:map-err) (.or-else result:or-else) (.fold result:fold)
+          :code $ quote $ defimpl Result ResultOps (.ok? result:ok?) (.err? result:err?) (.ok result:ok) (.err result:err) (.unwrap result:unwrap) (.unwrap-err result:unwrap-err) (.unwrap-or result:unwrap-or) (.unwrap-or-else result:unwrap-or-else) (.and-then result:and-then) (.map-err result:map-err) (.or result:or) (.or-else result:or-else) (.fold result:fold)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
@@ -14765,6 +14775,34 @@
                 assert= (Some |hello) kept
                 assert= None dropped
               :tags $ #{} :core :unit
+        'option:flatten $ %{} 'CodeEntry
+          :doc "|展平一层嵌套的 Option<Option<T>> 为 Option<T>：Some (Some v) 返回 Some v，Some None 与 None 均返回 None。"
+          :code $ quote $ defn option:flatten (opt)
+            match opt
+              (:some inner) inner
+              (:none) None
+          :examples $ [] $ quote
+            assert= (Some 42)
+              option:flatten $ Some $ Some 42
+          :schema $ quote $ Fn
+            Option $ Option T
+            -> $ Option T
+            :generics T
+          :tests $ [] $ %{} 'TestEntry (:name |flattens-one-layer-of-option)
+            :code $ quote $ let
+                nested-some $ Some $ Some |ok
+                nested-none $ Some $ assert-type None (Option String)
+                outer-none $ assert-type None $ Option (Option String)
+                r1 $ option:flatten nested-some
+                r2 $ option:flatten nested-none
+                r3 $ option:flatten outer-none
+              assert-type r1 $ Option String
+              assert-type r2 $ Option String
+              assert-type r3 $ Option String
+              assert= (Some |ok) r1
+              assert= None r2
+              assert= None r3
+            :tags $ #{} :core :unit
         'option:fold $ %{} 'CodeEntry
           :doc "|Eliminate an Option by evaluating on-none for none or on-some with the payload."
           :code $ quote $ defn option:fold (opt on-none on-some)
@@ -14913,6 +14951,40 @@
               assert= (Result :err |missing)
                 absent .ok-or-else $ fn () |missing
             :tags $ #{} :core :unit
+        'option:or $ %{} 'CodeEntry
+          :doc "|当 Option 为 :some 时返回自身，否则返回备选值 fallback（即时求值）。推荐在接收者上调用 .or；需要惰性求值时使用 .or-else。"
+          :code $ quote $ defn option:or (opt fallback)
+            match opt
+              (:some _) opt
+              (:none) fallback
+          :examples $ []
+            quote $ assert= (Some 1)
+              .or (Some 1) (Some 2)
+            quote $ assert= (Some 2)
+              .or
+                assert-type None $ Option Number
+                Some 2
+          :schema $ quote $ Fn (Option T) (Option T)
+            -> $ Option T
+            :generics T
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |returns-self-or-fallback)
+            :code $ quote $ let
+                a $ Some 1
+                b $ Some 2
+                n $ assert-type None $ Option Number
+                r1 $ .or a b
+                r2 $ .or n b
+                r3 $ .or n n
+                r4 $ option:or a n
+              assert-type r1 $ Option Number
+              assert-type r2 $ Option Number
+              assert-type r3 $ Option Number
+              assert= (Some 1) r1
+              assert= (Some 2) r2
+              assert= None r3
+              assert= (Some 1) r4
+            :tags $ #{} :core :unit
         'option:or-else $ %{} 'CodeEntry
           :doc "|Return the current Option when it is :some, otherwise evaluate a fallback Option-producing function."
           :code $ quote $ defn option:or-else (opt fallback)
@@ -15021,6 +15093,48 @@
                 absent $ assert-type None $ Option Number
               assert= 3 $ present .unwrap-or-else $ fn () (raise |unselected-option-unwrap-or-else) 9
               assert= 9 $ absent .unwrap-or-else $ fn () 9
+            :tags $ #{} :core :unit
+        'option:zip $ %{} 'CodeEntry
+          :doc "|将两个 Option<T> 与 Option<U> 配对：两者均为 :some 时返回 Some (Tuple<T, U>)，任一为 :none 时返回 :none。推荐在接收者上调用 .zip。"
+          :code $ quote $ defn option:zip (opt1 opt2)
+            let
+                pair $ fn (x y)
+                  fn-type $ Fn T U $ -> (Tuple T U)
+                  [] x y
+              match opt1
+                (:some a)
+                  match opt2
+                    (:some b)
+                      Some $ pair a b
+                    (:none) None
+                (:none) None
+          :examples $ [] $ quote
+            assert=
+              Some $ [] 1 |a
+              .zip (Some 1) (Some |a)
+          :schema $ quote $ Fn (Option T) (Option U)
+            -> $ Option $ Tuple T U
+            :generics T U
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |zips-two-options-into-tuple)
+            :code $ quote $ let
+                a $ Some 1
+                b $ Some |hi
+                na $ assert-type None $ Option Number
+                nb $ assert-type None $ Option String
+                both $ .zip a b
+                miss-left $ .zip na b
+                miss-right $ .zip a nb
+                miss-both $ option:zip na nb
+              assert-type both $ Option $ Tuple Number String
+              assert-type miss-left $ Option $ Tuple Number String
+              assert-type miss-right $ Option $ Tuple Number String
+              assert=
+                Some $ [] 1 |hi
+                , both
+              assert= None miss-left
+              assert= None miss-right
+              assert= None miss-both
             :tags $ #{} :core :unit
         'or $ %{} 'CodeEntry
           :doc "|Logical disjunction macro for Bool expressions with left-to-right short-circuit evaluation.\nReturns true on the first true expression and evaluates later forms only while earlier ones are false. For value fallback on Option or nullable values, use `either` or `Option .unwrap-or`."
@@ -15841,6 +15955,39 @@
               , .ok?
           :schema $ quote $ Fn (Result T E) (-> Bool) (:generics T E)
           :tags $ #{} :internal
+        'result:or $ %{} 'CodeEntry
+          :doc "|当 Result 为 :ok 时保留原成功值（错误类型转为 F），否则返回备选 Result fallback（即时求值）。推荐在接收者上调用 .or；需要惰性求值时使用 .or-else。"
+          :code $ quote $ defn result:or (res fallback)
+            match res
+              (:ok value) (Result :ok value)
+              (:err _) fallback
+          :examples $ [] $ quote
+            assert= (Result :ok 2)
+              .or
+                assert-type (Result :err |e1) (Result Number String)
+                assert-type (Result :ok 2) (Result Number Number)
+          :schema $ quote $ Fn (Result T E) (Result T F)
+            -> $ Result T F
+            :generics T E F
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |returns-ok-or-fallback)
+            :code $ quote $ let
+                ok1 $ assert-type (Result :ok 1) (Result Number String)
+                err1 $ assert-type (Result :err |e1) (Result Number String)
+                ok2 $ assert-type (Result :ok 2) (Result Number Number)
+                err2 $ assert-type (Result :err 404) (Result Number Number)
+                r1 $ .or ok1 ok2
+                r2 $ .or err1 ok2
+                r3 $ .or err1 err2
+                r4 $ result:or ok1 err2
+              assert-type r1 $ Result Number Number
+              assert-type r2 $ Result Number Number
+              assert-type r3 $ Result Number Number
+              assert= (Result :ok 1) r1
+              assert= (Result :ok 2) r2
+              assert= (Result :err 404) r3
+              assert= (Result :ok 1) r4
+            :tags $ #{} :core :unit
         'result:or-else $ %{} 'CodeEntry
           :doc "|Return the current Result when it is :ok, otherwise evaluate a fallback Result-producing function."
           :code $ quote $ defn result:or-else (res fallback)
@@ -15888,6 +16035,31 @@
               :code $ quote $ let
                   err $ assert-type (Result :err |bad) (Result Number String)
                 err .unwrap
+              :tags $ #{} :core :unit
+        'result:unwrap-err $ %{} 'CodeEntry
+          :doc "|提取 Result<T, E> 的 :err 载荷；若为 :ok 则触发运行时异常。推荐在接收者上调用 .unwrap-err，或使用显式 match / .err。"
+          :code $ quote $ defn result:unwrap-err (res)
+            match res
+              (:err err) err
+              (:ok _) (raise "|result:unwrap-err called on Result :ok")
+          :examples $ [] $ quote
+            assert= |failed $ .unwrap-err $ assert-type (Result :err |failed) (Result Number String)
+          :schema $ quote $ Fn (Result T E) (-> E) (:generics T E)
+          :tags $ #{} :internal
+          :tests $ []
+            %{} 'TestEntry (:name |extracts-err-payload)
+              :code $ quote $ let
+                  e $ assert-type (Result :err |bad-input) (Result Number String)
+                  msg1 $ .unwrap-err e
+                  msg2 $ result:unwrap-err e
+                assert-type msg1 String
+                assert-type msg2 String
+                assert= |bad-input msg1
+                assert= |bad-input msg2
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap "|result:unwrap-err called on Result :ok") (:name |traps-on-ok)
+              :code $ quote $ .unwrap-err
+                assert-type (Result :ok 1) (Result Number String)
               :tags $ #{} :core :unit
         'result:unwrap-or $ %{} 'CodeEntry
           :doc "|Returns the :ok payload, or the fallback for :err."
@@ -15957,6 +16129,65 @@
                 assert= -1 $ round -0.5
                 assert= |-0 $ to-string $ round -0.4
               :tags $ #{} :core :unit
+        'rsplit-once $ %{} 'CodeEntry
+          :doc "|按最后一次出现的分隔符 sep 拆分 String，返回 Option<Tuple<String, String>>；未找到 sep 时返回 Option :none，空分隔符会在末尾拆分。"
+          :code $ quote $ defn rsplit-once (s sep)
+            let
+                total $ &str:count s
+                sep-len $ &str:count sep
+              if (= sep-len 0)
+                Some $ [] s |
+                loop
+                    offset 0
+                    last-idx $ assert-type None $ Option Number
+                  fn-type $ Fn Number (Option Number)
+                    -> $ Option $ Tuple String String
+                  let
+                      rem $ &str:slice s offset total
+                    match (str-find-index rem sep)
+                      (:some rel-idx)
+                        let
+                            abs-idx $ &+ offset rel-idx
+                          recur (&+ abs-idx 1) (Some abs-idx)
+                      (:none)
+                        match last-idx
+                          (:some idx)
+                            Some $ [] (&str:slice s 0 idx)
+                              &str:slice s (&+ idx sep-len) total
+                          (:none) None
+          :examples $ [] $ quote
+            assert=
+              Some $ [] |a/b |c
+              rsplit-once |a/b/c |/
+          :schema $ quote $ Fn String String
+            -> $ Option $ Tuple String String
+          :tests $ [] $ %{} 'TestEntry (:name |splits-on-last-occurrence)
+            :code $ quote $ let
+                hit $ rsplit-once |a/b/c |/
+                overlap $ rsplit-once |aaa |aa
+                miss $ rsplit-once |abc |/
+                empty-sep $ rsplit-once |abc |
+                exact $ rsplit-once |abc |abc
+                uni $ rsplit-once "|😀=中文=x" |=
+              assert-type hit $ Option $ Tuple String String
+              assert-type miss $ Option $ Tuple String String
+              assert=
+                Some $ [] |a/b |c
+                , hit
+              assert=
+                Some $ [] |a |
+                , overlap
+              assert= None miss
+              assert=
+                Some $ [] |abc |
+                , empty-sep
+              assert=
+                Some $ [] | |
+                , exact
+              assert=
+                Some $ [] "|😀=中文" |x
+                , uni
+            :tags $ #{} :core :unit
         'secure-random-bytes $ %{} 'CodeEntry
           :doc "|生成指定长度的密码学安全随机字节。长度必须是 0..65536 的整数；失败以 Result<String> 返回，不提供非安全伪随机退化路径。"
           :code $ quote $ defn secure-random-bytes (size)
@@ -16338,6 +16569,30 @@
                   do (println |unicode-search-receiver) "|😀中"
                   do (println |unicode-search-needle) "|中"
             :tags $ #{} :core :unicode :unit
+        'str-repeat $ %{} 'CodeEntry (:doc "|将字符串 s 重复拼接 n 次并返回新 String；当 n <= 0 时返回空字符串。")
+          :code $ quote $ defn str-repeat (s n0)
+            loop
+                acc |
+                n n0
+              fn-type $ Fn String Number $ -> String
+              if (&<= n 0) acc $ recur (&str:concat acc s) (&- n 1)
+          :examples $ [] $ quote
+            assert= |ababab $ str-repeat |ab 3
+          :schema $ quote $ Fn String Number (-> String)
+          :tests $ [] $ %{} 'TestEntry (:name |repeats-string-n-times)
+            :code $ quote $ let
+                r3 $ str-repeat |ab 3
+                r0 $ str-repeat |ab 0
+                rneg $ str-repeat |ab -2
+                rempty $ str-repeat | 4
+                runi $ str-repeat "|😀中" 2
+              assert-type r3 String
+              assert= |ababab r3
+              assert= | r0
+              assert= | rneg
+              assert= | rempty
+              assert= "|😀中😀中" runi
+            :tags $ #{} :core :unit
         'str-spaced $ %{} 'CodeEntry
           :doc "|至少传一个值，将非 nil 值转为文本并用空格连接。单个 nil 或全 nil 返回空字符串；空文本保留拼接位置。未知长度 spread 必须先确认非空并显式传入首项。"
           :code $ quote $ defn str-spaced (x0 & xs)

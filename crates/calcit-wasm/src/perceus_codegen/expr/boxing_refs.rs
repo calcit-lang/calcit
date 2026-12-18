@@ -452,6 +452,229 @@ impl<'a> FnCodegen<'a> {
     Ok(())
   }
 
+  pub(in crate::perceus_codegen) fn emit_option_or_result_or(
+    &mut self,
+    expr_ty: &CalcitTypeAnnotation,
+    recv_expr: &PerceusExpr,
+    fb_expr: &PerceusExpr,
+  ) -> Result<(), PerceusCodegenError> {
+    let recv_eff = self.effective_type(recv_expr);
+    let fb_eff = self.effective_type(fb_expr);
+    let recv_layout = self
+      .registry
+      .lookup_enum_spec(None, recv_eff.as_ref(), None)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("missing Option/Result layout for `{recv_eff:?}`")))?
+      .clone();
+
+    self.emit_expr(recv_expr)?;
+    let r_loc = self.alloc_set(ValType::I32);
+    self.emit_expr(fb_expr)?;
+    let fb_loc = self.alloc_set(ValType::I32);
+
+    if let Some(some_idx) = recv_layout.resolve_variant_index(&EdnTag::new("some"), None) {
+      self.emit(Instruction::LocalGet(r_loc));
+      self.emit(Instruction::I32Load(mem_i32(8)));
+      self.emit(Instruction::I32Const(some_idx as i32));
+      self.emit(Instruction::I32Eq);
+      self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+      self.block_depth += 1;
+      {
+        self.emit_drop_ptr(fb_loc);
+        self.emit(Instruction::LocalGet(r_loc));
+      }
+      self.emit(Instruction::Else);
+      {
+        self.emit_drop_ptr(r_loc);
+        self.emit(Instruction::LocalGet(fb_loc));
+      }
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      return Ok(());
+    }
+
+    let ok_idx_in = recv_layout.resolve_variant_index(&EdnTag::new("ok"), None).unwrap_or(0) as i32;
+    let out_layout = self
+      .registry
+      .lookup_enum_spec(None, expr_ty, None)
+      .or_else(|| self.registry.lookup_enum_spec(None, fb_eff.as_ref(), None))
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("missing Result layout for `{expr_ty:?}`")))?
+      .clone();
+    let ok_idx_out = out_layout.resolve_variant_index(&EdnTag::new("ok"), None).unwrap_or(0) as i32;
+    let ok_ty = extract_applied_type_args(recv_eff.as_ref())
+      .into_iter()
+      .next()
+      .or_else(|| extract_applied_type_args(expr_ty).into_iter().next())
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+    let ok_vt = wasm_val_type(ok_ty.as_ref());
+    let ok_heap = classify_ownership(ok_ty.as_ref()).is_heap_managed() && ok_vt == ValType::I32;
+
+    self.emit(Instruction::LocalGet(r_loc));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::I32Const(ok_idx_in));
+    self.emit(Instruction::I32Eq);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    {
+      let ok_loc = self.alloc_local(ok_vt);
+      let res_ptr = self.alloc_local(ValType::I32);
+      if !matches!(ok_ty.as_ref(), CalcitTypeAnnotation::Never) {
+        self.emit(Instruction::LocalGet(r_loc));
+        self.emit_load_slot(EnumLayout::payload_offset(0), ok_vt);
+        self.emit(Instruction::LocalSet(ok_loc));
+        if ok_heap {
+          self.emit_dup_ptr(ok_loc);
+        }
+      }
+      self.emit_drop_ptr(r_loc);
+      self.emit_drop_ptr(fb_loc);
+      self.emit_alloc_header_into(res_ptr, out_layout.total_bytes, out_layout.kind_and_size);
+      self.emit(Instruction::LocalGet(res_ptr));
+      self.emit(Instruction::I32Const(ok_idx_out));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+      if !matches!(ok_ty.as_ref(), CalcitTypeAnnotation::Never) {
+        self.emit(Instruction::LocalGet(res_ptr));
+        self.emit(Instruction::LocalGet(ok_loc));
+        self.emit_store_slot(EnumLayout::payload_offset(0), ok_vt);
+      }
+      self.emit(Instruction::LocalGet(res_ptr));
+    }
+    self.emit(Instruction::Else);
+    {
+      self.emit_drop_ptr(r_loc);
+      self.emit(Instruction::LocalGet(fb_loc));
+    }
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    Ok(())
+  }
+
+  pub(in crate::perceus_codegen) fn emit_option_zip(
+    &mut self,
+    expr_ty: &CalcitTypeAnnotation,
+    a_expr: &PerceusExpr,
+    b_expr: &PerceusExpr,
+  ) -> Result<(), PerceusCodegenError> {
+    let a_eff = self.effective_type(a_expr);
+    let b_eff = self.effective_type(b_expr);
+    let a_ty = extract_applied_type_args(a_eff.as_ref())
+      .into_iter()
+      .next()
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+    let b_ty = extract_applied_type_args(b_eff.as_ref())
+      .into_iter()
+      .next()
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+    let tuple_ty = CalcitTypeAnnotation::Tuple(Arc::new(vec![a_ty.clone(), b_ty.clone()]));
+    let out_opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![Arc::new(tuple_ty.clone())]));
+
+    let a_layout = self
+      .registry
+      .lookup_enum_spec(None, a_eff.as_ref(), None)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("missing Option layout for `{a_eff:?}`")))?
+      .clone();
+    let b_layout = self
+      .registry
+      .lookup_enum_spec(None, b_eff.as_ref(), None)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("missing Option layout for `{b_eff:?}`")))?
+      .clone();
+    let out_layout = self
+      .registry
+      .lookup_enum_spec(None, expr_ty, None)
+      .or_else(|| self.registry.lookup_enum_spec(None, &out_opt_ty, None))
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("missing Option<Tuple> layout for `{expr_ty:?}`")))?
+      .clone();
+    let tuple_layout = self.resolve_struct_layout(None, &tuple_ty, None)?;
+
+    let a_some_idx = a_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(0) as i32;
+    let b_some_idx = b_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(0) as i32;
+    let out_some_idx = out_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(0) as i32;
+    let out_none_idx = out_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(1) as i32;
+
+    let a_vt = wasm_val_type(a_ty.as_ref());
+    let a_heap = classify_ownership(a_ty.as_ref()).is_heap_managed() && a_vt == ValType::I32;
+    let b_vt = wasm_val_type(b_ty.as_ref());
+    let b_heap = classify_ownership(b_ty.as_ref()).is_heap_managed() && b_vt == ValType::I32;
+
+    self.emit_expr(a_expr)?;
+    let a_loc = self.alloc_set(ValType::I32);
+    self.emit_expr(b_expr)?;
+    let b_loc = self.alloc_set(ValType::I32);
+
+    self.emit(Instruction::LocalGet(a_loc));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::I32Const(a_some_idx));
+    self.emit(Instruction::I32Eq);
+    self.emit(Instruction::LocalGet(b_loc));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::I32Const(b_some_idx));
+    self.emit(Instruction::I32Eq);
+    self.emit(Instruction::I32And);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    {
+      let va_loc = self.alloc_local(a_vt);
+      let vb_loc = self.alloc_local(b_vt);
+      if !matches!(a_ty.as_ref(), CalcitTypeAnnotation::Never) {
+        self.emit(Instruction::LocalGet(a_loc));
+        self.emit_load_slot(EnumLayout::payload_offset(0), a_vt);
+        self.emit(Instruction::LocalSet(va_loc));
+        if a_heap {
+          self.emit_dup_ptr(va_loc);
+        }
+      }
+      if !matches!(b_ty.as_ref(), CalcitTypeAnnotation::Never) {
+        self.emit(Instruction::LocalGet(b_loc));
+        self.emit_load_slot(EnumLayout::payload_offset(0), b_vt);
+        self.emit(Instruction::LocalSet(vb_loc));
+        if b_heap {
+          self.emit_dup_ptr(vb_loc);
+        }
+      }
+      self.emit_drop_ptr(a_loc);
+      self.emit_drop_ptr(b_loc);
+
+      let tup_ptr = self.emit_alloc_header(tuple_layout.total_bytes, tuple_layout.kind_and_size);
+      if tuple_layout.base_key == "calcit.core/Tuple" {
+        self.emit(Instruction::LocalGet(tup_ptr));
+        self.emit(Instruction::I32Const(2));
+        self.emit(Instruction::I32Store(mem_i32(8)));
+        self.emit(Instruction::LocalGet(tup_ptr));
+        self.emit(Instruction::I32Const(2));
+        self.emit(Instruction::I32Store(mem_i32(12)));
+      }
+      self.emit(Instruction::LocalGet(tup_ptr));
+      self.emit(Instruction::LocalGet(va_loc));
+      self.emit_store_slot(tuple_layout.field_offset(0), tuple_layout.fields[0].val_type);
+      self.emit(Instruction::LocalGet(tup_ptr));
+      self.emit(Instruction::LocalGet(vb_loc));
+      self.emit_store_slot(tuple_layout.field_offset(1), tuple_layout.fields[1].val_type);
+
+      let out_ptr = self.alloc_local(ValType::I32);
+      self.emit_alloc_header_into(out_ptr, out_layout.total_bytes, out_layout.kind_and_size);
+      self.emit(Instruction::LocalGet(out_ptr));
+      self.emit(Instruction::I32Const(out_some_idx));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+      self.emit(Instruction::LocalGet(out_ptr));
+      self.emit(Instruction::LocalGet(tup_ptr));
+      self.emit(Instruction::I32Store(mem_i32(16)));
+      self.emit(Instruction::LocalGet(out_ptr));
+    }
+    self.emit(Instruction::Else);
+    {
+      self.emit_drop_ptr(a_loc);
+      self.emit_drop_ptr(b_loc);
+      let out_ptr = self.alloc_local(ValType::I32);
+      self.emit_alloc_header_into(out_ptr, out_layout.total_bytes, out_layout.kind_and_size);
+      self.emit(Instruction::LocalGet(out_ptr));
+      self.emit(Instruction::I32Const(out_none_idx));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+      self.emit(Instruction::LocalGet(out_ptr));
+    }
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    Ok(())
+  }
+
   pub(in crate::perceus_codegen) fn emit_option_ok_or(
     &mut self,
     expr_ty: &CalcitTypeAnnotation,
