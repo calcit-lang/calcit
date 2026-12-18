@@ -1,6 +1,6 @@
 ---
 title: "Common Patterns"
-summary: "实用编程模式：集合管道、Option/Result 错误处理、嵌套 Map 更新、字符串处理、Ref 显式状态更新与文件 I/O"
+summary: "实用编程模式：集合管道、Option/Result 错误处理、嵌套 Map 更新、字符串处理、Ref 显式状态更新、受检文件 I/O 与异构/开放类型边界模式"
 scope: "core"
 kind: "guide"
 category: "features"
@@ -152,6 +152,152 @@ let
     fn (_u) (target .read-text)
 ```
 
+## 8. 异构组合与开放类型边界模式
+
+在静态核心（Native / JS / WASM）下，容器、名义联合与存在类型各有明确的运行期表示边界；遇到泛型结构扩展、位置异构序列、显式 `nil` 存档或类型擦除缓存时，按以下规范模式收敛，无需引入 `Dynamic` 或隐式类型放宽。
+
+### 8.1 泛型 `Map` 追加已知类型字段（名义 `defstruct` / 带标签 `defenum`）
+
+Calcit 的无标签联合 `defunion` 要求各成员具有互不重叠的运行期种类，且不接受类型变量（对未知类型参数 `T` 声明无标签联合会报 `E_UNION_CONTRACT`，因为 `T` 在实例化后可能与 `List Number` 等具体类型重叠）。要在保留泛型字典 `Map Tag T` 的同时携带已知类型的附加字段：
+
+- **分离字段（优先）**：用泛型 `defstruct` 把同构 `Map Tag T` 与已知附加字段拆成独立槽位；
+- **同图混存**：若两者必须存放在同一张 `Map` 中，用带标签的 `defenum` 显式区分条目变体。
+
+```cirru
+defstruct SpaceConfig (:generics T) (:fields (Map Tag T)) (:brush (List Number))
+defenum SpaceEntry (:generics T) (:field T) (:brush (List Number))
+
+let
+    cfg $ SpaceConfig :fields ({} (:color |red)) :brush ([] 1 2 3)
+    entries $ assert-type
+      {}
+        :color $ SpaceEntry :field |red
+        :brush $ SpaceEntry :brush ([] 1 2 3)
+      Map Tag (SpaceEntry String)
+  assert= ([] 1 2 3) (:brush cfg)
+  assert= (Some (SpaceEntry :field |red)) (entries .get :color)
+```
+
+### 8.2 定长位置异构序列与有限异构列表拼接
+
+`List<T>` 保持同构元素类型，以保证 WASM 线性内存布局与 Perceus 引用计数推导一致：
+
+- **定长位置异构数据**（如 `[Number, T]`、`[String, String, Tag]`）：使用定长 `Tuple`（配合 `let[]` 解构），或使用具名 `defstruct` 为各位置提供字段名；
+- **拼接两种已知类型的列表**（`List A` 与 `List B`）：用闭合 `defenum`（携带各自标签变体）或先声明具名非泛型 `defunion`（见 [Unions](unions.md)），让两份数据处于同一闭合元素类型后再调用 `.concat`。
+
+```cirru
+defstruct IndexedEntry (:generics T) (:index Number) (:value T)
+defenum MixedBlock (:text String) (:code Number)
+defunion InlineAtom String Number
+
+let
+    pair $ assert-type ([] 0 :ready) (Tuple Number Tag)
+    triad $ assert-type ([] |title |/posts :ok) (Tuple String String Tag)
+    entry $ IndexedEntry :index 1 :value |ok
+    blocks-a $ assert-type ([] (MixedBlock :text |hi)) (List MixedBlock)
+    blocks-b $ assert-type ([] (MixedBlock :code 42)) (List MixedBlock)
+    atoms-a $ assert-type ([] |hi) (List InlineAtom)
+    atoms-b $ assert-type ([] 42) (List InlineAtom)
+    merged-enums $ blocks-a .concat blocks-b
+    merged-unions $ atoms-a .concat atoms-b
+  let[] (idx tag) pair
+    assert= 0 idx
+    assert= :ready tag
+  let[] (_title path _status) triad
+    assert= |/posts path
+  assert= 1 (:index entry)
+  assert= 2 (merged-enums .len)
+  assert= 2 (merged-unions .len)
+```
+
+### 8.3 含显式 `nil` 的递归旧存档与开放键 `Map` 查询
+
+`defunion` 不允许 `Nil` 成员（`E_UNION_CONTRACT`），且 `Map<K, V>` 的 `.get` 严格校验键类型 `K`：
+
+- **含显式 `nil` 的历史存档**：对可缺省字段声明 `Option<T>`，在边界用 `edn:parse`（或 `json:parse`）配合 `try-decode-map-as` / `try-parse-cirru-edn-as` 将 `nil` 统一还原为 `None`；若需原样保留包含显式 `nil` 的任意嵌套存档树，使用闭合 `EdnValue` 或 `JsonValue`（详见 [Cirru EDN](../data/edn.md)）；
+- **开放键 `Map` 查询**：在入口将已知键规范化为 `Map Tag V`（或 `Map String V`）后再 `.get :time` 获取 `Option V`；若必须直接读取未规范化的开放 EDN 映射，先解析为 `EdnValue`，再以 `(EdnValue :tag |time)` 检索并解码。
+
+```cirru
+defstruct SlideState (:keep String) (:panel (Option String))
+
+let
+    raw-wire "|{} (:keep |present) (:panel nil)"
+    decoded $ match (edn:parse raw-wire)
+      (:ok doc) (try-decode-map-as doc SlideState)
+      (:err msg) (Result :err msg)
+    msg-wire "|{} (:time 1234) (:extra |note)"
+    raw-msg $ edn:parse msg-wire
+  assert= (Result :ok (SlideState :keep |present :panel None)) decoded
+  match raw-msg
+    (:ok ev)
+      match ev
+        (:map m)
+          assert= (Some (EdnValue :number 1234)) (m .get (EdnValue :tag |time))
+        _ $ raise |expected-map
+    (:err msg) (raise msg)
+```
+
+### 8.4 类型擦除异构缓存（单态 `any:box`/`any:downcast` 与 `:erased-cache` 边界）
+
+`any:box` 与 `any:downcast` 在预处理期绑定编译期规范类型标识 `CompiledAnyTypeId`（类型键与哈希），泛型在运行期会被擦除，因此在带自由类型变量的函数体（例如 `Fn F (-> Any) (:generics F)`）中直接调用 `any:box` 会报 `E_ANY_OPEN_TYPE`。两条规范路径如下：
+
+- **路径 A — 单态调用点或 `defmacro` 展开 `any:box` + `any:downcast`（零 `unsafe-coerce`，推荐）**：在调用点类型已单态化处（或通过展开到调用点的 `defmacro`）将值装箱进 `Map Tag Any`（或异构槽位），读取时用 `any:downcast boxed TargetType` 还原为 `Option TargetType`；同签名函数闭包经 `any:box` 装箱后也可用 `&hash` 分桶与 `&=` 比较身份：
+
+```cirru
+let
+    inc-fn $ fn (n)
+      fn-type $ Fn Number (-> Number)
+      &+ n 1
+    inc-fn-2 $ fn (n)
+      fn-type $ Fn Number (-> Number)
+      &+ n 2
+    cache $ assert-type
+      {}
+        :count $ any:box 42
+        :label $ any:box |memo
+        :cb $ any:box inc-fn
+      Map Tag Any
+    restored-count $ .and-then (cache .get :count) $ fn (b) (any:downcast b Number)
+    restored-cb $ .and-then (cache .get :cb) $ fn (b) (any:downcast b (Fn Number (-> Number)))
+    wrong-type $ .and-then (cache .get :count) $ fn (b) (any:downcast b String)
+    b1a $ any:box inc-fn
+    b1b $ any:box inc-fn
+    b2 $ any:box inc-fn-2
+  assert= (Some 42) restored-count
+  assert= None wrong-type
+  assert= true (&= b1a b1b)
+  assert= false (&= b1a b2)
+  assert= (&hash b1a) (&hash b1b)
+  match restored-cb
+    (:some f) (assert= 11 (f 10))
+    (:none) (raise |expected-fn)
+```
+
+若库接口希望向调用方隐藏 `any:box`/`any:downcast`，可将包装逻辑写成在调用点单态展开的 `defmacro`（Snapshot 中需为 `defmacro` 配置 `Macro` `:schema`）：
+
+```cirru.no-check
+;; Snapshot :schema -> quote $ Macro Syntax Syntax Syntax (-> (Expr Dynamic))
+defmacro cache-put (cache k v)
+  quasiquote $ ~cache .assoc ~k (any:box ~v)
+
+defmacro cache-get (cache k target-type)
+  quasiquote $ match (~cache .get ~k)
+    (:some boxed) (any:downcast boxed ~target-type)
+    (:none) None
+```
+
+- **路径 B — 隔离的 `(:features :erased-cache)` 恢复适配器**：当单个运行期多态 `Fn` 必须封装内部擦除缓存表时，将类型恢复收敛到最小适配器，并在其结构化 `Fn` schema 上声明 `(:features :erased-cache)`，使该词法作用域内的 `unsafe-coerce` 免于报 `E_UNSCOPED_UNSAFE_COERCE`（参见 [Typed Core JS 与应用边界](js-interop.md)）：
+
+```cirru
+let
+    restore-number $ fn (raw)
+      fn-type $ Fn Dynamic (-> Number) (:features :erased-cache)
+      unsafe-coerce raw Number
+  assert= 42 (restore-number (assert-type 42 Dynamic))
+```
+
 ## 限制
 
 - `FsPath` 文本读写在 Native、Node JS 与 WASI 0.3 Command（preopen 目录内上限 4 MiB）均受支持；浏览器 JS 不提供文件系统目录遍历。
+- `defunion` 仅支持具名非泛型闭合类型，且要求各展开成员具有不同的运行时种类。
+- `(:features :erased-cache)` 仅放行词法范围内的 `unsafe-coerce` 而不授予 `:js-ffi` 权限；在项目默认 `:dynamic :error` 门禁下，使用 `Dynamic` / `unsafe-coerce` 的过渡适配器仍受显式开放边界约束，且不可用于 `--static-core` 或 WASM 目标。

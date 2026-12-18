@@ -193,3 +193,4 @@ union 值在 `match` 之前只能原样传递、放进容器或交给泛型函�
 - [Enums](enums.md)：带标签的变体
 - [Structs](structs.md)
 - [Static Analysis](static-analysis.md)
+- [常见编程模式：异构组合与开放类型边界](common-patterns.md#8-异构组合与开放类型边界模式)：泛型字段扩展、定长 `Tuple` / `defenum`、含 `nil` 存档与 `Any` 缓存恢复的常见写法
