@@ -190,6 +190,11 @@ impl TypedFn {
   pub(crate) fn has_static_decode_boundary(&self, sig: &crate::calcit::CalcitFnTypeAnnotation) -> bool {
     sig.is_decode_open() && !self.return_ty.contains_dynamic()
   }
+
+  /// Whether this function has the shape of a `&list:foldl-shortcut` 2-arg synchronous reducer.
+  pub(crate) fn is_shortcut_reducer(&self) -> bool {
+    !self.is_async && self.rest_param.is_none() && self.params.len() == 2
+  }
 }
 
 /// Walk the reachable tail expressions of a `&list:foldl-shortcut` reducer body,
@@ -697,6 +702,19 @@ impl TypedExpr {
       TypedExprKind::Literal(TypedLiteral::Number(n)) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as usize),
       _ => None,
     }
+  }
+
+  /// Synthesize the tag slot type for `&enum:nth expr 0`.
+  pub(crate) fn enum_tag_slot_type(&self) -> Arc<CalcitTypeAnnotation> {
+    if let TypedExprKind::CallProc {
+      proc: CalcitProc::NativeEnum,
+      args,
+    } = &self.kind
+      && let Some(head_arg) = args.first()
+    {
+      return head_arg.ty.clone();
+    }
+    Arc::new(CalcitTypeAnnotation::Tag)
   }
 }
 

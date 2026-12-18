@@ -14,7 +14,6 @@ use super::env::CoreLintEnv;
 use super::generics::{bind_generic_vars, build_type_var_subst, instantiate_poly_fn_against, mentions_any_type_var};
 use super::methods::prepend_ty;
 use super::stdlib::CORE_STDLIB_INDEX;
-use super::subtype::anon_enum_ty;
 
 fn collect_shortcut_tails(
   env: &CoreLintEnv<'_>,
@@ -114,9 +113,7 @@ impl Linter<'_, '_> {
       return self.fail_expect(ErrKind::ArityMismatch, &format!("{label} reducer"), &arg_tys[3], "2-arg `Fn`");
     }
     let reducer = raw_args.and_then(|rs| rs.get(3)).and_then(|e| match &e.kind {
-      Kind::Lambda(f) if !f.is_async && f.rest_param.is_none() && f.params.len() == 2 => {
-        Some((f, ns.to_owned(), cb_sig.generics.as_ref().clone(), scope.clone()))
-      }
+      Kind::Lambda(f) if f.is_shortcut_reducer() => Some((f, ns.to_owned(), cb_sig.generics.as_ref().clone(), scope.clone())),
       Kind::GlobalRef { ns: g_ns, def, .. } => {
         let d = env.defs.get(&(g_ns.clone(), def.clone())).copied()?;
         let TypedDefKind::Function(f) = &d.kind else { return None };
@@ -124,7 +121,7 @@ impl Linter<'_, '_> {
           .resolve_to_fn(&d.schema, g_ns)
           .map(|s| s.generics.as_ref().clone())
           .unwrap_or_default();
-        (!f.is_async && f.rest_param.is_none() && f.params.len() == 2).then(|| (f, g_ns.to_string(), g, LocalScope::new()))
+        f.is_shortcut_reducer().then(|| (f, g_ns.to_string(), g, LocalScope::new()))
       }
       _ => None,
     });
@@ -157,7 +154,13 @@ impl Linter<'_, '_> {
     let eff_cb = if cb_sig.generics.is_empty() {
       cb_sig.as_ref().clone()
     } else {
-      let exp = CalcitFnTypeAnnotation::simple(vec![], vec![acc_hint, elem_ty.clone()], None, anon_enum_ty(), HashSet::new());
+      let exp = CalcitFnTypeAnnotation::simple(
+        vec![],
+        vec![acc_hint, elem_ty.clone()],
+        None,
+        Ty::anonymous_enum_type(),
+        HashSet::new(),
+      );
       let Some(inst) = instantiate_poly_fn_against(ctx, &cb_sig, &exp, &HashSet::new(), 3, true) else {
         let rb = arg_tys[3].to_brief_string();
         return self.fail_type(format!("{label} polymorphic reducer `{rb}` failed constraints"));
@@ -215,34 +218,33 @@ impl Linter<'_, '_> {
         self.check_subtype_desc(&arg_tys[2], &Ty::Tag, &format!("`{op}` at index 0"));
         return Some(e_arg.clone());
       }
-      if let Some(Kind::CallProc {
-        proc: CalcitProc::NativeEnum,
-        args,
-      }) = raw_args.and_then(|a| a.first()).map(|e| &e.kind)
-        && let Some(head) = args.first()
-      {
-        return Some(head.ty.clone());
-      }
-      return Some(Arc::new(Ty::Tag));
+      return Some(
+        raw_args
+          .and_then(|a| a.first())
+          .map_or_else(|| Arc::new(Ty::Tag), TypedExpr::enum_tag_slot_type),
+      );
     }
-    let Some((ed, ta)) = resolved else {
-      return if is_assoc {
-        Some(e_arg.clone())
-      } else {
-        let eb = e_arg.to_brief_string();
-        self.fail(
-          ErrKind::InvalidEnumOp,
-          format!("`{op}` on `{eb}` cannot statically synthesize a closed slot type without `match`"),
-        )
-      };
+    let cant_synth = |this: &mut Self| {
+      let eb = e_arg.to_brief_string();
+      this.fail(
+        ErrKind::InvalidEnumOp,
+        format!("`{op}` on `{eb}` cannot statically synthesize a closed slot type without `match`"),
+      )
     };
-    let subst = build_type_var_subst(ed.generics(), &ta);
+    let Some((ed, ta)) = resolved else {
+      return if is_assoc { Some(e_arg.clone()) } else { cant_synth(self) };
+    };
     let is_anon = Ty::is_anonymous_enum_def(&ed);
-    if let Some(k) = lit_idx
-      && (!is_assoc || !is_anon)
-    {
-      let ss = ed.payload_types_at_slot(Some(k - 1), &subst);
-      if ss.is_empty() {
+    if is_assoc && is_anon {
+      return Some(e_arg.clone());
+    }
+    if !is_assoc || lit_idx.is_some() {
+      let Some(ss) = ed.nth_payload_slot_types(&ta, lit_idx) else {
+        return cant_synth(self);
+      };
+      if let Some(k) = lit_idx
+        && ss.is_empty()
+      {
         return self.fail(
           ErrKind::InvalidEnumOp,
           format!("`{op}` index {k} is out of range for enum `{}`", ed.name()),
@@ -251,31 +253,22 @@ impl Linter<'_, '_> {
       if !is_assoc {
         return self.join_homogeneous_elements(label, &ss);
       }
-      if !ss.iter().all(|st| self.env.is_subtype(&arg_tys[2], st, self.ns)) {
-        let (ab, en) = (arg_tys[2].to_brief_string(), ed.name());
-        self.type_err(format!("`{op}` payload `{ab}` is incompatible with slot #{} of `{en}`", k - 1));
+      if let Some(k) = lit_idx {
+        if !ss.iter().all(|st| self.env.is_subtype(&arg_tys[2], st, self.ns)) {
+          let (ab, en) = (arg_tys[2].to_brief_string(), ed.name());
+          self.type_err(format!("`{op}` payload `{ab}` is incompatible with slot #{} of `{en}`", k - 1));
+        }
+        return Some(e_arg.clone());
       }
-      return Some(e_arg.clone());
     }
-    if !is_assoc {
-      if ed.variants().len() == 1 && !ed.variants()[0].payload_types().is_empty() {
-        return self.join_homogeneous_elements(label, &ed.payload_types_at_slot(None, &subst));
-      }
-      let eb = e_arg.to_brief_string();
-      return self.fail(
-        ErrKind::InvalidEnumOp,
-        format!("`{op}` on `{eb}` cannot statically synthesize a closed slot type without `match`"),
-      );
-    }
-    if !is_anon {
-      let all = ed.payload_types_at_slot(None, &subst);
-      if !all.is_empty()
-        && !self.env.is_subtype(&arg_tys[2], &Ty::Tag, self.ns)
-        && !all.iter().all(|st| self.env.is_subtype(&arg_tys[2], st, self.ns))
-      {
-        let (ab, en) = (arg_tys[2].to_brief_string(), ed.name());
-        self.type_err(format!("`{op}` payload `{ab}` is incompatible with `{en}`"));
-      }
+    let subst = build_type_var_subst(ed.generics(), &ta);
+    let all = ed.payload_types_at_slot(None, &subst);
+    if !all.is_empty()
+      && !self.env.is_subtype(&arg_tys[2], &Ty::Tag, self.ns)
+      && !all.iter().all(|st| self.env.is_subtype(&arg_tys[2], st, self.ns))
+    {
+      let (ab, en) = (arg_tys[2].to_brief_string(), ed.name());
+      self.type_err(format!("`{op}` payload `{ab}` is incompatible with `{en}`"));
     }
     Some(e_arg.clone())
   }
@@ -420,7 +413,7 @@ impl Linter<'_, '_> {
           return Some(Ty::core_option_type(Arc::new(Ty::EnumDef(ed))));
         }
       }
-      CalcitProc::NativeEnum => return Some(anon_enum_ty()),
+      CalcitProc::NativeEnum => return Some(Ty::anonymous_enum_type()),
       CalcitProc::NativeEnumAssoc | CalcitProc::NativeEnumNth => {
         return self.verify_enum_slot_proc(proc == CalcitProc::NativeEnumAssoc, proc.as_ref(), raw_args, arg_tys, label);
       }

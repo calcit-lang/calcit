@@ -299,28 +299,14 @@ impl<'a> CoreLintEnv<'a> {
     if let Some(joined) = self.join_structural(None, &u_l, &u_r, ns) {
       return Some(joined);
     }
-    if (u_l.is_any_struct_family() && (u_r.is_any_struct_family() || self.resolve_struct(&u_r, ns).is_some()))
-      || (u_r.is_any_struct_family() && self.resolve_struct(&u_l, ns).is_some())
-    {
-      return Some(Arc::new(Ty::OpenFamily(OpenTypeFamily::Struct)));
-    }
-    if let (Some((e1, _)), Some((e2, _))) = (self.resolve_enum(&u_l, ns), self.resolve_enum(&u_r, ns))
-      && Ty::is_anonymous_enum_def(&e1)
-      && Ty::is_anonymous_enum_def(&e2)
-    {
-      return Some(anon_enum_ty());
-    }
-    if (u_l.is_any_fn_family() && (u_r.is_any_fn_family() || self.resolve_to_fn(&u_r, ns).is_some()))
-      || (u_r.is_any_fn_family() && self.resolve_to_fn(&u_l, ns).is_some())
-    {
-      return Some(Arc::new(Ty::DynFn));
-    }
-    match (u_l.as_ref(), u_r.as_ref()) {
-      (Ty::EnumDef(_), Ty::EnumDef(_)) => Some(Arc::new(Ty::OpenFamily(OpenTypeFamily::EnumDef))),
-      (Ty::StructDef(_), Ty::StructDef(_)) => Some(Arc::new(Ty::OpenFamily(OpenTypeFamily::StructDef))),
-      (Ty::Nil, other) | (other, Ty::Nil) => Some(Ty::lift_with_nil(&Arc::new(other.clone()))),
-      _ => None,
-    }
+    crate::calcit::type_annotation::join_open_peer_supertype(
+      &u_l,
+      &u_r,
+      crate::calcit::type_annotation::OpenPeerJoinOptions::default(),
+      |t| self.resolve_struct(t, ns).is_some(),
+      |t| self.resolve_enum(t, ns).is_some_and(|(e, _)| Ty::is_anonymous_enum_def(&e)),
+      |t| self.resolve_to_fn(t, ns).is_some(),
+    )
   }
 
   fn join_structural(&self, u_exp: Option<&Arc<Ty>>, u_l: &Arc<Ty>, u_r: &Arc<Ty>, ns: &str) -> Option<Arc<Ty>> {
@@ -495,8 +481,4 @@ impl<'a> CoreLintEnv<'a> {
         })
     })
   }
-}
-
-pub(super) fn anon_enum_ty() -> Arc<Ty> {
-  Arc::new(Ty::enum_type(crate::calcit::internal_anonymous_enum_def()))
 }

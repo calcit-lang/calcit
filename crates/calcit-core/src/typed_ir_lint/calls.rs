@@ -58,14 +58,11 @@ pub(super) fn lookup_global_value_type(env: &CoreLintEnv<'_>, ns: &str, def_name
   };
   if ns == CORE_NS
     && let Ty::Fn(sig) = found.as_ref()
-    && sig.runtime_arity.is_none()
     && let Some(Ty::Fn(cs)) = CORE_STDLIB_INDEX.schemas.get(&key).map(Arc::as_ref)
-    && cs.runtime_arity.is_some()
     && cs.arg_types.len() == sig.arg_types.len()
+    && let Some(updated) = Ty::with_runtime_arity_if_unset(&found, cs.runtime_arity)
   {
-    let mut s = sig.as_ref().clone();
-    s.runtime_arity = cs.runtime_arity;
-    return Some(Arc::new(Ty::Fn(Arc::new(s))));
+    return Some(updated);
   }
   Some(found)
 }

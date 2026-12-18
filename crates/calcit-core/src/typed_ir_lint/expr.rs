@@ -12,21 +12,11 @@ use crate::typed_ir::{TypedExpr, TypedExprKind as Kind, TypedFn, TypedJsHostOp, 
 use super::CoreLintErrorKind as ErrKind;
 use super::calls::{CallLintArgs, has_never, lookup_global_value_type};
 use super::defs::{LintCtx, Linter, LocalScope, insert_where_bounds};
-use super::env::CoreLintEnv;
 use super::generics::bind_generic_vars;
 use super::narrowing::{bind_fresh_local, eval_static_type_predicate, join_branches_with_decode_fallback, narrow_scopes_for_if};
 
 fn ret_or_never(args: &[Arc<Ty>], ret: Arc<Ty>) -> Arc<Ty> {
   if has_never(args) { Arc::new(Ty::Never) } else { ret }
-}
-
-pub(super) fn qualify_and_subst(
-  env: &CoreLintEnv<'_>,
-  owner_ns: &str,
-  raw_ty: &Arc<Ty>,
-  bindings: &HashMap<Arc<str>, Arc<Ty>>,
-) -> Arc<Ty> {
-  Ty::subst_type_vars_opt(&env.qualify_type_refs_in_ns(raw_ty, owner_ns), bindings)
 }
 
 impl Linter<'_, '_> {
@@ -118,16 +108,15 @@ impl Linter<'_, '_> {
       });
     }
     for (tmpl, actual, desc) in items {
-      let exp = qualify_and_subst(env, owner_ns, tmpl, &bindings);
+      let exp = crate::calcit::type_annotation::instantiate_nominal_member_type(Some(owner_ns), tmpl, &bindings, |t, n| {
+        env.qualify_type_refs_in_ns(t, n)
+      });
       if !(allow_js_dyn && self.js_target_mode && matches!(exp.as_ref(), Ty::Dynamic)) && !env.is_subtype(actual, &exp, ns) {
         self.expect_ty(err_kind, desc, actual, &exp);
       }
     }
     self.check_where_bounds(where_bounds, &bindings, label);
-    generics
-      .iter()
-      .map(|g| bindings.get(g).cloned().unwrap_or_else(|| Arc::new(Ty::Never)))
-      .collect()
+    crate::calcit::type_annotation::finalize_nominal_generic_args(generics, &bindings, |_, _| false)
   }
 
   fn verify_collection_elements(&mut self, kind: &str, elem_ty: &Arc<Ty>, elements: &[TypedExpr], scope: &LocalScope) -> Vec<Arc<Ty>> {
