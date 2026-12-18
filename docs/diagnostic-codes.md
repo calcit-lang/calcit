@@ -161,7 +161,7 @@ CLI 配置、预检、查询、公开 API 检查、脚手架与修复工作流
 
 | 编码 | 通道 | 源文件 |
 | --- | --- | --- |
-| `E_CONFIG_INVALID` | `E_` | `crates/calcit-cli/src/cli_handlers/config.rs`<br>`crates/calcit-cli/src/strict_check.rs`<br>`crates/calcit-cli/src/verification.rs` |
+| `E_CONFIG_INVALID` | `E_` | `crates/calcit-cli/src/cli_handlers/config.rs`<br>`crates/calcit-cli/src/strict_check/checker.rs`<br>`crates/calcit-cli/src/verification.rs` |
 | `E_PREFLIGHT_MISMATCH` | `E_` | `crates/calcit-cli/src/verification.rs` |
 | `E_PUBLIC_CHECK_INVALID` | `E_` | `crates/calcit-cli/src/public_api_check.rs` |
 | `E_QUERY_FAILED` | `E_` | `crates/calcit-cli/src/cli_handlers/query/mod.rs` |
