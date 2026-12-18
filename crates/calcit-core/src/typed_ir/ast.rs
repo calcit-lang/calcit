@@ -1,5 +1,6 @@
 //! Typed Core IR data structures and source-location helpers.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -718,8 +719,99 @@ impl TypedExpr {
   }
 }
 
-/// Format an optional node coordinate as `" @<coord>"`, `" ~@<coord>"` (when inherited from an
-/// enclosing expression), or `""`.
+/// Sanitize a compiler-synthetic or macro-gensym local binding name for user-facing
+/// Typed Core IR and Core Lint diagnostics while preserving ordinary source names.
+pub fn sanitize_diagnostic_local_name(sym: &str) -> Cow<'_, str> {
+  if let Some(rest) = sym.strip_prefix("%calcit$hyg$") {
+    if rest.is_empty() {
+      return Cow::Borrowed("<anonymous>");
+    }
+    return sanitize_diagnostic_local_name(rest);
+  }
+  if let Some(rest) = sym.strip_prefix('#') {
+    if let Some(idx) = rest.strip_prefix("arg_ord_")
+      && !idx.is_empty()
+      && idx.bytes().all(|b| b.is_ascii_digit())
+    {
+      return Cow::Owned(format!("<arg #{idx}>"));
+    }
+    if rest.starts_with("tup_lit_") {
+      return Cow::Borrowed("<tuple element>");
+    }
+    if let Some(idx) = rest.strip_prefix("tup_spread_")
+      && !idx.is_empty()
+      && idx.bytes().all(|b| b.is_ascii_digit())
+    {
+      return Cow::Owned(format!("<spread arg #{idx}>"));
+    }
+    return Cow::Borrowed("<anonymous>");
+  }
+  if let Some(rest) = sym.strip_prefix("__") {
+    if let Some(idx) = rest.strip_prefix("cb_arg_")
+      && !idx.is_empty()
+      && idx.bytes().all(|b| b.is_ascii_digit())
+    {
+      return Cow::Owned(format!("<callback arg #{idx}>"));
+    }
+    if let Some(idx) = rest
+      .strip_prefix("proc_arg_")
+      .or_else(|| rest.strip_prefix("eta_p"))
+      .or_else(|| rest.strip_prefix("hof_p"))
+      .or_else(|| rest.strip_prefix("arg_"))
+      && !idx.is_empty()
+      && idx.bytes().all(|b| b.is_ascii_digit())
+    {
+      return Cow::Owned(format!("<arg #{idx}>"));
+    }
+    if let Some(idx) = rest.strip_prefix("callee_")
+      && !idx.is_empty()
+      && idx.bytes().all(|b| b.is_ascii_digit())
+    {
+      return Cow::Borrowed("<callee>");
+    }
+    if let Some(idx) = rest.strip_prefix("spread_")
+      && !idx.is_empty()
+      && idx.bytes().all(|b| b.is_ascii_digit())
+    {
+      return Cow::Borrowed("<spread>");
+    }
+    if rest.starts_with("perceus_") {
+      return Cow::Borrowed("<anonymous>");
+    }
+    if let Some(digits) = rest.strip_prefix('_')
+      && !digits.is_empty()
+      && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+      return Cow::Borrowed("_");
+    }
+  }
+  if let Some(rest) = sym.strip_prefix('$') {
+    if rest.is_empty() || rest.bytes().all(|b| b.is_ascii_digit()) {
+      return Cow::Borrowed("<anonymous>");
+    }
+    return sanitize_diagnostic_local_name(rest);
+  }
+  if let Some((stem, suffix)) = sym.rsplit_once("__")
+    && !suffix.is_empty()
+    && suffix.bytes().all(|b| b.is_ascii_digit())
+  {
+    return match stem {
+      "" | "G" => Cow::Borrowed("<anonymous>"),
+      "_" => Cow::Borrowed("_"),
+      "union_v" => Cow::Borrowed("<union value>"),
+      "match_v" => Cow::Borrowed("<match value>"),
+      _ if stem.starts_with("typed_") && stem.ends_with("_receiver") => Cow::Borrowed("<receiver>"),
+      _ if stem.starts_with("typed_") && stem.ends_with("_index") => Cow::Borrowed("<index>"),
+      _ if stem.starts_with("typed_") && stem.ends_with("_key") => Cow::Borrowed("<key>"),
+      _ if stem.starts_with("typed_") && stem.ends_with("_count") => Cow::Borrowed("<count>"),
+      _ => Cow::Borrowed(stem),
+    };
+  }
+  Cow::Borrowed(sym)
+}
+
+/// Format an optional node coordinate as `" @<coord>"`, `" (near @<coord>)"` (when inherited
+/// from an enclosing expression), or `""`.
 pub fn format_location_suffix_with_origin(loc: Option<&crate::calcit::NodeLocation>, inherited: bool) -> String {
   match loc {
     Some(loc) => {
@@ -727,7 +819,7 @@ pub fn format_location_suffix_with_origin(loc: Option<&crate::calcit::NodeLocati
       if coord.is_empty() {
         String::new()
       } else if inherited {
-        format!(" ~@{coord}")
+        format!(" (near @{coord})")
       } else {
         format!(" @{coord}")
       }

@@ -185,11 +185,12 @@ impl Linter<'_, '_> {
         self.finish_exact("literal", &expr.ty, synth, false)
       }
       Kind::Local { sym, idx } => {
+        let display_sym = crate::typed_ir::sanitize_diagnostic_local_name(sym);
         let Some(bound_ty) = scope.get(&(sym.clone(), *idx)) else {
-          return self.fail(ErrKind::UnboundLocal, format!("unbound local variable `{sym}` (idx {idx})"));
+          return self.fail(ErrKind::UnboundLocal, format!("unbound local variable `{display_sym}` (idx {idx})"));
         };
         if !scope.contains_key(&(Arc::from(format!("#narrowed:{sym}")), *idx)) {
-          self.check_node_annotation(&format!("local `{sym}`"), &expr.ty, bound_ty, false);
+          self.check_node_annotation(&format!("local `{display_sym}`"), &expr.ty, bound_ty, false);
         }
         Some(bound_ty.clone())
       }
@@ -214,14 +215,15 @@ impl Linter<'_, '_> {
         self.finish_exact("type value", &expr.ty, synth, false)
       }
       Kind::Let { binding, init, body } => {
-        self.check_no_dynamic(&binding.ty, self.allow_decode_dyn, &format!("`let` binding `{}`", binding.sym));
+        let display_sym = crate::typed_ir::sanitize_diagnostic_local_name(&binding.sym);
+        self.check_no_dynamic(&binding.ty, self.allow_decode_dyn, &format!("`let` binding `{display_sym}`"));
         let init_ty = self.verify_expr(init, scope);
         let unannot_decode = self.allow_decode_dyn && matches!(binding.ty.as_ref(), Ty::Never);
         if let Some(actual) = &init_ty
           && !binding.ty.contains_dynamic()
           && !unannot_decode
         {
-          self.check_subtype_desc(actual, &binding.ty, &format!("`let` binding `{}` initializer", binding.sym));
+          self.check_subtype_desc(actual, &binding.ty, &format!("`let` binding `{display_sym}` initializer"));
         }
         let mut inner_scope = scope.clone();
         let refine = init_ty
@@ -771,7 +773,14 @@ impl Linter<'_, '_> {
       if let Some(arg_ty) = maybe_arg
         && !param.ty.contains_dynamic()
       {
-        self.check_subtype_desc(arg_ty, &param.ty, &format!("`recur` argument #{idx} (`{}`)", param.sym));
+        self.check_subtype_desc(
+          arg_ty,
+          &param.ty,
+          &format!(
+            "`recur` argument #{idx} (`{}`)",
+            crate::typed_ir::sanitize_diagnostic_local_name(&param.sym)
+          ),
+        );
       }
     }
     let Some(rest_param) = &target_fn.rest_param else { return };

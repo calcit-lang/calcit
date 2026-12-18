@@ -1829,8 +1829,13 @@ fn audit_ignores_empty_coord_location_when_inheriting_nearest_ancestor() {
 
   let audit = audit_typed_js_target_ir(&program);
   assert!(
-    audit.dynamic_expressions.iter().any(|s| s.contains(" ~@1.2 ")),
-    "expected empty inner coord not to erase outer ~@1.2: {:?}",
+    audit.dynamic_expressions.iter().any(|s| s.contains(" (near @1.2) ")),
+    "expected empty inner coord not to erase outer (near @1.2): {:?}",
+    audit.dynamic_expressions
+  );
+  assert!(
+    audit.dynamic_expressions.iter().all(|s| !s.contains("~@")),
+    "audit diagnostics must not leak synthetic ~@ prefix: {:?}",
     audit.dynamic_expressions
   );
 }
@@ -2727,4 +2732,139 @@ fn collect_type_var_bindings_assoc_type_preserves_caller_vars_and_tick_variants(
   let num = Arc::new(CalcitTypeAnnotation::Number);
   super::lower_nominal::collect_type_var_bindings(&u_var, &num, &mut bindings);
   assert_eq!(bindings.get("U"), Some(&num));
+}
+
+#[test]
+fn sanitize_diagnostic_local_name_and_audit_strip_synthetic_gensyms_and_coords() {
+  // Gensym / macro hygiene / lowering temporary patterns
+  assert_eq!(sanitize_diagnostic_local_name("vb__2"), "vb");
+  assert_eq!(sanitize_diagnostic_local_name("arg__0"), "arg");
+  assert_eq!(sanitize_diagnostic_local_name("G__1"), "<anonymous>");
+  assert_eq!(sanitize_diagnostic_local_name("___3"), "_");
+  assert_eq!(sanitize_diagnostic_local_name("%calcit$hyg$v__4"), "v");
+  assert_eq!(sanitize_diagnostic_local_name("%calcit$hyg$G__1"), "<anonymous>");
+  assert_eq!(sanitize_diagnostic_local_name("$0"), "<anonymous>");
+  assert_eq!(sanitize_diagnostic_local_name("$tmp__2"), "tmp");
+  assert_eq!(sanitize_diagnostic_local_name("__cb_arg_0"), "<callback arg #0>");
+  assert_eq!(sanitize_diagnostic_local_name("__proc_arg_1"), "<arg #1>");
+  assert_eq!(sanitize_diagnostic_local_name("#arg_ord_2"), "<arg #2>");
+  assert_eq!(sanitize_diagnostic_local_name("#tup_lit_0_1"), "<tuple element>");
+  assert_eq!(sanitize_diagnostic_local_name("#tup_spread_1"), "<spread arg #1>");
+  assert_eq!(sanitize_diagnostic_local_name("match_v__2"), "<match value>");
+  assert_eq!(sanitize_diagnostic_local_name("typed_get_receiver__1"), "<receiver>");
+
+  // Ordinary source identifiers stay untouched
+  assert_eq!(sanitize_diagnostic_local_name("x"), "x");
+  assert_eq!(sanitize_diagnostic_local_name("user-id"), "user-id");
+  assert_eq!(sanitize_diagnostic_local_name("foo__bar"), "foo__bar");
+
+  // Audit output sanitizes synthetic let/local names and uses `(near @coord)` instead of `~@coord`
+  let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let outer_loc = Arc::new(crate::calcit::NodeLocation::new(
+    Arc::from("demo.san"),
+    Arc::from("check"),
+    Arc::from(vec![3, 1]),
+  ));
+  let let_expr = TypedExpr {
+    ty: dyn_ty.clone(),
+    location: Some(outer_loc.clone()),
+    kind: TypedExprKind::Let {
+      binding: TypedParam {
+        sym: Arc::from("vb__2"),
+        idx: 1,
+        ty: dyn_ty.clone(),
+      },
+      init: Box::new(TypedExpr {
+        ty: num_ty.clone(),
+        location: None,
+        kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+      }),
+      body: vec![TypedExpr {
+        ty: num_ty.clone(),
+        location: None,
+        kind: TypedExprKind::Literal(TypedLiteral::Number(2.0)),
+      }],
+    },
+  };
+  let local_in_do = TypedExpr {
+    ty: num_ty.clone(),
+    location: Some(outer_loc),
+    kind: TypedExprKind::Do(vec![TypedExpr {
+      ty: dyn_ty.clone(),
+      location: None,
+      kind: TypedExprKind::Local {
+        sym: Arc::from("G__1"),
+        idx: 0,
+      },
+    }]),
+  };
+  let program = TypedProgram {
+    modules: BTreeMap::from([(
+      Arc::from("demo.san"),
+      TypedModule {
+        namespace: Arc::from("demo.san"),
+        defs: BTreeMap::from([(
+          Arc::from("check"),
+          TypedDef {
+            ns: Arc::from("demo.san"),
+            name: Arc::from("check"),
+            effects: TypedEffects::default(),
+            schema: Arc::new(CalcitTypeAnnotation::Fn(Arc::new(crate::calcit::CalcitFnTypeAnnotation {
+              open_reason: Default::default(),
+              cases: Default::default(),
+              guard: None,
+              runtime_arity: None,
+              generics: Arc::new(vec![]),
+              where_bounds: Arc::new(vec![]),
+              arg_types: vec![dyn_ty.clone()],
+              return_type: num_ty.clone(),
+              fn_kind: crate::calcit::SchemaKind::Fn,
+              rest_type: None,
+              features: Default::default(),
+            }))),
+            kind: TypedDefKind::Function(TypedFn {
+              params: vec![TypedParam {
+                sym: Arc::from("G__1"),
+                idx: 0,
+                ty: dyn_ty,
+              }],
+              rest_param: None,
+              return_ty: num_ty,
+              is_async: false,
+              export_kind: TypedExportKind::Normal,
+              body: vec![let_expr, local_in_do],
+            }),
+          },
+        )]),
+      },
+    )]),
+    external_schemas: BTreeMap::new(),
+  };
+
+  let audit = audit_typed_js_target_ir(&program);
+  assert!(
+    audit.dynamic_expressions.iter().any(|s| s.contains("let `vb`")),
+    "expected sanitized let binding name `vb`: {:?}",
+    audit.dynamic_expressions
+  );
+  assert!(
+    audit
+      .dynamic_expressions
+      .iter()
+      .any(|s| s.contains("(near @3.1)") && s.contains("local `<anonymous>`")),
+    "expected `(near @3.1)` and `<anonymous>` in audit output: {:?}",
+    audit.dynamic_expressions
+  );
+  assert!(
+    audit
+      .dynamic_expressions
+      .iter()
+      .all(|s| !s.contains("vb__2") && !s.contains("G__1") && !s.contains("~@")),
+    "audit output must not leak synthetic names or ~@ markers: {:?}",
+    audit.dynamic_expressions
+  );
+  for site in &audit.dynamic_expressions {
+    assert_eq!(extract_audit_owner(site), "demo.san/check");
+  }
 }

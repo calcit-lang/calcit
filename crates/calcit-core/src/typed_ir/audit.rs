@@ -10,6 +10,7 @@ use crate::program;
 
 use super::ast::{
   TypedDef, TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedIrAudit, TypedJsHostOp, TypedModule, TypedProgram,
+  format_location_suffix_with_origin, sanitize_diagnostic_local_name,
 };
 
 pub(super) fn is_dynamic_expr_type(ty: &CalcitTypeAnnotation) -> bool {
@@ -136,10 +137,14 @@ fn describe_typed_expr_for_audit(expr: &TypedExpr) -> String {
   let ty_s = expr.ty.to_brief_string();
   match &expr.kind {
     TypedExprKind::Literal(lit) => format!("literal `{lit:?}`: {ty_s}"),
-    TypedExprKind::Local { sym, .. } => format!("local `{sym}`: {ty_s}"),
+    TypedExprKind::Local { sym, .. } => format!("local `{}`: {ty_s}", sanitize_diagnostic_local_name(sym)),
     TypedExprKind::GlobalRef { ns, def, .. } => format!("ref `{ns}/{def}`: {ty_s}"),
     TypedExprKind::Let { binding, init, .. } => {
-      format!("let `{}` ({}) -> {ty_s}", binding.sym, init.ty.to_brief_string())
+      format!(
+        "let `{}` ({}) -> {ty_s}",
+        sanitize_diagnostic_local_name(&binding.sym),
+        init.ty.to_brief_string()
+      )
     }
     TypedExprKind::If {
       then_branch, else_branch, ..
@@ -210,27 +215,21 @@ fn describe_typed_expr_for_audit(expr: &TypedExpr) -> String {
 }
 
 fn audit_location_marker(expr: &TypedExpr, nearest_loc: Option<&crate::calcit::NodeLocation>) -> String {
-  if let Some(loc) = expr.location.as_deref() {
-    let coord = loc.coord_string();
-    if !coord.is_empty() {
-      return format!(" @{coord}");
-    }
+  if let Some(loc) = expr.location.as_deref()
+    && !loc.coord_string().is_empty()
+  {
+    return format_location_suffix_with_origin(Some(loc), false);
   }
-  if let Some(loc) = nearest_loc {
-    let coord = loc.coord_string();
-    if !coord.is_empty() {
-      return format!(" ~@{coord}");
-    }
-  }
-  String::new()
+  format_location_suffix_with_origin(nearest_loc, true)
 }
 
 /// Extract the `ns/def` owner prefix from an audit site string
-/// (`ns/def @coord [detail]`, `ns/def ~@coord [detail]`, or `ns/def [detail]`).
+/// (`ns/def @coord [detail]`, `ns/def (near @coord) [detail]`, or `ns/def [detail]`).
 pub fn extract_audit_owner(site: &str) -> &str {
   site
     .split(" [")
     .next()
+    .and_then(|head| head.split(" (near @").next())
     .and_then(|head| head.split(" @").next())
     .and_then(|head| head.split(" ~@").next())
     .unwrap_or(site)
