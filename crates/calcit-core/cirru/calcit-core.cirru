@@ -9891,6 +9891,43 @@
             :code $ quote $ assert= ([] 4 5 6 7 8 9)
               drop (range 10) 4
             :tags $ #{} :core :unit
+        'drop-while $ %{} 'CodeEntry
+          :doc "|从 List<T> 开头丢弃连续满足谓词 pred 的元素，遇到第一个不满足的元素即短路停止并返回剩余后缀 List<T>。"
+          :code $ quote $ defn drop-while (xs0 pred)
+            loop
+                xs xs0
+              fn-type $ Fn (List T)
+                -> $ List T
+              if (&list:empty? xs) xs $ if
+                pred $ &list:nth xs 0
+                recur $ &list:rest xs
+                , xs
+          :examples $ [] $ quote
+            assert= ([] 3 1)
+              drop-while ([] 1 2 3 1)
+                fn (x) (< x 3)
+          :schema $ quote $ Fn (List T)
+            Fn T (-> Bool) (:features :pass)
+            -> $ List T
+            :generics T
+          :tests $ [] $ %{} 'TestEntry (:name |drops-prefix-while-predicate-holds)
+            :code $ quote $ let
+                suffix $ drop-while ([] 1 2 3 4 5)
+                  fn (x)
+                    if (= x 4) (raise |drop-while-must-short-circuit) (< x 3)
+                all-dropped $ drop-while ([] 1 2 3)
+                  fn (x) (< x 10)
+                none-dropped $ drop-while ([] 5 1 2)
+                  fn (x) (< x 3)
+                empty-res $ drop-while
+                  assert-type ([]) (List Number)
+                  fn (_x) (raise |empty-drop-while) true
+              assert-type suffix $ List Number
+              assert= ([] 3 4 5) suffix
+              assert= ([]) all-dropped
+              assert= ([] 5 1 2) none-dropped
+              assert= ([]) empty-res
+            :tags $ #{} :core :unit
         'each $ %{} 'CodeEntry
           :doc "|Iterate over a collection, apply a function for side effects, and return Unit."
           :code $ quote $ defn each (xs f) (.each xs f)
@@ -10314,6 +10351,31 @@
                 assert= :other-enum $ describe-enum $ Result :ok 1
                 assert= :not-enum $ describe-enum 42
               :tags $ #{} :core :unit
+        'enumerate $ %{} 'CodeEntry
+          :doc "|将 List<T> 的每个元素与其从 0 开始的索引配对，返回新 List<Tuple<Number, T>>。"
+          :code $ quote $ defn enumerate (xs0)
+            map-indexed xs0 $ fn (idx item)
+              fn-type $ Fn Number T $ -> (Tuple Number T)
+              [] idx item
+          :examples $ [] $ quote
+            assert=
+              [] ([] 0 |a) ([] 1 |b)
+              enumerate $ [] |a |b
+          :schema $ quote $ Fn (List T)
+            -> $ List $ Tuple Number T
+            :generics T
+          :tests $ [] $ %{} 'TestEntry (:name |pairs-elements-with-zero-based-indices)
+            :code $ quote $ let
+                indexed $ enumerate $ [] |a |b |c
+                empty-res $ enumerate $ assert-type ([]) (List String)
+              assert-type indexed $ List $ Tuple Number String
+              assert-type empty-res $ List $ Tuple Number String
+              assert= 3 $ .len indexed
+              let[] (i0 v0) (&list:nth indexed 0) (assert= 0 i0) (assert= |a v0)
+              let[] (i1 v1) (&list:nth indexed 1) (assert= 1 i1) (assert= |b v1)
+              let[] (i2 v2) (&list:nth indexed 2) (assert= 2 i2) (assert= |c v2)
+              assert= ([]) empty-res
+            :tags $ #{} :core :unit
         'eval $ %{} 'CodeEntry
           :doc "|internal syntax for evaluating code at runtime\nSyntax: (eval expr)\nParams: expr (quoted code)\nReturns: result of evaluation\nEvaluates quoted code in current environment"
           :code $ quote &runtime-implementation
@@ -10620,6 +10682,41 @@
                 filter (#{} 1 3 5 7 9)
                   fn (x) (> x 5)
               :tags $ #{} :core :unit
+        'filter-keys $ %{} 'CodeEntry
+          :doc "|保留 Map<K, V> 中键满足谓词 pred 的全部条目并返回新 Map<K, V>，不修改原 Map。"
+          :code $ quote $ defn filter-keys (xs pred)
+            &map:fold-kv xs ({})
+              fn (acc key value)
+                fn-type $ Fn (Map K V) K V $ -> (Map K V)
+                if (pred key) (&map:assoc acc key value) acc
+          :examples $ [] $ quote
+            assert=
+              {} (|ab 2) (|ac 3)
+              filter-keys
+                {} (|ab 2) (|b 1) (|ac 3)
+                fn (k) (.starts-with? k |a)
+          :schema $ quote $ Fn (Map K V)
+            Fn K (-> Bool) (:features :pass)
+            -> $ Map K V
+            :generics K V
+          :tests $ [] $ %{} 'TestEntry (:name |keeps-entries-matching-key-predicate)
+            :code $ quote $ let
+                input $ {} (1 |one) (2 |two) (3 |three)
+                kept $ filter-keys input $ fn (k) (>= k 2)
+                none-kept $ filter-keys input $ fn (k) (> k 10)
+                empty-res $ filter-keys
+                  assert-type ({}) (Map Number String)
+                  fn (_k) (raise |empty-filter-keys) true
+              assert-type kept $ Map Number String
+              assert=
+                {} (2 |two) (3 |three)
+                , kept
+              assert= ({}) none-kept
+              assert= ({}) empty-res
+              assert=
+                {} (1 |one) (2 |two) (3 |three)
+                , input
+            :tags $ #{} :core :unit
         'filter-map $ %{} 'CodeEntry
           :doc "|按顺序对 List 每个元素调用返回 Option<U> 的函数 f，保留所有 :some 的内部值并按原顺序组成新 List<U>，丢弃 :none。"
           :code $ quote $ defn filter-map (xs0 f)
@@ -10763,6 +10860,41 @@
             :code $ quote $ assert= ([] 0 1 2 3)
               filter-not (range 10)
                 fn (x) (> x 3)
+            :tags $ #{} :core :unit
+        'filter-values $ %{} 'CodeEntry
+          :doc "|保留 Map<K, V> 中值满足谓词 pred 的全部条目并返回新 Map<K, V>，不修改原 Map。"
+          :code $ quote $ defn filter-values (xs pred)
+            &map:fold-kv xs ({})
+              fn (acc key value)
+                fn-type $ Fn (Map K V) K V $ -> (Map K V)
+                if (pred value) (&map:assoc acc key value) acc
+          :examples $ [] $ quote
+            assert=
+              {} (:b 2) (:c 3)
+              filter-values
+                {} (:a 1) (:b 2) (:c 3)
+                fn (v) (> v 1)
+          :schema $ quote $ Fn (Map K V)
+            Fn V (-> Bool) (:features :pass)
+            -> $ Map K V
+            :generics K V
+          :tests $ [] $ %{} 'TestEntry (:name |keeps-entries-matching-value-predicate)
+            :code $ quote $ let
+                input $ {} (:a 1) (:b 2) (:c 3)
+                kept $ filter-values input $ fn (v) (> v 1)
+                none-kept $ filter-values input $ fn (v) (> v 10)
+                empty-res $ filter-values
+                  assert-type ({}) (Map Tag Number)
+                  fn (_v) (raise |empty-filter-values) true
+              assert-type kept $ Map Tag Number
+              assert=
+                {} (:b 2) (:c 3)
+                , kept
+              assert= ({}) none-kept
+              assert= ({}) empty-res
+              assert=
+                {} (:a 1) (:b 2) (:c 3)
+                , input
             :tags $ #{} :core :unit
         'find $ %{} 'CodeEntry (:doc "|Find the first matching list item as Option<T>.")
           :code $ quote $ defn find (xs f)
@@ -12563,6 +12695,43 @@
                 assert= true $ includes? ([] 1 2) 2
                 assert= false $ includes? ([] 1 2) 3
               :tags $ #{} :core :unit
+        'index-by $ %{} 'CodeEntry
+          :doc "|按键提取函数 f 将 List<T> 索引为 Map<K, T>；若多个元素映射到同一键，后面的元素会覆盖前面的元素。"
+          :code $ quote $ defn index-by (xs0 f)
+            loop
+                acc $ {}
+                xs xs0
+              fn-type $ Fn (Map K T) (List T)
+                -> $ Map K T
+              if (&list:empty? xs) acc $ let
+                  item $ &list:nth xs 0
+                recur
+                  &map:assoc acc (f item) item
+                  &list:rest xs
+          :examples $ [] $ quote
+            assert=
+              {} (1 |a) (2 |bb)
+              index-by ([] |a |bb)
+                fn (s) (.len s)
+          :schema $ quote $ Fn (List T)
+            Fn T (-> K) (:features :pass)
+            -> $ Map K T
+            :generics T K
+            :where $ K Eq Hash
+          :tests $ [] $ %{} 'TestEntry (:name |indexes-list-and-overwrites-duplicate-keys)
+            :code $ quote $ let
+                by-len $ index-by ([] |a |bb |cc |ddd)
+                  fn (s) (.len s)
+                empty-res $ index-by
+                  assert-type ([]) (List String)
+                  fn (_s) (raise |empty-index-by) 0
+              assert-type by-len $ Map Number String
+              assert-type empty-res $ Map Number String
+              assert=
+                {} (1 |a) (2 |cc) (3 |ddd)
+                , by-len
+              assert= ({}) empty-res
+            :tags $ #{} :core :unit
         'index-of $ %{} 'CodeEntry
           :doc "|Find the first list item index as Option<Number>."
           :code $ quote $ defn index-of (xs item) (&list:index-of-from xs item 0)
@@ -13684,6 +13853,41 @@
                   [] ([] 0 1) ([] 1 :ready)
                   map-indexed xs $ fn (idx value) ([] idx value)
               :tags $ #{} :core :unit
+        'map-keys $ %{} 'CodeEntry
+          :doc "|保留 Map 的全部值不变，对每个键应用函数 f 后生成新的 Map<K2, V>，不修改原 Map；若多个原键映射到同一新键，则按遍历顺序保留后写入的条目。"
+          :code $ quote $ defn map-keys (xs f)
+            &map:fold-kv xs ({})
+              fn (acc key value)
+                fn-type $ Fn (Map K2 V) K V $ -> (Map K2 V)
+                &map:assoc acc (f key) value
+          :examples $ [] $ quote
+            assert=
+              {} (|k1 10) (|k2 20)
+              map-keys
+                {} (1 10) (2 20)
+                fn (k) (str |k k)
+          :schema $ quote $ Fn (Map K V)
+            Fn K (-> K2) (:features :pass)
+            -> $ Map K2 V
+            :generics K V K2
+            :where $ K2 Eq Hash
+          :tests $ [] $ %{} 'TestEntry (:name |transforms-keys-preserving-values-and-types)
+            :code $ quote $ let
+                input $ {} (1 |a) (2 |b)
+                mapped $ map-keys input $ fn (k) (str |k= k)
+                empty-mapped $ map-keys
+                  assert-type ({}) (Map Number String)
+                  fn (_k) (raise |empty-map-keys) |never
+              assert-type mapped $ Map String String
+              assert-type empty-mapped $ Map String String
+              assert=
+                {} (|k=1 |a) (|k=2 |b)
+                , mapped
+              assert=
+                {} (1 |a) (2 |b)
+                , input
+              assert= ({}) empty-mapped
+            :tags $ #{} :core :unit
         'map-list-kv $ %{} 'CodeEntry
           :doc "|Collects one output value per map entry with a typed key/value callback. Returns List<U> from Map<K,V> and Fn(K,V)->U without erasing the key/value relation."
           :code $ quote $ defn map-list-kv (xs f)
@@ -16327,6 +16531,43 @@
           :schema $ quote $ Macro (Expr Struct) (& SyntaxList)
             -> $ Expr Struct
           :tags $ #{} :macro
+        'subset? $ %{} 'CodeEntry
+          :doc "|判断 Set<T> xs 是否为 Set<T> ys 的子集（xs 中的每个元素都包含在 ys 中）；空集是任意同类型集合的子集。"
+          :code $ quote $ defn subset? (xs ys)
+            if
+              > (&set:count xs) (&set:count ys)
+              , false $ loop
+                  items $ &set:to-list xs
+                fn-type $ Fn (List T) (-> Bool)
+                if (&list:empty? items) true $ if
+                  &set:includes? ys $ &list:nth items 0
+                  recur $ &list:rest items
+                  , false
+          :examples $ [] $ quote
+            do
+              assert= true $ subset? (#{} 1 2) (#{} 1 2 3)
+              assert= false $ subset? (#{} 1 4) (#{} 1 2 3)
+          :schema $ quote $ Fn (Set T) (Set T) (-> Bool) (:generics T)
+          :tests $ [] $ %{} 'TestEntry (:name |checks-set-inclusion-and-empty-cases)
+            :code $ quote $ let
+                empty-set $ assert-type (#{}) (Set Number)
+                small $ #{} 1 2
+                large $ #{} 1 2 3
+                disjoint $ #{} 4 5
+                r1 $ subset? small large
+                r2 $ subset? large small
+                r3 $ subset? small small
+                r4 $ subset? empty-set large
+                r5 $ subset? empty-set empty-set
+                r6 $ subset? small disjoint
+              assert-type r1 Bool
+              assert= true r1
+              assert= false r2
+              assert= true r3
+              assert= true r4
+              assert= true r5
+              assert= false r6
+            :tags $ #{} :core :unit
         'swap! $ %{} 'CodeEntry
           :doc "|Atomically updates a reference by applying a function to its current value and storing the result."
           :code $ quote $ defmacro swap! (a f & args)
@@ -16417,6 +16658,45 @@
                 take-last (range 10) 4
               assert= ([] 0 1 2)
                 take-last (range 3) 4
+            :tags $ #{} :core :unit
+        'take-while $ %{} 'CodeEntry
+          :doc "|从 List<T> 开头依次保留满足谓词 pred 的元素，遇到第一个不满足的元素即短路停止并返回前缀新 List<T>。"
+          :code $ quote $ defn take-while (xs0 pred)
+            loop
+                acc $ []
+                xs xs0
+              fn-type $ Fn (List T) (List T)
+                -> $ List T
+              if (&list:empty? xs) acc $ let
+                  item $ &list:nth xs 0
+                if (pred item)
+                  recur (append acc item) (&list:rest xs)
+                  , acc
+          :examples $ [] $ quote
+            assert= ([] 1 2)
+              take-while ([] 1 2 3 1)
+                fn (x) (< x 3)
+          :schema $ quote $ Fn (List T)
+            Fn T (-> Bool) (:features :pass)
+            -> $ List T
+            :generics T
+          :tests $ [] $ %{} 'TestEntry (:name |takes-prefix-while-predicate-holds)
+            :code $ quote $ let
+                prefix $ take-while ([] 1 2 3 4 5)
+                  fn (x)
+                    if (= x 4) (raise |take-while-must-short-circuit) (< x 3)
+                all-taken $ take-while ([] 1 2 3)
+                  fn (x) (< x 10)
+                none-taken $ take-while ([] 5 1 2)
+                  fn (x) (< x 3)
+                empty-res $ take-while
+                  assert-type ([]) (List Number)
+                  fn (_x) (raise |empty-take-while) true
+              assert-type prefix $ List Number
+              assert= ([] 1 2) prefix
+              assert= ([] 1 2 3) all-taken
+              assert= ([]) none-taken
+              assert= ([]) empty-res
             :tags $ #{} :core :unit
         'thread-step? $ %{} 'CodeEntry
           :doc "|Check whether a value is a valid thread-macro step form"
