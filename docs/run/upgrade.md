@@ -2687,7 +2687,7 @@ git diff
 calcit calcit.cirru fix --workflow strict --format edn
 ```
 
-Snapshot 已规范化时 format 不产生改动。按预览中的实际 revision 重跑同一 strict workflow；不要向 strict 命令传入 selector 参数：
+Snapshot 已规范化时 format 不产生改动。若确认将项目升级到当前 CLI 版本而 `deps.cirru` 仍固定较早的 `:calcit-version`，可显式传 `calcit calcit.cirru edit format --update-calcit-version`，原子把较旧的 `:calcit-version` 提升到当前 CLI 版本并同时规范化 `calcit.cirru`（若 `deps.cirru` 固定了更新的版本仍会直接拒绝，不会静默降级；含 `@calcit/procs` 或外部依赖的项目仍须配合 `caps` / `yarn` 与 `caps verify --toolchain` 保持一致）。按预览中的实际 revision 重跑同一 strict workflow；不要向 strict 命令传入 selector 参数：
 
 ```bash
 calcit calcit.cirru fix --workflow strict --apply --expect-revision '<已审阅 manifest 的 revision>' --format edn
@@ -3683,6 +3683,10 @@ ns app.main $ :require
 新版 CLI 在任何 Snapshot 写入前都会核对相邻 `deps.cirru :calcit-version`。这避免全局安装的新版本
 把 Snapshot 写成项目 CI 固定的旧版本无法读取的格式。版本不一致时，先决定是使用项目固定版本完成
 当前编辑，还是显式运行 `caps deps.cirru upgrade --all` 升级整条工具链；不要为了绕过门禁临时删除版本声明。
+如果已确认将项目升级到当前 CLI 版本，也可以执行 `calcit calcit.cirru edit format --update-calcit-version`：
+当相邻 `deps.cirru` 中的 `:calcit-version` 早于当前 CLI 版本时，该选项会原子更新 `deps.cirru` 中的 `:calcit-version`
+（保留原格式与其他字段）并继续规范格式化 `calcit.cirru`；若 `deps.cirru` 固定了更新的版本，命令仍会拒绝执行，
+禁止静默降级；若版本已一致、未声明 `:calcit-version` 或没有 `deps.cirru`，则按常规格式化继续。
 
 ---
 

@@ -98,6 +98,10 @@ pub struct EditFormatCommand {
   /// (repeatable); each dropped value is reported
   #[argh(option, long = "drop-legacy-entry-field")]
   pub drop_legacy_entry_fields: Vec<String>,
+  /// bump an older `:calcit-version` in adjacent `deps.cirru` to the running CLI version
+  /// before formatting; refuses to downgrade a newer `:calcit-version`
+  #[argh(switch, long = "update-calcit-version")]
+  pub update_calcit_version: bool,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]

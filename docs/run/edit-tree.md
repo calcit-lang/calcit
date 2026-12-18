@@ -40,7 +40,11 @@ The `edit` command handles high-level operations on namespaces and definitions.
 ```bash
 # Refresh snapshot formatting without semantic changes
 calcit edit format
+# Bump an older `deps.cirru :calcit-version` to the running CLI version and format
+calcit edit format --update-calcit-version
 ```
+
+`calcit edit format` 默认严格核对相邻 `deps.cirru` 中的 `:calcit-version`，版本不一致时拒绝写入。显式传入 `--update-calcit-version` 后，若 `deps.cirru` 存在且其中的 `:calcit-version` 早于当前运行的 CLI 版本，命令会原子将其升级到当前 CLI 版本（保留 `deps.cirru` 原格式与其他字段）并继续规范化 `calcit.cirru`；若 `deps.cirru` 固定了更新的版本，仍会拒绝执行以避免静默降级；若版本已一致、未声明 `:calcit-version` 或不存在 `deps.cirru`，则正常执行格式化。
 
 This command also rewrites older namespace records into canonical shapes. Namespace keys under `:files` and definition keys under `:defs` are written as Symbols; readers continue accepting legacy String keys. A snapshot containing both forms of the same normalized identifier is rejected instead of silently overwriting one entry. A retired `compact.cirru` must first be copied or renamed to `calcit.cirru`; then `edit format` alone can migrate early direct-quote code and top-level `:configs` through an isolated one-way loader. It reports migrated node counts and rejects ambiguous legacy configs. Runtime loading and other edits remain strict. A direct-quote `defmacro` is the narrow exception to ordinary Dynamic initialization: its parameter markers become conservative `Syntax` required/optional/rest slots, its expansion is `Expr<Dynamic>`, and its capability set is empty, so the canonical result is immediately readable without granting effects. Existing structured Dynamic macro schemas remain rejected. For accepted snapshots, stderr identifies `W_DYNAMIC_TYPE_DEBT` when follow-up work is recommended. It does not invent concrete semantic types; follow dynamic or unbound-slot warnings with `calcit analyze weak-types --only schema-dynamic,unresolved-type-slot,code-dynamic --intent unresolved`.
 

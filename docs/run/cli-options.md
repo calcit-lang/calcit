@@ -40,6 +40,8 @@ Quick note: `calcit edit format` rewrites the target snapshot using canonical se
 目标按最后一个点拆分：`server.prod.port` 指 `server.prod` 的 `port`；tag、symbol、带冒号字符串 key 按同一字段名匹配。
 迁移提示会汇总所有 entry；未点名的未知字段、无效目标或当前合法字段仍会阻止写回。
 
+升级项目时若需要把相邻 `deps.cirru` 中较旧的 `:calcit-version` 与 `calcit.cirru` 规范化一步对齐，可显式传入 `calcit edit format --update-calcit-version`：仅当 `deps.cirru` 的 `:calcit-version` 早于当前 CLI 版本时原子升级该字段（保留 `deps.cirru` 原有格式与其余字段）并继续格式化 Snapshot；若 `deps.cirru` 固定了更新的版本仍会拒绝执行，避免静默降级；不传该选项时保持严格版本一致性拒绝策略。
+
 问题写法检测使用显式 fix preview。例如
 `calcit calcit.cirru fix --rule redundant-do-v1 --format edn` 会报告多表达式 body 中不必要的 `do`，但不会写入文件；
 审阅建议后使用报告中的 revision 和相同 scope selectors 执行 `--apply`。不要把这类源码整理混入普通类型 warning，
