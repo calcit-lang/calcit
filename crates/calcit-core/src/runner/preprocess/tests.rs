@@ -12417,3 +12417,389 @@ fn preprocess_include_allows_symlinked_module_root_and_rejects_escapes() {
     .expect_err("direct file symlink under .calcit/modules must fail");
   assert_eq!(err.code.as_deref(), Some("E_INCLUDE_RESOURCE"));
 }
+
+#[test]
+fn unsafe_coerce_js_host_symbol_warns_toward_js_cast() {
+  let _guard = lock_preprocess_test_state();
+  let _features = CurrentFnFeaturesGuard::js_ffi();
+  let _project_ns = ProjectNamespacesGuard::new(&[]);
+  let _drained = take_advisories();
+  seed_external_field_trait(true);
+
+  let ns = "tests.external-field";
+  {
+    let mut program_code = program::PROGRAM_CODE_DATA.write().expect("open program code");
+    if let Some(file) = program_code.get_mut(ns) {
+      file.import_map.insert(
+        Arc::from("js-default-pkg"),
+        Arc::new(program::ImportRule::NsDefault(Arc::from("|node:fetch"))),
+      );
+      file
+        .import_map
+        .insert(Arc::from("js-pkg"), Arc::new(program::ImportRule::NsAs(Arc::from("|node:fetch"))));
+    }
+  }
+
+  let run = |expr: Cirru, scope_defs: &HashSet<Arc<str>>, scope_types: &mut ScopeTypes| {
+    let _ = take_advisories();
+    let code = code_to_calcit(&expr, ns, "adapter", vec![]).expect("parse expr");
+    let warnings = RefCell::new(vec![]);
+    let stack = CallStackList::default();
+    preprocess_expr(&code, scope_defs, scope_types, ns, &warnings, &stack).expect("unsafe-coerce should preprocess");
+    assert!(
+      warnings.borrow().is_empty(),
+      "expected no blocking check_warnings: {:?}",
+      warnings.borrow()
+    );
+    take_advisories()
+  };
+
+  let empty_defs = HashSet::new();
+  let fn_target = Cirru::List(vec![
+    Cirru::leaf("Fn"),
+    Cirru::leaf("String"),
+    Cirru::List(vec![Cirru::leaf("->"), Cirru::leaf("JsObject")]),
+  ]);
+
+  // 1. js/fetch -> Fn emits W_LEGACY_SYNTAX guiding js-cast
+  let advisories = run(
+    Cirru::List(vec![Cirru::leaf("unsafe-coerce"), Cirru::leaf("js/fetch"), fn_target.clone()]),
+    &empty_defs,
+    &mut ScopeTypes::new(),
+  );
+  assert!(
+    advisories.iter().any(|w| {
+      w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+        && w.message().contains("js/fetch")
+        && w.message().contains("js-cast")
+    }),
+    "expected W_LEGACY_SYNTAX for `unsafe-coerce js/fetch (Fn ...)`, got: {advisories:?}"
+  );
+
+  // 2. js/console -> external-object trait emits W_LEGACY_SYNTAX guiding js-cast
+  let advisories = run(
+    Cirru::List(vec![
+      Cirru::leaf("unsafe-coerce"),
+      Cirru::leaf("js/console"),
+      Cirru::leaf("tests.external-field/HostElement"),
+    ]),
+    &empty_defs,
+    &mut ScopeTypes::new(),
+  );
+  assert!(
+    advisories.iter().any(|w| {
+      w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+        && w.message().contains("js/console")
+        && w.message().contains("js-cast")
+    }),
+    "expected W_LEGACY_SYNTAX for `unsafe-coerce js/console HostElement`, got: {advisories:?}"
+  );
+
+  // 3. js/window -> JsObject emits W_LEGACY_SYNTAX guiding js-cast
+  let advisories = run(
+    Cirru::List(vec![
+      Cirru::leaf("unsafe-coerce"),
+      Cirru::leaf("js/window"),
+      Cirru::leaf("JsObject"),
+    ]),
+    &empty_defs,
+    &mut ScopeTypes::new(),
+  );
+  assert!(
+    advisories.iter().any(|w| {
+      w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+        && w.message().contains("js/window")
+        && w.message().contains("js-cast")
+    }),
+    "expected W_LEGACY_SYNTAX for `unsafe-coerce js/window JsObject`, got: {advisories:?}"
+  );
+
+  // 4. Imported JS :default binding -> Fn emits W_LEGACY_SYNTAX guiding js-cast
+  let advisories = run(
+    Cirru::List(vec![Cirru::leaf("unsafe-coerce"), Cirru::leaf("js-default-pkg"), fn_target.clone()]),
+    &empty_defs,
+    &mut ScopeTypes::new(),
+  );
+  assert!(
+    advisories.iter().any(|w| {
+      w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+        && w.message().contains("js-default-pkg")
+        && w.message().contains("js-cast")
+    }),
+    "expected W_LEGACY_SYNTAX for JS default import binding, got: {advisories:?}"
+  );
+
+  // 5. Imported JS :as namespace binding -> Fn emits W_LEGACY_SYNTAX guiding js-cast
+  let advisories = run(
+    Cirru::List(vec![Cirru::leaf("unsafe-coerce"), Cirru::leaf("js-pkg/fetch"), fn_target.clone()]),
+    &empty_defs,
+    &mut ScopeTypes::new(),
+  );
+  assert!(
+    advisories.iter().any(|w| {
+      w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+        && w.message().contains("js-pkg/fetch")
+        && w.message().contains("js-cast")
+    }),
+    "expected W_LEGACY_SYNTAX for JS :as import binding, got: {advisories:?}"
+  );
+
+  // Negative 1: js/Math.PI -> Number must NOT warn
+  let advisories = run(
+    Cirru::List(vec![Cirru::leaf("unsafe-coerce"), Cirru::leaf("js/Math.PI"), Cirru::leaf("Number")]),
+    &empty_defs,
+    &mut ScopeTypes::new(),
+  );
+  assert!(
+    advisories.is_empty(),
+    "primitive coercion on js/Math.PI must not emit js-cast warning: {advisories:?}"
+  );
+
+  // Negative 2: non-JS local value -> Fn / external trait must NOT warn
+  let local_defs = HashSet::from([Arc::from("local-val")]);
+  let mut local_types = ScopeTypes::from([(Arc::from("local-val"), Arc::new(CalcitTypeAnnotation::JsObject))]);
+  let advisories = run(
+    Cirru::List(vec![Cirru::leaf("unsafe-coerce"), Cirru::leaf("local-val"), fn_target]),
+    &local_defs,
+    &mut local_types,
+  );
+  assert!(advisories.is_empty(), "non-JS local coercion must not warn: {advisories:?}");
+
+  let advisories = run(
+    Cirru::List(vec![
+      Cirru::leaf("unsafe-coerce"),
+      Cirru::leaf("local-val"),
+      Cirru::leaf("tests.external-field/HostElement"),
+    ]),
+    &local_defs,
+    &mut local_types,
+  );
+  assert!(
+    advisories.is_empty(),
+    "non-JS local coercion to external trait must not warn: {advisories:?}"
+  );
+}
+
+#[test]
+fn legacy_fn_constructor_syntax_emits_w_legacy_syntax_in_type_forms() {
+  let _guard = lock_preprocess_test_state();
+  let _features = CurrentFnFeaturesGuard::js_ffi();
+  let _project_ns = ProjectNamespacesGuard::new(&[]);
+  let _drained = take_advisories();
+
+  let ns = "tests.legacy-fn-syntax";
+  let run = |expr: Cirru, scope_defs: &HashSet<Arc<str>>, scope_types: &mut ScopeTypes| {
+    let _ = take_advisories();
+    let code = code_to_calcit(&expr, ns, "demo", vec![]).expect("parse expr");
+    let warnings = RefCell::new(vec![]);
+    let stack = CallStackList::default();
+    preprocess_expr(&code, scope_defs, scope_types, ns, &warnings, &stack).expect("type form should preprocess");
+    assert!(
+      warnings.borrow().is_empty(),
+      "expected no blocking warnings: {:?}",
+      warnings.borrow()
+    );
+    take_advisories()
+  };
+
+  let schema_map_canonical = Cirru::List(vec![
+    Cirru::leaf("{}"),
+    Cirru::List(vec![
+      Cirru::leaf(":args"),
+      Cirru::List(vec![Cirru::leaf("[]"), Cirru::leaf("'Number")]),
+    ]),
+    Cirru::List(vec![Cirru::leaf(":return"), Cirru::leaf("'Number")]),
+  ]);
+  let legacy_quoted_fn = Cirru::List(vec![Cirru::leaf("::"), Cirru::leaf("'Fn"), schema_map_canonical]);
+  let legacy_tag_fn = Cirru::List(vec![
+    Cirru::leaf("::"),
+    Cirru::leaf(":fn"),
+    Cirru::List(vec![
+      Cirru::leaf("{}"),
+      Cirru::List(vec![
+        Cirru::leaf(":args"),
+        Cirru::List(vec![Cirru::leaf("[]"), Cirru::leaf(":number")]),
+      ]),
+      Cirru::List(vec![Cirru::leaf(":return"), Cirru::leaf(":number")]),
+    ]),
+  ]);
+  let canonical_fn = Cirru::List(vec![
+    Cirru::leaf("Fn"),
+    Cirru::leaf("Number"),
+    Cirru::List(vec![Cirru::leaf("->"), Cirru::leaf("Number")]),
+  ]);
+
+  let f_defs = HashSet::from([Arc::from("f"), Arc::from("fs"), Arc::from("x")]);
+  let fn_type = Arc::new(CalcitTypeAnnotation::from_function_parts(
+    vec![Arc::new(CalcitTypeAnnotation::Number)],
+    Arc::new(CalcitTypeAnnotation::Number),
+  ));
+  let mut base_types = ScopeTypes::from([
+    (Arc::from("f"), fn_type.clone()),
+    (Arc::from("fs"), Arc::new(CalcitTypeAnnotation::List(fn_type))),
+  ]);
+
+  // 1. assert-type with (:: 'Fn ...)
+  let advisories = run(
+    Cirru::List(vec![Cirru::leaf("assert-type"), Cirru::leaf("f"), legacy_quoted_fn.clone()]),
+    &f_defs,
+    &mut base_types.clone(),
+  );
+  assert!(
+    advisories.iter().any(|w| {
+      w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+        && w.message().contains("assert-type")
+        && w.message().contains("'Fn")
+        && w.message().contains("(Fn ...)")
+    }),
+    "expected W_LEGACY_SYNTAX for assert-type (:: 'Fn ...), got: {advisories:?}"
+  );
+
+  // 2. assert-type with (:: :fn ...) and nested (:: 'List (:: 'Fn ...))
+  let advisories = run(
+    Cirru::List(vec![Cirru::leaf("assert-type"), Cirru::leaf("f"), legacy_tag_fn.clone()]),
+    &f_defs,
+    &mut base_types.clone(),
+  );
+  assert!(
+    advisories.iter().any(|w| {
+      w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+        && w.message().contains("assert-type")
+        && w.message().contains(":fn")
+        && w.message().contains("(Fn ...)")
+    }),
+    "expected W_LEGACY_SYNTAX for assert-type (:: :fn ...), got: {advisories:?}"
+  );
+
+  let advisories = run(
+    Cirru::List(vec![
+      Cirru::leaf("assert-type"),
+      Cirru::leaf("fs"),
+      Cirru::List(vec![Cirru::leaf("::"), Cirru::leaf("'List"), legacy_quoted_fn.clone()]),
+    ]),
+    &f_defs,
+    &mut base_types.clone(),
+  );
+  assert!(
+    advisories
+      .iter()
+      .any(|w| w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING) && w.message().contains("assert-type")),
+    "expected W_LEGACY_SYNTAX for nested (:: 'List (:: 'Fn ...)), got: {advisories:?}"
+  );
+
+  // 3. unsafe-coerce with (:: 'Fn ...)
+  let advisories = run(
+    Cirru::List(vec![Cirru::leaf("unsafe-coerce"), Cirru::leaf("x"), legacy_quoted_fn.clone()]),
+    &f_defs,
+    &mut base_types.clone(),
+  );
+  assert!(
+    advisories.iter().any(|w| {
+      w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+        && w.message().contains("unsafe-coerce")
+        && w.message().contains("(Fn ...)")
+    }),
+    "expected W_LEGACY_SYNTAX for unsafe-coerce (:: 'Fn ...), got: {advisories:?}"
+  );
+
+  // 4. fn-type with (:: 'Fn ...) and (:: :fn ...) emits W_LEGACY_SYNTAX before E_SYNTAX,
+  //    and nested (:: :fn ...) inside {} schema map succeeds with W_LEGACY_SYNTAX
+  let run_err = |expr: Cirru| {
+    let _ = take_advisories();
+    let code = code_to_calcit(&expr, ns, "demo", vec![]).expect("parse expr");
+    let warnings = RefCell::new(vec![]);
+    let stack = CallStackList::default();
+    let err = preprocess_expr(&code, &HashSet::new(), &mut ScopeTypes::new(), ns, &warnings, &stack)
+      .expect_err("wrapped body schema still fails E_SYNTAX");
+    assert_eq!(err.code.as_deref(), Some("E_SYNTAX"));
+    take_advisories()
+  };
+  let advisories = run_err(Cirru::List(vec![Cirru::leaf("fn-type"), legacy_quoted_fn.clone()]));
+  assert!(
+    advisories.iter().any(|w| {
+      w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+        && w.message().contains("fn-type")
+        && w.message().contains("'Fn")
+        && w.message().contains("(Fn ...)")
+    }),
+    "expected W_LEGACY_SYNTAX for fn-type (:: 'Fn ...), got: {advisories:?}"
+  );
+
+  let advisories = run_err(Cirru::List(vec![Cirru::leaf("fn-type"), legacy_tag_fn.clone()]));
+  assert!(
+    advisories.iter().any(|w| {
+      w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+        && w.message().contains("fn-type")
+        && w.message().contains(":fn")
+        && w.message().contains("(Fn ...)")
+    }),
+    "expected W_LEGACY_SYNTAX for fn-type (:: :fn ...), got: {advisories:?}"
+  );
+
+  let advisories = run(
+    Cirru::List(vec![
+      Cirru::leaf("fn-type"),
+      Cirru::List(vec![
+        Cirru::leaf("{}"),
+        Cirru::List(vec![Cirru::leaf(":args"), Cirru::List(vec![Cirru::leaf("[]"), legacy_tag_fn])]),
+        Cirru::List(vec![Cirru::leaf(":return"), Cirru::leaf(":unit")]),
+      ]),
+    ]),
+    &HashSet::new(),
+    &mut ScopeTypes::new(),
+  );
+  assert!(
+    advisories.iter().any(|w| {
+      w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+        && w.message().contains("fn-type")
+        && w.message().contains(":fn")
+        && w.message().contains("(Fn ...)")
+    }),
+    "expected W_LEGACY_SYNTAX for nested (:: :fn ...) in fn-type map, got: {advisories:?}"
+  );
+
+  // 5. Combined: unsafe-coerce js/fetch (:: 'Fn ...) emits both legacy syntax & js-cast advisories
+  let advisories = run(
+    Cirru::List(vec![Cirru::leaf("unsafe-coerce"), Cirru::leaf("js/fetch"), legacy_quoted_fn]),
+    &HashSet::new(),
+    &mut ScopeTypes::new(),
+  );
+  assert!(
+    advisories
+      .iter()
+      .any(|w| w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING) && w.message().contains("(Fn ...)")),
+    "expected (:: 'Fn ...) advisory, got: {advisories:?}"
+  );
+  assert!(
+    advisories
+      .iter()
+      .any(|w| w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING) && w.message().contains("js-cast")),
+    "expected js-cast advisory, got: {advisories:?}"
+  );
+
+  // Negative: canonical (Fn ...) in assert-type, unsafe-coerce, and fn-type (including nested Fn) must NOT emit W_LEGACY_SYNTAX
+  for canonical_expr in [
+    Cirru::List(vec![Cirru::leaf("assert-type"), Cirru::leaf("f"), canonical_fn.clone()]),
+    Cirru::List(vec![
+      Cirru::leaf("assert-type"),
+      Cirru::leaf("fs"),
+      Cirru::List(vec![Cirru::leaf("List"), canonical_fn.clone()]),
+    ]),
+    Cirru::List(vec![Cirru::leaf("unsafe-coerce"), Cirru::leaf("x"), canonical_fn.clone()]),
+    Cirru::List(vec![Cirru::leaf("fn-type"), canonical_fn.clone()]),
+    Cirru::List(vec![
+      Cirru::leaf("fn-type"),
+      Cirru::List(vec![
+        Cirru::leaf("Fn"),
+        canonical_fn,
+        Cirru::List(vec![Cirru::leaf("->"), Cirru::leaf("Unit")]),
+      ]),
+    ]),
+  ] {
+    let advisories = run(canonical_expr.clone(), &f_defs, &mut base_types);
+    assert!(
+      advisories.is_empty(),
+      "canonical (Fn ...) form `{canonical_expr}` must not emit W_LEGACY_SYNTAX, got: {advisories:?}"
+    );
+  }
+}

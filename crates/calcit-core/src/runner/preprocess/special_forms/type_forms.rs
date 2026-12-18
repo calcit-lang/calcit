@@ -1,5 +1,8 @@
 use super::super::*;
-use super::type_syntax::{desugar_compact_type_form, qualify_assert_type_form, reject_legacy_type_forms};
+use super::type_syntax::{
+  desugar_compact_type_form, qualify_assert_type_form, reject_legacy_type_forms, resolve_advisory_location,
+  should_emit_legacy_syntax_advisory, warn_legacy_fn_hint_payload, warn_legacy_fn_type_form,
+};
 
 /// A source `fn-type` (or legacy `hint-fn`) form, which annotates the function rather than returning a value.
 pub(in super::super) fn is_source_hint_form(form: &Calcit) -> bool {
@@ -81,6 +84,7 @@ pub fn preprocess_hint_fn(
   // Preserve hint-fn for JS codegen or other metadata needs.
   let mut ys = vec![Calcit::Syntax(head.to_owned(), Arc::from(head_ns))];
   for a in args {
+    warn_legacy_fn_hint_payload(a, "fn-type", head_ns, ctx);
     reject_legacy_type_forms(
       a,
       "hint-fn",
@@ -141,6 +145,7 @@ pub(in super::super) fn preprocess_assert_type_with_obligation(
 
   let target_raw = args.get(0).unwrap();
   let raw_type_form = args.get(1).unwrap();
+  warn_legacy_fn_type_form(raw_type_form, "assert-type", head_ns, ctx, Some(target_raw));
   reject_legacy_type_forms(
     raw_type_form,
     "assert-type",
@@ -468,8 +473,9 @@ pub fn preprocess_unsafe_coerce(
     ));
   }
 
+  let raw_target = args.first().expect("validated unsafe-coerce target");
   let target_form = preprocess_expr(
-    args.first().expect("validated unsafe-coerce target"),
+    raw_target,
     ctx.scope_defs,
     ctx.scope_types,
     ctx.file_ns,
@@ -478,6 +484,7 @@ pub fn preprocess_unsafe_coerce(
   )?;
 
   let raw_type_form = args.get(1).expect("declared unsafe-coerce type");
+  warn_legacy_fn_type_form(raw_type_form, "unsafe-coerce", head_ns, ctx, Some(raw_target));
   reject_legacy_type_forms(
     raw_type_form,
     "unsafe-coerce",
@@ -499,10 +506,78 @@ pub fn preprocess_unsafe_coerce(
     ctx.call_stack,
     args.get(1).and_then(Calcit::get_location),
   )?;
+  warn_js_host_unsafe_coerce(&target_form, &coerced_type, raw_target, raw_type_form, head_ns, ctx);
 
   Ok(Calcit::from(vec![
     Calcit::Syntax(head.to_owned(), Arc::from(head_ns)),
     target_form,
     desugared_type,
   ]))
+}
+
+fn js_host_source_label(processed_target: &Calcit) -> Option<String> {
+  match processed_target {
+    Calcit::RawCode(crate::calcit::RawCodeType::Js, name) => Some(format!("js/{name}")),
+    Calcit::Symbol { sym, .. } if sym.starts_with("js/") => Some(sym.to_string()),
+    Calcit::Import(import)
+      if matches!(import.info.as_ref(), crate::calcit::ImportInfo::JsDefault { .. })
+        || import.ns.as_ref() == "js"
+        || import.ns.starts_with(['|', '"']) =>
+    {
+      match import.info.as_ref() {
+        crate::calcit::ImportInfo::JsDefault { alias, .. } => Some(alias.to_string()),
+        crate::calcit::ImportInfo::NsAs { alias, .. } => Some(format!("{alias}/{}", import.def)),
+        _ => Some(format!("{}/{}", import.ns, import.def)),
+      }
+    }
+    _ => None,
+  }
+}
+
+fn is_js_coerce_migration_target(ty: &CalcitTypeAnnotation, file_ns: &str) -> bool {
+  fn inner(ty: &CalcitTypeAnnotation, depth: usize) -> bool {
+    if depth > 8 {
+      return false;
+    }
+    let expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(ty.clone()));
+    match expanded.as_ref() {
+      CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::JsObject => true,
+      CalcitTypeAnnotation::Nullable(wrapped) => inner(wrapped.as_ref(), depth + 1),
+      _ => is_host_value_type(expanded.as_ref()),
+    }
+  }
+  let resolved = resolve_program_trait_refs_for_body(resolve_namespace_type_refs_for_body(Arc::new(ty.clone()), file_ns));
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(&resolved);
+  let resolved_expanded = resolve_program_trait_refs_for_body(resolve_namespace_type_refs_for_body(expanded, file_ns));
+  inner(resolved_expanded.as_ref(), 0)
+}
+
+fn warn_js_host_unsafe_coerce(
+  processed_target: &Calcit,
+  coerced_type: &CalcitTypeAnnotation,
+  raw_target: &Calcit,
+  raw_type_form: &Calcit,
+  head_ns: &str,
+  ctx: &PreprocessContext,
+) {
+  if !should_emit_legacy_syntax_advisory(head_ns, ctx.file_ns) {
+    return;
+  }
+  let Some(source_label) = js_host_source_label(processed_target) else {
+    return;
+  };
+  if !is_js_coerce_migration_target(coerced_type, ctx.file_ns) {
+    return;
+  }
+  let location = resolve_advisory_location(ctx.file_ns, Some(raw_target), Some(raw_type_form), ctx);
+  let message = format!(
+    "`unsafe-coerce` on JS host binding `{source_label}` targeting `{}` is legacy; use `js-cast` at a `:features :js-ffi` boundary instead",
+    coerced_type.to_brief_string()
+  );
+  push_advisory(LocatedWarning::new_with_detail(
+    message,
+    location,
+    Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING.to_owned()),
+    None,
+  ));
 }
