@@ -29,13 +29,11 @@ fn collect_shortcut_tails(
       return false;
     }
     if !matches!(pay.as_ref(), Ty::Never) && !mentions_any_type_var(pay, unresolved) {
-      match &ctrl_expr.kind {
-        Kind::Literal(TypedLiteral::Bool(false)) => out.0.push(pay.clone()),
-        Kind::Literal(TypedLiteral::Bool(true)) => out.1.push(pay.clone()),
-        _ => {
-          out.0.push(pay.clone());
-          out.1.push(pay.clone());
-        }
+      if !matches!(&ctrl_expr.kind, Kind::Literal(TypedLiteral::Bool(true))) {
+        out.0.push(pay.clone());
+      }
+      if !matches!(&ctrl_expr.kind, Kind::Literal(TypedLiteral::Bool(false))) {
+        out.1.push(pay.clone());
       }
     }
     true
@@ -55,29 +53,6 @@ fn is_valid_impl_head_type(env: &CoreLintEnv<'_>, ty: &Arc<Ty>, ns: &str, depth:
 }
 
 impl Linter<'_, '_> {
-  pub(super) fn check_proc_type_signature_args(
-    &mut self,
-    expected_args: &[Arc<Ty>],
-    arg_tys: &[Arc<Ty>],
-    allow_var: bool,
-    label: &str,
-  ) {
-    let var_tail = allow_var
-      .then(|| expected_args.last().filter(|t| matches!(t.as_ref(), Ty::Variadic(_))))
-      .flatten();
-    for (idx, actual) in arg_tys.iter().enumerate() {
-      if let Some(exp) = expected_args.get(idx).or(var_tail) {
-        let target = match exp.as_ref() {
-          Ty::Variadic(inner) => inner.as_ref(),
-          other => other,
-        };
-        if !target.contains_dynamic() && !target.contains_type_var() {
-          self.check_subtype_desc(actual, target, &format!("{label} argument #{idx}"));
-        }
-      }
-    }
-  }
-
   fn verify_foldl_shortcut_proc(
     &mut self,
     raw_args: Option<&[TypedExpr]>,
@@ -285,7 +260,7 @@ impl Linter<'_, '_> {
     }
     let (env, ns) = (self.env, self.ns);
     let foldl_norm: Vec<Arc<Ty>>;
-    let arg_tys: &[Arc<Ty>] = if matches!(proc, CalcitProc::Foldl | CalcitProc::NativeListFoldl)
+    let arg_tys: &[Arc<Ty>] = if proc == CalcitProc::NativeListFoldl
       && let Some(coll) = arg_tys.first()
       && let u_coll = env.unfold_type_alias(coll, ns)
       && matches!(u_coll.as_ref(), Ty::Map(_, _) | Ty::Set(_))
@@ -467,10 +442,6 @@ impl Linter<'_, '_> {
       && let Some(fn_sig) = cs.resolve_to_fn()
     {
       return self.check_fn_signature_call(&fn_sig, proc.arity(), true, arg_tys, hint, label);
-    }
-    if let Some(proc_sig) = proc.get_type_signature() {
-      self.check_proc_type_signature_args(&proc_sig.arg_types, arg_tys, false, label);
-      return Some(proc_sig.return_type.clone());
     }
     self.fail(
       ErrKind::UnresolvedGlobal,

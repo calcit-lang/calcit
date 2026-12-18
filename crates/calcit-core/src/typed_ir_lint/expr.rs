@@ -15,7 +15,10 @@ use super::CoreLintErrorKind as ErrKind;
 use super::calls::{CallLintArgs, has_never, lookup_global_value_type};
 use super::defs::{LintCtx, Linter, LocalScope, insert_where_bounds};
 use super::generics::bind_generic_vars;
-use super::narrowing::{bind_fresh_local, eval_static_type_predicate, join_branches_with_decode_fallback, narrow_scopes_for_if};
+use super::narrowing::{
+  bind_fresh_local, eval_static_type_predicate, is_narrowed_local, is_narrowed_open_fn, join_branches_with_decode_fallback,
+  narrow_scopes_for_if,
+};
 
 fn ret_or_never(args: &[Arc<Ty>], ret: Arc<Ty>) -> Arc<Ty> {
   if has_never(args) { Arc::new(Ty::Never) } else { ret }
@@ -49,10 +52,10 @@ impl Linter<'_, '_> {
     }
   }
   fn resolve_struct_target(&mut self, target_ty: &Arc<Ty>, desc: &str) -> Option<(Arc<CalcitStructDef>, Vec<Arc<Ty>>)> {
-    let Some(resolved) = self.env.resolve_struct(target_ty, self.ns) else {
-      return self.fail_expect(ErrKind::InvalidStructOp, desc, target_ty, "nominal struct");
-    };
-    Some(resolved)
+    self
+      .env
+      .resolve_struct(target_ty, self.ns)
+      .or_else(|| self.fail_expect(ErrKind::InvalidStructOp, desc, target_ty, "nominal struct"))
   }
   fn resolve_struct_field_ty(
     &mut self,
@@ -183,7 +186,7 @@ impl Linter<'_, '_> {
         let Some(bound_ty) = scope.get(&(sym.clone(), *idx)) else {
           return self.fail(ErrKind::UnboundLocal, format!("unbound local variable `{display_sym}` (idx {idx})"));
         };
-        if !scope.contains_key(&(Arc::from(format!("#narrowed:{sym}")), *idx)) {
+        if !is_narrowed_local(scope, sym, *idx) {
           self.check_node_annotation(&format!("local `{display_sym}`"), &expr.ty, bound_ty, false);
         }
         Some(bound_ty.clone())
@@ -330,7 +333,7 @@ impl Linter<'_, '_> {
         let (callee_ty, resolved) = (self.verify_expr(callee, scope)?, self.verify_exprs(args, scope)?);
         let unfolded = env.unfold_type_alias(&callee_ty, ns);
         let is_open_fn = matches!(unfolded.as_ref(), Ty::DynFn)
-          && matches!(&callee.kind, Kind::Local { sym, idx } if scope.contains_key(&(Arc::from(format!("#narrowed_open_fn:{sym}")), *idx)));
+          && matches!(&callee.kind, Kind::Local { sym, idx } if is_narrowed_open_fn(scope, sym, *idx));
         if self.allow_decode_dyn
           && (matches!(unfolded.as_ref(), Ty::Dynamic)
             || (self.js_target_mode && matches!(unfolded.as_ref(), Ty::JsObject))
@@ -487,8 +490,8 @@ impl Linter<'_, '_> {
             "anonymous enum construction `:{variant}` without nominal `enum_def` is forbidden in Typed Core"
           ));
         };
+        let resolved: Vec<_> = payload_tys.into_iter().collect::<Option<Vec<_>>>()?;
         if Ty::is_anonymous_enum_def(def) {
-          let resolved: Vec<_> = payload_tys.into_iter().collect::<Option<Vec<_>>>()?;
           for (idx, pt) in resolved.iter().enumerate() {
             self.check_no_dynamic(pt, self.allow_decode_dyn, &format!("anonymous enum `:{variant}` payload #{idx}"));
           }
@@ -514,7 +517,6 @@ impl Linter<'_, '_> {
         if pl != va {
           return self.fail_enum(format!("enum `{en}` variant `:{variant}` expects {va} payload(s), got {pl}"));
         }
-        let resolved: Vec<_> = payload_tys.into_iter().collect::<Option<Vec<_>>>()?;
         let items: Vec<_> = var_def
           .payload_types()
           .iter()

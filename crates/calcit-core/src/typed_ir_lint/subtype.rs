@@ -23,12 +23,12 @@ impl<'a> CoreLintEnv<'a> {
     ns: &str,
     assumed: &mut HashSet<(String, String)>,
   ) -> bool {
-    let norm = |ty: &Ty| match self.unfold_raw(ty, ns) {
-      u if matches!(u.as_ref(), Ty::TraitDef(_)) => match u.as_ref() {
+    let norm = |ty: &Ty| {
+      let u = self.unfold_raw(ty, ns);
+      match u.as_ref() {
         Ty::TraitDef(t) => Arc::new(Ty::trait_bound(t.clone())),
-        _ => unreachable!(),
-      },
-      u => u,
+        _ => u,
+      }
     };
     let (u_actual, u_expected) = (norm(raw_actual), norm(raw_expected));
     let (actual, expected) = (u_actual.as_ref(), u_expected.as_ref());
