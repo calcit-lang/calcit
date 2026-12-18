@@ -2135,3 +2135,90 @@ impl TypeProof {
     }
   }
 }
+
+/// Policy flags for [`join_open_peer_supertype`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct OpenPeerJoinOptions {
+  pub(crate) join_numeric_to_number: bool,
+  pub(crate) join_distinct_structs: bool,
+  pub(crate) join_trait_sets: bool,
+}
+
+/// Shared open-peer supertype lattice join used by Typed IR elaboration and CoreLint.
+pub(crate) fn join_open_peer_supertype(
+  left: &Arc<CalcitTypeAnnotation>,
+  right: &Arc<CalcitTypeAnnotation>,
+  opts: OpenPeerJoinOptions,
+  is_struct: impl Fn(&CalcitTypeAnnotation) -> bool,
+  is_anon_enum: impl Fn(&CalcitTypeAnnotation) -> bool,
+  is_fn: impl Fn(&CalcitTypeAnnotation) -> bool,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  use CalcitTypeAnnotation as Ty;
+  if opts.join_numeric_to_number
+    && matches!(left.as_ref(), Ty::Number | Ty::Numeric(_))
+    && matches!(right.as_ref(), Ty::Number | Ty::Numeric(_))
+  {
+    return Some(Arc::new(Ty::Number));
+  }
+  let (l_open_s, r_open_s) = (left.is_any_struct_family(), right.is_any_struct_family());
+  if (l_open_s && (r_open_s || is_struct(right)))
+    || (r_open_s && is_struct(left))
+    || (opts.join_distinct_structs && is_struct(left) && is_struct(right))
+  {
+    return Some(Arc::new(Ty::OpenFamily(OpenTypeFamily::Struct)));
+  }
+  if is_anon_enum(left) && is_anon_enum(right) {
+    return Some(Ty::anonymous_enum_type());
+  }
+  let (l_open_f, r_open_f) = (left.is_any_fn_family(), right.is_any_fn_family());
+  if (l_open_f && (r_open_f || is_fn(right))) || (r_open_f && is_fn(left)) {
+    return Some(Arc::new(Ty::DynFn));
+  }
+  if opts.join_trait_sets && matches!(left.as_ref(), Ty::TraitSet(_)) && matches!(right.as_ref(), Ty::TraitSet(_)) {
+    return Some(Arc::new(Ty::OpenFamily(OpenTypeFamily::TraitDef)));
+  }
+  match (left.as_ref(), right.as_ref()) {
+    (Ty::EnumDef(_), Ty::EnumDef(_)) => Some(Arc::new(Ty::OpenFamily(OpenTypeFamily::EnumDef))),
+    (Ty::StructDef(_), Ty::StructDef(_)) => Some(Arc::new(Ty::OpenFamily(OpenTypeFamily::StructDef))),
+    (Ty::Nil, _) if !right.contains_dynamic() => Some(Ty::lift_with_nil(right)),
+    (_, Ty::Nil) if !left.contains_dynamic() => Some(Ty::lift_with_nil(left)),
+    _ => None,
+  }
+}
+
+/// Qualify declaration-owned type references in `owner_ns` when present and
+/// substitute nominal generic `bindings`.
+pub(crate) fn instantiate_nominal_member_type(
+  owner_ns: Option<&str>,
+  raw_tmpl: &Arc<CalcitTypeAnnotation>,
+  bindings: &TypeBindings,
+  qualify: impl FnOnce(&Arc<CalcitTypeAnnotation>, &str) -> Arc<CalcitTypeAnnotation>,
+) -> Arc<CalcitTypeAnnotation> {
+  let qualified = match owner_ns.filter(|ns| !ns.is_empty()) {
+    Some(ns) => qualify(raw_tmpl, ns),
+    None => raw_tmpl.clone(),
+  };
+  CalcitTypeAnnotation::subst_type_vars_opt(&qualified, bindings)
+}
+
+/// Materialize applied generic arguments from `bindings`, defaulting unbound
+/// slots to `Dynamic` when `fallback_dynamic` matches or `Never` otherwise.
+pub(crate) fn finalize_nominal_generic_args(
+  generics: &[Arc<str>],
+  bindings: &TypeBindings,
+  fallback_dynamic: impl Fn(&Arc<str>, &str) -> bool,
+) -> Vec<Arc<CalcitTypeAnnotation>> {
+  generics
+    .iter()
+    .map(|g| {
+      bindings.get(g).cloned().unwrap_or_else(|| {
+        let bare = source_type_variable(g).trim_start_matches('\'');
+        if fallback_dynamic(g, bare) {
+          crate::calcit::DYNAMIC_TYPE.clone()
+        } else {
+          Arc::new(CalcitTypeAnnotation::Never)
+        }
+      })
+    })
+    .collect()
+}

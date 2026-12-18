@@ -141,6 +141,25 @@ impl CalcitEnumDef {
       .collect()
   }
 
+  /// Resolve substituted payload types for `&enum:nth` given `applied_args` and an
+  /// optional 1-based slot index (`Some(k)` with `k >= 1`, or `None` for a dynamic index).
+  /// Returns `None` when the index is dynamic on a multi-variant or payloadless enum.
+  pub(crate) fn nth_payload_slot_types(
+    &self,
+    applied_args: &[Arc<CalcitTypeAnnotation>],
+    nth_index: Option<usize>,
+  ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+    let subst = super::type_annotation::build_type_var_subst(self.generics(), applied_args);
+    match nth_index {
+      Some(k) if k >= 1 => Some(self.payload_types_at_slot(Some(k - 1), &subst)),
+      Some(_) => None,
+      None if self.variants().len() == 1 && !self.variants()[0].payload_types().is_empty() => {
+        Some(self.payload_types_at_slot(None, &subst))
+      }
+      None => None,
+    }
+  }
+
   /// Return a cloned enum definition with every variant payload annotation transformed
   /// directly, preserving parameterized container payloads (`List<T>`, `Map<K, V>`, `Set<T>`,
   /// `Tuple`, `Ref`, etc.) without a lossy `Calcit` serialization roundtrip.
@@ -165,6 +184,21 @@ impl CalcitEnumDef {
       declaration_variants: self.declaration_variants.clone(),
       impls: self.impls.clone(),
       variant_index: self.variant_index.clone(),
+    }
+  }
+
+  /// Transform every variant payload type and attach `ns/def` as `definition_ref` when absent.
+  pub fn with_qualified_payloads(
+    &self,
+    ns: &str,
+    def: &str,
+    map_type: impl FnMut(&Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation>,
+  ) -> Self {
+    let mapped = self.map_payload_types(map_type);
+    if mapped.definition_ref().is_none() {
+      mapped.with_definition_ref(ns, def)
+    } else {
+      mapped
     }
   }
 

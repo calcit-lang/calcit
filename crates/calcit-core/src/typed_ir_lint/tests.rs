@@ -4409,3 +4409,112 @@ fn shared_phase4_structural_join_fn_poly_fs_and_nominal_helpers_cover_cross_pass
   );
   assert!(inst_fail_bound.is_none());
 }
+
+#[test]
+fn shared_phase5_nominal_join_arity_and_slot_helpers_stay_consistent() {
+  use crate::calcit::type_annotation::{
+    OpenPeerJoinOptions, finalize_nominal_generic_args, instantiate_nominal_member_type, join_open_peer_supertype,
+  };
+  use crate::calcit::{CalcitProc, CalcitTrait, OpenTypeFamily, ProcArity};
+
+  // 1. Nominal definition qualification preserves structure and qualifies fields/payloads/methods
+  let raw_ref = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("Elem"), Arc::new(vec![])));
+  let mut box_def = CalcitStructDef::from_fields(EdnTag::new("Box"), vec![EdnTag::new("item")]);
+  box_def.field_types = Arc::new(vec![raw_ref.clone()]);
+  let qual_box = box_def.with_qualified_fields("demo.box", "Box", |t| {
+    if matches!(t.as_ref(), CalcitTypeAnnotation::TypeRef(n, _) if n.as_ref() == "Elem") {
+      Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("demo.box/Elem"), Arc::new(vec![])))
+    } else {
+      t.clone()
+    }
+  });
+  assert_eq!(qual_box.definition_ref.as_deref(), Some("demo.box/Box"));
+  assert_eq!(
+    qual_box.field_types[0].as_ref(),
+    &CalcitTypeAnnotation::TypeRef(Arc::from("demo.box/Elem"), Arc::new(vec![]))
+  );
+
+  let raw_trait = CalcitTrait::new(EdnTag::new("Show"), vec![EdnTag::new("show")], vec![raw_ref]);
+  let qual_trait = raw_trait.with_qualified_methods("demo.show", "Show", |_| Arc::new(CalcitTypeAnnotation::String));
+  assert_eq!(qual_trait.definition_ref.as_deref(), Some("demo.show/Show"));
+  assert_eq!(qual_trait.method_types[0].as_ref(), &CalcitTypeAnnotation::String);
+
+  // 2. Fn runtime_arity attachment only populates when unset
+  let fn_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation::simple(
+    vec![],
+    vec![num_ty()],
+    None,
+    num_ty(),
+    HashSet::new(),
+  ))));
+  let arity = Some(ProcArity { min: 1, max: Some(2) });
+  let updated_fn = CalcitTypeAnnotation::with_runtime_arity_if_unset(&fn_ty, arity).expect("updated arity");
+  assert!(CalcitTypeAnnotation::with_runtime_arity_if_unset(&updated_fn, arity).is_none());
+
+  // 3. Shared open-peer supertype join and cached anonymous enum type
+  assert!(Arc::ptr_eq(
+    &CalcitTypeAnnotation::anonymous_enum_type(),
+    &CalcitTypeAnnotation::anonymous_enum_type()
+  ));
+  let s1 = Arc::new(CalcitStructDef::from_fields(EdnTag::new("A"), vec![]).with_definition_ref("demo", "A"));
+  let s2 = Arc::new(CalcitStructDef::from_fields(EdnTag::new("B"), vec![]).with_definition_ref("demo", "B"));
+  let t1 = Arc::new(CalcitTypeAnnotation::struct_type(s1));
+  let t2 = Arc::new(CalcitTypeAnnotation::struct_type(s2));
+  assert_eq!(
+    join_open_peer_supertype(
+      &t1,
+      &t2,
+      OpenPeerJoinOptions::default(),
+      |t| t.resolve_to_struct().is_some(),
+      |_| false,
+      |_| false,
+    ),
+    None
+  );
+  assert_eq!(
+    join_open_peer_supertype(
+      &t1,
+      &t2,
+      OpenPeerJoinOptions {
+        join_distinct_structs: true,
+        ..Default::default()
+      },
+      |t| t.resolve_to_struct().is_some(),
+      |_| false,
+      |_| false,
+    ),
+    Some(Arc::new(CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::Struct)))
+  );
+
+  // 4. Shared nominal member instantiation, generic finalization, and enum slot resolution
+  let mut bindings = HashMap::new();
+  bindings.insert(Arc::from("T"), str_ty());
+  let inst = instantiate_nominal_member_type(
+    Some("demo"),
+    &Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+    &bindings,
+    |t, _| t.clone(),
+  );
+  assert_eq!(inst.as_ref(), &CalcitTypeAnnotation::String);
+  let args = finalize_nominal_generic_args(&[Arc::from("T"), Arc::from("U")], &bindings, |_, bare| bare == "U");
+  assert_eq!(args, vec![str_ty(), Arc::new(CalcitTypeAnnotation::Dynamic)]);
+
+  let shape_enum = make_shape_enum_def();
+  assert_eq!(shape_enum.nth_payload_slot_types(&[], Some(1)), Some(vec![num_ty(), num_ty()]));
+  assert_eq!(shape_enum.nth_payload_slot_types(&[], Some(5)), Some(vec![]));
+  assert_eq!(shape_enum.nth_payload_slot_types(&[], None), None);
+
+  let ctor_enum = TypedExpr {
+    ty: CalcitTypeAnnotation::anonymous_enum_type(),
+    location: None,
+    kind: TypedExprKind::CallProc {
+      proc: CalcitProc::NativeEnum,
+      args: vec![TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Tag),
+        location: None,
+        kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("ok"))),
+      }],
+    },
+  };
+  assert_eq!(ctor_enum.enum_tag_slot_type().as_ref(), &CalcitTypeAnnotation::Tag);
+}

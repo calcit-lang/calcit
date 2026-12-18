@@ -86,43 +86,21 @@ fn encode_type_alias_for_external_schemas(
 }
 
 pub(super) fn qualify_struct_def_in_ns(raw: &CalcitStructDef, ns: &str, def_name: &str) -> Arc<CalcitStructDef> {
-  let mut cloned = if raw.definition_ref.is_some() {
-    raw.clone()
-  } else {
-    raw.clone().with_definition_ref(ns, def_name)
-  };
-  cloned.field_types = Arc::new(
-    cloned
-      .field_types
-      .iter()
-      .map(|ft| qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(ft), ns))
-      .collect(),
-  );
-  Arc::new(cloned)
+  Arc::new(raw.with_qualified_fields(ns, def_name, |ft| {
+    qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(ft), ns)
+  }))
 }
 
 pub(super) fn qualify_enum_def_in_ns(raw: &CalcitEnumDef, ns: &str, def_name: &str) -> Arc<CalcitEnumDef> {
-  let mut mapped = raw.map_payload_types(|pt| qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(pt), ns));
-  if mapped.definition_ref().is_none() {
-    mapped = mapped.with_definition_ref(ns, def_name);
-  }
-  Arc::new(mapped)
+  Arc::new(raw.with_qualified_payloads(ns, def_name, |pt| {
+    qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(pt), ns)
+  }))
 }
 
 pub(super) fn qualify_trait_def_in_ns(raw: &CalcitTrait, ns: &str, def_name: &str) -> Arc<CalcitTrait> {
-  let mut cloned = if raw.definition_ref.is_some() {
-    raw.clone()
-  } else {
-    raw.clone().with_definition_ref(ns, def_name)
-  };
-  cloned.method_types = Arc::new(
-    cloned
-      .method_types
-      .iter()
-      .map(|mt| qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(mt), ns))
-      .collect(),
-  );
-  Arc::new(cloned)
+  Arc::new(raw.with_qualified_methods(ns, def_name, |mt| {
+    qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(mt), ns)
+  }))
 }
 
 fn resolve_type_slots_in_slice(

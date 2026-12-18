@@ -981,21 +981,13 @@ pub(super) fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<
               && let Some(var_def) = def.variants().iter().find(|v| v.tag == *variant)
               && var_def.payload_types().len() == payloads.len()
             {
-              let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> =
-                def.generics().iter().cloned().zip(exp_args.iter().cloned()).collect();
-              let enum_owner_ns = def.definition_ref().and_then(|r| r.rsplit_once('/').map(|(n, _)| n));
-              let mut all_payloads_ok = true;
-              for (payload, raw_tmpl) in payloads.iter_mut().zip(var_def.payload_types().iter()) {
-                let qual_tmpl = match enum_owner_ns {
-                  Some(ns) => qualify_schema_type_refs_in_ns(raw_tmpl, ns),
-                  None => raw_tmpl.clone(),
-                };
-                let expected_payload = qual_tmpl.substitute_type_vars(&bindings);
-                coerce_expr_to_expected_type(payload, &expected_payload);
-                if is_dynamic_expr_type(&payload.ty) || !payload.ty.as_ref().is_proven_for(expected_payload.as_ref()) {
-                  all_payloads_ok = false;
-                }
-              }
+              let bindings = crate::calcit::type_annotation::build_type_var_subst(def.generics(), exp_args);
+              let all_payloads_ok = coerce_nominal_member_pairs(
+                def.declaring_ns(),
+                &bindings,
+                payloads.iter_mut().zip(var_def.payload_types().iter()),
+                false,
+              );
               if all_payloads_ok && !type_has_empty_never_slot(expected) {
                 expr.ty = expected.clone();
               }
@@ -1010,25 +1002,13 @@ pub(super) fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<
               && let Some(exp_args) = exp_type_args
               && exp_args.len() == def.generics.len()
             {
-              let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> =
-                def.generics.iter().cloned().zip(exp_args.iter().cloned()).collect();
-              let struct_owner_ns = def.definition_ref.as_deref().and_then(|r| r.rsplit_once('/').map(|(n, _)| n));
-              let mut all_fields_ok = true;
-              for (field_name, field_expr) in fields.iter_mut() {
-                if let Some(idx) = def.fields.iter().position(|f| f == field_name)
-                  && let Some(raw_tmpl) = def.field_types.get(idx)
-                {
-                  let qual_tmpl = match struct_owner_ns {
-                    Some(ns) => qualify_schema_type_refs_in_ns(raw_tmpl, ns),
-                    None => raw_tmpl.clone(),
-                  };
-                  let expected_field = qual_tmpl.substitute_type_vars(&bindings);
-                  coerce_expr_to_expected_type(field_expr, &expected_field);
-                  if is_dynamic_expr_type(&field_expr.ty) || !field_expr.ty.as_ref().is_proven_for(expected_field.as_ref()) {
-                    all_fields_ok = false;
-                  }
-                }
-              }
+              let bindings = crate::calcit::type_annotation::build_type_var_subst(&def.generics, exp_args);
+              let pairs = fields.iter_mut().filter_map(|(field_name, field_expr)| {
+                let idx = def.index_of(field_name.ref_str())?;
+                let raw_tmpl = def.field_types.get(idx)?;
+                Some((field_expr, raw_tmpl))
+              });
+              let all_fields_ok = coerce_nominal_member_pairs(def.declaring_ns(), &bindings, pairs, false);
               if all_fields_ok && !type_has_empty_never_slot(expected) {
                 expr.ty = expected.clone();
               }
@@ -1199,38 +1179,24 @@ pub(super) fn infer_homogeneous_type<'a>(tys: impl Iterator<Item = &'a Arc<Calci
           && (!current.contains_type_var() || type_has_empty_never_slot(ty))
           && ty.as_ref().is_proven_for(current.as_ref()) => {}
       Some(current) => {
-        if matches!(current.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
-          && matches!(ty.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
-        {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::Number));
-        } else if matches!(current.as_ref(), CalcitTypeAnnotation::StructDef(_))
-          && matches!(ty.as_ref(), CalcitTypeAnnotation::StructDef(_))
-        {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::StructDef)));
-        } else if matches!(current.as_ref(), CalcitTypeAnnotation::EnumDef(_))
-          && matches!(ty.as_ref(), CalcitTypeAnnotation::EnumDef(_))
-        {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::EnumDef)));
-        } else if matches!(current.as_ref(), CalcitTypeAnnotation::TraitSet(_))
-          && matches!(ty.as_ref(), CalcitTypeAnnotation::TraitSet(_))
-        {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::TraitDef)));
-        } else if is_closed_struct_family_member(current) && is_closed_struct_family_member(ty) {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct)));
-        } else if is_adhoc_anonymous_enum_type(current) && is_adhoc_anonymous_enum_type(ty) {
-          inferred = Some(Arc::new(CalcitTypeAnnotation::enum_type(
-            crate::calcit::internal_anonymous_enum_def(),
-          )));
-        } else if matches!(current.as_ref(), CalcitTypeAnnotation::Nil) && !is_dynamic_expr_type(ty) {
-          inferred = Some(match ty.as_ref() {
-            CalcitTypeAnnotation::Nullable(_) => ty.clone(),
-            _ => Arc::new(CalcitTypeAnnotation::Nullable(ty.clone())),
-          });
-        } else if matches!(ty.as_ref(), CalcitTypeAnnotation::Nil) && !is_dynamic_expr_type(current) {
-          inferred = Some(match current.as_ref() {
-            CalcitTypeAnnotation::Nullable(_) => current.clone(),
-            _ => Arc::new(CalcitTypeAnnotation::Nullable(current.clone())),
-          });
+        if let Some(joined) = crate::calcit::type_annotation::join_open_peer_supertype(
+          current,
+          ty,
+          crate::calcit::type_annotation::OpenPeerJoinOptions {
+            join_numeric_to_number: true,
+            join_distinct_structs: true,
+            join_trait_sets: true,
+          },
+          |t| t.resolve_to_struct().is_some() && !is_dynamic_expr_type(t),
+          |t| {
+            matches!(
+              t,
+              CalcitTypeAnnotation::Enum(def, args) if args.is_empty() && CalcitTypeAnnotation::is_anonymous_enum_def(def)
+            )
+          },
+          |_| false,
+        ) {
+          inferred = Some(joined);
         } else if let CalcitTypeAnnotation::Nullable(inner) = current.as_ref()
           && !is_dynamic_expr_type(inner)
           && !is_dynamic_expr_type(ty)
@@ -1268,20 +1234,6 @@ pub(super) fn infer_homogeneous_type<'a>(tys: impl Iterator<Item = &'a Arc<Calci
     }
   }
   inferred.unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never))
-}
-
-fn is_closed_struct_family_member(ty: &Arc<CalcitTypeAnnotation>) -> bool {
-  if matches!(ty.as_ref(), CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct)) {
-    return true;
-  }
-  ty.resolve_to_struct().is_some() && !is_dynamic_expr_type(ty)
-}
-
-fn is_adhoc_anonymous_enum_type(ty: &Arc<CalcitTypeAnnotation>) -> bool {
-  matches!(
-    ty.as_ref(),
-    CalcitTypeAnnotation::Enum(def, args) if args.is_empty() && def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum")
-  )
 }
 
 fn resolve_struct_def_from_expr(
@@ -1392,44 +1344,61 @@ pub(super) fn resolve_trait_def_from_expr(expr: &Calcit, compiled: &program::Com
   }
 }
 
+fn coerce_nominal_member_pairs<'a>(
+  owner_ns: Option<&str>,
+  bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+  pairs: impl Iterator<Item = (&'a mut TypedExpr, &'a Arc<CalcitTypeAnnotation>)>,
+  skip_ungrounded_target: bool,
+) -> bool {
+  let mut all_ok = true;
+  for (member_expr, raw_tmpl) in pairs {
+    let expected_member =
+      crate::calcit::type_annotation::instantiate_nominal_member_type(owner_ns, raw_tmpl, bindings, qualify_schema_type_refs_in_ns);
+    if skip_ungrounded_target
+      && (is_dynamic_expr_type(&expected_member) || expected_member.contains_type_var() || type_has_empty_never_slot(&expected_member))
+    {
+      continue;
+    }
+    coerce_expr_to_expected_type(member_expr, &expected_member);
+    if is_dynamic_expr_type(&member_expr.ty) || !member_expr.ty.as_ref().is_proven_for(expected_member.as_ref()) {
+      all_ok = false;
+    }
+  }
+  all_ok
+}
+
+fn grounded_nominal_bindings(
+  generics: &[Arc<str>],
+  applied_args: &[Arc<CalcitTypeAnnotation>],
+) -> HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> {
+  let mut bindings = HashMap::new();
+  if generics.is_empty() || applied_args.len() != generics.len() {
+    return bindings;
+  }
+  for (g, a) in generics.iter().zip(applied_args.iter()) {
+    if !is_dynamic_expr_type(a) && !a.contains_type_var() && !type_has_empty_never_slot(a) {
+      bindings.insert(g.clone(), a.clone());
+    }
+  }
+  bindings
+}
+
 fn coerce_struct_construct_fields(
   struct_def: &Arc<CalcitStructDef>,
   constructed_ty: &Arc<CalcitTypeAnnotation>,
   fields: &mut [(EdnTag, TypedExpr)],
 ) {
-  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
-  if !struct_def.generics.is_empty()
-    && let CalcitTypeAnnotation::Struct(_, args) = constructed_ty.as_ref()
-    && args.len() == struct_def.generics.len()
-  {
-    for (g, a) in struct_def.generics.iter().zip(args.iter()) {
-      if !is_dynamic_expr_type(a) && !a.contains_type_var() && !type_has_empty_never_slot(a) {
-        bindings.insert(g.clone(), a.clone());
-      }
-    }
-  }
-  let struct_owner_ns = struct_def
-    .definition_ref
-    .as_deref()
-    .and_then(|r| r.rsplit_once('/').map(|(n, _)| n));
-  for (field_tag, field_expr) in fields.iter_mut() {
-    if let Some(idx) = struct_def.index_of(field_tag.ref_str())
-      && let Some(raw_tmpl) = struct_def.field_types.get(idx)
-    {
-      let qual_tmpl = match struct_owner_ns {
-        Some(ns) => qualify_schema_type_refs_in_ns(raw_tmpl, ns),
-        None => raw_tmpl.clone(),
-      };
-      let expected_field = if bindings.is_empty() {
-        qual_tmpl
-      } else {
-        qual_tmpl.substitute_type_vars(&bindings)
-      };
-      if !is_dynamic_expr_type(&expected_field) && !expected_field.contains_type_var() && !type_has_empty_never_slot(&expected_field) {
-        coerce_expr_to_expected_type(field_expr, &expected_field);
-      }
-    }
-  }
+  let bindings = if let CalcitTypeAnnotation::Struct(_, args) = constructed_ty.as_ref() {
+    grounded_nominal_bindings(&struct_def.generics, args)
+  } else {
+    HashMap::new()
+  };
+  let pairs = fields.iter_mut().filter_map(|(field_tag, field_expr)| {
+    let idx = struct_def.index_of(field_tag.ref_str())?;
+    let raw_tmpl = struct_def.field_types.get(idx)?;
+    Some((field_expr, raw_tmpl))
+  });
+  let _ = coerce_nominal_member_pairs(struct_def.declaring_ns(), &bindings, pairs, true);
 }
 
 fn coerce_enum_construct_payloads(
@@ -1441,35 +1410,17 @@ fn coerce_enum_construct_payloads(
   let Some(var_def) = enum_def.find_variant_by_name(variant.ref_str()) else {
     return;
   };
-  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
-  if !enum_def.generics().is_empty()
-    && let CalcitTypeAnnotation::Enum(_, args) = constructed_ty.as_ref()
-    && args.len() == enum_def.generics().len()
-  {
-    for (g, a) in enum_def.generics().iter().zip(args.iter()) {
-      if !is_dynamic_expr_type(a) && !a.contains_type_var() && !type_has_empty_never_slot(a) {
-        bindings.insert(g.clone(), a.clone());
-      }
-    }
-  }
-  let enum_owner_ns = enum_def.definition_ref().and_then(|r| r.rsplit_once('/').map(|(n, _)| n));
-  for (payload, raw_tmpl) in payloads.iter_mut().zip(var_def.payload_types().iter()) {
-    let qual_tmpl = match enum_owner_ns {
-      Some(ns) => qualify_schema_type_refs_in_ns(raw_tmpl, ns),
-      None => raw_tmpl.clone(),
-    };
-    let expected_payload = if bindings.is_empty() {
-      qual_tmpl
-    } else {
-      qual_tmpl.substitute_type_vars(&bindings)
-    };
-    if !is_dynamic_expr_type(&expected_payload)
-      && !expected_payload.contains_type_var()
-      && !type_has_empty_never_slot(&expected_payload)
-    {
-      coerce_expr_to_expected_type(payload, &expected_payload);
-    }
-  }
+  let bindings = if let CalcitTypeAnnotation::Enum(_, args) = constructed_ty.as_ref() {
+    grounded_nominal_bindings(enum_def.generics(), args)
+  } else {
+    HashMap::new()
+  };
+  let _ = coerce_nominal_member_pairs(
+    enum_def.declaring_ns(),
+    &bindings,
+    payloads.iter_mut().zip(var_def.payload_types().iter()),
+    true,
+  );
 }
 
 pub(super) fn infer_struct_construct_type(
@@ -1491,20 +1442,9 @@ pub(super) fn infer_struct_construct_type(
       collect_type_var_bindings(expected_ty, &expr.ty, &mut bindings);
     }
   }
-  let applied_args: Vec<Arc<CalcitTypeAnnotation>> = struct_def
-    .generics
-    .iter()
-    .map(|g| {
-      bindings.get(g).cloned().unwrap_or_else(|| {
-        let bare = crate::calcit::type_annotation::source_type_variable(g).trim_start_matches('\'');
-        if dynamic_generics.contains(g) || dynamic_generics.contains(bare) {
-          DYNAMIC_TYPE.clone()
-        } else {
-          Arc::new(CalcitTypeAnnotation::Never)
-        }
-      })
-    })
-    .collect();
+  let applied_args = crate::calcit::type_annotation::finalize_nominal_generic_args(&struct_def.generics, &bindings, |g, bare| {
+    dynamic_generics.contains(g) || dynamic_generics.contains(bare)
+  });
   Arc::new(CalcitTypeAnnotation::Struct(struct_def.clone(), Arc::new(applied_args)))
 }
 
@@ -1524,20 +1464,9 @@ pub(super) fn infer_enum_construct_type(
       collect_type_var_bindings(expected_ty, &payload.ty, &mut bindings);
     }
   }
-  let applied_args: Vec<Arc<CalcitTypeAnnotation>> = enum_def
-    .generics()
-    .iter()
-    .map(|g| {
-      bindings.get(g).cloned().unwrap_or_else(|| {
-        let bare = crate::calcit::type_annotation::source_type_variable(g).trim_start_matches('\'');
-        if present_generics.contains(g) || present_generics.contains(bare) {
-          DYNAMIC_TYPE.clone()
-        } else {
-          Arc::new(CalcitTypeAnnotation::Never)
-        }
-      })
-    })
-    .collect();
+  let applied_args = crate::calcit::type_annotation::finalize_nominal_generic_args(enum_def.generics(), &bindings, |g, bare| {
+    present_generics.contains(g) || present_generics.contains(bare)
+  });
   Arc::new(CalcitTypeAnnotation::Enum(enum_def.clone(), Arc::new(applied_args)))
 }
 

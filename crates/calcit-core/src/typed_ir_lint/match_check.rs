@@ -12,7 +12,6 @@ use crate::typed_ir::{TypedExpr, TypedMatchArm, TypedMatchPattern};
 use super::CoreLintErrorKind as ErrKind;
 use super::defs::{Linter, LocalScope};
 use super::env::def_owner_ns;
-use super::expr::qualify_and_subst;
 use super::narrowing::{bind_fresh_local, join_branches_with_decode_fallback};
 
 impl Linter<'_, '_> {
@@ -117,7 +116,10 @@ impl Linter<'_, '_> {
             if b.ty.contains_dynamic() {
               self.check_no_dynamic(&b.ty, self.allow_decode_dyn, &format!("`match` arm `:{tag}` binding `{}`", b.sym));
             } else if let Some(raw_pt) = closed_payloads.and_then(|ps| ps.get(b_idx)) {
-              let exp_ty = qualify_and_subst(env, enum_ns, raw_pt, &gen_bindings);
+              let exp_ty =
+                crate::calcit::type_annotation::instantiate_nominal_member_type(Some(enum_ns), raw_pt, &gen_bindings, |t, n| {
+                  env.qualify_type_refs_in_ns(t, n)
+                });
               if !matches!(exp_ty.as_ref(), Ty::Never) && !env.types_equivalent(&b.ty, &exp_ty, ns) {
                 let desc = format!("`match` arm `:{tag}` binding `{}` (#{b_idx})", b.sym);
                 self.expect_ty(ErrKind::InvalidMatch, &desc, &b.ty, &exp_ty);

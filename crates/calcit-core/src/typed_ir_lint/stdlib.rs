@@ -52,19 +52,11 @@ impl CoreStdlibIndex {
           }
           match resolve_type_def_from_code(&code) {
             Some(Calcit::StructDef(s)) => {
-              let mut c = if s.definition_ref.is_none() {
-                s.as_ref().clone().with_definition_ref(ns, name)
-              } else {
-                s.as_ref().clone()
-              };
-              c.field_types = Arc::new(c.field_types.iter().map(|ft| qualify_core_type_refs(ft, file)).collect());
+              let c = s.with_qualified_fields(ns, name, |ft| qualify_core_type_refs(ft, file));
               idx.structs.insert(key.clone(), Arc::new(c));
             }
             Some(Calcit::EnumDef(e)) => {
-              let mut m = e.map_payload_types(|pt| qualify_core_type_refs(pt, file));
-              if m.definition_ref().is_none() {
-                m = m.with_definition_ref(ns, name);
-              }
+              let m = e.with_qualified_payloads(ns, name, |pt| qualify_core_type_refs(pt, file));
               idx.enums.insert(key.clone(), Arc::new(m));
             }
             Some(Calcit::UnionDef(u)) => {
@@ -107,13 +99,10 @@ fn with_core_proc_runtime_arity(schema: Arc<Ty>, def_name: &str, code: &Cirru) -
     leaf.as_ref()
   };
   if let (Ok(proc), Ty::Fn(sig)) = (CalcitProc::from_str(proc_name), schema.as_ref())
-    && sig.runtime_arity.is_none()
     && sig.cases.is_empty()
-    && let Some(arity) = proc.arity()
+    && let Some(updated) = Ty::with_runtime_arity_if_unset(&schema, proc.arity())
   {
-    let mut s = sig.as_ref().clone();
-    s.runtime_arity = Some(arity);
-    return Arc::new(Ty::Fn(Arc::new(s)));
+    return updated;
   }
   schema
 }

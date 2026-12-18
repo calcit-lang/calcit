@@ -17,8 +17,7 @@ use super::audit::is_dynamic_expr_type;
 use super::hof_specialize::compose_fn_map_signature;
 use super::lower_expr::lower_expr;
 use super::lower_nominal::{
-  collect_type_var_bindings, extract_enum_generic_bindings, infer_homogeneous_type, resolve_enum_def_from_type,
-  resolve_struct_field_by_index,
+  collect_type_var_bindings, infer_homogeneous_type, resolve_enum_def_from_type, resolve_struct_field_by_index,
 };
 use super::lower_program::{
   extract_embedded_hint_fn_schema, fn_type_from_typed_fn, qualify_enum_def_in_ns, qualify_struct_def_in_ns, qualify_trait_def_in_ns,
@@ -189,7 +188,7 @@ fn shortcut_reducer_payload_compatible(reducer: &TypedExpr, acc_ty: &Arc<CalcitT
   }
   match &reducer.kind {
     TypedExprKind::Lambda(lambda) => {
-      if lambda.is_async || lambda.rest_param.is_some() || lambda.params.len() != 2 {
+      if !lambda.is_shortcut_reducer() {
         return false;
       }
       let Some(tail) = lambda.body.last() else {
@@ -674,12 +673,12 @@ pub(super) fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Ar
     NativeUnion | NativeDifference | NativeSetIntersection => {
       args.first().map(|a| a.ty.clone()).unwrap_or_else(|| DYNAMIC_TYPE.clone())
     }
-    NativeEnum => Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())),
+    NativeEnum => CalcitTypeAnnotation::anonymous_enum_type(),
     NativeEnumNth => infer_enum_nth_return_type(args),
     NativeEnumAssoc => args
       .first()
       .map(|a| a.ty.clone())
-      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def()))),
+      .unwrap_or_else(CalcitTypeAnnotation::anonymous_enum_type),
     NativeStructToMap => infer_struct_to_map_return_type(args),
     NativeStructTryWith => {
       let s_ty = args.first().map(|a| a.ty.clone()).unwrap_or_else(|| DYNAMIC_TYPE.clone());
@@ -912,14 +911,13 @@ pub(super) fn infer_option_or_result_method_return_type(
   None
 }
 
-pub(super) fn homogeneous_enum_payload_slot_type(
+fn homogeneous_enum_nth_types(
   enum_ty: &CalcitTypeAnnotation,
   enum_def: &CalcitEnumDef,
-  payload_slot: usize,
+  nth_index: Option<usize>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  let generic_bindings = extract_enum_generic_bindings(enum_ty, Some(enum_def));
   let slot_tys: Vec<Arc<CalcitTypeAnnotation>> = enum_def
-    .payload_types_at_slot(Some(payload_slot), &generic_bindings)
+    .nth_payload_slot_types(enum_ty.applied_nominal_args(), nth_index)?
     .iter()
     .map(normalize_lexical_type_vars)
     .collect();
@@ -927,56 +925,29 @@ pub(super) fn homogeneous_enum_payload_slot_type(
     return None;
   }
   let hom = infer_homogeneous_type(slot_tys.iter());
-  if is_dynamic_expr_type(&hom) || matches!(hom.as_ref(), CalcitTypeAnnotation::Never) {
-    None
-  } else {
-    Some(hom)
-  }
+  (!is_dynamic_expr_type(&hom) && !matches!(hom.as_ref(), CalcitTypeAnnotation::Never)).then_some(hom)
+}
+
+pub(super) fn homogeneous_enum_payload_slot_type(
+  enum_ty: &CalcitTypeAnnotation,
+  enum_def: &CalcitEnumDef,
+  payload_slot: usize,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  homogeneous_enum_nth_types(enum_ty, enum_def, Some(payload_slot + 1))
 }
 
 fn infer_enum_nth_return_type(args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation> {
-  let Some(enum_arg) = args.first() else {
+  let (Some(enum_arg), Some(idx_arg)) = (args.first(), args.get(1)) else {
     return DYNAMIC_TYPE.clone();
   };
-  let Some(idx_arg) = args.get(1) else {
-    return DYNAMIC_TYPE.clone();
-  };
-  if let Some(idx) = idx_arg.as_non_negative_int_literal() {
-    if idx == 0 {
-      if let TypedExprKind::CallProc {
-        proc: CalcitProc::NativeEnum,
-        args: ctor_args,
-      } = &enum_arg.kind
-        && let Some(head_arg) = ctor_args.first()
-      {
-        return head_arg.ty.clone();
-      }
-      return Arc::new(CalcitTypeAnnotation::Tag);
-    }
-    let expanded = CalcitTypeAnnotation::expand_schema_alias(&enum_arg.ty);
-    if let Some(enum_def) = resolve_enum_def_from_type(&expanded)
-      && let Some(slot_ty) = homogeneous_enum_payload_slot_type(&expanded, &enum_def, idx - 1)
-    {
-      return slot_ty;
-    }
-    return DYNAMIC_TYPE.clone();
+  let lit_idx = idx_arg.as_non_negative_int_literal();
+  if lit_idx == Some(0) {
+    return enum_arg.enum_tag_slot_type();
   }
   let expanded = CalcitTypeAnnotation::expand_schema_alias(&enum_arg.ty);
-  if let Some(enum_def) = resolve_enum_def_from_type(&expanded)
-    && enum_def.variants().len() == 1
-  {
-    let generic_bindings = extract_enum_generic_bindings(&expanded, Some(&enum_def));
-    let payloads: Vec<Arc<CalcitTypeAnnotation>> = enum_def
-      .payload_types_at_slot(None, &generic_bindings)
-      .iter()
-      .map(normalize_lexical_type_vars)
-      .collect();
-    let hom = infer_homogeneous_type(payloads.iter());
-    if !is_dynamic_expr_type(&hom) && !matches!(hom.as_ref(), CalcitTypeAnnotation::Never) {
-      return hom;
-    }
-  }
-  DYNAMIC_TYPE.clone()
+  resolve_enum_def_from_type(&expanded)
+    .and_then(|enum_def| homogeneous_enum_nth_types(&expanded, &enum_def, lit_idx))
+    .unwrap_or_else(|| DYNAMIC_TYPE.clone())
 }
 
 fn infer_struct_to_map_return_type(args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation> {

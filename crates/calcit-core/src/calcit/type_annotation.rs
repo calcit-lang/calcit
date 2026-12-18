@@ -40,9 +40,10 @@ pub use self::nominal_source::declared_type_form;
 pub use self::nominal_source::resolve_type_def_from_code;
 pub(crate) use self::nominal_source::{code_declares_data_definition, code_resolves_to_nominal_type_def, dedup_generic_names};
 pub(crate) use self::relations::{
-  CallTypeProof, GenericBindContext, StructuralJoinContext, StructuralJoinOutcome, bind_generic_vars_with, build_type_var_subst,
-  collect_bare_type_var_names, collect_raw_type_var_names, collect_template_type_var_names, family_of_bound_trait,
-  free_type_variable_names, insert_type_var_binding, instantiate_poly_fn_with, join_structural_with, join_type_slices_with,
+  CallTypeProof, GenericBindContext, OpenPeerJoinOptions, StructuralJoinContext, StructuralJoinOutcome, bind_generic_vars_with,
+  build_type_var_subst, collect_bare_type_var_names, collect_raw_type_var_names, collect_template_type_var_names,
+  family_of_bound_trait, finalize_nominal_generic_args, free_type_variable_names, insert_type_var_binding,
+  instantiate_nominal_member_type, instantiate_poly_fn_with, join_open_peer_supertype, join_structural_with, join_type_slices_with,
   lexical_type_variables_in_forms, lookup_type_var_binding, lookup_type_var_bounds, mentions_any_type_var, proves_trait_bound,
   same_data_schema_annotation, synthesize_fs_read_dir_type_from_prototypes, synthesize_fs_read_dir_type_with, unsolved_generic_names,
 };
@@ -1156,6 +1157,27 @@ impl CalcitTypeAnnotation {
       Self::Nullable(_) | Self::Nil => ty.clone(),
       _ => Arc::new(Self::Nullable(ty.clone())),
     }
+  }
+
+  /// Return the cached canonical `calcit.core/AnonymousEnum` type annotation.
+  pub(crate) fn anonymous_enum_type() -> Arc<Self> {
+    static ANON_ENUM_TYPE: LazyLock<Arc<CalcitTypeAnnotation>> =
+      LazyLock::new(|| Arc::new(CalcitTypeAnnotation::enum_type(crate::calcit::internal_anonymous_enum_def())));
+    ANON_ENUM_TYPE.clone()
+  }
+
+  /// Clone a `Fn` annotation with `runtime_arity` populated when currently unset.
+  pub(crate) fn with_runtime_arity_if_unset(ty: &Arc<Self>, arity: Option<ProcArity>) -> Option<Arc<Self>> {
+    let arity = arity?;
+    let Self::Fn(sig) = ty.as_ref() else {
+      return None;
+    };
+    if sig.runtime_arity.is_some() {
+      return None;
+    }
+    let mut updated = sig.as_ref().clone();
+    updated.runtime_arity = Some(arity);
+    Some(Arc::new(Self::Fn(Arc::new(updated))))
   }
 
   /// Whether this annotation denotes the nominal `calcit.core/Option` type.

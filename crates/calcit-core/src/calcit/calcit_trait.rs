@@ -389,6 +389,22 @@ impl CalcitTrait {
     self
   }
 
+  /// Attach `ns/def` as `definition_ref` when absent and transform every method signature type.
+  pub fn with_qualified_methods(
+    &self,
+    ns: &str,
+    def: &str,
+    mut map_type: impl FnMut(&Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation>,
+  ) -> Self {
+    let mut cloned = if self.definition_ref.is_none() {
+      self.clone().with_definition_ref(ns, def)
+    } else {
+      self.clone()
+    };
+    cloned.method_types = Arc::new(cloned.method_types.iter().map(&mut map_type).collect());
+    cloned
+  }
+
   /// Namespace portion of `definition_ref`, when present and non-empty.
   pub(crate) fn declaring_ns(&self) -> Option<&str> {
     super::type_annotation::def_ref_ns(self.definition_ref.as_deref())

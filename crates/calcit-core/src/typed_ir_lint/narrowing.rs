@@ -7,7 +7,6 @@ use crate::typed_ir::{TypedExpr, TypedExprKind as Kind, TypedJsHostOp, TypedLite
 
 use super::defs::{LintCtx, LocalScope};
 use super::env::CoreLintEnv;
-use super::subtype::anon_enum_ty;
 
 const FFI_RESOURCE_SHAPE_JSON: &str = r#"{"root":0,"nodes":[{"k":"ffi_resource"}]}"#;
 
@@ -342,7 +341,7 @@ fn narrow_then_target<'a>(ctx: LintCtx<'_, '_>, cond: &'a TypedExpr, scope: &Loc
       find_union_member_by_kind(env, bt, ns, |t| env.resolve_enum(t, ns).is_some()).or_else(|| {
         let ok = (ctx.allow_decode_dyn && matches!(u_bt.as_ref(), Ty::Dynamic | Ty::TypeVar(_)))
           || matches!(u_bt.as_ref(), Ty::TypeRef(name, args) if args.is_empty() && env.resolve_union_members_flat(name, ns).is_some());
-        ok.then(anon_enum_ty)
+        ok.then(Ty::anonymous_enum_type)
       })
     }
     _ => None,
