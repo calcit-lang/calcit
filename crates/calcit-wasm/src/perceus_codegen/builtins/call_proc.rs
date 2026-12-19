@@ -783,6 +783,22 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity("&struct:contains?", args, 2)?;
         self.emit_struct_contains_field(&args[0], &args[1])
       }
+      CalcitProc::NativeDisplayStack => {
+        for arg in args {
+          let eff = self.effective_type(arg);
+          self.emit_expr(arg)?;
+          if !arg.borrowed
+            && effective_ownership(arg.ownership, eff.as_ref()).is_heap_managed()
+            && wasm_val_type(eff.as_ref()) == ValType::I32
+          {
+            self.emit(Instruction::Call(FN_RC_DROP));
+          } else {
+            self.emit(Instruction::Drop);
+          }
+        }
+        self.emit(Instruction::I32Const(0));
+        Ok(())
+      }
       CalcitProc::NativeAssertTraits => {
         if args.is_empty() {
           return Err(PerceusCodegenError::new(self.owner, "`&assert-traits` expects at least 1 argument"));

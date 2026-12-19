@@ -326,8 +326,13 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::LocalSet(tmp));
       evaluated.push((tmp, eff));
     }
+    let reject_nil = evaluated.len() >= 2;
     let mut acc_str: Option<u32> = None;
     for (tmp, eff) in evaluated {
+      if reject_nil && matches!(eff.as_ref(), CalcitTypeAnnotation::Nil) {
+        self.emit(Instruction::Unreachable);
+        return Ok(());
+      }
       let part = self.emit_local_to_str(tmp, eff.as_ref(), true, true)?;
       acc_str = Some(if let Some(prev) = acc_str {
         let next = self.alloc_local(ValType::I32);

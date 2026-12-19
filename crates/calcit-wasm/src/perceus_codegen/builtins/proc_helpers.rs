@@ -167,6 +167,9 @@ impl<'a> FnCodegen<'a> {
           self.emit(Instruction::Call(FN_RC_DUP));
         }
         raw_a
+      } else if matches!(eff_a.as_ref(), CalcitTypeAnnotation::Nil) {
+        self.emit(Instruction::Unreachable);
+        return Ok(());
       } else {
         self.emit_local_to_str(raw_a, eff_a.as_ref(), true, true)?
       };
@@ -176,6 +179,9 @@ impl<'a> FnCodegen<'a> {
           self.emit(Instruction::Call(FN_RC_DUP));
         }
         raw_b
+      } else if matches!(eff_b.as_ref(), CalcitTypeAnnotation::Nil) {
+        self.emit(Instruction::Unreachable);
+        return Ok(());
       } else {
         self.emit_local_to_str(raw_b, eff_b.as_ref(), true, true)?
       };
