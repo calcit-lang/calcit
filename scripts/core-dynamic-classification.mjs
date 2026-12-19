@@ -43,7 +43,6 @@ const compilerForms = new Set([
   "assert-type",
   "defmacro",
   "defn",
-  "eval",
   "fn-type",
   "gensym",
   "hint-fn",
@@ -274,13 +273,6 @@ function classify(entry) {
       owner: "compiler-forms",
       decision: "retain-reviewed",
       rationale: "核心编译期语法形式：直接消费未求值的名称、参数列表与函数体语法，不作为运行时函数调用。",
-    };
-  }
-  if (name === "eval") {
-    return {
-      owner: "compiler-forms",
-      decision: "retain-reviewed",
-      rationale: "隔离的运行时 eval 边界：输入已收紧为 Syntax，返回值类型取决于被求值代码，需在调用点显式收窄。",
     };
   }
   if (compilerForms.has(name)) {

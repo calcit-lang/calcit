@@ -272,7 +272,6 @@ pub(crate) enum MacroCacheability {
 fn classify_cacheability_node(node: &Calcit) -> Option<&'static str> {
   match node {
     Calcit::Syntax(CalcitSyntax::Gensym, _) => return Some("uses-gensym"),
-    Calcit::Syntax(CalcitSyntax::Eval, _) => return Some("impure-body"),
     Calcit::Proc(CalcitProc::NativeResetGenSymIndex | CalcitProc::GenerateId) => return Some("uses-gensym"),
     Calcit::Proc(
       CalcitProc::ReadDir
@@ -292,7 +291,7 @@ fn classify_cacheability_node(node: &Calcit) -> Option<&'static str> {
         return Some("uses-gensym");
       }
       "println" | "eprintln" | "echo" => return Some("uses-log"),
-      "read-dir" | "get-args" | "&get-os" | "&get-calcit-backend" | "&get-calcit-running-mode" | "ref" | "deref" | "eval" => {
+      "read-dir" | "get-args" | "&get-os" | "&get-calcit-backend" | "&get-calcit-running-mode" | "ref" | "deref" => {
         return Some("impure-body");
       }
       _ => {}

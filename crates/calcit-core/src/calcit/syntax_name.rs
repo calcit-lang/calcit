@@ -42,8 +42,6 @@ pub enum CalcitSyntax {
   Quasiquote,
   #[strum(serialize = "gensym")]
   Gensym,
-  #[strum(serialize = "eval")]
-  Eval,
   /// expand macro until recursive calls are resolved
   #[strum(serialize = "macroexpand")]
   Macroexpand,
@@ -179,11 +177,6 @@ impl CalcitSyntax {
             param_names: vec!["name"],
             param_types: vec![Arc::clone(&symbol_t)],
             return_type: Arc::clone(&symbol_t),
-          }),
-          Eval => Some(SyntaxTypeSignature {
-            param_names: vec!["expr"],
-            param_types: vec![Arc::clone(&cirru_quote_t)],
-            return_type: Arc::clone(&dyn_t),
           }),
           Macroexpand | Macroexpand1 | MacroexpandAll => Some(SyntaxTypeSignature {
             param_names: vec!["expr"],

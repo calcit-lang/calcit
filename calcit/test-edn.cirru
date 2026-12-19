@@ -189,12 +189,15 @@
               assert= true $ .ok? $ try-parse-cirru-edn-as "|%{} :Person (:age 23) (:name |Ada)" Person
               assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :Person (:age 23) (:name |Ada)" schema/Person
               assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :Person (:handle |ada)" Person
-              assert= (Result :ok (Some (Person :age 23 :name |Ada)))
-                try-parse-cirru-edn-as "|%:: :Option :some (%{} :Person (:age 23) (:name |Ada))" (Option Person)
-              assert= (Result :ok (Some referred))
-                try-parse-cirru-edn-as "|%:: :Option :some (%{} :External (:label |linked))" (Option External)
-              assert= (Result :ok (Result :ok (Person :age 23 :name |Ada)))
-                try-parse-cirru-edn-as "|%:: :Result :ok (%{} :Person (:age 23) (:name |Ada))" (Result Person String)
+              assert=
+                Result :ok $ Some $ Person :age 23 :name |Ada
+                try-parse-cirru-edn-as "|%:: :Option :some (%{} :Person (:age 23) (:name |Ada))" $ Option Person
+              assert=
+                Result :ok $ Some referred
+                try-parse-cirru-edn-as "|%:: :Option :some (%{} :External (:label |linked))" $ Option External
+              assert=
+                Result :ok $ Result :ok $ Person :age 23 :name |Ada
+                try-parse-cirru-edn-as "|%:: :Result :ok (%{} :Person (:age 23) (:name |Ada))" $ Result Person String
               assert= referred $ decode-map-as
                 {} $ :label |linked
                 , schema/External
@@ -369,17 +372,23 @@
             %{} 'TestEntry (:name |plain-edn-into-edn-value)
               :code $ quote $ do
                 let
-                    plain-res $ try-parse-cirru-edn-as "|{} (:root ({} (:nil nil) (:flag true) (:num 42) (:text |hi) (:tag :ok) (:sym 'alpha) (:items ([] 1 |two :three)) (:uniq (#{} :a :b)))) (:other false)" (Map Tag EdnValue)
+                    plain-res $ try-parse-cirru-edn-as "|{} (:root ({} (:nil nil) (:flag true) (:num 42) (:text |hi) (:tag :ok) (:sym 'alpha) (:items ([] 1 |two :three)) (:uniq (#{} :a :b)))) (:other false)" $ Map Tag EdnValue
                   assert= true $ .ok? plain-res
                   let
                       m0 $ .unwrap plain-res
                       wire $ format-cirru-edn m0
                       rt $ try-parse-cirru-edn-as wire $ Map Tag EdnValue
                     assert= (Result :ok m0) rt
-                    assert= (Result :ok m0) (try-decode-map-as (encode-map-as m0 (Map Tag EdnValue)) (Map Tag EdnValue))
-                assert= (Result :ok (EdnValue :list ([] (EdnValue :number 7))))
+                    assert= (Result :ok m0)
+                      try-decode-map-as
+                        encode-map-as m0 $ Map Tag EdnValue
+                        Map Tag EdnValue
+                assert=
+                  Result :ok $ EdnValue :list $ [] (EdnValue :number 7)
                   try-parse-cirru-edn-as "|%:: :EdnValue :list ([] (%:: :EdnValue :number 7))" EdnValue
-                assert= true $ .ok? $ try-decode-map-as ({} (:a ({} (:n 1) (:t :k)))) (Map Tag EdnValue)
+                assert= true $ .ok? $ try-decode-map-as
+                  {} $ :a $ {} (:n 1) (:t :k)
+                  Map Tag EdnValue
                 assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :Person (:age 1) (:name |A)" EdnValue
                 assert= true $ .err? $ try-parse-cirru-edn-as "|%:: :DemoEnum :err |oops" EdnValue
                 assert= true $ .err? $ try-parse-cirru-edn-as "|:: :a 1" EdnValue
@@ -430,17 +439,27 @@
               {} (:ns |test-edn.main) (:kind :symbol) (:val |aa) (:at-def |test-symbol)
                 :location $ [] 4 1 1
             let
-                data $ [] 1 2 $ &{} :a 1 :b (:: :t 3 |a true)
-              assert= data $ eval $ &data-to-code data
+                data $ [] 1 2 $ &{} :a 1
+              assert=
+                format-to-lisp $ &data-to-code data
+                , "|([] 1 2 (&{} :a 1))"
             let
                 data $ #{} 1 2 3
-              assert= data $ eval $ &data-to-code data
+                rendered $ format-to-lisp $ &data-to-code data
+              assert= true $ .starts-with? rendered "|(#{}"
+              assert= true $ .includes? rendered |1
+              assert= true $ .includes? rendered |2
+              assert= true $ .includes? rendered |3
             let
                 d $ [] :t 's
-              assert= d $ eval $ &data-to-code d
+              assert=
+                format-to-lisp $ &data-to-code d
+                , "|([] :t (quote s))"
             let
                 code $ quote $ + 1 2
-              assert= code $ eval $ &data-to-code code
+              assert=
+                format-to-lisp $ &data-to-code code
+                , "|([] (quote +) 1 2)"
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'test-top-level-typed-edn $ %{} 'CodeEntry (:doc |)

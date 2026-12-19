@@ -648,7 +648,6 @@ pub fn handle_syntax(
   use CalcitSyntax::*;
   match name {
     Defn | DefWasmExport | DefWasmImport => syntax::defn(nodes, scope, file_ns),
-    Eval => syntax::eval(nodes, scope, file_ns, call_stack),
     Defmacro => syntax::defmacro(nodes, scope, file_ns),
     Quote => syntax::quote(nodes, scope, file_ns),
     Quasiquote => syntax::quasiquote(nodes, scope, file_ns, call_stack),

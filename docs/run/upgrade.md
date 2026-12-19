@@ -24,13 +24,18 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.68.0 破坏性变更：物理移除遗留 `calcit.core/Data` 枚举
+## 0.68.0 破坏性变更与迁移
 
-- **移除 `calcit.core/Data` 与 JS 运行时导出**：`data-view` 已在 `0.62.0` 移除，本版本进一步物理移除遗留的 `calcit.core/Data` 枚举定义以及 JS 代码生成产物中的 `$coreDataDef` / `export const Data`。源码中继续引用 `Data` 会在预处理阶段报告 `E_REMOVED_CORE_FUNCTION`。
-- **迁移方式**：
-  - 结构化 EDN/JSON 数据改用封闭枚举 `EdnValue`（`edn:parse`）或 `JsonValue`（`json:parse`），或直接用 `try-decode-map-as` 解码为业务 `defstruct` / `defenum`。
-  - 需要在封闭边界间传递异构类型值时，改用 `Any`（`any:box` / `any:downcast`）或 `(Dyn Trait)`（`dyn:box`）。
-  - 自定义分类场景直接声明封闭名义 `defenum` / `defunion` 并配合穷尽 `match`。
+- **物理移除遗留 `calcit.core/Data` 枚举与 JS 运行时导出**：`data-view` 已在 `0.62.0` 移除，本版本进一步物理移除遗留的 `calcit.core/Data` 枚举定义以及 JS 代码生成产物中的 `$coreDataDef` / `export const Data`。源码中继续引用 `Data` 会在预处理阶段报告 `E_REMOVED_CORE_FUNCTION`。
+  - **迁移方式**：
+    - 结构化 EDN/JSON 数据改用封闭枚举 `EdnValue`（`edn:parse`）或 `JsonValue`（`json:parse`），或直接用 `try-decode-map-as` 解码为业务 `defstruct` / `defenum`。
+    - 需要在封闭边界间传递异构类型值时，改用 `Any`（`any:box` / `any:downcast`）或 `(Dyn Trait)`（`dyn:box`）。
+    - 自定义分类场景直接声明封闭名义 `defenum` / `defunion` 并配合穷尽 `match`。
+- **退役运行时 `(eval expr)` 语法形式（对齐 Native / JS / WASM / WASI 编译后端）**：
+  - `calcit.core/eval` 语法形式及对应运行时实现已物理移除。源码中继续调用 `(eval expr)` 或引用 `calcit.core/eval` 会在预处理期直接报阻断错误 `E_REMOVED_SYNTAX`（Native、JS、WASM、WASI 后端保持一致）。
+  - 局部同名变量（如 `let ((eval 1)) eval`）、用户自定义函数/方法名以及引号字面量数据（如 `'eval`、`quote (eval 1)`）不受影响。
+  - **保留能力**：CLI 调试子命令 `calcit eval`（先编译再执行一次性代码片段）以及编译期宏代码生成/反射原语（`defmacro`、`&data-to-code`、`&extract-code-into-edn`）完整保留。
+  - **迁移方式**：将依赖运行时动态构造并求值代码的逻辑迁移至编译期 `defmacro`；交互式或脚本化验证一次性表达式使用 `calcit eval` CLI 子命令。
 
 ## 即将推出的变更：`hint-fn` 重命名为 `fn-type`
 

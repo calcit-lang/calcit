@@ -220,7 +220,7 @@ fn open_dynamic_callee_hint(ns: &str, def: &str) -> Option<&'static str> {
       "to-calcit-data" | "extract-cirru-edn" => Some(
         "narrow host values at a `:features :js-ffi` boundary with `JsValue` (`js-value:from` / `js-value:as-*`), `try-js-cast`, or `try-decode-map-as`",
       ),
-      "data-view" | "eval" => Some(
+      "data-view" => Some(
         "replace open runtime reflection with static `match` / `Any` (`any:box`/`any:downcast`), or mark an intentional boundary with `(:open :reflect)`",
       ),
       _ => None,

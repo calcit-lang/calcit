@@ -447,11 +447,7 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
       }
     }
     Calcit::Syntax(
-      syn @ (CalcitSyntax::Eval
-      | CalcitSyntax::Macroexpand
-      | CalcitSyntax::Macroexpand1
-      | CalcitSyntax::MacroexpandAll
-      | CalcitSyntax::Gensym),
+      syn @ (CalcitSyntax::Macroexpand | CalcitSyntax::Macroexpand1 | CalcitSyntax::MacroexpandAll | CalcitSyntax::Gensym),
       _,
     ) => Some(format!(
       "E_WASM_TARGET: {label} uses native-only syntax `{syn}`, which is not supported on WASM/WASI; expand code at compile time with `defmacro` instead"

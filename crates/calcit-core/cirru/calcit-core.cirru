@@ -10908,12 +10908,6 @@
               let[] (i2 v2) (&list:nth indexed 2) (assert= 2 i2) (assert= |c v2)
               assert= ([]) empty-res
             :tags $ #{} :core :unit
-        'eval $ %{} 'CodeEntry
-          :doc "|internal syntax for evaluating code at runtime\nSyntax: (eval expr)\nParams: expr (quoted code)\nReturns: result of evaluation\nEvaluates quoted code in current environment"
-          :code $ quote &runtime-implementation
-          :examples $ []
-          :schema $ quote $ Fn Syntax (-> Dynamic) (:open :reflect)
-          :tags $ #{} :builtin :dynamic :internal :interop :syntax
         'even? $ %{} 'CodeEntry (:doc "|check if number is even?")
           :code $ quote $ defn even? (n)
             &= 0 $ &number:rem n 2

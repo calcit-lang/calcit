@@ -79,10 +79,9 @@ fn prepare(expr: &Calcit, mut ctx: PreprocessContext, constraints: &mut Constrai
     );
   }
   match &head {
-    Calcit::Syntax(
-      CalcitSyntax::Quote | CalcitSyntax::Eval | CalcitSyntax::HintFn | CalcitSyntax::Quasiquote | CalcitSyntax::Defmacro,
-      _,
-    ) => Ok(expr.clone()),
+    Calcit::Syntax(CalcitSyntax::Quote | CalcitSyntax::HintFn | CalcitSyntax::Quasiquote | CalcitSyntax::Defmacro, _) => {
+      Ok(expr.clone())
+    }
     Calcit::Syntax(CalcitSyntax::Defn | CalcitSyntax::DefWasmExport | CalcitSyntax::DefWasmImport, _) => {
       prepare_function(&head, &items.drop_left(), ctx, constraints)
     }

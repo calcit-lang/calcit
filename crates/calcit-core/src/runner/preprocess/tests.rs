@@ -13154,3 +13154,89 @@ fn non_negative_int_literal_rejects_negative_fractional_and_non_finite() {
   assert_eq!(type_inference::non_negative_int_literal(&Calcit::Number(f64::NAN)), None);
   assert_eq!(type_inference::non_negative_int_literal(&Calcit::Number(f64::INFINITY)), None);
 }
+
+#[test]
+fn retired_runtime_eval_emits_e_removed_syntax_and_preserves_local_shadowing() {
+  let _guard = program::lock_program_test_state();
+  let compile_def = |ns: &str, defs_block: &str, check_def: &str| -> Result<(), CalcitErr> {
+    let snapshot_text = format!(
+      r#"{{}} (:about |) (:package |eval-retired)
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn '{ns}/{check_def}) (:mode :native) (:reload-fn '{ns}/{check_def})
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    '{ns} $ %{{}} 'FileEntry
+      :defs $ {{}}
+{defs_block}
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns {ns}
+"#
+    );
+    let edn = cirru_edn::parse(&snapshot_text).expect("parse snapshot");
+    let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+    let core = crate::load_core_snapshot().expect("load core snapshot");
+    for (core_ns, file) in core.files {
+      snap.files.entry(core_ns).or_insert(file);
+    }
+    let project_ns: HashSet<String> = HashSet::from([ns.to_owned()]);
+    set_project_namespaces(&project_ns);
+    {
+      let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+      *data = program::extract_program_data(&snap).expect("extract program data");
+    }
+    let warnings = RefCell::new(vec![]);
+    ensure_ns_def_compiled(ns, check_def, &warnings, &CallStackList::default())
+  };
+
+  let bare_err = compile_def(
+    "eval-retired.bare",
+    r#"        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            eval $ quote 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)"#,
+    "main!",
+  )
+  .expect_err("bare runtime eval must fail");
+  assert_eq!(bare_err.code(), Some("E_REMOVED_SYNTAX"), "err: {bare_err}");
+
+  let qualified_err = compile_def(
+    "eval-retired.qualified",
+    r#"        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            calcit.core/eval $ quote 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)"#,
+    "main!",
+  )
+  .expect_err("qualified calcit.core/eval must fail");
+  assert_eq!(qualified_err.code(), Some("E_REMOVED_SYNTAX"), "err: {qualified_err}");
+
+  compile_def(
+    "eval-retired.shadow",
+    r#"        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((eval 42))
+              , eval
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)"#,
+    "main!",
+  )
+  .expect("local variable named eval must remain valid");
+
+  compile_def(
+    "eval-retired.quoted",
+    r#"        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _sym 'eval
+                _form $ quote (eval 1)
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)"#,
+    "main!",
+  )
+  .expect("quoted eval symbol/form must remain valid");
+}
