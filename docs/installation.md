@@ -38,7 +38,7 @@ calcit eval 'assert= ([] 2 4 6) $ map ([] 1 2 3) (fn (x) (* x 2))'
 依赖声明在项目根目录 `deps.cirru` 中，运行 `caps` 下载并链接到 `.calcit/modules/`：
 
 ```cirru.edn
-{} (:calcit-version |0.57.0)
+{} (:calcit-version |0.69.0)
   :dependencies $ {}
     |calcit-lang/memof |0.0.53
   :dev-dependencies $ {}

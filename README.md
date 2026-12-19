@@ -135,7 +135,7 @@ caps                                  # 安装并同步 deps.cirru 依赖
 在项目根目录使用 `deps.cirru` 声明依赖（推荐使用已发布的 SemVer tag）：
 
 ```cirru.no-check
-{} (:calcit-version |0.66.0)
+{} (:calcit-version |0.69.0)
   :dependencies $ {}
     |calcit-lang/memof |0.0.67
     |calcit-lang/js-ffi |0.2.47

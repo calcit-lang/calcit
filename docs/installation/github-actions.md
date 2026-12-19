@@ -26,7 +26,7 @@ entry_for:
 在 `deps.cirru` 中单一声明 `:calcit-version`（不要在 workflow YAML 中重复硬编码版本号），由 `calcit-lang/setup-calcit@v1` 自动安装匹配的 `calcit` 与独立发布的稳定版 `caps`：
 
 ```cirru.no-check
-{} (:version |0.2.0) (:calcit-version |0.57.0)
+{} (:version |0.2.0) (:calcit-version |0.69.0)
 ```
 
 ## 标准 CI Workflow 模板

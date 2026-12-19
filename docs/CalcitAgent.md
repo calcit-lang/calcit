@@ -588,9 +588,9 @@ Result 错误类型需要转换时显式使用 `.map-err`。
 
 - **缺值与错误恢复**：非 nil 判断用 `non-nil?`，Option/Result 优先接收者方法（`.some?`/`.none?`、`.ok?`/`.err?`、`.map`/`.and-then`/`.map-err`/`.or-else`/`.unwrap-or`；`.unwrap` 仅用于已证明非空/成功位置）；`JsNullish<T>` 使用 `js-present?`/`js-nullish?`。
 - **文件、任务与时钟**：`fs:path` 构造 `FsPath`，用 `.read-text` / `.read-dir` / `.walk-dir` / `.write-text!` 返回 `Result<..., String>`（native/JS 支持；WASI command 支持 preopen 读写与 `.read-dir`，core WASM 拒绝）；`FfiTask` 取消用 `.cancel!` / `.cancel-with!`；`wait-ms` 接收 `0..4294967295` 整数毫秒并返回 `Result<Unit, String>`；经过时间用 `monotonic-time-ms`，epoch 时间用 `unix-time-ms`（WASI 0.3 command 暂不支持时钟）。
-- **数值与名义转换**：整数判断用 `integer?`；String 到 Tag/Symbol 使用 `to-tag` / `to-symbol`（native/JS 已验证，WASM 缺少运行时 intern，禁止用于 WASM）；显示统一按需选 `to-string` / `str` / `.show` / `.debug`。
+- **数值与名义转换**：整数判断用 `integer?`；String 到 Tag/Symbol 使用 `to-tag` / `to-symbol`（`to-symbol` 已支持 Native/JS/WASM，`to-tag` 需要运行时 tag intern，不支持 WASM）；显示统一按需选 `to-string` / `str` / `.show` / `.debug`。
 - **集合与成员操作**：List 追加用 `.append`、拼接用 `.concat`、累加用 `.fold`、分隔用 `.intersperse`；Map 更新用 `.assoc`/`.dissoc`、去重值用 `.distinct-values`；Set 更新用 `.include`/`.exclude`；成员查询按接收者区分 List/String/Enum `.contains-index?`、Map `.contains-key?`/`.contains-value?`、List/Set/String `.includes?`、Struct `.contains-field? :field`。
-- **封闭解析、Struct 边界与 0.62–0.64 规范**：未知结构文本统一用 `json:parse`（`Result JsonValue String`）或 `edn:parse`（`Result EdnValue String`），已知形状用 `try-parse-cirru-edn-as` / `try-decode-map-as`（`json-parse`、`try-parse-json`/`.parse-json`、`parse-cirru-edn`、`try-parse-cirru-edn`/`.parse-cirru-edn`、`type-of`、`struct?`、`turn-tag` 已于 `0.62.0` 移除）；开放 Struct 转 Map 用 `try-struct->map`，受检动态 Struct 字段更新用 `try-struct-assoc`，异构单态容器用 `any:box` / `any:downcast`；`defstruct`/`defenum`/`defunion` 仅允许在命名空间顶层声明（`0.63.0` 禁止局部声明并移除 `AnyEnum`/裸 `Enum`），`fn-type` 支持直接展开 `deftype` 函数类型别名；Typed Core JS 中 `:refer` 精确匹配 JS 导出名（不自动改写连字符），裸 JS 默认/具名导出函数通过 `js-cast` / `try-js-cast` 赋予闭合 `Fn` 签名，宿主异常在 `:js-ffi` 中用 `try-js` 捕获为 `Result`。自 `0.64.0` 起：用户代码禁止 `Nil`/`:nil` 类型注解（`E_NIL_LITERAL_FORBIDDEN`）、普通表达式裸 `nil`（`E_NIL_LITERAL_FORBIDDEN`）、普通 `nil->option`（`E_LEGACY_NIL_USAGE`）以及裸 `::` / `%{}` / `?{}`（`E_LEGACY_SYNTAX`，Struct 统一使用直接构造器）；`foldr-shortcut` 回调收敛为 `ControlFlow<U>`。自 `0.65.0` 起：`assoc-in`/`update-in`/`get-in`/`dissoc-in`/`contains-in?`/`pairs-map`/`apply` 已物理移除（`E_REMOVED_CORE_FUNCTION`），用户侧变长参数 `& args`（`E_REMOVED_SYNTAX`，改用 `List<T>` 或尾部 `Option<T>`）及用户侧 `try`（`E_REMOVED_SYNTAX`，改用 `Result<T, E>` + `let?` / `try-js` / `:expect-trap`）均已退役。
+- **封闭解析、Struct 边界与 0.62–0.69 规范**：未知结构文本统一用 `json:parse`（`Result JsonValue String`）或 `edn:parse`（`Result EdnValue String`），已知形状用 `try-parse-cirru-edn-as` / `try-decode-map-as`（`json-parse`、`try-parse-json`/`.parse-json`、`parse-cirru-edn`、`try-parse-cirru-edn`/`.parse-cirru-edn`、`type-of`、`struct?`、`turn-tag` 已于 `0.62.0` 移除）；开放 Struct 转 Map 用 `try-struct->map`，受检动态 Struct 字段更新用 `try-struct-assoc`，异构单态容器用 `any:box` / `any:downcast`；`defstruct`/`defenum`/`defunion` 仅允许在命名空间顶层声明（`0.63.0` 禁止局部声明并移除 `AnyEnum`/裸 `Enum`），`fn-type` 支持直接展开 `deftype` 函数类型别名；Typed Core JS 中 `:refer` 精确匹配 JS 导出名（不自动改写连字符），裸 JS 默认/具名导出函数通过 `js-cast` / `try-js-cast` 赋予闭合 `Fn` 签名，宿主异常在 `:js-ffi` 中用 `try-js` 捕获为 `Result`。自 `0.64.0` 起：用户代码禁止 `Nil`/`:nil` 类型注解（`E_NIL_LITERAL_FORBIDDEN`）、普通表达式裸 `nil`（`E_NIL_LITERAL_FORBIDDEN`）、普通 `nil->option`（`E_LEGACY_NIL_USAGE`）以及裸 `::` / `%{}` / `?{}`（`E_LEGACY_SYNTAX`，Struct 统一使用直接构造器）；`foldr-shortcut` 回调收敛为 `ControlFlow<U>`。自 `0.65.0` 起：`assoc-in`/`update-in`/`get-in`/`dissoc-in`/`contains-in?`/`pairs-map`/`apply` 已物理移除（`E_REMOVED_CORE_FUNCTION`），用户侧变长参数 `& args`（`E_REMOVED_SYNTAX`，改用 `List<T>` 或尾部 `Option<T>`）及用户侧 `try`（`E_REMOVED_SYNTAX`，改用 `Result<T, E>` + `let?` / `try-js` / `:expect-trap`）均已退役。自 `0.68.0` 起：遗留 `calcit.core/Data`、运行时 `(eval expr)` 及开放解析原语 `&try-parse-cirru-edn` / `&try-parse-json` 均已物理移除（分别报 `E_REMOVED_CORE_FUNCTION` / `E_REMOVED_SYNTAX`），`BufList` 升级为泛型参数化的 `BufList T`（`&buf-list:to-list` 返回 `List T`），局部函数类型标注统一使用 `fn-type`（旧名 `hint-fn` 于 `0.69.0` 物理退役并报 `E_REMOVED_SYNTAX`）。
 
 以下正反例可以直接由 `docs check-md` 执行：
 
@@ -609,23 +609,6 @@ let
 ```
 
 `get-in` / `assoc-in` / `update-in` / `dissoc-in` 已于 `0.65.0` 物理移除（继续调用报 `E_REMOVED_CORE_FUNCTION`）：固定字段数据使用名义 `defstruct` + `(:field value)` / `.with`，嵌套 `Map` 使用显式 `.get` / `match` 链与 `.assoc` / `.dissoc`；迁移细则见[升级手册](run/upgrade.md)。
-
-`update-in` 的 updater 仍接收 `Option<Leaf>`，不随查询结果改成 Result；字面量空路径保留整个接收者的类型，回调输出可不同型。动态路径、动态接收者和混合容器仍走开放边界，回调接收 `Option<Dynamic>`，具体使用 payload 前必须 decode/narrow，不能用回调返回类型证明输入。接收者、路径段和 updater 仍按源码顺序各求值一次。路径进入 Struct 时使用类型化的 `(:field value)` 或 `value.:field`，字段可缺失时声明 `Option<T>`。已证明的 Number 叶子可以如下处理缺失：
-
-```cirru.no-check
-update-in data ([] :profile :visits)
-  fn (current)
-    current .unwrap-or 1
-```
-
-这样可以让缺失、默认值和失败在类型上分开，而不是继续依赖 `nil` 或组件临时的 `read-field` 函数。
-
-写入开放 Map 时，先保留已证明的结构关系：非空字面量路径的已知 key 与 Map
-key 类型匹配，且更深处仍为 Dynamic，`assoc-in` / `update-in` 的成功结果可保留
-已知 Map 前缀，不需要在每个 updater 外另包一层 decoder。深层 payload 仍需在
-具体使用前 decode/narrow；空/未知路径、错误 key 或具体 leaf 家族变化不能获得
-原 Map 证明。这不改变运行时失败、求值次数或 Struct 边界，也不扩大 WASM/WASI
-对开放动态遍历的支持。
 
 已知具名 Struct 的字段读取一律写成 `(:field value)`（接收者优先的 invoke 简写为 `value.:field`），不要在应用代码中生成 `&struct:get`。Map 或动态接收者上的 `.:field` 简写已在 `0.63.0` 移除（`E_REMOVED_SYNTAX`），对 `Map` 统一使用 `(.get m :field)` 并处理 `Option<V>`。检查器会验证字段、返回声明类型，并把读取自动降为 `&struct:nth value <index>`；兼容模式直接写低层 primitive 会触发 `E_STRUCT_CONTRACT`，strict mode 会报告 `E_STRUCT_CONTRACT`。如果 receiver 已被显式声明为 `Dynamic`，而业务语义确实是按运行时 tag 做允许缺失的查询，则使用普通 `get` 并处理返回的 `Option<Dynamic>`；这不会替代静态 Struct 的必填字段访问。如果 `(:field value)` 报 `E_STRUCT_CONTRACT`，应补全 schema、先 narrow/unwrap，不能改写成 `&struct:get` 绕过分析。若诊断中的接收者只剩未限定的 `'Router` 一类 nominal TypeRef，应恢复或显式写成 `'app.schema/Router`，并检查声明所在依赖是否正确加载；嵌套字段声明中的同 namespace 短类型会由检查器自动保留声明 namespace。只有可复用 `defimpl` 尚未绑定具体 Struct 的实现体以及 core/runtime 底层代码，才把 `&struct:get` 作为明确的动态边界。`E_STRUCT_CONTRACT` 仅针对项目源码检查，不会要求调用方修改已安装依赖中的旧实现。
 
