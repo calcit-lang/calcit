@@ -501,6 +501,16 @@ impl<'a> FnCodegen<'a> {
         continue;
       }
 
+      if !matches!(arg_ty.as_ref(), CalcitTypeAnnotation::Number) {
+        return Err(PerceusCodegenError::new(
+          self.owner,
+          format!(
+            "`&buffer` in WASM requires each operand to have concrete `Number` or `String` type (narrow `BufferByte` with `match`), got `{}`",
+            arg_ty.to_brief_string()
+          ),
+        ));
+      }
+
       self.emit_expr(arg)?;
       let f = self.alloc_local(ValType::F64);
       self.emit(Instruction::LocalTee(f));

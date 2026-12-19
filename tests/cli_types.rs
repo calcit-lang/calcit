@@ -27,6 +27,8 @@ mod expected_type_context_cli;
 mod field_projections_3605_cli;
 #[path = "cli_types/generic_tuple_alias_cli.rs"]
 mod generic_tuple_alias_cli;
+#[path = "cli_types/hosts_and_buffers_3612_cli.rs"]
+mod hosts_and_buffers_3612_cli;
 #[path = "cli_types/incremental_analysis_cli.rs"]
 mod incremental_analysis_cli;
 #[path = "cli_types/inferred_dynamic_cli.rs"]

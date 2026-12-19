@@ -674,7 +674,12 @@ impl CalcitProc {
   pub(crate) fn checks_variadic_arg_types(&self) -> bool {
     matches!(
       self,
-      Self::NativeListConcat | Self::NativeMerge | Self::NativeMapDissoc | Self::NativeStructImplTraits | Self::NativeEnumImplTraits
+      Self::NativeBuffer
+        | Self::NativeListConcat
+        | Self::NativeMerge
+        | Self::NativeMapDissoc
+        | Self::NativeStructImplTraits
+        | Self::NativeEnumImplTraits
     )
   }
 
@@ -791,11 +796,21 @@ mod tests {
     ] {
       let core = definitions[proc.as_ref()].schema.as_function().expect("core function schema");
       let runtime = proc.get_type_signature().expect("runtime function signature");
-      let mut args = core.arg_types.clone();
+      let qualify = |annotation: &Arc<CalcitTypeAnnotation>| {
+        crate::calcit::type_refs::map_type_references(annotation.clone(), &|name, args| {
+          let name = if definitions.contains_key(name.as_ref()) {
+            Arc::from(format!("{}/{name}", crate::calcit::CORE_NS))
+          } else {
+            name.clone()
+          };
+          Arc::new(CalcitTypeAnnotation::TypeRef(name, args))
+        })
+      };
+      let mut args: Vec<_> = core.arg_types.iter().map(&qualify).collect();
       let rest = core.rest_type.as_ref().expect("variadic schema has a rest parameter");
-      args.push(variadic_of(rest.clone()));
+      args.push(variadic_of(qualify(rest)));
       assert_eq!(args, runtime.arg_types, "{proc} argument types");
-      assert_eq!(core.return_type, runtime.return_type, "{proc} return type");
+      assert_eq!(qualify(&core.return_type), runtime.return_type, "{proc} return type");
     }
   }
 
