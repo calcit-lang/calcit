@@ -18,12 +18,13 @@ use crate::cli_handlers::stdout::cli_print as print;
 use calcit_core::CalcitTypeAnnotation;
 use calcit_core::calcit::{Calcit, CalcitFnTypeAnnotation, LocatedWarning};
 use calcit_core::call_stack::CallStackList;
+use calcit_core::core_snapshot;
 use calcit_core::data::cirru::code_to_calcit;
-use calcit_core::load_core_snapshot;
 use calcit_core::snapshot;
 use calcit_core::{program, runner};
 use cirru_parser::Cirru;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -78,14 +79,20 @@ pub(super) struct TypeAtData {
   pub(super) lowering: TypeAtLowering,
 }
 
-pub fn prepare_program_for_type_query(snapshot: &snapshot::Snapshot) -> Result<(), String> {
+/// Populate `PROGRAM_CODE_DATA` for static queries without eagerly compiling
+/// all builtin impl tables (`&init-builtin-impls!`). Preprocessing and method
+/// contract resolution compile only the specific impl tables they touch on demand.
+pub fn prepare_program_code_data_for_query(snapshot: &snapshot::Snapshot) -> Result<(), String> {
   program::clear_runtime_caches_for_reload(Arc::from("query.type"), Arc::from("query.type"), true)?;
-  {
-    let mut program_data = program::PROGRAM_CODE_DATA
-      .write()
-      .map_err(|_| "Failed to open program data".to_owned())?;
-    *program_data = program::extract_program_data(snapshot)?;
-  }
+  let mut program_data = program::PROGRAM_CODE_DATA
+    .write()
+    .map_err(|_| "Failed to open program data".to_owned())?;
+  *program_data = program::extract_program_data(snapshot)?;
+  Ok(())
+}
+
+pub fn prepare_program_for_type_query(snapshot: &snapshot::Snapshot) -> Result<(), String> {
+  prepare_program_code_data_for_query(snapshot)?;
 
   let warnings = RefCell::<Vec<LocatedWarning>>::new(vec![]);
   runner::preprocess::ensure_ns_def_compiled(
@@ -265,10 +272,10 @@ pub fn format_type_query_annotation(annotation: &CalcitTypeAnnotation) -> Result
 
 pub(super) fn handle_type(input_path: &str, opts: &QueryTypeCommand, entry: Option<&str>) -> Result<(), String> {
   let format = parse_query_render_format(&opts.format)?;
-  let snapshot = match definition_type_query_target(&opts.target) {
-    Some((namespace, _)) if is_core_namespace(namespace) => load_core_snapshot()?,
-    Some(_) => load_snapshot_with_entry(input_path, entry)?,
-    None => load_core_snapshot()?,
+  let snapshot: Cow<'static, snapshot::Snapshot> = match definition_type_query_target(&opts.target) {
+    Some((namespace, _)) if is_core_namespace(namespace) => Cow::Borrowed(core_snapshot()?),
+    Some(_) => Cow::Owned(load_snapshot_with_entry(input_path, entry)?),
+    None => Cow::Borrowed(core_snapshot()?),
   };
   prepare_program_for_type_query(&snapshot)?;
   let (annotation, source) = resolve_type_query_target(&snapshot, &opts.target)?;

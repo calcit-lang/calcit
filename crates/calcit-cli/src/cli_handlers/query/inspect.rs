@@ -6,7 +6,7 @@ use super::schema::{
   format_schema_display, intrinsic_checker_rules, lookup_special_builtin_query_meta, render_proc_failure, render_runtime_call_arity,
   schema_cases_lines, write_intrinsic_checker_rules, write_schema_cases,
 };
-use super::type_query::prepare_program_for_type_query;
+use super::type_query::prepare_program_code_data_for_query;
 use super::{
   QueryRenderFormat, SemanticQueryEnvelope, cirru_to_json, emit_query_structured, load_main_snapshot, load_snapshot,
   load_snapshot_for_namespace, parse_query_render_format, semantic_revision, truncate_chars_with_dots,
@@ -651,7 +651,7 @@ pub(super) fn handle_def(
     .expect("resolved definition exists");
 
   if !structured || !matches!(opts.only.as_deref(), Some("examples" | "tests")) {
-    let _ = prepare_program_for_type_query(&snapshot);
+    let _ = prepare_program_code_data_for_query(&snapshot);
   }
 
   if structured {

@@ -39,7 +39,7 @@ pub(super) struct TagIndex {
 
 impl TagIndex {
   pub(super) fn load() -> Result<Self, String> {
-    let snapshot = calcit_core::load_core_snapshot()?;
+    let snapshot = calcit_core::core_snapshot()?;
     let mut core = HashMap::new();
     let mut method_impls: Vec<(String, Option<String>)> = vec![];
     if let Some(file) = snapshot.files.get("calcit.core") {

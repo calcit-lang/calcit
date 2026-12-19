@@ -4,11 +4,13 @@ use super::schema::{
   ProcFailureInfo, RuntimeCallArity, SpecialBuiltinQueryMeta, canonical_schema_cirru, core_proc_failure, core_runtime_call_arity,
   format_query_schema, lookup_special_builtin_query_meta, render_proc_failure, render_runtime_call_arity,
 };
-use super::type_query::{format_type_query_annotation, prepare_program_for_type_query, warning_to_context_diagnostic};
+use super::type_query::{
+  format_type_query_annotation, prepare_program_code_data_for_query, prepare_program_for_type_query, warning_to_context_diagnostic,
+};
 use super::usages::collect_usages_from_snapshot;
 use super::{
   QueryRenderFormat, SemanticQueryEnvelope, cirru_to_json, count_cirru_nodes, emit_query_structured, load_module_with_sources_silent,
-  load_snapshot_or_core_for_namespace, namespace_source, parse_query_render_format, parse_target, semantic_revision, truncate_chars,
+  load_snapshot_for_context, namespace_source, parse_query_render_format, parse_target, semantic_revision, truncate_chars,
 };
 use crate::call_tree::{CallTreeAnalyzer, CallTreeConfig};
 use crate::cli_args::QueryContextCommand;
@@ -677,6 +679,21 @@ fn weak_type_diagnostics(entry: &snapshot::CodeEntry, budget: usize) -> Vec<Cont
   diagnostics
 }
 
+/// Returns `true` when `context_methods` can resolve static methods on demand
+/// without compiling the full `&init-builtin-impls!` table (e.g. functions only
+/// need `&core-fn-impls`, and dynamic/macro/unit/nil values have no impl tables).
+fn context_methods_needs_full_builtin_impls(annotation: &CalcitTypeAnnotation) -> bool {
+  !matches!(
+    annotation,
+    CalcitTypeAnnotation::Fn(_)
+      | CalcitTypeAnnotation::DynFn
+      | CalcitTypeAnnotation::Macro(_)
+      | CalcitTypeAnnotation::Dynamic
+      | CalcitTypeAnnotation::Unit
+      | CalcitTypeAnnotation::Nil
+  )
+}
+
 pub(super) fn build_regular_context(
   snapshot: &snapshot::Snapshot,
   namespace: &str,
@@ -725,7 +742,13 @@ pub(super) fn build_regular_context(
     });
   }
 
-  let metadata_ready = prepare_program_for_type_query(snapshot);
+  let needs_full_builtin_impls =
+    snapshot::schema_annotation_is_missing(&entry.schema) || context_methods_needs_full_builtin_impls(entry.schema.as_ref());
+  let metadata_ready = if needs_full_builtin_impls {
+    prepare_program_for_type_query(snapshot)
+  } else {
+    prepare_program_code_data_for_query(snapshot)
+  };
   let inferred_schema = if metadata_ready.is_ok() && snapshot::schema_annotation_is_missing(&entry.schema) {
     let warnings = RefCell::new(vec![]);
     let result = runner::preprocess::compile_source_def_for_snapshot(namespace, definition, &warnings, &CallStackList::default());
@@ -914,7 +937,11 @@ pub(super) fn build_special_builtin_context(
   let mut diagnostics = vec![];
   let docs = context_docs(&id, &mut diagnostics);
 
-  let metadata_ready = prepare_program_for_type_query(snapshot).is_ok();
+  let metadata_ready = if context_methods_needs_full_builtin_impls(meta.schema.as_ref()) {
+    prepare_program_for_type_query(snapshot).is_ok()
+  } else {
+    prepare_program_code_data_for_query(snapshot).is_ok()
+  };
   let static_methods = if metadata_ready {
     context_methods(meta.schema.as_ref(), opts.budget / 3, opts.include_core)
   } else {
@@ -1187,7 +1214,7 @@ pub(super) fn handle_context(input_path: &str, opts: &QueryContextCommand, selec
   }
   let format = parse_query_render_format(&opts.format)?;
   let (namespace, requested_definition) = parse_target(&opts.target)?;
-  let snapshot = load_snapshot_or_core_for_namespace(input_path, namespace, selected_entry)?;
+  let snapshot = load_snapshot_for_context(input_path, namespace, selected_entry, opts.deps)?;
   let file = snapshot
     .files
     .get(namespace)

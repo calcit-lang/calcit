@@ -156,7 +156,7 @@ pub fn check_quoted_compound_types(code: &Cirru, owner: &str, path: &str) -> Res
 /// Reject `:schema` values stored in the canonical EDN form when the compact
 /// `quote $ …` form expresses the same type.
 pub(super) fn check_raw_schema_syntax(files: &Edn, path: &str) -> Result<(), String> {
-  let Ok(files) = files.view_map() else { return Ok(()) };
+  let Edn::Map(files) = files else { return Ok(()) };
   for (file_key, file) in files.0.iter() {
     let Some(Edn::Map(defs)) = ffi_metadata_value(file, "defs") else {
       continue;
@@ -348,7 +348,7 @@ pub(super) fn find_legacy_any_in_code(node: &Cirru) -> Option<&Cirru> {
 
 pub(super) fn collect_raw_legacy_any_hits(files: &Edn) -> Vec<String> {
   let mut hits = vec![];
-  let Ok(files) = files.view_map() else { return hits };
+  let Edn::Map(files) = files else { return hits };
   for (file_key, file) in files.0.iter() {
     let Some(Edn::Map(defs)) = ffi_metadata_value(file, "defs") else {
       continue;
@@ -539,7 +539,7 @@ pub(super) fn find_forbidden_nil_in_code(node: &Cirru) -> Option<&Cirru> {
 
 pub(super) fn collect_raw_forbidden_nil_type_hits(files: &Edn) -> Vec<String> {
   let mut hits = vec![];
-  let Ok(files) = files.view_map() else { return hits };
+  let Edn::Map(files) = files else { return hits };
   for (file_key, file) in files.0.iter() {
     let ns = edn_key_text(file_key);
     if crate::calcit::is_bundled_core_ns(&ns) || ns == "calcit.core-test-replay" {
@@ -679,11 +679,11 @@ pub fn check_removed_0_37_spellings(data: &Edn, path: &str) -> Result<(), String
 }
 
 pub(super) fn raw_entry_names(data: &Edn) -> Vec<String> {
-  let Ok(root) = data.view_map() else { return vec![] };
+  let Edn::Map(root) = data else { return vec![] };
   let Some(entries) = root.get(&Edn::tag("entries")).or_else(|| root.get(&Edn::str("entries"))) else {
     return vec![];
   };
-  let Ok(entries) = entries.view_map() else { return vec![] };
+  let Edn::Map(entries) = entries else { return vec![] };
   let mut names: Vec<String> = entries
     .0
     .keys()
@@ -712,9 +712,10 @@ pub(super) fn has_bare_rest_marker(node: &Cirru) -> bool {
 /// as sorted `(namespace, definition)` pairs.
 pub fn collect_fn_rest_spelling_hits(data: &Edn) -> Vec<(String, String)> {
   let mut hits = vec![];
-  let Ok(root) = data.view_map() else { return hits };
-  let files = root.get_or_nil("files");
-  let Ok(files) = files.view_map() else { return hits };
+  let Edn::Map(root) = data else { return hits };
+  let Some(Edn::Map(files)) = root.get(&Edn::tag("files")).or_else(|| root.get(&Edn::str("files"))) else {
+    return hits;
+  };
   for (file_key, file) in files.0.iter() {
     let Some(Edn::Map(defs)) = ffi_metadata_value(file, "defs") else {
       continue;
@@ -733,7 +734,7 @@ pub fn collect_fn_rest_spelling_hits(data: &Edn) -> Vec<(String, String)> {
 
 pub(super) fn collect_raw_legacy_optional_hits(files: &Edn) -> Vec<String> {
   let mut hits = vec![];
-  let Ok(files) = files.view_map() else { return hits };
+  let Edn::Map(files) = files else { return hits };
   for (file_key, file) in files.0.iter() {
     let Some(Edn::Map(defs)) = ffi_metadata_value(file, "defs") else {
       continue;
@@ -741,13 +742,20 @@ pub(super) fn collect_raw_legacy_optional_hits(files: &Edn) -> Vec<String> {
     for (def_key, entry) in defs.0.iter() {
       let owner = format!("{}/{}", edn_key_text(file_key), edn_key_text(def_key));
       if let Some(schema) = ffi_metadata_value(entry, "schema") {
-        let schema_cirru = match schema {
-          Edn::Nil => None,
-          Edn::Quote(payload) => Some(payload.to_owned()),
-          other => parse_schema_cirru_from_edn(other).ok(),
-        };
-        if let Some(form) = schema_cirru.as_ref().and_then(find_legacy_optional_in_type) {
-          hits.push(legacy_optional_hit(&format!("{owner} :schema"), form));
+        match schema {
+          Edn::Nil => {}
+          Edn::Quote(payload) => {
+            if let Some(form) = find_legacy_optional_in_type(payload) {
+              hits.push(legacy_optional_hit(&format!("{owner} :schema"), form));
+            }
+          }
+          other => {
+            if let Ok(parsed) = parse_schema_cirru_from_edn(other)
+              && let Some(form) = find_legacy_optional_in_type(&parsed)
+            {
+              hits.push(legacy_optional_hit(&format!("{owner} :schema"), form));
+            }
+          }
         }
       }
       if let Some(Edn::Quote(code)) = ffi_metadata_value(entry, "code")

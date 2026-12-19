@@ -765,7 +765,7 @@ impl CalcitProc {
 }
 
 static PROC_TYPE_SIGNATURES: LazyLock<HashMap<CalcitProc, ProcTypeSignature>> = LazyLock::new(|| {
-  let snapshot = crate::load_core_snapshot().expect("load bundled core proc signatures");
+  let snapshot = crate::core_snapshot().expect("load bundled core proc signatures");
   let core = &snapshot.files[super::CORE_NS];
   CalcitProc::iter()
     .filter_map(|proc| proc.build_type_signature(core).map(|signature| (proc, signature)))

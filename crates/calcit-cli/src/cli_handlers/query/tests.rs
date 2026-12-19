@@ -15,6 +15,7 @@ use calcit_core::calcit::{Calcit, DYNAMIC_TYPE};
 use calcit_core::call_stack::CallStackList;
 use calcit_core::data::cirru::code_to_calcit;
 use calcit_core::data::edn::format_edn_display;
+use calcit_core::load_core_snapshot;
 use calcit_core::snapshot;
 use calcit_core::{program, runner};
 use cirru_parser::Cirru;
@@ -452,7 +453,10 @@ mod type_query_tests {
       summary_only: false,
     };
     let sources = snapshot_search_sources(&snapshot, SearchSource::Project, None);
-    let catalog = SearchCatalog { snapshot, sources };
+    let catalog = SearchCatalog {
+      snapshot: Cow::Owned(snapshot),
+      sources,
+    };
     let output =
       format_search_results_json("query.search", "true", false, None, &options, &catalog, &results).expect("search JSON should format");
     let value: serde_json::Value = serde_json::from_str(&output).expect("search output should be valid JSON");

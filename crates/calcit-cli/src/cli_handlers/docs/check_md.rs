@@ -166,9 +166,8 @@ fn load_shared_files_for_check_md(entry: &str, deps: &[String]) -> Result<HashMa
     }
   }
 
-  let core_snapshot = calcit_core::load_core_snapshot()?;
-  for (k, v) in core_snapshot.files {
-    shared_files.insert(k, v);
+  for (k, v) in &calcit_core::core_snapshot()?.files {
+    shared_files.insert(k.clone(), v.clone());
   }
 
   Ok(shared_files)

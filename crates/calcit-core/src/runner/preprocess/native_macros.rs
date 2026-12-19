@@ -27,7 +27,7 @@ struct BundledCoreMacroCatalog {
 }
 
 static BUNDLED_CORE_MACRO_CATALOG: LazyLock<BundledCoreMacroCatalog> = LazyLock::new(|| {
-  let snapshot = crate::load_core_snapshot().expect("embedded core snapshot");
+  let snapshot = crate::core_snapshot().expect("embedded core snapshot");
   let core_file = snapshot.files.get(calcit::CORE_NS).expect("embedded calcit.core file");
   let import_map = program::extract_import_map(&core_file.ns.code, calcit::CORE_NS).expect("embedded calcit.core import map");
   let tracked = [

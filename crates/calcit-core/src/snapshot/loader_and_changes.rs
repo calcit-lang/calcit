@@ -1,5 +1,9 @@
 use super::*;
 
+fn edn_map_get_field<'a>(map: &'a EdnMapView, key: &str) -> &'a Edn {
+  map.get(&Edn::tag(key)).or_else(|| map.get(&Edn::str(key))).unwrap_or(&Edn::Nil)
+}
+
 pub(super) fn load_snapshot_data_inner(
   data: &Edn,
   path: &str,
@@ -7,36 +11,43 @@ pub(super) fn load_snapshot_data_inner(
   reject_forbidden_nil_types: bool,
 ) -> Result<Snapshot, String> {
   check_removed_0_37_spellings(data, path)?;
-  let data = data.view_map()?;
-  if data.contains_key("configs") {
+  let Edn::Map(map) = data else {
+    return Err(format!("expected snapshot root map, got {}", format_edn_preview(data)));
+  };
+  if map.contains_key("configs") {
     return Err(retired_snapshot_configs_error(path));
   }
-  let pkg: Arc<str> = data.get_or_nil("package").try_into()?;
-  legacy_optional_type_error(&collect_raw_legacy_optional_hits(&data.get_or_nil("files")), path)?;
-  legacy_any_type_error(&collect_raw_legacy_any_hits(&data.get_or_nil("files")), path)?;
+  let pkg: Arc<str> = match edn_map_get_field(map, "package") {
+    Edn::Str(s) => s.clone(),
+    other => other.to_owned().try_into()?,
+  };
+  let files_edn = edn_map_get_field(map, "files");
+  legacy_optional_type_error(&collect_raw_legacy_optional_hits(files_edn), path)?;
+  legacy_any_type_error(&collect_raw_legacy_any_hits(files_edn), path)?;
   if reject_forbidden_nil_types {
-    forbidden_nil_type_error(&collect_raw_forbidden_nil_type_hits(&data.get_or_nil("files")), path)?;
+    forbidden_nil_type_error(&collect_raw_forbidden_nil_type_hits(files_edn), path)?;
   }
-  check_raw_schema_syntax(&data.get_or_nil("files"), path)?;
-  let mut files: HashMap<String, FileInSnapShot> = parse_files_with_context(&data.get_or_nil("files"))?;
+  check_raw_schema_syntax(files_edn, path)?;
+  let mut files: HashMap<String, FileInSnapShot> = parse_files_with_context(files_edn)?;
   check_snapshot_code_type_syntax(&files, path, reject_forbidden_nil_types)?;
   if strict_macros {
     validate_strict_macro_schemas(&files, path)?;
   }
-  let about = match data.get_or_nil("about") {
+  let about = match edn_map_get_field(map, "about") {
     Edn::Nil => None,
+    Edn::Str(s) => Some(s.to_string()),
     value => {
-      let s: Arc<str> = value.try_into()?;
+      let s: Arc<str> = value.to_owned().try_into()?;
       Some(s.to_string())
     }
   };
   let meta_ns = format!("{pkg}.$meta");
   files.insert(meta_ns.to_owned(), gen_meta_ns(&meta_ns, path));
-  let entries = parse_entries_with_context(&data.get_or_nil("entries"), true)?;
-  let targets = parse_module_targets(&data.get_or_nil("targets"))?;
-  let verification = parse_verification(&data.get_or_nil("verification"), &entries)?;
-  let version = match data.get(&Edn::tag("version")) {
-    Some(_) => parse_snapshot_config_string_field(&data, "version", "snapshot")?,
+  let entries = parse_entries_with_context(edn_map_get_field(map, "entries"), true)?;
+  let targets = parse_module_targets(edn_map_get_field(map, "targets"))?;
+  let verification = parse_verification(edn_map_get_field(map, "verification"), &entries)?;
+  let version = match map.get(&Edn::tag("version")) {
+    Some(_) => parse_snapshot_config_string_field(map, "version", "snapshot")?,
     None => default_version(),
   };
 
@@ -335,11 +346,11 @@ pub fn validate_defexternal_shorthand(code: &Cirru, owner: &str) -> Result<(), S
   Ok(())
 }
 
-pub(super) fn parse_code_entry_with_context(data: Edn, owner: &str) -> Result<CodeEntry, String> {
-  with_type_annotation_warning_context(owner.to_owned(), || data.try_into()).map_err(|e| format!("{owner}: {e}"))
+pub(super) fn parse_code_entry_with_context(data: &Edn, owner: &str) -> Result<CodeEntry, String> {
+  with_type_annotation_warning_context(owner.to_owned(), || CodeEntry::try_from(data)).map_err(|e| format!("{owner}: {e}"))
 }
 
-pub(super) fn parse_file_in_snapshot_with_context(data: Edn, file_name: &str) -> Result<FileInSnapShot, String> {
+pub(super) fn parse_file_in_snapshot_with_context(data: &Edn, file_name: &str) -> Result<FileInSnapShot, String> {
   match data {
     Edn::Map(map) => {
       let ns_value = map
@@ -349,22 +360,19 @@ pub(super) fn parse_file_in_snapshot_with_context(data: Edn, file_name: &str) ->
         .get(&Edn::tag("defs"))
         .ok_or_else(|| format!("{file_name}: missing `:defs` field in FileEntry"))?;
 
-      let ns: NsEntry = ns_value
-        .to_owned()
-        .try_into()
-        .map_err(|e: String| format!("{file_name}/:ns: {e}"))?;
-      let defs_map = defs_value.view_map().map_err(|e| {
-        format!(
-          "{file_name}: failed to parse `:defs` as map: {e}; got {}",
+      let ns = NsEntry::try_from(ns_value).map_err(|e| format!("{file_name}/:ns: {e}"))?;
+      let Edn::Map(defs_map) = defs_value else {
+        return Err(format!(
+          "{file_name}: failed to parse `:defs` as map: expected map; got {}",
           format_edn_preview(defs_value)
-        )
-      })?;
+        ));
+      };
 
       let mut defs = HashMap::with_capacity(defs_map.0.len());
       for (def_key, def_value) in defs_map.0.iter() {
         let def_name = parse_snapshot_identifier_key(def_key, &format!("{file_name}/:defs"))?;
         let owner = format!("{file_name}/{def_name}");
-        let entry = parse_code_entry_with_context(def_value.to_owned(), &owner)?;
+        let entry = parse_code_entry_with_context(def_value, &owner)?;
         insert_snapshot_identifier(&mut defs, def_name, entry, &format!("{file_name}/:defs"))?;
       }
 
@@ -377,19 +385,20 @@ pub(super) fn parse_file_in_snapshot_with_context(data: Edn, file_name: &str) ->
       for (key, value) in struct_value.pairs.iter() {
         match key.arc_str().as_ref() {
           "ns" => {
-            ns = Some(value.to_owned().try_into().map_err(|e: String| format!("{file_name}/:ns: {e}"))?);
+            ns = Some(NsEntry::try_from(value).map_err(|e| format!("{file_name}/:ns: {e}"))?);
           }
           "defs" => {
-            let defs_map = value.view_map().map_err(|e| {
-              format!(
-                "{file_name}: failed to parse `:defs` as map: {e}; got {}",
+            let Edn::Map(defs_map) = value else {
+              return Err(format!(
+                "{file_name}: failed to parse `:defs` as map: expected map; got {}",
                 format_edn_preview(value)
-              )
-            })?;
+              ));
+            };
+            defs.reserve(defs_map.0.len());
             for (def_key, def_value) in defs_map.0.iter() {
               let def_name = parse_snapshot_identifier_key(def_key, &format!("{file_name}/:defs"))?;
               let owner = format!("{file_name}/{def_name}");
-              let entry = parse_code_entry_with_context(def_value.to_owned(), &owner)?;
+              let entry = parse_code_entry_with_context(def_value, &owner)?;
               insert_snapshot_identifier(&mut defs, def_name, entry, &format!("{file_name}/:defs"))?;
             }
           }
@@ -404,19 +413,22 @@ pub(super) fn parse_file_in_snapshot_with_context(data: Edn, file_name: &str) ->
     }
     other => Err(format!(
       "{file_name}: expected FileEntry map/struct, got {}",
-      format_edn_preview(&other)
+      format_edn_preview(other)
     )),
   }
 }
 
 pub(super) fn parse_files_with_context(data: &Edn) -> Result<HashMap<String, FileInSnapShot>, String> {
-  let files_map = data
-    .view_map()
-    .map_err(|e| format!("failed to parse snapshot `:files` as map: {e}; got {}", format_edn_preview(data)))?;
+  let Edn::Map(files_map) = data else {
+    return Err(format!(
+      "failed to parse snapshot `:files` as map: expected map; got {}",
+      format_edn_preview(data)
+    ));
+  };
   let mut files = HashMap::with_capacity(files_map.0.len());
   for (file_key, file_value) in files_map.0.iter() {
     let file_name = parse_snapshot_identifier_key(file_key, "snapshot/:files")?;
-    let file = parse_file_in_snapshot_with_context(file_value.to_owned(), &file_name)?;
+    let file = parse_file_in_snapshot_with_context(file_value, &file_name)?;
     insert_snapshot_identifier(&mut files, file_name, file, "snapshot/:files")?;
   }
   Ok(files)
@@ -483,7 +495,7 @@ pub(super) fn parse_file_for_format_with_context(
         }
         entry
       }
-      modern => parse_code_entry_with_context(modern.to_owned(), &owner)?,
+      modern => parse_code_entry_with_context(modern, &owner)?,
     };
     insert_snapshot_identifier(&mut defs, def_name, entry, &format!("{file_name}/:defs"))?;
   }
@@ -783,7 +795,7 @@ impl From<&DefinitionChange> for Edn {
 pub(super) fn parse_definition_change(value: Edn, owner: &str) -> Result<DefinitionChange, String> {
   match value {
     Edn::Quote(code) => Ok(DefinitionChange::Code(code)),
-    value @ (Edn::Struct(_) | Edn::Map(_)) => parse_code_entry_with_context(value, owner).map(DefinitionChange::Entry),
+    value @ (Edn::Struct(_) | Edn::Map(_)) => parse_code_entry_with_context(&value, owner).map(DefinitionChange::Entry),
     other => Err(format!(
       "{owner}: expected quoted code or a CodeEntry record, got: {}",
       format_edn_display(&other)
@@ -971,14 +983,19 @@ pub const UNBOUND_TYPE_SLOT_ERROR: &str = "E_UNBOUND_TYPE_SLOT";
 /// written as a string (`|app.schema/Op`) instead of a symbol, or a slot name
 /// written as a string or symbol instead of a tag. `edit format` rewrites both.
 pub fn collect_type_slot_spelling_hits(data: &Edn, entry_name: &str) -> Vec<String> {
-  let find = |map: &EdnMapView, key: &str| map.get(&Edn::tag(key)).or_else(|| map.get(&Edn::str(key))).cloned();
-  let Ok(root) = data.view_map() else { return vec![] };
-  let Some(entries) = find(&root, "entries") else { return vec![] };
-  let Ok(entries) = entries.view_map() else { return vec![] };
-  let Some(entry) = find(&entries, entry_name) else { return vec![] };
-  let Ok(entry) = entry.view_map() else { return vec![] };
-  let Some(slots) = find(&entry, "type-slots") else { return vec![] };
-  let Ok(slots) = slots.view_map() else { return vec![] };
+  fn find<'a>(map: &'a EdnMapView, key: &str) -> Option<&'a Edn> {
+    map.get(&Edn::tag(key)).or_else(|| map.get(&Edn::str(key)))
+  }
+  let Edn::Map(root) = data else { return vec![] };
+  let Some(Edn::Map(entries)) = find(root, "entries") else {
+    return vec![];
+  };
+  let Some(Edn::Map(entry)) = find(entries, entry_name) else {
+    return vec![];
+  };
+  let Some(Edn::Map(slots)) = find(entry, "type-slots") else {
+    return vec![];
+  };
   let mut hits = vec![];
   for (raw_slot, raw_type) in slots.0.iter() {
     let slot = match raw_slot {

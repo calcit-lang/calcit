@@ -1,19 +1,20 @@
 //! Leaf/expression structural search and path expression resolution for `calcit query`.
 
 use super::{
-  QueryRenderFormat, detailed_window, emit_query_structured, expression_and_parent_preview, is_core_namespace, load_main_snapshot,
-  load_module_silent, preview_node_oneline, print_detail_window_hint, semantic_revision,
+  QueryRenderFormat, detailed_window, expression_and_parent_preview, is_core_namespace, load_main_snapshot, load_module_silent,
+  preview_node_oneline, print_detail_window_hint, semantic_revision,
 };
 use crate::cli_handlers::common::{cirru_to_json_value, format_path, markdown_fenced_block, parse_path};
 use crate::cli_handlers::cursor::{CursorLastQuery, set_cursor_from_query_match};
 use crate::cli_handlers::edit::navigate_to_path;
 use crate::cli_handlers::stdout::cli_println as println;
-use calcit_core::load_core_snapshot;
+use calcit_core::core_snapshot;
 use calcit_core::snapshot;
 use cirru_parser::Cirru;
 use colored::Colorize;
 use md5::{Digest, Md5};
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -76,7 +77,7 @@ pub(super) struct SearchOrigin {
 
 #[derive(Debug)]
 pub(super) struct SearchCatalog {
-  pub(super) snapshot: snapshot::Snapshot,
+  pub(super) snapshot: Cow<'static, snapshot::Snapshot>,
   pub(super) sources: BTreeMap<String, (SearchSource, SearchOrigin)>,
 }
 
@@ -108,14 +109,20 @@ pub(super) fn load_snapshot_for_search(input_path: &str, options: &SearchCommonO
   snapshot.select_entry(options.entry)?;
 
   if options.source == SearchSource::Core {
-    let snapshot = load_core_snapshot()?;
-    let sources = snapshot_search_sources(&snapshot, SearchSource::Core, Some("builtin"));
-    return Ok(SearchCatalog { snapshot, sources });
+    let snapshot = core_snapshot()?;
+    let sources = snapshot_search_sources(snapshot, SearchSource::Core, Some("builtin"));
+    return Ok(SearchCatalog {
+      snapshot: Cow::Borrowed(snapshot),
+      sources,
+    });
   }
 
   let mut sources = snapshot_search_sources(&snapshot, SearchSource::Project, None);
   if options.source == SearchSource::Project {
-    return Ok(SearchCatalog { snapshot, sources });
+    return Ok(SearchCatalog {
+      snapshot: Cow::Owned(snapshot),
+      sources,
+    });
   }
   if options.source == SearchSource::All
     && options.entry.is_none()
@@ -123,12 +130,18 @@ pub(super) fn load_snapshot_for_search(input_path: &str, options: &SearchCommonO
   {
     let namespace = filter.split_once('/').map(|(namespace, _)| namespace).unwrap_or(filter);
     if snapshot.files.contains_key(namespace) {
-      return Ok(SearchCatalog { snapshot, sources });
+      return Ok(SearchCatalog {
+        snapshot: Cow::Owned(snapshot),
+        sources,
+      });
     }
     if is_core_namespace(namespace) {
-      let snapshot = load_core_snapshot()?;
-      let sources = snapshot_search_sources(&snapshot, SearchSource::Core, Some("builtin"));
-      return Ok(SearchCatalog { snapshot, sources });
+      let snapshot = core_snapshot()?;
+      let sources = snapshot_search_sources(snapshot, SearchSource::Core, Some("builtin"));
+      return Ok(SearchCatalog {
+        snapshot: Cow::Borrowed(snapshot),
+        sources,
+      });
     }
   }
 
@@ -163,13 +176,17 @@ pub(super) fn load_snapshot_for_search(input_path: &str, options: &SearchCommonO
     }
   }
 
-  if options.source == SearchSource::All {
-    let core_snapshot = load_core_snapshot()?;
-    let core_package = core_snapshot.package.clone();
-    for (namespace, file_data) in core_snapshot.files {
+  if options.source == SearchSource::All
+    && (!snapshot.files.contains_key(calcit_core::calcit::CORE_NS)
+      || !snapshot.files.contains_key("calcit.internal")
+      || !snapshot.files.contains_key("calcit.$meta"))
+  {
+    let core_snapshot = core_snapshot()?;
+    let core_package = &core_snapshot.package;
+    for (namespace, file_data) in &core_snapshot.files {
       if let std::collections::hash_map::Entry::Vacant(entry) = snapshot.files.entry(namespace.clone()) {
         sources.insert(
-          namespace,
+          namespace.clone(),
           (
             SearchSource::Core,
             SearchOrigin {
@@ -178,7 +195,7 @@ pub(super) fn load_snapshot_for_search(input_path: &str, options: &SearchCommonO
             },
           ),
         );
-        entry.insert(file_data);
+        entry.insert(file_data.clone());
       }
     }
   }
@@ -190,7 +207,10 @@ pub(super) fn load_snapshot_for_search(input_path: &str, options: &SearchCommonO
     sources.retain(|_, (source, _)| *source == SearchSource::Deps);
   }
 
-  Ok(SearchCatalog { snapshot, sources })
+  Ok(SearchCatalog {
+    snapshot: Cow::Owned(snapshot),
+    sources,
+  })
 }
 
 fn snapshot_code_path(path: &[usize]) -> String {
@@ -216,7 +236,7 @@ fn search_node_kind(code: &Cirru, path: &[usize], node: &Cirru) -> &'static str 
   }
 }
 
-pub(super) fn format_search_results_json(
+fn build_search_results_value(
   command: &'static str,
   pattern: &str,
   pattern_is_json: bool,
@@ -224,7 +244,7 @@ pub(super) fn format_search_results_json(
   common_opts: &SearchCommonOpts,
   catalog: &SearchCatalog,
   results: &SearchResults,
-) -> Result<String, String> {
+) -> Result<serde_json::Value, String> {
   let snapshot = &catalog.snapshot;
   let total_matches = results.iter().map(|(_, _, matches)| matches.len()).sum::<usize>();
   let mut cursor_index = 0_usize;
@@ -320,6 +340,20 @@ pub(super) fn format_search_results_json(
     },
     "diagnostics": [],
   });
+  Ok(envelope)
+}
+
+#[cfg(test)]
+pub(super) fn format_search_results_json(
+  command: &'static str,
+  pattern: &str,
+  pattern_is_json: bool,
+  start_path: Option<&str>,
+  common_opts: &SearchCommonOpts,
+  catalog: &SearchCatalog,
+  results: &SearchResults,
+) -> Result<String, String> {
+  let envelope = build_search_results_value(command, pattern, pattern_is_json, start_path, common_opts, catalog, results)?;
   if common_opts.summary_only {
     serde_json::to_string(&envelope)
   } else {
@@ -597,7 +631,7 @@ fn finish_search_results(
     return Ok(());
   }
   if common_opts.format != QueryRenderFormat::Human {
-    let json = format_search_results_json(
+    let envelope = build_search_results_value(
       info.envelope_command,
       info.pattern,
       info.pattern_is_json,
@@ -607,11 +641,17 @@ fn finish_search_results(
       all_results,
     )?;
     match common_opts.format {
-      QueryRenderFormat::Json => println!("{json}"),
+      QueryRenderFormat::Json => {
+        let json = if common_opts.summary_only {
+          serde_json::to_string(&envelope)
+        } else {
+          serde_json::to_string_pretty(&envelope)
+        }
+        .map_err(|error| format!("Failed to encode search JSON: {error}"))?;
+        println!("{json}");
+      }
       QueryRenderFormat::Edn => {
-        let value =
-          serde_json::from_str::<serde_json::Value>(&json).map_err(|error| format!("Failed to decode search query result: {error}"))?;
-        emit_query_structured(&value, QueryRenderFormat::Edn, "search query result")?;
+        println!("{}", super::format_json_value_as_edn(&envelope)?);
       }
       QueryRenderFormat::Human => unreachable!("structured search format checked above"),
     }
