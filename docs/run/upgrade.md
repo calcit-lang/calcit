@@ -24,7 +24,11 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.68.0 破坏性变更与迁移
+## 0.68.0 正式版：核心库 `Dynamic` 收敛、开放原语退役与 WASM/WASI 对齐
+
+升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.68.0`（npm 正式渠道 `latest`）。本版本完成核心库 `Dynamic` 开放边界的系统收敛（`data-dynamic` 清零、`schema-dynamic` 降至 92 且待迁移项为 0），参数化 `BufList<T>`，引入不可伪造的原生异步能力类型 `NativeAsyncCapability`，并补齐 WASM/WASI 对 `CirruNode` 与 `BufferByte` 混合联合的 lowering。
+
+### 破坏性变更与迁移
 
 - **物理移除遗留 `calcit.core/Data` 枚举与 JS 运行时导出**：`data-view` 已在 `0.62.0` 移除，本版本进一步物理移除遗留的 `calcit.core/Data` 枚举定义以及 JS 代码生成产物中的 `$coreDataDef` / `export const Data`。源码中继续引用 `Data` 会在预处理阶段报告 `E_REMOVED_CORE_FUNCTION`。
   - **迁移方式**：
@@ -36,33 +40,28 @@ related:
   - 局部同名变量（如 `let ((eval 1)) eval`）、用户自定义函数/方法名以及引号字面量数据（如 `'eval`、`quote (eval 1)`）不受影响。
   - **保留能力**：CLI 调试子命令 `calcit eval`（先编译再执行一次性代码片段）以及编译期宏代码生成/反射原语（`defmacro`、`&data-to-code`、`&extract-code-into-edn`）完整保留。
   - **迁移方式**：将依赖运行时动态构造并求值代码的逻辑迁移至编译期 `defmacro`；交互式或脚本化验证一次性表达式使用 `calcit eval` CLI 子命令。
+- **退役开放解析原语 `&try-parse-cirru-edn` / `&try-parse-json`**：
+  - 内部开放解析原语 `&try-parse-cirru-edn` 与 `&try-parse-json`（均返回 `Result Dynamic String`）已在 `0.68.0` 中移除；继续调用会在预处理阶段直接报 `E_REMOVED_CORE_FUNCTION` 并提示迁移入口。
+  - **迁移方式**：
+    - Cirru EDN 解析改用封闭 ADT `edn:parse`（返回 `Result EdnValue String`）或类型驱动的 `try-parse-cirru-edn-as` / `parse-cirru-edn-as`（返回 `Result T String` / `T`）。
+    - JSON 解析改用封闭 ADT `json:parse`（返回 `Result JsonValue String`），再结合 `try-decode-map-as` / `decode-map-as` 解码到目标名义类型。
+    - `decode-map-as` / `try-decode-map-as` 在 Native/JS 上保留开放宿主与线缆输入边界；在 Perceus WASM/WASI 上严格限定封闭输入（`JsonValue`、`EdnValue`、`Map`、`List`），无动态回退。
+- **`BufList<T>` 泛型参数化**：
+  - `BufList` 类型从无参单态类型升级为带元素类型参数的 `BufList T`（不可变容器 `List T` 的可变追加对应物），`&buf-list:new` 返回 `BufList Never`（在首次 `&buf-list:push` / `&buf-list:concat` 写入或上下文期望类型处自动细化为 `BufList T`），`&buf-list:to-list` 返回精确的 `List T` 而非 `List Dynamic`。
+  - **异构写入静态拒绝**：向同一个 `BufList` 写入不同元素类型（例如先 `&buf-list:push buf 1` 再 `&buf-list:push buf |x`，或向 `BufList Number` 调用 `&buf-list:concat buf ([] |x)`）会在编译期报 `E_FN_ARG_TYPE_MISMATCH`。
+  - **迁移方式**：
+    - 将函数签名与 `assert-type` 中的 `BufList` 更新为具体参数形式（例如 `BufList Number`、`BufList String` 或 `BufList T`）。
+    - 若业务确实需要在同一个缓冲区收集多种类型，先定义闭合的 `defunion` 或 `defenum` 包装元素，再以 `BufList MyUnion` 写入与冻结。
+    - 原先因 `&buf-list:to-list` 返回 `List Dynamic` 而添加的 `(:open :reflect)` 或后续收窄逻辑现在可直接移除。
+- **不透明原生异步能力类型 `NativeAsyncCapability`**：
+  - `ffi:task` 与 `ffi:response` 的参数类型从 `Dynamic` 收紧为不可由用户代码直接构造或反序列化的 `calcit.core/NativeAsyncCapability`；原生异步 dylib 入口 `&call-dylib-edn-fn` 与 `&try-call-dylib-edn-fn` 对应返回 `NativeAsyncCapability` 与 `Result NativeAsyncCapability String`，可直接安全传入 `ffi:task`。
+- **格式化与展示边界收紧**：
+  - `format-cirru` 与 `format-cirru-one-liner` 参数收紧至封闭的 `CirruNode`（`parse-cirru-list` 返回 `List CirruNode`），替代开放 `Dynamic` 列表。
 
-## 0.68.0 破坏性变更：退役开放解析原语 `&try-parse-cirru-edn` / `&try-parse-json`
+### 新增能力与跨后端对齐
 
-内部开放解析原语 `&try-parse-cirru-edn` 与 `&try-parse-json`（均返回 `Result Dynamic String`）已在 `0.68.0` 中移除。
-
-- **阻断与提示**：继续调用 `&try-parse-cirru-edn` 或 `&try-parse-json` 会在预处理阶段直接报 `E_REMOVED_CORE_FUNCTION` 并提示迁移入口。
-- **迁移方式**：
-  - Cirru EDN 解析改用封闭 ADT `edn:parse`（返回 `Result EdnValue String`）或类型驱动的 `try-parse-cirru-edn-as` / `parse-cirru-edn-as`（返回 `Result T String` / `T`）。
-  - JSON 解析改用封闭 ADT `json:parse`（返回 `Result JsonValue String`），再结合 `try-decode-map-as` / `decode-map-as` 解码到目标名义类型。
-  - `decode-map-as` / `try-decode-map-as` 在 Native/JS 上保留开放宿主与线缆输入边界；在 Perceus WASM/WASI 上严格限定封闭输入（`JsonValue`、`EdnValue`、`Map`、`List`），无动态回退。
-
-## 即将推出的变更：`hint-fn` 重命名为 `fn-type`
-
-局部函数签名标注关键字从 `hint-fn` 重命名为更贴合语义的 `fn-type`（例如 `fn-type $ Fn Number (-> Number)`、`fn-type Async`）。
-
-- **自动化迁移**：对目标 Snapshot 执行 `calcit edit format`，会自动把源码、示例与测试中的 `hint-fn` 改写为 `fn-type`（保留 `quote` 字面量数据中的符号）。
-- **短期兼容与提示**：旧名 `hint-fn` 在过渡期内仍可正常解析并通过类型检查，同时会在项目源码中报告一条非阻塞提示 `[W_LEGACY_SYNTAX]`，引导使用 `calcit edit format` 完成迁移。
-
-## 即将推出的变更：`BufList<T>` 泛型参数化
-
-`BufList` 类型从无参单态类型升级为带元素类型参数的 `BufList T`（不可变容器 `List T` 的可变追加对应物），`&buf-list:new` 返回 `BufList Never`（在首次 `&buf-list:push` / `&buf-list:concat` 写入或上下文期望类型处自动细化为 `BufList T`），`&buf-list:to-list` 返回精确的 `List T` 而非 `List Dynamic`。
-
-- **异构写入静态拒绝**：向同一个 `BufList` 写入不同元素类型（例如先 `&buf-list:push buf 1` 再 `&buf-list:push buf |x`，或向 `BufList Number` 调用 `&buf-list:concat buf ([] |x)`）会在编译期报 `E_FN_ARG_TYPE_MISMATCH`。
-- **迁移方式**：
-  - 将函数签名与 `assert-type` 中的 `BufList` 更新为具体参数形式（例如 `BufList Number`、`BufList String` 或 `BufList T`）。
-  - 若业务确实需要在同一个缓冲区收集多种类型，先定义闭合的 `defunion` 或 `defenum` 包装元素，再以 `BufList MyUnion` 写入与冻结。
-  - 原先因 `&buf-list:to-list` 返回 `List Dynamic` 而添加的 `(:open :reflect)` 或后续收窄逻辑现在可直接移除。
+- **WASM / WASI 补齐（Wave 1 & Wave 2）**：移除 18 项 WASM 兼容排除项，并完整支持 `BufferByte` 混合联合装箱/拆箱与 `parse-cirru-list` / `CirruNode` lowering。
+- **局部函数类型标注 `fn-type`**：新增语义更清晰的 `fn-type`（替代旧名 `hint-fn`），`calcit edit format` 会自动完成源码、示例与测试中的改写；旧名 `hint-fn` 短期兼容并给出非阻塞 `[W_LEGACY_SYNTAX]` 提示，计划在生态清零后的 `0.69.0` 物理退役。
 
 ## 0.66.0 正式版：诊断编码收敛、`:trap` / `:ambient-io` 策略、效果多态与 wasmCloud v2
 
