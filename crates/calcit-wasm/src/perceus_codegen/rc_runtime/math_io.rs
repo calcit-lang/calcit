@@ -945,7 +945,7 @@ pub(in crate::perceus_codegen) fn build_dyn_vtable_trampoline(
             cg.emit(Instruction::LocalGet(len_local));
             cg.emit(Instruction::F64ConvertI32U);
           }
-          CalcitTypeAnnotation::BufList => {
+          CalcitTypeAnnotation::BufList(_) => {
             let len_local = cg.alloc_local(ValType::I32);
             cg.emit(Instruction::LocalGet(inner_local));
             cg.emit(Instruction::I32Load(mem_i32(8)));

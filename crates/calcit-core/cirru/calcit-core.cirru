@@ -234,7 +234,9 @@
                 buf $ &buf-list:new
               &buf-list:concat buf $ [] 1 2 3
               assert= 3 $ &buf-list:count buf
-          :schema $ quote $ Fn BufList (List T) (-> BufList) (:generics T)
+          :schema $ quote $ Fn (BufList T) (List T)
+            -> $ BufList T
+            :generics T
           :tags $ #{} :builtin :internal :state
         '&buf-list:count $ %{} 'CodeEntry
           :doc "|internal function for getting the element count of a mutable buffer list\\nSyntax: (&buf-list:count buf)\\nParams: buf (buf-list)\\nReturns: number\\nReturns the number of elements currently in the buffer"
@@ -244,14 +246,15 @@
                 buf $ &buf-list:new
               &buf-list:push buf 42
               assert= 1 $ &buf-list:count buf
-          :schema $ quote $ Fn BufList (-> Number)
+          :schema $ quote $ Fn (BufList T) (-> Number) (:generics T)
           :tags $ #{} :builtin :internal :state
         '&buf-list:new $ %{} 'CodeEntry
           :doc "|internal function for creating a new mutable buffer list\\nSyntax: (&buf-list:new)\\nParams: none\\nReturns: buf-list\\nCreates a new empty mutable append-only buffer list, used for efficient incremental accumulation before converting to an immutable list"
           :code $ quote &runtime-implementation
           :examples $ [] $ quote
             assert= 0 $ &buf-list:count $ &buf-list:new
-          :schema $ quote $ Fn (-> BufList)
+          :schema $ quote $ Fn
+            -> $ BufList Never
           :tags $ #{} :builtin :internal :state
         '&buf-list:push $ %{} 'CodeEntry
           :doc "|internal function for pushing an item onto a mutable buffer list\\nSyntax: (&buf-list:push buf item)\\nParams: buf (buf-list), item (any)\\nReturns: buf-list\\nMutates buf by appending item to end; returns the same buf"
@@ -262,7 +265,9 @@
               &buf-list:push buf 10
               &buf-list:push buf 20
               assert= 2 $ &buf-list:count buf
-          :schema $ quote $ Fn BufList T (-> BufList) (:generics T)
+          :schema $ quote $ Fn (BufList T) T
+            -> $ BufList T
+            :generics T
           :tags $ #{} :builtin :internal :state
         '&buf-list:to-list $ %{} 'CodeEntry
           :doc "|internal function for converting a mutable buffer list to an immutable list\\nSyntax: (&buf-list:to-list buf)\\nParams: buf (buf-list)\\nReturns: list\\nFreezes the mutable buffer into a regular immutable list"
@@ -273,37 +278,36 @@
               &buf-list:push buf 1
               &buf-list:push buf 2
               assert= ([] 1 2) (&buf-list:to-list buf)
-          :schema $ quote $ Fn BufList
-            -> $ List Dynamic
-            :open :reflect
+          :schema $ quote $ Fn (BufList T)
+            -> $ List T
+            :generics T
           :tags $ #{} :builtin :internal :state
           :tests $ []
-            %{} 'TestEntry (:name |freezes-heterogeneous-members-in-order)
-              :code $ quote $ let
-                  buf $ &buf-list:new
-                assert-type buf BufList
-                assert= :buf-list $ &type-of buf
-                &buf-list:push buf 1
-                &buf-list:concat buf $ [] |x
-                let
-                    frozen $ &buf-list:to-list buf
-                  &buf-list:push buf 2
-                  assert= 3 $ &buf-list:count buf
-                  assert= ([] 1 |x) frozen
-                  assert= ([] 1 |x 2) (&buf-list:to-list buf)
-              :tags $ #{} :core :unit
             %{} 'TestEntry (:name |freezes-homogeneous-numbers-in-order)
               :code $ quote $ let
                   buf $ &buf-list:new
-                assert-type buf BufList
                 &buf-list:push buf 10
+                assert-type buf $ BufList Number
                 &buf-list:concat buf $ [] 20 30
                 let
                     frozen $ &buf-list:to-list buf
+                  assert-type frozen $ List Number
                   &buf-list:push buf 40
                   assert= 4 $ &buf-list:count buf
                   assert= ([] 10 20 30) frozen
                   assert= ([] 10 20 30 40) (&buf-list:to-list buf)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |freezes-homogeneous-strings-in-order)
+              :code $ quote $ let
+                  buf $ &buf-list:new
+                &buf-list:push buf |a
+                assert-type buf $ BufList String
+                &buf-list:concat buf $ [] |b |c
+                let
+                    frozen $ &buf-list:to-list buf
+                  assert-type frozen $ List String
+                  assert= 3 $ &buf-list:count buf
+                  assert= ([] |a |b |c) frozen
               :tags $ #{} :core :unit
         '&buffer $ %{} 'CodeEntry
           :doc "|internal function for buffer operations\nSyntax: (&buffer & bytes)\nParams: bytes (zero or more BufferByte values: byte numbers 0..=255 or two-digit hex strings)\nReturns: buffer object\nCreates an immutable binary buffer (0 arguments produces an empty buffer)"

@@ -179,7 +179,7 @@ fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, visited_unions
     | CalcitTypeAnnotation::Map(_, _)
     | CalcitTypeAnnotation::Set(_)
     | CalcitTypeAnnotation::Buffer
-    | CalcitTypeAnnotation::BufList
+    | CalcitTypeAnnotation::BufList(_)
     | CalcitTypeAnnotation::CirruQuote
     | CalcitTypeAnnotation::Ref(_, _)
     | CalcitTypeAnnotation::Struct(_, _)

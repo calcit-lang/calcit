@@ -1641,7 +1641,7 @@ fn scalar_field_write_evidence(value: &Calcit, expected: &CalcitTypeAnnotation) 
     | T::Symbol
     | T::Tag
     | T::Buffer
-    | T::BufList
+    | T::BufList(_)
     | T::CirruQuote
     | T::FfiResource => Some(value_matches_type_annotation(value, expected)),
     T::OpenFamily(crate::calcit::OpenTypeFamily::Struct) => Some(value_matches_type_annotation(value, expected)),

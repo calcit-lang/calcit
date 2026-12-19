@@ -103,6 +103,7 @@ pub(super) fn collection_literal_matches(
     (Some(Calcit::Proc(CalcitProc::Ref)), CalcitTypeAnnotation::Ref(inner, _)) if items.len() == 2 => {
       Some(matches(items.get(1).unwrap(), inner))
     }
+    (Some(Calcit::Proc(CalcitProc::NativeBufListNew)), CalcitTypeAnnotation::BufList(_)) if items.len() == 1 => Some(true),
     (Some(Calcit::Proc(CalcitProc::NativeMap)), CalcitTypeAnnotation::Map(key, value)) if (items.len() - 1).is_multiple_of(2) => Some(
       (1..items.len())
         .step_by(2)

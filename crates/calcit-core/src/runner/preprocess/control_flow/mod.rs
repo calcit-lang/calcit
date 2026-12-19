@@ -43,6 +43,14 @@ pub(super) fn propagate_scope_widening(parent: &mut ScopeTypes, after: &ScopeTyp
       }
       let before = refinements.get(name).unwrap_or(current);
       let after = after.get(name)?;
+      if matches!(current.as_ref(), CalcitTypeAnnotation::BufList(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::Never))
+        && matches!(after.as_ref(), CalcitTypeAnnotation::BufList(inner) if !matches!(inner.as_ref(), CalcitTypeAnnotation::Never))
+      {
+        return Some((name.clone(), after.clone()));
+      }
+      if matches!(current.as_ref(), CalcitTypeAnnotation::BufList(_)) && matches!(after.as_ref(), CalcitTypeAnnotation::BufList(_)) {
+        return None;
+      }
       (after != before && !after.is_proven_for(before)).then(|| {
         (
           name.clone(),

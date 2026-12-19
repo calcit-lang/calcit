@@ -380,11 +380,24 @@ impl Linter<'_, '_> {
         let hint_ok = matches!(env.unfold_type_alias(hint, ns).as_ref(), Ty::Map(k, v) if self.allow_decode_dyn || (!k.contains_dynamic() && !v.contains_dynamic()));
         return Some(if hint_ok { hint.clone() } else { arg_tys[0].clone() });
       }
-      CalcitProc::NativeBufListToList if matches!(env.unfold_type_alias(hint, ns).as_ref(), Ty::List(e) if self.allow_decode_dyn || !e.contains_dynamic()) =>
-      {
-        return self
-          .check_subtype_desc(arg_tys.first()?, &Ty::BufList, "`&buf-list:to-list`")
-          .then(|| hint.clone());
+      CalcitProc::NativeBufListNew => {
+        if !arg_tys.is_empty() {
+          return self.fail_arity(format!("`&buf-list:new` expects 0 arguments, got {}", arg_tys.len()));
+        }
+        if let Ty::BufList(exp) = env.unfold_type_alias(hint, ns).as_ref()
+          && (self.allow_decode_dyn || !exp.contains_dynamic())
+        {
+          return Some(hint.clone());
+        }
+        return Some(Arc::new(Ty::BufList(Arc::new(Ty::Never))));
+      }
+      CalcitProc::NativeBufListToList => {
+        let buf_arg = arg_tys.first()?;
+        let u_buf = env.unfold_type_alias(buf_arg, ns);
+        let Ty::BufList(elem) = u_buf.as_ref() else {
+          return self.fail_expect_type("`&buf-list:to-list`", buf_arg, "`BufList<T>`");
+        };
+        return Some(Arc::new(Ty::List(elem.clone())));
       }
       CalcitProc::NativeStructDefinition => {
         return env

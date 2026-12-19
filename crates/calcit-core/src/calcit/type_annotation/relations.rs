@@ -287,6 +287,7 @@ pub(crate) fn bind_generic_vars_with<C: GenericBindContext>(
     (CalcitTypeAnnotation::List(t), CalcitTypeAnnotation::List(a))
     | (CalcitTypeAnnotation::Set(t), CalcitTypeAnnotation::Set(a))
     | (CalcitTypeAnnotation::Ref(t, _), CalcitTypeAnnotation::Ref(a, _))
+    | (CalcitTypeAnnotation::BufList(t), CalcitTypeAnnotation::BufList(a))
     | (CalcitTypeAnnotation::Nullable(t), CalcitTypeAnnotation::Nullable(a)) => bind_generic_vars_with(ctx, t, a, bindings),
     (CalcitTypeAnnotation::Nullable(t), _) if lenient => bind_generic_vars_with(ctx, t, &u_act, bindings),
     (CalcitTypeAnnotation::List(t), CalcitTypeAnnotation::Tuple(slots)) => {
@@ -875,6 +876,7 @@ pub(super) fn collect_type_variable_names(types: &[Arc<CalcitTypeAnnotation>], f
       CalcitTypeAnnotation::List(inner)
       | CalcitTypeAnnotation::Set(inner)
       | CalcitTypeAnnotation::Ref(inner, _)
+      | CalcitTypeAnnotation::BufList(inner)
       | CalcitTypeAnnotation::Nullable(inner)
       | CalcitTypeAnnotation::Variadic(inner) => walk(inner, free_only, bound, names),
       CalcitTypeAnnotation::AssocType(base, _, args) => {
@@ -1667,6 +1669,7 @@ pub(crate) fn same_data_schema_annotation<'a>(actual: &'a CalcitTypeAnnotation, 
       (Type::List(actual), Type::List(expected))
       | (Type::Set(actual), Type::Set(expected))
       | (Type::Ref(actual, _), Type::Ref(expected, _))
+      | (Type::BufList(actual), Type::BufList(expected))
       | (Type::Variadic(actual), Type::Variadic(expected))
       | (Type::Nullable(actual), Type::Nullable(expected)) => {
         worklist.push((actual.as_ref(), expected.as_ref()));
@@ -1884,7 +1887,6 @@ pub(super) fn bounded_plain_type_relation<'a>(
         | CalcitTypeAnnotation::String
         | CalcitTypeAnnotation::Symbol
         | CalcitTypeAnnotation::Buffer
-        | CalcitTypeAnnotation::BufList
         | CalcitTypeAnnotation::CirruQuote
         | CalcitTypeAnnotation::Method
         | CalcitTypeAnnotation::JsObject
@@ -1897,6 +1899,7 @@ pub(super) fn bounded_plain_type_relation<'a>(
         | CalcitTypeAnnotation::Map(_, _)
         | CalcitTypeAnnotation::Set(_)
         | CalcitTypeAnnotation::Ref(_, _)
+        | CalcitTypeAnnotation::BufList(_)
         | CalcitTypeAnnotation::Variadic(_)
     )
   }
@@ -1973,7 +1976,7 @@ pub(super) fn bounded_plain_type_relation<'a>(
       | (Type::Set(left), Type::Set(right))
       | (Type::Variadic(left), Type::Variadic(right))
       | (Type::Nullable(left), Type::Nullable(right)) => push_pair(&mut worklist, left, right, depth),
-      (Type::Ref(left, _), Type::Ref(right, _)) => {
+      (Type::Ref(left, _), Type::Ref(right, _)) | (Type::BufList(left), Type::BufList(right)) => {
         push_pair(&mut worklist, left, right, depth);
         if matches!(mode, PlainRelationMode::Proof) {
           worklist.push((right.as_ref(), left.as_ref(), depth + 1));

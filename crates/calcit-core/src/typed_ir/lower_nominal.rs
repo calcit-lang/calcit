@@ -893,6 +893,18 @@ pub(super) fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<
         expr.ty = expected.clone();
       }
     }
+    CalcitTypeAnnotation::BufList(elem_expected) => {
+      if let TypedExprKind::CallProc {
+        proc: CalcitProc::NativeBufListNew,
+        args,
+      } = &expr.kind
+        && args.is_empty()
+        && !is_dynamic_expr_type(elem_expected)
+        && !elem_expected.contains_type_var()
+      {
+        expr.ty = expected.clone();
+      }
+    }
     CalcitTypeAnnotation::Map(k_expected, v_expected) => match &mut expr.kind {
       TypedExprKind::MapLiteral { key_ty, val_ty, entries }
         if !is_dynamic_expr_type(k_expected)

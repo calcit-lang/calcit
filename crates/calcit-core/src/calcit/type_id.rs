@@ -173,7 +173,6 @@ fn canonical_type_key_inner(
     CalcitTypeAnnotation::Symbol => Ok(String::from("symbol")),
     CalcitTypeAnnotation::Tag => Ok(String::from("tag")),
     CalcitTypeAnnotation::Buffer => Ok(String::from("buffer")),
-    CalcitTypeAnnotation::BufList => Ok(String::from("buf-list")),
     CalcitTypeAnnotation::CirruQuote => Ok(String::from("cirru-quote")),
     CalcitTypeAnnotation::Any => Ok(String::from("any")),
 
@@ -188,6 +187,10 @@ fn canonical_type_key_inner(
     CalcitTypeAnnotation::Ref(inner, _) => {
       let inner_key = canonical_type_key_inner(inner.as_ref(), visiting, visited_aliases, depth + 1, union_resolver)?;
       Ok(format!("ref<{inner_key}>"))
+    }
+    CalcitTypeAnnotation::BufList(elem) => {
+      let inner = canonical_type_key_inner(elem.as_ref(), visiting, visited_aliases, depth + 1, union_resolver)?;
+      Ok(format!("buf-list<{inner}>"))
     }
     CalcitTypeAnnotation::Tuple(items) => {
       let mut parts = Vec::with_capacity(items.len());

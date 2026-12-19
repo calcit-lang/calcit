@@ -44,6 +44,16 @@ related:
 - **自动化迁移**：对目标 Snapshot 执行 `calcit edit format`，会自动把源码、示例与测试中的 `hint-fn` 改写为 `fn-type`（保留 `quote` 字面量数据中的符号）。
 - **短期兼容与提示**：旧名 `hint-fn` 在过渡期内仍可正常解析并通过类型检查，同时会在项目源码中报告一条非阻塞提示 `[W_LEGACY_SYNTAX]`，引导使用 `calcit edit format` 完成迁移。
 
+## 即将推出的变更：`BufList<T>` 泛型参数化
+
+`BufList` 类型从无参单态类型升级为带元素类型参数的 `BufList T`（不可变容器 `List T` 的可变追加对应物），`&buf-list:new` 返回 `BufList Never`（在首次 `&buf-list:push` / `&buf-list:concat` 写入或上下文期望类型处自动细化为 `BufList T`），`&buf-list:to-list` 返回精确的 `List T` 而非 `List Dynamic`。
+
+- **异构写入静态拒绝**：向同一个 `BufList` 写入不同元素类型（例如先 `&buf-list:push buf 1` 再 `&buf-list:push buf |x`，或向 `BufList Number` 调用 `&buf-list:concat buf ([] |x)`）会在编译期报 `E_FN_ARG_TYPE_MISMATCH`。
+- **迁移方式**：
+  - 将函数签名与 `assert-type` 中的 `BufList` 更新为具体参数形式（例如 `BufList Number`、`BufList String` 或 `BufList T`）。
+  - 若业务确实需要在同一个缓冲区收集多种类型，先定义闭合的 `defunion` 或 `defenum` 包装元素，再以 `BufList MyUnion` 写入与冻结。
+  - 原先因 `&buf-list:to-list` 返回 `List Dynamic` 而添加的 `(:open :reflect)` 或后续收窄逻辑现在可直接移除。
+
 ## 0.66.0 正式版：诊断编码收敛、`:trap` / `:ambient-io` 策略、效果多态与 wasmCloud v2
 
 升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.66.0`（npm 正式渠道 `latest`）。本版本将诊断编码收敛至 99 个正交编码，新增面向无状态 WASI / 云原生组件的 `:feature-policy (:trap ...)` 与 `(:ambient-io ...)` 门禁，补齐高阶集合回调的效果多态与词法 `:js-ffi` 能力继承，将 wasmCloud 示例迁移至 wasmCloud v2 / Kubernetes `WorkloadDeployment`，并完成 Core IR 脱糖、类型关系引擎与测试套件的深度统一。

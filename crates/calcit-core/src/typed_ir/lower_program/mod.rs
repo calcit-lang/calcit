@@ -26,7 +26,7 @@ pub(super) use def_lowering::{
 };
 pub(super) use fn_lowering::{
   expr_has_direct_await, extract_embedded_hint_fn_schema, fn_type_from_typed_fn, fn_type_from_typed_fn_full,
-  fn_type_from_typed_fn_with_hint, is_hint_fn_form, lower_fn_form, lower_runtime_fn,
+  fn_type_from_typed_fn_with_hint, is_hint_fn_form, lower_fn_form_with_scope, lower_runtime_fn,
 };
 pub(super) use impl_specialize::{extract_tag_from_calcit, lower_runtime_impl_def};
 pub use type_slot_resolve::resolve_bound_type_slots_in_type;

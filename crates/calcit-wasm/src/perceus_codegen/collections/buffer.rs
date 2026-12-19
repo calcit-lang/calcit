@@ -243,11 +243,19 @@ impl<'a> FnCodegen<'a> {
     Ok(out)
   }
 
-  pub(in crate::perceus_codegen) fn emit_buf_list_new(&mut self) -> Result<(), PerceusCodegenError> {
+  pub(in crate::perceus_codegen) fn emit_buf_list_new(&mut self, expr_ty: &CalcitTypeAnnotation) -> Result<(), PerceusCodegenError> {
+    let desc_id = if let CalcitTypeAnnotation::BufList(elem_ty) = expr_ty
+      && classify_ownership(elem_ty.as_ref()).is_heap_managed()
+      && wasm_val_type(elem_ty.as_ref()) == ValType::I32
+    {
+      DESC_LIST_HEAP
+    } else {
+      DESC_LIST_SCALAR
+    };
     let zero = self.alloc_local(ValType::I32);
     self.emit(Instruction::I32Const(0));
     self.emit(Instruction::LocalSet(zero));
-    let inner = self.emit_alloc_list_of_len(zero, DESC_LIST_SCALAR);
+    let inner = self.emit_alloc_list_of_len(zero, desc_id);
 
     let kind_and_size = (MIN_ALLOC_BYTES << 16) | (DESC_BUF_LIST & 0xFFFF);
     let buf = self.alloc_local(ValType::I32);
@@ -268,9 +276,16 @@ impl<'a> FnCodegen<'a> {
     buf_expr: &PerceusExpr,
     item_expr: &PerceusExpr,
   ) -> Result<(), PerceusCodegenError> {
+    let buf_eff = self.effective_type(buf_expr);
     let item_eff = self.effective_type(item_expr);
-    let item_vt = wasm_val_type(item_eff.as_ref());
-    let item_is_heap = effective_ownership(item_expr.ownership, item_eff.as_ref()).is_heap_managed() && item_vt == ValType::I32;
+    let elem_ty = match buf_eff.as_ref() {
+      CalcitTypeAnnotation::BufList(elem) if !matches!(elem.as_ref(), CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic) => {
+        elem.clone()
+      }
+      _ => item_eff,
+    };
+    let item_vt = wasm_val_type(elem_ty.as_ref());
+    let item_is_heap = classify_ownership(elem_ty.as_ref()).is_heap_managed() && item_vt == ValType::I32;
     let desc_id = if item_is_heap { DESC_LIST_HEAP } else { DESC_LIST_SCALAR };
 
     self.emit_expr(buf_expr)?;
@@ -316,8 +331,14 @@ impl<'a> FnCodegen<'a> {
     buf_expr: &PerceusExpr,
     list_expr: &PerceusExpr,
   ) -> Result<(), PerceusCodegenError> {
+    let buf_eff = self.effective_type(buf_expr);
     let rhs_eff = self.effective_type(list_expr);
-    let elem_ty = extract_list_elem_type(rhs_eff.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+    let elem_ty = match buf_eff.as_ref() {
+      CalcitTypeAnnotation::BufList(elem) if !matches!(elem.as_ref(), CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic) => {
+        elem.clone()
+      }
+      _ => extract_list_elem_type(rhs_eff.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never)),
+    };
     let elem_vt = wasm_val_type(elem_ty.as_ref());
     let elem_is_heap = classify_ownership(elem_ty.as_ref()).is_heap_managed() && elem_vt == ValType::I32;
     let desc_id = if elem_is_heap { DESC_LIST_HEAP } else { DESC_LIST_SCALAR };

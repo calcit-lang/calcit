@@ -105,7 +105,7 @@ pub(super) fn type_cmp_key_js(ty: &calcit_core::calcit::CalcitTypeAnnotation, de
     T::Symbol => "[1, \"Symbol\"]".to_owned(),
     T::Tag => "[1, \"Tag\"]".to_owned(),
     T::Buffer => "[1, \"Buffer\"]".to_owned(),
-    T::BufList => "[1, \"BufList\"]".to_owned(),
+    T::BufList(inner) => format!("[25, {}]", type_cmp_key_js(inner, depth + 1)),
     T::CirruQuote => "[1, \"CirruQuote\"]".to_owned(),
     T::Method => "[1, \"Method\"]".to_owned(),
     T::FfiResource => "[1, \"FfiResource\"]".to_owned(),

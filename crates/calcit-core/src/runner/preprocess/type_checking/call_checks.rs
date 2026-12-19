@@ -73,6 +73,36 @@ pub(crate) fn check_proc_arg_types(
     }
   }
 
+  // A fresh empty `(&buf-list:new)` passed directly to `&buf-list:push` / `&buf-list:concat`
+  // adopts its element type from the second argument rather than locking `T = Never`.
+  if matches!(proc, CalcitProc::NativeBufListPush | CalcitProc::NativeBufListConcat)
+    && args.len() == 2
+    && matches!(
+      args.first(),
+      Some(Calcit::List(items)) if items.len() == 1 && matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeBufListNew)))
+    )
+  {
+    if matches!(proc, CalcitProc::NativeBufListConcat)
+      && let Some(rhs_ty) = args.get(1).and_then(|rhs| resolve_type_value(rhs, scope_types))
+      && !matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&rhs_ty).as_ref(),
+        CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never
+      )
+    {
+      gen_check_warning_code_at(
+        format!(
+          "[Error] `&buf-list:concat` expects `List<T>` as 2nd arg, got `{}`, in call at {file_ns}/{def_name}",
+          rhs_ty.to_brief_string()
+        ),
+        "E_FN_ARG_TYPE_MISMATCH",
+        file_ns,
+        args.get(1).and_then(Calcit::get_location).or(call_location),
+        check_warnings,
+      );
+    }
+    return;
+  }
+
   // Every tuple is `Countable`, so `.count` on a heterogeneous tuple is not a `List T` read.
   if matches!(proc, CalcitProc::NativeListCount)
     && args.len() == 1

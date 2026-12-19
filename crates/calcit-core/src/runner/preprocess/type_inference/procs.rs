@@ -95,6 +95,54 @@ pub(super) fn infer_proc_call_return_type(
   {
     return Some(Arc::new(CalcitTypeAnnotation::Ref(initial_type, calcit::FnOpenReasonNote(None))));
   }
+  if matches!(proc, CalcitProc::NativeBufListNew) {
+    return Some(Arc::new(CalcitTypeAnnotation::BufList(calcit::type_annotation::NEVER_TYPE.clone())));
+  }
+  if matches!(proc, CalcitProc::NativeBufListPush)
+    && let Some(buf_arg) = xs.get(1)
+    && let Some(buf_ty) = resolve_type_value(buf_arg, scope_types)
+    && let CalcitTypeAnnotation::BufList(elem) = CalcitTypeAnnotation::expand_schema_alias(&buf_ty).as_ref()
+  {
+    if !matches!(elem.as_ref(), CalcitTypeAnnotation::Never) {
+      return Some(Arc::new(CalcitTypeAnnotation::BufList(elem.clone())));
+    }
+    if let Some(item_ty) = xs.get(2).and_then(|item| resolve_type_value(item, scope_types)) {
+      return Some(Arc::new(CalcitTypeAnnotation::BufList(item_ty)));
+    }
+    return Some(Arc::new(CalcitTypeAnnotation::BufList(calcit::type_annotation::NEVER_TYPE.clone())));
+  }
+  if matches!(proc, CalcitProc::NativeBufListConcat)
+    && let Some(buf_arg) = xs.get(1)
+    && let Some(buf_ty) = resolve_type_value(buf_arg, scope_types)
+    && let CalcitTypeAnnotation::BufList(elem) = CalcitTypeAnnotation::expand_schema_alias(&buf_ty).as_ref()
+  {
+    if !matches!(elem.as_ref(), CalcitTypeAnnotation::Never) {
+      return Some(Arc::new(CalcitTypeAnnotation::BufList(elem.clone())));
+    }
+    if let Some(list_ty) = xs.get(2).and_then(|list_arg| resolve_type_value(list_arg, scope_types)) {
+      let expanded = CalcitTypeAnnotation::expand_schema_alias(&list_ty);
+      match expanded.as_ref() {
+        CalcitTypeAnnotation::List(item_ty) => return Some(Arc::new(CalcitTypeAnnotation::BufList(item_ty.clone()))),
+        CalcitTypeAnnotation::Tuple(slots) => {
+          if let Some(item_ty) = CalcitTypeAnnotation::homogeneous_tuple_item(slots) {
+            return Some(Arc::new(CalcitTypeAnnotation::BufList(item_ty.clone())));
+          }
+        }
+        _ => {}
+      }
+    }
+    return Some(Arc::new(CalcitTypeAnnotation::BufList(calcit::type_annotation::NEVER_TYPE.clone())));
+  }
+  if matches!(proc, CalcitProc::NativeBufListToList)
+    && let Some(buf_arg) = xs.get(1)
+    && let Some(buf_ty) = resolve_type_value(buf_arg, scope_types)
+    && let CalcitTypeAnnotation::BufList(elem) = CalcitTypeAnnotation::expand_schema_alias(&buf_ty).as_ref()
+  {
+    return Some(Arc::new(CalcitTypeAnnotation::List(elem.clone())));
+  }
+  if matches!(proc, CalcitProc::NativeBufListCount) {
+    return Some(Arc::new(CalcitTypeAnnotation::Number));
+  }
   if matches!(proc, CalcitProc::NativeListFoldlShortcut)
     && let Some(return_type) = infer_shortcut_fold_return(xs, scope_types)
   {

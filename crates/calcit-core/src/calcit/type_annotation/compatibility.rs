@@ -15,7 +15,7 @@ impl CalcitTypeAnnotation {
       Self::Set(_) => Some("&core-set-impls"),
       Self::Ref(_, _) => Some("&core-ref-impls"),
       Self::Buffer => Some("&core-buffer-impls"),
-      Self::BufList => Some("&core-buf-list-impls"),
+      Self::BufList(_) => Some("&core-buf-list-impls"),
       Self::Number => Some("&core-number-impls"),
       Self::Numeric(_) => Some("&core-number-impls"),
       Self::DynFn | Self::Fn(_) => Some("&core-fn-impls"),
@@ -424,7 +424,7 @@ impl CalcitTypeAnnotation {
       Self::Unit => Some("unit"),
       Self::Ref(_, _) => Some("ref"),
       Self::Buffer => Some("buffer"),
-      Self::BufList => Some("buf-list"),
+      Self::BufList(_) => Some("buf-list"),
       Self::CirruQuote => Some("cirru-quote"),
       Self::Struct(_, _) => Some("struct"),
       Self::StructDef(_) => Some("struct-def"),
@@ -445,7 +445,6 @@ impl CalcitTypeAnnotation {
         | (Self::Tag, Self::Tag)
         | (Self::DynFn, Self::DynFn)
         | (Self::Buffer, Self::Buffer)
-        | (Self::BufList, Self::BufList)
         | (Self::CirruQuote, Self::CirruQuote)
         | (Self::Method, Self::Method)
         | (Self::JsObject, Self::JsObject)
@@ -602,7 +601,7 @@ impl CalcitTypeAnnotation {
       Self::OpenFamily(OpenTypeFamily::Struct) => Self::BUILTIN_STRUCT_TRAIT_NAMES,
       Self::Tuple(slots) => Self::builtin_tuple_trait_names(slots),
       Self::Fn(_) | Self::DynFn => &["Debug", "Eq", "Hash"],
-      Self::Any | Self::BufList => Self::builtin_core_trait_names_for_impl_list("&core-ref-impls"),
+      Self::Any | Self::BufList(_) => Self::builtin_core_trait_names_for_impl_list("&core-ref-impls"),
       Self::Union(u) if u.name.ref_str() == "BranchJoin" => &[],
       Self::StructDef(_) | Self::EnumDef(_) | Self::TraitDef(_) | Self::ImplDef(_) | Self::TraitSet(_) | Self::Union(_) => {
         &["Debug", "Eq", "Hash", "Compare"]
@@ -967,6 +966,7 @@ impl CalcitTypeAnnotation {
         (Self::List(actual), Self::List(expected))
         | (Self::Set(actual), Self::Set(expected))
         | (Self::Ref(actual, _), Self::Ref(expected, _))
+        | (Self::BufList(actual), Self::BufList(expected))
         | (Self::Variadic(actual), Self::Variadic(expected))
         | (Self::Nullable(actual), Self::Nullable(expected)) => {
           worklist.push((actual.as_ref(), expected.as_ref()));
@@ -1316,7 +1316,7 @@ impl CalcitTypeAnnotation {
       (Self::Map(actual_key, actual_value), Self::Map(expected_key, expected_value)) => actual_key
         .relate_child(expected_key, bindings, mode, bind_never_vars)
         .and(actual_value.relate_child(expected_value, bindings, mode, bind_never_vars)),
-      (Self::Ref(actual, _), Self::Ref(expected, _)) => {
+      (Self::Ref(actual, _), Self::Ref(expected, _)) | (Self::BufList(actual), Self::BufList(expected)) => {
         if is_proof {
           let mut invariant_bindings = bindings.clone();
           let result = actual

@@ -92,6 +92,18 @@ pub(in crate::typed_ir) fn lower_fn_form(
   export_kind: TypedExportKind,
   compiled: &program::CompiledProgram,
 ) -> TypedFn {
+  lower_fn_form_with_scope(items, schema, export_kind, None, compiled)
+}
+
+type LocalScopeMap = HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>;
+
+pub(in crate::typed_ir) fn lower_fn_form_with_scope(
+  items: &CalcitList,
+  schema: &CalcitTypeAnnotation,
+  export_kind: TypedExportKind,
+  outer_scope: Option<&LocalScopeMap>,
+  compiled: &program::CompiledProgram,
+) -> TypedFn {
   let embedded_schema = if matches!(schema, CalcitTypeAnnotation::Dynamic) {
     extract_embedded_hint_fn_schema(items)
   } else {
@@ -103,6 +115,13 @@ pub(in crate::typed_ir) fn lower_fn_form(
   let mut params = Vec::new();
   let mut rest_param = None;
   let mut scope: HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>> = HashMap::new();
+  if let Some(outer) = outer_scope {
+    for (key, ty) in outer {
+      if matches!(ty.as_ref(), CalcitTypeAnnotation::BufList(inner) if !matches!(inner.as_ref(), CalcitTypeAnnotation::Never)) {
+        scope.insert(key.clone(), ty.clone());
+      }
+    }
+  }
 
   if let Some(Calcit::List(raw_params)) = items.get(2) {
     let mut next_is_rest = false;
