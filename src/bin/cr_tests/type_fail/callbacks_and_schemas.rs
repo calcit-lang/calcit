@@ -335,14 +335,14 @@ fn strict_public_dissoc_keeps_a_known_collection_contract() {
       ("Number", "dissoc (deref state) key", false),
     ] {
       let snippet = format!(
-        "hint-fn $ Fn (-> Unit)\n\nlet\n    write $ fn (state key)\n      hint-fn $ Fn\n        Ref $ Map String Number\n        , {key_type} (-> Unit) (:features :state)\n      reset! state $ {value}\n      , &unit\n  , &unit"
+        "fn-type $ Fn (-> Unit)\n\nlet\n    write $ fn (state key)\n      fn-type $ Fn\n        Ref $ Map String Number\n        , {key_type} (-> Unit) (:features :state)\n      reset! state $ {value}\n      , &unit\n  , &unit"
       );
       assert_strict_snippet(&snippet, passes, &format!("key={key_type}, value={value}"));
     }
     // A List receiver keeps List<T> only when its single index is a proven Number.
     for (index_type, passes) in [("Number", true), ("Dynamic", false)] {
       let snippet = format!(
-        "hint-fn $ Fn (-> Unit)\n\nlet\n    write $ fn (state index)\n      hint-fn $ Fn\n        Ref $ List String\n        , {index_type} (-> Unit) (:features :state)\n      reset! state $ dissoc (deref state) index\n      , &unit\n  , &unit"
+        "fn-type $ Fn (-> Unit)\n\nlet\n    write $ fn (state index)\n      fn-type $ Fn\n        Ref $ List String\n        , {index_type} (-> Unit) (:features :state)\n      reset! state $ dissoc (deref state) index\n      , &unit\n  , &unit"
       );
       assert_strict_snippet(&snippet, passes, &format!("list index={index_type}"));
     }
@@ -356,21 +356,21 @@ fn reset_rejects_incompatible_inferred_reference_payloads() {
       "let ((state $ ref 1)) (reset! state |wrong)",
       "let ((state $ ref $ {} $ :states $ {} $ :cursor $ [])) (reset! state $ {} $ :states $ {} $ :login $ {} (:data 1))",
       "reset! 1 2",
-      "fn (state value)\n  hint-fn $ Fn (Ref T) T (-> Unit) (:features :state) (:generics T)\n  reset! state |wrong\n  , &unit",
-      "fn (state value)\n  hint-fn $ Fn (Ref Number) T (-> Unit) (:features :state) (:generics T)\n  reset! state value\n  , &unit",
-      "fn (state value)\n  hint-fn $ Fn\n    Ref $ List T\n    List U\n    -> Unit\n    :generics T U\n    :features :state\n  reset! state value\n  , &unit",
-      "fn (state)\n  hint-fn $ Fn (Ref Number) (-> Unit) (:features :state)\n  reset! state |wrong\n  , &unit",
+      "fn (state value)\n  fn-type $ Fn (Ref T) T (-> Unit) (:features :state) (:generics T)\n  reset! state |wrong\n  , &unit",
+      "fn (state value)\n  fn-type $ Fn (Ref Number) T (-> Unit) (:features :state) (:generics T)\n  reset! state value\n  , &unit",
+      "fn (state value)\n  fn-type $ Fn\n    Ref $ List T\n    List U\n    -> Unit\n    :generics T U\n    :features :state\n  reset! state value\n  , &unit",
+      "fn (state)\n  fn-type $ Fn (Ref Number) (-> Unit) (:features :state)\n  reset! state |wrong\n  , &unit",
     ] {
       let entries = load_snippet_entries(snippet);
       run_check_only(&entries).expect_err("incompatible reset! must fail before typed reads can use stale evidence");
     }
     for snippet in [
       "let ((state $ ref 1)) (reset! state 2) (+ @state 1)",
-      "fn (state value)\n  hint-fn $ Fn (Ref T) T (-> Unit) (:features :state) (:generics T)\n  reset! state value\n  , &unit",
-      "fn (state value)\n  hint-fn $ Fn\n    Ref $ List T\n    List T\n    -> Unit\n    :generics T\n    :features :state\n  reset! state value\n  , &unit",
+      "fn (state value)\n  fn-type $ Fn (Ref T) T (-> Unit) (:features :state) (:generics T)\n  reset! state value\n  , &unit",
+      "fn (state value)\n  fn-type $ Fn\n    Ref $ List T\n    List T\n    -> Unit\n    :generics T\n    :features :state\n  reset! state value\n  , &unit",
       "let ((state $ ref $ {} (:count 1))) (reset! state $ {} (:count 2)) (get @state :count)",
-      "fn (state)\n  hint-fn $ Fn (Ref Number) (-> Unit) (:features :state)\n  reset! state 2\n  , &unit",
-      "fn (state)\n  hint-fn $ Fn (Ref Dynamic) (-> Unit) (:features :state)\n  reset! state |open-boundary\n  , &unit",
+      "fn (state)\n  fn-type $ Fn (Ref Number) (-> Unit) (:features :state)\n  reset! state 2\n  , &unit",
+      "fn (state)\n  fn-type $ Fn (Ref Dynamic) (-> Unit) (:features :state)\n  reset! state |open-boundary\n  , &unit",
     ] {
       let entries = load_snippet_entries(snippet);
       run_check_only(&entries).expect("compatible reference writes should retain their payload types");
@@ -383,7 +383,7 @@ fn strict_reset_requires_known_outer_payload_or_explicit_open_reference() {
   run_with_large_stack(|| {
     for (payload, passes) in [("Number", false), ("(List Dynamic)", false), ("T", false), ("Dynamic", true)] {
       let snippet = format!(
-        "hint-fn $ Fn (-> Unit)\n\nlet\n    write $ fn (state value)\n      hint-fn $ Fn (Ref {payload}) Dynamic (-> Unit) (:features :state) (:generics T)\n      reset! state value\n      , &unit\n  , &unit"
+        "fn-type $ Fn (-> Unit)\n\nlet\n    write $ fn (state value)\n      fn-type $ Fn (Ref {payload}) Dynamic (-> Unit) (:features :state) (:generics T)\n      reset! state value\n      , &unit\n  , &unit"
       );
       assert_strict_snippet(&snippet, passes, &format!("reset! payload={payload}"));
     }
@@ -406,7 +406,7 @@ fn strict_reset_checks_nested_unknowns_and_literal_empty_values() {
       ("(List Number)", "Dynamic", "([] value)", false),
     ] {
       let snippet = format!(
-        "hint-fn $ Fn (-> Unit)\n\nlet\n    write $ fn (state value)\n      hint-fn $ Fn (Ref {payload}) {input} (-> Unit) (:features :state)\n      reset! state {value}\n      , &unit\n  , &unit"
+        "fn-type $ Fn (-> Unit)\n\nlet\n    write $ fn (state value)\n      fn-type $ Fn (Ref {payload}) {input} (-> Unit) (:features :state)\n      reset! state {value}\n      , &unit\n  , &unit"
       );
       assert_strict_snippet(&snippet, passes, &format!("payload={payload}, input={input}, value={value}"));
     }
@@ -444,60 +444,60 @@ fn type_fail_schema_mismatch_fixtures_report_error_code() {
   });
 }
 
-/// #2378: malformed `hint-fn` forms and the removed 0.32.0 two-argument
-/// `(hint-fn target schema)` form are rejected with source location, while
+/// #2378: malformed `fn-type` forms and the removed 0.32.0 two-argument
+/// `(fn-type target schema)` form are rejected with source location, while
 /// single-argument body hints keep compiling.
 #[test]
 fn hint_fn_rejects_malformed_and_two_argument_forms() {
   run_with_large_stack(|| {
     for (source, expected_code, expected_msgs, expected_coord) in [
       (
-        "&type-of $ hint-fn ({} (:args ([])) (:return (quote Number))) (:: fn () 1)",
+        "&type-of $ fn-type ({} (:args ([])) (:return (quote Number))) (:: fn () 1)",
         Some("E_LEGACY_SYNTAX"),
         &[][..],
         None,
       ),
       (
-        "let ((f $ fn () 1)) (hint-fn f (:: fn () 1))",
+        "let ((f $ fn () 1)) (fn-type f (:: fn () 1))",
         Some("E_LEGACY_SYNTAX"),
         &[][..],
         Some(vec![3, 2, 1]),
       ),
       (
-        "hint-fn",
+        "fn-type",
         None,
-        &["hint-fn expects one function type such as `hint-fn $ Fn Number (-> String)`; got 0 arguments"][..],
-        None,
-      ),
-      (
-        "let ((target $ fn () 1)) (hint-fn target ({} (:args ([])) (:return 'Number)) :extra)",
-        None,
-        &["hint-fn expects one function type such as `hint-fn $ Fn Number (-> String)`; got 3 arguments"][..],
+        &["fn-type expects one function type such as `fn-type $ Fn Number (-> String)`; got 0 arguments"][..],
         None,
       ),
       (
-        "fn (value)\n  hint-fn $ :: 'Fn $ {} (:args $ [] 'String) (:return 'String)\n  , value",
+        "let ((target $ fn () 1)) (fn-type target ({} (:args ([])) (:return 'Number)) :extra)",
         None,
-        &["hint-fn expects a function type"][..],
+        &["fn-type expects one function type such as `fn-type $ Fn Number (-> String)`; got 3 arguments"][..],
         None,
       ),
       (
-        "let ((target 7))\n  hint-fn target $ {} (:args $ []) (:return 'Number)\n  , target",
+        "fn (value)\n  fn-type $ :: 'Fn $ {} (:args $ [] 'String) (:return 'String)\n  , value",
+        None,
+        &["fn-type expects a function type"][..],
+        None,
+      ),
+      (
+        "let ((target 7))\n  fn-type target $ {} (:args $ []) (:return 'Number)\n  , target",
         Some("E_LEGACY_SYNTAX"),
-        &["two-argument `hint-fn target schema` was removed in 0.32.0"][..],
+        &["two-argument `fn-type target schema` was removed in 0.32.0"][..],
         None,
       ),
     ] {
       let error = preprocess_snippet(source)
         .0
-        .expect_err("malformed or two-argument hint-fn must fail preprocessing");
+        .expect_err("malformed or two-argument fn-type must fail preprocessing");
       if let Some(code) = expected_code {
         assert_eq!(error.code.as_deref(), Some(code), "{error}");
       }
       for msg in expected_msgs {
-        assert!(error.msg.contains(msg), "hint-fn diagnostic should mention {msg:?}, got: {error}");
+        assert!(error.msg.contains(msg), "fn-type diagnostic should mention {msg:?}, got: {error}");
       }
-      let location = error.location.as_ref().expect("hint-fn diagnostics must retain source location");
+      let location = error.location.as_ref().expect("fn-type diagnostics must retain source location");
       assert_eq!(location.ns.as_ref(), "app.main", "{error}");
       assert_eq!(location.def.as_ref(), "main!", "{error}");
       if let Some(coord) = expected_coord {
@@ -507,14 +507,14 @@ fn hint_fn_rejects_malformed_and_two_argument_forms() {
 
     for target in ["signed", "unsigned"] {
       let source = format!(
-        "let\n    signed $ fn (x)\n      hint-fn $ Fn Dynamic (-> Number)\n      , 1\n    unsigned $ fn (x) x\n  hint-fn {target} $ Fn Number (-> Number)\n  {target} 1"
+        "let\n    signed $ fn (x)\n      fn-type $ Fn Dynamic (-> Number)\n      , 1\n    unsigned $ fn (x) x\n  fn-type {target} $ Fn Number (-> Number)\n  {target} 1"
       );
       let error = preprocess_snippet(&source)
         .0
         .expect_err("the two-argument form must fail preprocessing");
       assert_eq!(error.code.as_deref(), Some("E_LEGACY_SYNTAX"), "{error}");
       assert!(
-        error.msg.contains(&format!("hint-fn {target} schema"))
+        error.msg.contains(&format!("fn-type {target} schema"))
           && error.msg.contains("removed in 0.32.0")
           && error.msg.contains("into the body of the function"),
         "{error}"
@@ -524,7 +524,7 @@ fn hint_fn_rejects_malformed_and_two_argument_forms() {
       assert_eq!(location.def.as_ref(), "main!", "{error}");
     }
 
-    preprocess_snippet("let\n    body $ fn (x)\n      hint-fn $ Fn Number (-> Number)\n      , x\n  body 3")
+    preprocess_snippet("let\n    body $ fn (x)\n      fn-type $ Fn Number (-> Number)\n      , x\n  body 3")
       .0
       .expect("a body hint keeps compiling");
   });
@@ -536,7 +536,7 @@ fn contextual_callback_return_does_not_merge_unrelated_generic_binders() {
     let _strict = StrictTypesReset::enabled();
     for (name, snippet) in [(
       "callback returning unrelated binder B must not satisfy A",
-      "let\n    accept $ fn (expected callback)\n      hint-fn $ Fn A\n        Fn $ -> A\n        -> Unit\n        :generics A\n      , &unit\n    caller $ fn (expected other)\n      hint-fn $ Fn A B (-> Unit) (:generics A B)\n      accept expected $ fn () other\n      , &unit\n  caller 1 |wrong",
+      "let\n    accept $ fn (expected callback)\n      fn-type $ Fn A\n        Fn $ -> A\n        -> Unit\n        :generics A\n      , &unit\n    caller $ fn (expected other)\n      fn-type $ Fn A B (-> Unit) (:generics A B)\n      accept expected $ fn () other\n      , &unit\n  caller 1 |wrong",
     )] {
       let entries = load_snippet_entries(snippet);
       let warnings = RefCell::new(vec![]);
@@ -571,7 +571,7 @@ fn contextual_callback_return_does_not_merge_unrelated_generic_binders() {
 fn let_bound_lambda_body_is_checked_per_call() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
-    let f = "    f $ fn (x)\n      hint-fn $ Fn Number (-> Number)\n      - x 1\n";
+    let f = "    f $ fn (x)\n      fn-type $ Fn Number (-> Number)\n      - x 1\n";
     let diagnostics = |body: &str| {
       let entries = load_snippet_entries(&format!("let\n{f}{body}"));
       let warnings = RefCell::new(vec![]);
@@ -639,7 +639,7 @@ fn contextual_callback_output_does_not_bind_output_only_generic() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
     let entries = load_snippet_entries(
-      "let\n    consume $ fn (callback expected)\n      hint-fn $ Fn (Fn (-> T)) T (-> T) (:generics T)\n      callback\n  consume (fn () |wrong) 17",
+      "let\n    consume $ fn (callback expected)\n      fn-type $ Fn (Fn (-> T)) T (-> T) (:generics T)\n      callback\n  consume (fn () |wrong) 17",
     );
     let warnings = RefCell::new(vec![]);
     let result = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default());
@@ -762,7 +762,7 @@ fn contextual_callback_indirect_callable_keeps_output_slot_open() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
     let entries = load_snippet_entries(
-      "let\n    invoke $ fn (callback)\n      hint-fn $ Fn (Fn (-> T)) (-> T) (:generics T)\n      callback\n  invoke $ fn () 1",
+      "let\n    invoke $ fn (callback)\n      fn-type $ Fn (Fn (-> T)) (-> T) (:generics T)\n      callback\n  invoke $ fn () 1",
     );
     let warnings = RefCell::new(vec![]);
     let result = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default());
@@ -805,7 +805,7 @@ fn contextual_callback_does_not_erase_captured_lexical_output_binder() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
     let entries = load_snippet_entries(
-      "let\n    outer $ fn (value)\n      hint-fn $ Fn T (-> Unit) (:generics T)\n      let\n          invoke $ fn (callback)\n            hint-fn $ Fn (Fn (-> T)) (-> Unit)\n            , &unit\n        invoke $ fn () 1\n      , &unit\n  outer 2",
+      "let\n    outer $ fn (value)\n      fn-type $ Fn T (-> Unit) (:generics T)\n      let\n          invoke $ fn (callback)\n            fn-type $ Fn (Fn (-> T)) (-> Unit)\n            , &unit\n        invoke $ fn () 1\n      , &unit\n  outer 2",
     );
     let warnings = RefCell::new(vec![]);
     let result = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default());
@@ -836,7 +836,7 @@ fn contextual_callback_preserves_proven_parts_of_composite_output() {
   run_with_large_stack(|| {
     let _strict = StrictTypesReset::enabled();
     let entries = load_snippet_entries(
-      "let\n    check $ fn (key callback)\n      hint-fn $ Fn K (Fn (-> $ Map K V)) (-> Unit) (:generics K V)\n      , &unit\n    bad $ fn ()\n      hint-fn $ Fn\n        -> $ Map String Bool\n      {} $ |wrong true\n  check 1 bad",
+      "let\n    check $ fn (key callback)\n      fn-type $ Fn K (Fn (-> $ Map K V)) (-> Unit) (:generics K V)\n      , &unit\n    bad $ fn ()\n      fn-type $ Fn\n        -> $ Map String Bool\n      {} $ |wrong true\n  check 1 bad",
     );
     let warnings = RefCell::new(vec![]);
     let result = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default());
@@ -863,11 +863,11 @@ fn contextual_callback_nested_zero_arg_return_preserves_generic_map_and_diagnost
     for (label, snippet) in [
       (
         "direct #2864 reproduction",
-        "let\n    frame $ fn (build)\n      hint-fn $ Fn (Fn (-> Value)) (-> Value) (:generics Value)\n      build\n    build $ fn ()\n      hint-fn $ Fn (-> (Map Tag Number))\n      {} (:a 1)\n    use-map $ fn (x)\n      hint-fn $ Fn (Map Tag V) (-> Unit) (:generics V)\n      , &unit\n  use-map $ frame build",
+        "let\n    frame $ fn (build)\n      fn-type $ Fn (Fn (-> Value)) (-> Value) (:generics Value)\n      build\n    build $ fn ()\n      fn-type $ Fn (-> (Map Tag Number))\n      {} (:a 1)\n    use-map $ fn (x)\n      fn-type $ Fn (Map Tag V) (-> Unit) (:generics V)\n      , &unit\n  use-map $ frame build",
       ),
       (
         "same-function nested zero-arg generic call",
-        "let\n    frame $ fn (build)\n      hint-fn $ Fn (Fn (-> Value)) (-> Value) (:generics Value)\n      build\n    build $ fn ()\n      hint-fn $ Fn (-> (Map Tag Number))\n      {} (:a 1)\n    use-map $ fn (x)\n      hint-fn $ Fn (Map Tag V) (-> Unit) (:generics V)\n      , &unit\n  use-map $ frame $ fn () (frame build)",
+        "let\n    frame $ fn (build)\n      fn-type $ Fn (Fn (-> Value)) (-> Value) (:generics Value)\n      build\n    build $ fn ()\n      fn-type $ Fn (-> (Map Tag Number))\n      {} (:a 1)\n    use-map $ fn (x)\n      fn-type $ Fn (Map Tag V) (-> Unit) (:generics V)\n      , &unit\n  use-map $ frame $ fn () (frame build)",
       ),
     ] {
       let entries = load_snippet_entries(snippet);
@@ -885,7 +885,7 @@ fn contextual_callback_nested_zero_arg_return_preserves_generic_map_and_diagnost
     // 2. Concrete map assertion still rejects mismatched value type (not widened to Dynamic).
     {
       let entries = load_snippet_entries(
-        "let\n    frame $ fn (build)\n      hint-fn $ Fn (Fn (-> Value)) (-> Value) (:generics Value)\n      build\n    build $ fn ()\n      hint-fn $ Fn (-> (Map Tag Number))\n      {} (:a 1)\n    m $ frame build\n  assert-type m (Map Tag String)\n  , &unit",
+        "let\n    frame $ fn (build)\n      fn-type $ Fn (Fn (-> Value)) (-> Value) (:generics Value)\n      build\n    build $ fn ()\n      fn-type $ Fn (-> (Map Tag Number))\n      {} (:a 1)\n    m $ frame build\n  assert-type m (Map Tag String)\n  , &unit",
       );
       let warnings = RefCell::new(vec![]);
       let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
@@ -900,7 +900,7 @@ fn contextual_callback_nested_zero_arg_return_preserves_generic_map_and_diagnost
     // 3. Explicit Fn (-> Dynamic) still reports E_ERASED_GENERIC_RELATION into Map<Tag, V>.
     {
       let entries = load_snippet_entries(
-        "let\n    frame $ fn (build)\n      hint-fn $ Fn (Fn (-> Value)) (-> Value) (:generics Value)\n      build\n    dyn-build $ fn ()\n      hint-fn $ Fn (-> Dynamic)\n      {} (:a 1)\n    use-map $ fn (x)\n      hint-fn $ Fn (Map Tag V) (-> Unit) (:generics V)\n      , &unit\n  use-map $ frame dyn-build",
+        "let\n    frame $ fn (build)\n      fn-type $ Fn (Fn (-> Value)) (-> Value) (:generics Value)\n      build\n    dyn-build $ fn ()\n      fn-type $ Fn (-> Dynamic)\n      {} (:a 1)\n    use-map $ fn (x)\n      fn-type $ Fn (Map Tag V) (-> Unit) (:generics V)\n      , &unit\n  use-map $ frame dyn-build",
       );
       let warnings = RefCell::new(vec![]);
       let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
@@ -911,7 +911,7 @@ fn contextual_callback_nested_zero_arg_return_preserves_generic_map_and_diagnost
     // 4. Named 1-arg callback contradicting ordinary argument reports arg 1 mismatch, not arg 2.
     {
       let entries = load_snippet_entries(
-        "let\n    consume1 $ fn (cb expected)\n      hint-fn $ Fn (Fn Number (-> T)) T (-> T) (:generics T)\n      cb 1\n    bad $ fn (n)\n      hint-fn $ Fn Number (-> String)\n      , |wrong\n  consume1 bad 17",
+        "let\n    consume1 $ fn (cb expected)\n      fn-type $ Fn (Fn Number (-> T)) T (-> T) (:generics T)\n      cb 1\n    bad $ fn (n)\n      fn-type $ Fn Number (-> String)\n      , |wrong\n  consume1 bad 17",
       );
       let warnings = RefCell::new(vec![]);
       let result =
@@ -933,7 +933,7 @@ fn contextual_callback_nested_zero_arg_return_preserves_generic_map_and_diagnost
     // 5. Named conflicting sibling zero-arg callbacks must not mask each other.
     {
       let entries = load_snippet_entries(
-        "let\n    pick $ fn (flag a b)\n      hint-fn $ Fn Bool (Fn (-> Value)) (Fn (-> Value)) (-> Value) (:generics Value)\n      if flag (a) (b)\n    a $ fn ()\n      hint-fn $ Fn (-> Number)\n      , 1\n    b $ fn ()\n      hint-fn $ Fn (-> String)\n      , |bad\n  pick true a b",
+        "let\n    pick $ fn (flag a b)\n      fn-type $ Fn Bool (Fn (-> Value)) (Fn (-> Value)) (-> Value) (:generics Value)\n      if flag (a) (b)\n    a $ fn ()\n      fn-type $ Fn (-> Number)\n      , 1\n    b $ fn ()\n      fn-type $ Fn (-> String)\n      , |bad\n  pick true a b",
       );
       let warnings = RefCell::new(vec![]);
       let result =
@@ -949,7 +949,7 @@ fn contextual_callback_nested_zero_arg_return_preserves_generic_map_and_diagnost
     // 6. Conflicting sibling callbacks with shared Map<K, V> keep strict V conflict check.
     {
       let entries = load_snippet_entries(
-        "let\n    check2 $ fn (key left right)\n      hint-fn $ Fn K (Fn (-> $ Map K V)) (Fn (-> $ Map K V)) (-> Unit) (:generics K V)\n      , &unit\n    good $ fn ()\n      hint-fn $ Fn (-> $ Map Number Bool)\n      {} (1 true)\n    bad $ fn ()\n      hint-fn $ Fn (-> $ Map Number String)\n      {} (1 |bad)\n  check2 1 good bad",
+        "let\n    check2 $ fn (key left right)\n      fn-type $ Fn K (Fn (-> $ Map K V)) (Fn (-> $ Map K V)) (-> Unit) (:generics K V)\n      , &unit\n    good $ fn ()\n      fn-type $ Fn (-> $ Map Number Bool)\n      {} (1 true)\n    bad $ fn ()\n      fn-type $ Fn (-> $ Map Number String)\n      {} (1 |bad)\n  check2 1 good bad",
       );
       let warnings = RefCell::new(vec![]);
       let result =
@@ -965,7 +965,7 @@ fn contextual_callback_nested_zero_arg_return_preserves_generic_map_and_diagnost
     // 7. Zero-arg callback satisfies or fails a :where trait bound on its return generic.
     {
       let entries = load_snippet_entries(
-        "let\n    need-countable $ fn (build)\n      hint-fn $ Fn (Fn (-> Value)) (-> Unit) (:generics Value) (:where $ Value Countable)\n      , &unit\n    make-map $ fn ()\n      hint-fn $ Fn (-> (Map Tag Number))\n      {} (:a 1)\n  need-countable make-map",
+        "let\n    need-countable $ fn (build)\n      fn-type $ Fn (Fn (-> Value)) (-> Unit) (:generics Value) (:where $ Value Countable)\n      , &unit\n    make-map $ fn ()\n      fn-type $ Fn (-> (Map Tag Number))\n      {} (:a 1)\n  need-countable make-map",
       );
       let warnings = RefCell::new(vec![]);
       let result =
@@ -979,7 +979,7 @@ fn contextual_callback_nested_zero_arg_return_preserves_generic_map_and_diagnost
     }
     {
       let entries = load_snippet_entries(
-        "let\n    need-countable $ fn (build)\n      hint-fn $ Fn (Fn (-> Value)) (-> Unit) (:generics Value) (:where $ Value Countable)\n      , &unit\n    make-number $ fn ()\n      hint-fn $ Fn (-> Number)\n      , 1\n  need-countable make-number",
+        "let\n    need-countable $ fn (build)\n      fn-type $ Fn (Fn (-> Value)) (-> Unit) (:generics Value) (:where $ Value Countable)\n      , &unit\n    make-number $ fn ()\n      fn-type $ Fn (-> Number)\n      , 1\n  need-countable make-number",
       );
       let warnings = RefCell::new(vec![]);
       let result =

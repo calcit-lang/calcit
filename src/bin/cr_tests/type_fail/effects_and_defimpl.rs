@@ -128,7 +128,7 @@ defimpl Disk InlineStore
 
 defimpl Disk Foldable
   .each-item $ fn (d cb)
-    hint-fn $ Fn Disk (Fn Number (-> Unit) (:features :pass)) (-> Unit)
+    fn-type $ Fn Disk (Fn Number (-> Unit) (:features :pass)) (-> Unit)
     cb 1
 
 defimpl Box CustomDeref
@@ -141,7 +141,7 @@ defn pure-now (x) &unit
 defn alias-hof (xs)
   let ((run each))
     run xs $ fn (y)
-      hint-fn $ Fn Number (-> Unit) (:features :io)
+      fn-type $ Fn Number (-> Unit) (:features :io)
       println y
 
 defn sort-shadow-alias (xs)
@@ -149,7 +149,7 @@ defn sort-shadow-alias (xs)
       run &list:sort-by
       run run
     run xs $ fn (y)
-      hint-fn $ Fn Number (-> Number) (:features :io)
+      fn-type $ Fn Number (-> Number) (:features :io)
       println y
       , y
 
@@ -164,7 +164,7 @@ defn alias-pure-pass (xs cb)
 
 defn make-logger ()
   fn (y)
-    hint-fn $ Fn Number (-> Unit) (:features :io)
+    fn-type $ Fn Number (-> Unit) (:features :io)
     println y
 
 defn make-pure-cb ()
@@ -181,26 +181,26 @@ defn call-ret-pass-pure (xs)
 
 defn param-pass-hof (xs runner)
   runner xs $ fn (y)
-    hint-fn $ Fn Number (-> Unit) (:features :io)
+    fn-type $ Fn Number (-> Unit) (:features :io)
     println y
 
 defn inline-pass-lambda ()
-  (fn (cb) (hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Unit)) (cb 1))
+  (fn (cb) (fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Unit)) (cb 1))
     fn (y)
-      hint-fn $ Fn Number (-> Unit) (:features :io)
+      fn-type $ Fn Number (-> Unit) (:features :io)
       println y
 
 defn compound-if-pass-cb (flag xs)
   each xs $ if flag
     fn (y)
-      hint-fn $ Fn Number (-> Unit) (:features :io)
+      fn-type $ Fn Number (-> Unit) (:features :io)
       println y
     fn (y) &unit
 
 defn compound-let-pass-cb (xs)
   each xs $ let
       cb $ fn (y)
-        hint-fn $ Fn Number (-> Unit) (:features :io)
+        fn-type $ Fn Number (-> Unit) (:features :io)
         println y
     , cb
 
@@ -218,7 +218,7 @@ defn impl-method-inline-io (d)
 
 defn impl-method-inline-pass (d)
   .each-item d $ fn (n)
-    hint-fn $ Fn Number (-> Unit) (:features :io)
+    fn-type $ Fn Number (-> Unit) (:features :io)
     println n
 
 defn explicit-trait-call-io (d)
@@ -226,7 +226,7 @@ defn explicit-trait-call-io (d)
 
 defn trait-where-pass (c)
   .each-item c $ fn (n)
-    hint-fn $ Fn Number (-> Unit) (:features :io)
+    fn-type $ Fn Number (-> Unit) (:features :io)
     println n
 
 defn deref-global-method ()
@@ -403,7 +403,7 @@ fn effect_features_track_computed_callees() {
     injection::inject_platform_apis();
     let snippet = r#"defn make-logger ()
   fn (x)
-    hint-fn $ Fn Number (-> Unit) (:features :io)
+    fn-type $ Fn Number (-> Unit) (:features :io)
     println x
 defn make-logger-factory ()
   , make-logger
@@ -417,7 +417,7 @@ defn computed-spread-io ()
   let ((args ([] 1)))
     (make-logger) & args
 defn computed-hof-io ()
-  (make-hof) (fn (x) (hint-fn $ Fn Number (-> Unit) (:features :io)) (println x))
+  (make-hof) (fn (x) (fn-type $ Fn Number (-> Unit) (:features :io)) (println x))
 defn computed-hof-pure ()
   (make-hof) (fn (x) (do x &unit))
 defn main! ()
@@ -548,7 +548,7 @@ fn strict_type_fail_nominal_method_shares_receiver_payload_type() {
     injection::inject_platform_apis();
     for (replacement, should_reject) in [("2", false), ("|wrong-payload", true)] {
       let entries = load_snippet_entries(&format!(
-        "deftrait ReplaceOps\n  .replace $ Fn Self Self $ -> Self\n\ndefstruct GenericBox (:generics T) (:value T) (:impls ReplaceOps)\n\ndefimpl GenericBox ReplaceOps\n  .replace $ fn (self other) other\n\ndefn main! ()\n  hint-fn $ Fn $ -> Unit\n  let\n      receiver $ GenericBox :value 1\n      other $ GenericBox :value {replacement}\n    .replace receiver other\n  , &unit"
+        "deftrait ReplaceOps\n  .replace $ Fn Self Self $ -> Self\n\ndefstruct GenericBox (:generics T) (:value T) (:impls ReplaceOps)\n\ndefimpl GenericBox ReplaceOps\n  .replace $ fn (self other) other\n\ndefn main! ()\n  fn-type $ Fn $ -> Unit\n  let\n      receiver $ GenericBox :value 1\n      other $ GenericBox :value {replacement}\n    .replace receiver other\n  , &unit"
       ));
       // Compile directly so the ordinary argument checker must reject the bad call.
       let warnings = RefCell::new(vec![]);
@@ -583,7 +583,7 @@ fn strict_type_fail_nominal_method_keeps_callback_generics_independent() {
       ("Fn U (-> Number) (:generics U)", true),
     ] {
       let entries = load_snippet_entries(&format!(
-        "deftrait CallbackOps\n  .use-callback $ Fn Self (Fn T (-> T) (:generics T)) (-> Unit)\n\ndefstruct GenericBox (:generics T) (:value T) (:impls CallbackOps)\n\ndefimpl GenericBox CallbackOps\n  .use-callback $ fn (self callback) &unit\n\ndefn main! ()\n  hint-fn $ Fn $ -> Unit\n  let\n      receiver $ GenericBox :value 1\n      callback $ fn (x)\n        hint-fn $ {callback_schema}\n        , x\n    .use-callback receiver callback"
+        "deftrait CallbackOps\n  .use-callback $ Fn Self (Fn T (-> T) (:generics T)) (-> Unit)\n\ndefstruct GenericBox (:generics T) (:value T) (:impls CallbackOps)\n\ndefimpl GenericBox CallbackOps\n  .use-callback $ fn (self callback) &unit\n\ndefn main! ()\n  fn-type $ Fn $ -> Unit\n  let\n      receiver $ GenericBox :value 1\n      callback $ fn (x)\n        fn-type $ {callback_schema}\n        , x\n    .use-callback receiver callback"
       ));
       let warnings = RefCell::new(vec![]);
       let result =
@@ -654,7 +654,7 @@ fn strict_type_fail_defimpl_alias_generic_and_local_nominal_contracts() {
 
     // 3. #2839: Top-level nominal Struct with `(:impls …)` must enforce method argument types and return types.
     let nominal_arg_entries = load_snippet_entries(
-      "deftrait StepOps\n  .step $ Fn Self Number $ -> Number\n\ndefstruct StepCounter (:v Number) (:impls StepOps)\n\ndefimpl StepCounter StepOps\n  .step $ fn (self delta) (+ (:v self) delta)\n\ndefn main! ()\n  hint-fn $ Fn $ -> Number\n  let\n      c $ StepCounter :v 1\n    .step c |wrong-arg",
+      "deftrait StepOps\n  .step $ Fn Self Number $ -> Number\n\ndefstruct StepCounter (:v Number) (:impls StepOps)\n\ndefimpl StepCounter StepOps\n  .step $ fn (self delta) (+ (:v self) delta)\n\ndefn main! ()\n  fn-type $ Fn $ -> Number\n  let\n      c $ StepCounter :v 1\n    .step c |wrong-arg",
     );
     let local_arg_warnings = RefCell::new(vec![]);
     let local_arg_res = runner::preprocess::ensure_ns_def_compiled(
@@ -675,7 +675,7 @@ fn strict_type_fail_defimpl_alias_generic_and_local_nominal_contracts() {
 
     // 4. Contextual check_contextual_return: dynamic contextual return still refines to concrete Child, and explicit Number contract is preserved.
     let child_refine_entries = load_snippet_entries(
-      "defstruct Child (:value Number)\n\ndeftrait ExplicitOps\n  .val $ Fn Self $ -> Number\n\ndefstruct Parent (:v Number) (:impls ExplicitOps)\n\ndefimpl Parent ExplicitOps\n  .val $ fn (self) (:v self)\n\ndefn run-open (cb)\n  hint-fn $ Fn (Fn (-> Dynamic)) (-> Unit)\n  cb\n  , &unit\n\ndefn read-open ()\n  hint-fn $ Fn $ -> Unit\n  run-open $ fn () (Child :value 1)\n\ndefn read-explicit ()\n  hint-fn $ Fn $ -> Number\n  let\n      p $ Parent :v 2\n    + 1 (.val p)\n\ndefn main! () &unit",
+      "defstruct Child (:value Number)\n\ndeftrait ExplicitOps\n  .val $ Fn Self $ -> Number\n\ndefstruct Parent (:v Number) (:impls ExplicitOps)\n\ndefimpl Parent ExplicitOps\n  .val $ fn (self) (:v self)\n\ndefn run-open (cb)\n  fn-type $ Fn (Fn (-> Dynamic)) (-> Unit)\n  cb\n  , &unit\n\ndefn read-open ()\n  fn-type $ Fn $ -> Unit\n  run-open $ fn () (Child :value 1)\n\ndefn read-explicit ()\n  fn-type $ Fn $ -> Number\n  let\n      p $ Parent :v 2\n    + 1 (.val p)\n\ndefn main! () &unit",
     );
     for target in ["read-open", "read-explicit"] {
       let warnings = RefCell::new(vec![]);
@@ -695,7 +695,7 @@ fn strict_type_fail_defimpl_alias_generic_and_local_nominal_contracts() {
 
     // 5. Method generic `T` colliding with implementing type's `T` must stay distinct.
     let collision_entries = load_snippet_entries(
-      "deftrait SwapOps\n  .take $ Fn Self T (-> T) (:generics T)\n\ndefstruct GenericHolder (:generics T) (:value T) (:impls SwapOps)\n\ndefimpl GenericHolder SwapOps\n  .take $ fn (self other) (:value self)\n\ndefn main! ()\n  hint-fn $ Fn $ -> Number\n  let\n      h $ GenericHolder :value 1\n    .take h 2",
+      "deftrait SwapOps\n  .take $ Fn Self T (-> T) (:generics T)\n\ndefstruct GenericHolder (:generics T) (:value T) (:impls SwapOps)\n\ndefimpl GenericHolder SwapOps\n  .take $ fn (self other) (:value self)\n\ndefn main! ()\n  fn-type $ Fn $ -> Number\n  let\n      h $ GenericHolder :value 1\n    .take h 2",
     );
     let collision_err = run_check_only(&collision_entries)
       .expect_err("expected colliding method generic T vs impl generic T to reject returning (:value self)");
@@ -732,27 +732,27 @@ fn strict_bool_conditions_reject_non_bool_statically_and_at_runtime() {
     let static_cases = [
       (
         "if Dynamic",
-        "defn probe (x)\n  hint-fn $ Fn Dynamic (-> Number)\n  if x 1 2\n\ndefn main! () (probe nil)",
+        "defn probe (x)\n  fn-type $ Fn Dynamic (-> Number)\n  if x 1 2\n\ndefn main! () (probe nil)",
       ),
       (
         "when Dynamic",
-        "defn probe (x)\n  hint-fn $ Fn Dynamic (-> Unit)\n  when x 1\n\ndefn main! () (probe nil)",
+        "defn probe (x)\n  fn-type $ Fn Dynamic (-> Unit)\n  when x 1\n\ndefn main! () (probe nil)",
       ),
       (
         "when-not Dynamic",
-        "defn probe (x)\n  hint-fn $ Fn Dynamic (-> Unit)\n  when-not x 1\n\ndefn main! () (probe nil)",
+        "defn probe (x)\n  fn-type $ Fn Dynamic (-> Unit)\n  when-not x 1\n\ndefn main! () (probe nil)",
       ),
       (
         "if-not Dynamic",
-        "defn probe (x)\n  hint-fn $ Fn Dynamic (-> Number)\n  if-not x 1 2\n\ndefn main! () (probe nil)",
+        "defn probe (x)\n  fn-type $ Fn Dynamic (-> Number)\n  if-not x 1 2\n\ndefn main! () (probe nil)",
       ),
       (
         "and Dynamic",
-        "defn probe (x)\n  hint-fn $ Fn Dynamic (-> Bool)\n  and x true\n\ndefn main! () (probe nil)",
+        "defn probe (x)\n  fn-type $ Fn Dynamic (-> Bool)\n  and x true\n\ndefn main! () (probe nil)",
       ),
       (
         "or Dynamic",
-        "defn probe (x)\n  hint-fn $ Fn Dynamic (-> Bool)\n  or false x\n\ndefn main! () (probe nil)",
+        "defn probe (x)\n  fn-type $ Fn Dynamic (-> Bool)\n  or false x\n\ndefn main! () (probe nil)",
       ),
       ("if Nil", "if nil 1 2"),
       ("when Nil", "when nil 1"),
@@ -808,7 +808,7 @@ fn strict_bool_conditions_reject_non_bool_statically_and_at_runtime() {
       ("not Unit", "not &unit", "E_FN_ARG_TYPE_MISMATCH"),
       (
         "not Dynamic",
-        "defn probe (x)\n  hint-fn $ Fn Dynamic (-> Bool)\n  not x\n\ndefn main! () (probe nil)",
+        "defn probe (x)\n  fn-type $ Fn Dynamic (-> Bool)\n  not x\n\ndefn main! () (probe nil)",
         "E_CALL_ARGUMENT_UNPROVEN",
       ),
     ] {
@@ -850,7 +850,7 @@ fn strict_bool_conditions_reject_non_bool_statically_and_at_runtime() {
       ("runtime not unit", "not (as-bool &unit)", "not requires a Bool argument"),
     ] {
       let snippet = format!(
-        "defn main! ()\n  hint-fn $ Fn (-> Dynamic) (:open :host)\n  let\n      as-bool $ fn (v)\n        hint-fn $ Fn Dynamic (-> Bool) (:features :js-ffi)\n        unsafe-coerce v Bool\n    {expr}"
+        "defn main! ()\n  fn-type $ Fn (-> Dynamic) (:open :host)\n  let\n      as-bool $ fn (v)\n        fn-type $ Fn Dynamic (-> Bool) (:features :js-ffi)\n        unsafe-coerce v Bool\n    {expr}"
       );
       let entries = load_snippet_entries(&snippet);
       let warnings = RefCell::new(vec![]);
@@ -898,17 +898,17 @@ fn wasm_boundary_defs_reject_dynamic_schema_and_allow_zero_arg_unannotated_expor
     let mut file = snapshot::create_file_from_snippet(concat!(
       "deftype OpenItems (List Dynamic)\n\n",
       "deftype ConcreteItems (List Number)\n\n",
-      "defwasm-export export-hint-param (x)\n  hint-fn $ Fn Dynamic (-> Number)\n  1\n\n",
-      "defwasm-export export-hint-ret (x)\n  hint-fn $ Fn Number (-> Dynamic)\n  x\n\n",
+      "defwasm-export export-hint-param (x)\n  fn-type $ Fn Dynamic (-> Number)\n  1\n\n",
+      "defwasm-export export-hint-ret (x)\n  fn-type $ Fn Number (-> Dynamic)\n  x\n\n",
       "defwasm-export export-schema-param (x) 1\n\n",
       "defwasm-import import-schema-param (x) |host |read\n\n",
       "defwasm-import import-schema-ret (x) |host |get\n\n",
-      "defwasm-export export-partial-hint (x)\n  hint-fn $ {} (:args ([] Number))\n  , x\n\n",
-      "defwasm-export export-partial-hint-dyn-arg (x)\n  hint-fn $ {} (:args ([] Dynamic))\n  , 1\n\n",
+      "defwasm-export export-partial-hint (x)\n  fn-type $ {} (:args ([] Number))\n  , x\n\n",
+      "defwasm-export export-partial-hint-dyn-arg (x)\n  fn-type $ {} (:args ([] Dynamic))\n  , 1\n\n",
       "defwasm-export export-alias-dyn (xs) 1\n\n",
       "defwasm-import import-alias-dyn (xs) |host |read\n\n",
       "defwasm-export export-alias-ok (xs) 1\n\n",
-      "defwasm-export zero-typed ()\n  hint-fn $ Fn (-> Number)\n  , 42\n\n",
+      "defwasm-export zero-typed ()\n  fn-type $ Fn (-> Number)\n  , 42\n\n",
       "defwasm-export zero-unhinted-project () 42\n\n",
       "defn main! () &unit",
     ))
@@ -1028,7 +1028,7 @@ fn stage1_open_dynamic_return_requires_proof_under_no_proof_audit() {
       .expect("library snippet should parse");
       library.ns.code = vec!["ns", "lib.dynamic"].into();
       let mut fn_head_entry = library.defs.get("make-open").expect("make-open").clone();
-      fn_head_entry.code = cirru_parser::parse("fn ()\n  hint-fn $ Fn (-> Dynamic)\n  , 1")
+      fn_head_entry.code = cirru_parser::parse("fn ()\n  fn-type $ Fn (-> Dynamic)\n  , 1")
         .expect("fn-headed helper should parse")
         .into_iter()
         .next()
@@ -1068,7 +1068,7 @@ fn stage1_open_dynamic_return_requires_proof_under_no_proof_audit() {
       ("let-bound defn arg", "let ((v (make-open))) (take-num v)"),
       (
         "shadowing let-bound call",
-        "let ((fetch (fn () (hint-fn $ Fn (-> Dynamic)) (make-open)))) (let ((fetch (fetch))) (&+ fetch 1))",
+        "let ((fetch (fn () (fn-type $ Fn (-> Dynamic)) (make-open)))) (let ((fetch (fetch))) (&+ fetch 1))",
       ),
       ("direct spread call", "&+ (make-open-arg & ([] 1)) 1"),
       ("let-bound spread call", "let ((v (make-open-arg & ([] 1)))) (&+ v 1)"),
@@ -1114,7 +1114,7 @@ fn stage1_open_dynamic_return_requires_proof_under_no_proof_audit() {
         .expect_err(&format!("{label} must fail E_RUNTIME_TYPE_PREDICATE outside (:open :reflect)"));
       assert!(err.contains("E_RUNTIME_TYPE_PREDICATE"), "{label}: {err}");
 
-      let open_body = format!("hint-fn $ Fn (-> Dynamic) (:open :reflect)\n  {body}");
+      let open_body = format!("fn-type $ Fn (-> Dynamic) (:open :reflect)\n  {body}");
       let open_entries = build_entries(&open_body);
       run_check_only_with_output(&open_entries, false)
         .unwrap_or_else(|err| panic!("{label} inside (:open :reflect) should pass when proof audit is disabled: {err}"));

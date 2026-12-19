@@ -441,7 +441,7 @@ fn required_struct_field_access_inside_local_fn_keeps_its_diagnostic() {
   run_with_large_stack(|| {
     // Expanding the `{}` receiver drops symbol locations; inside the `fn` macro body the
     // access must still count as source code, with or without a return hint (#1748).
-    for hint in ["", "\n        hint-fn $ Fn (-> String)"] {
+    for hint in ["", "\n        fn-type $ Fn (-> String)"] {
       let entries = load_snippet_entries(&format!(
         "let\n    read $ fn (){hint}\n        decode-map-as (:file ({{}} (:file |a))) 'String\n  read"
       ));
