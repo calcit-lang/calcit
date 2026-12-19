@@ -35,7 +35,7 @@ related:
 | 层级标识 | 含义 | 代表能力 |
 | --- | --- | --- |
 | `static-core` | 跨三端通用的静态核心与受控可移植能力 | `defstruct` / `defenum` / `defunion` / `deftype` / `Tuple`、`Option<T>` / `Result<T, E>`、`deftrait` / `defimpl`、`(Dyn Trait)` / `Any`（`any:box`/`any:downcast`）、不可变 `List`/`Map`/`Set`/`Buffer`、闭合编解码（`edn:parse`、`json:parse`、`try-parse-cirru-edn-as`、`try-decode-map-as`、`encode-map-as`）、显式 `:state` / `:io` 能力标注 |
-| `dynamic-boundary` | 显式弱类型、`(:open ...)` 边界与运行时反射边界 | `Dynamic`、`AnyFn`/`AnyStruct`、`(:open :decode)` / `(:open :reflect)` / `(:open :host)`、`unsafe-coerce`、`struct-match`、`try-struct->map`、`list?`/`nil?` 等运行时谓词、`::`/`%::`、`to-tag`/`turn-symbol`、`try`/`eval`/`&inspect-*`、裸 `nil` |
+| `dynamic-boundary` | 显式弱类型、`(:open ...)` 边界与运行时反射边界 | `Dynamic`、`AnyFn`/`AnyStruct`、`(:open :decode)` / `(:open :reflect)` / `(:open :host)`、`unsafe-coerce`、`struct-match`、`try-struct->map`、`list?`/`nil?` 等运行时谓词、`::`/`%::`、`to-tag`/`turn-symbol`、`&inspect-*`、裸 `nil` |
 | `js-ffi-boundary` | 浏览器 / Node JavaScript 宿主互操作边界 | `defexternal`、`js-cast`、`try-js-cast`、`JsObject`、`JsNullish<T>`、`JsString`、`js-string`、`JsCallable`、`js-callable`、`js-nullish?`、`js/*`、`.-`/`.!`/`.?-`/`.?!`、`to-js-data`、`to-calcit-data`、`js-array`、`&js-object`、`:features :js-ffi`、`:ffi :target :browser/:node` |
 | `wasi-host-boundary` | WASI / WASM Component 宿主边界 | `defwasm-import`、`defwasm-export`、`ReadableByteStream`、`FsPath`、`read-stdin-text`、`get-args`、`get-env`、`wait-ms`、`secure-random-bytes`、`:ffi :target :wasm` |
 | `compile-time-macro` | 仅在预处理展开的编译期宏与语法形式 | `defmacro`、`quasiquote`、`~`、`~@`、`gensym`、`quote`、`fn-type`、`assert-type`、`assert-traits`、`macroexpand*` |
@@ -78,7 +78,7 @@ let
 
 1. **宿主绑定原语与类型**：所有 `js-ffi-boundary`（`js/*`、`js-cast`、`JsObject`、`JsNullish`、`JsString`、`to-js-data`、`to-calcit-data`、`:features :js-ffi`、`:ffi :target :browser/:node`）、`wasi-host-boundary`（`defwasm-import`、`defwasm-export`、`ReadableByteStream`、`FsPath`、`read-stdin-text`、`get-args`、`get-env`、`wait-ms`、`secure-random-bytes`、`:ffi :target :wasm`）以及 `native-ffi-boundary`（`FfiResource`、`ffi:task`、`ffi:response`、`&call-dylib-edn`、`:ffi :target :native`）。
 2. **未收口的 `Dynamic`、弱类型与不可成环/不可哈希构造**：用户级 `unsafe-coerce`、签名/字段/变体/`deftype` 中的 `Dynamic`、`AnyFn`/`AnyStruct`（即使带有 `(:open ...)` 标注）、裸 `nil` / 隐式 `Nullable(_, Inferred)`、动态构造 `::`/`%::`、`to-tag`/`turn-symbol`、未标注 `Ref` schema 的 `defref`、函数/闭包作为 `Map` 键或 `Set` 元素（`E_FN_ARG_TYPE_MISMATCH`），以及 `Ref<T>` 中的可成环负载（`E_SCHEMA_DEF_MISMATCH`，`RefSafe` 无环校验在 `--static-core`、`calcit wasm`、`calcit wasi` 下执行）。注：旧开放解析器 `json-parse`/`try-parse-json`/`parse-cirru-edn`/`try-parse-cirru-edn` 与 `type-of`/`struct?`/`turn-tag` 已在 `0.62.0` 物理移除（`E_REMOVED_CORE_FUNCTION`）；`(:open :cache)`、`AnyEnum` 与非顶层名义声明已在 `0.63.0` 移除。
-3. **运行时反射与跨端差异原语**：`struct-match`、`&inspect-type`、`&get-def-doc`、`&get-def-schema`、运行时类型谓词（`list?`、`map?`、`string?`、`nil?`、`non-nil?` 等，即使声明 `(:open :reflect)`）、`try`、`eval`、`macroexpand*`、未在宏展开中消除的运行时 `quote`/`quasiquote`、`&get-os`、`&get-calcit-backend`、`format-cirru*` 及遗留抛错文件接口 `read-file`/`write-file`/`read-dir`。
+3. **运行时反射与跨端差异原语**：`struct-match`、`&inspect-type`、`&get-def-doc`、`&get-def-schema`、运行时类型谓词（`list?`、`map?`、`string?`、`nil?`、`non-nil?` 等，即使声明 `(:open :reflect)`）、`macroexpand*`、未在宏展开中消除的运行时 `quote`/`quasiquote`、`&get-os`、`&get-calcit-backend`、`format-to-cirru` / `format-to-lisp` 及遗留抛错文件接口 `read-file`/`write-file`/`read-dir`（用户侧 `try` 与运行时 `eval` 已分别在 `0.65.0`、`0.68.0` 物理退役并报 `E_REMOVED_SYNTAX`）。
 
 未配置 `:feature-policy (:dynamic ...)` 的入口默认按 `:dynamic :error` 检查，在编译期以 `E_DYNAMIC_BOUNDARY_REQUIRED` 拦截未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的弱类型。已有入口需要分阶段收口时，可显式配置 `:feature-policy (:dynamic :warn)`（输出 `W_DYNAMIC_BOUNDARY_REQUIRED`）或 `:allow` 过渡后再切换为 `:error`；无状态 WASI / wasmCloud v2 入口可同时开启 `:feature-policy (:global-state :error)`、`(:trap :error)` 与 `(:ambient-io :error)`，分别禁止顶层 `defref` / 全局状态读写、易触发运行时 trap 的调用以及环境隐式宿主 I/O（详见 [能力效应边界](effects.md)）。
 
@@ -131,7 +131,7 @@ Calcit 以静态可移植核心为默认演进方向，历史上保留的动态�
 | `calcit.core/js-*` 等裸名 JS 宿主助手 | 显式调用 `calcit.js/*`（如 `calcit.js/to-js-data`、`calcit.js/js-array`） | 使用 `calcit fix --rule js-ffi-namespace-v1` 批量迁移，Native 与 `--static-core` 均拒绝 |
 | 裸 `JsObject` 属性读取与宿主子类型试探 | 在 `:js-ffi` 适配层声明 `defexternal`，用 `try-js-cast -> Option<H>` 或 `js-cast` 收窄 | `E_JS_FFI_CONTRACT` 与 `calcit analyze typed-ir` 联合定位 |
 | `Dynamic` 容器与开放缓存 `Ref Dynamic` | 闭合名义 `defenum`、对象安全 `(Dyn Trait)` 或封闭存在类型 `Any`（`any:box` / `any:downcast`） | 新入口默认 `:dynamic :error`，`calcit analyze typed-ir` 标记 `dynamic-leakage` |
-| `try` 运行时异常捕获 | `Result<T, E>` 配合 `let?` 早返回与 `match` | `--static-core` 直接拦截 `try`；仅在必要宿主边界捕获并立即转为 `Result` |
+| `try` 运行时异常捕获 | `Result<T, E>` 配合 `let?` 早返回与 `match`（JS 宿主异常使用 `try-js`） | 用户侧 `try` 已于 `0.65.0` 物理退役（`E_REMOVED_SYNTAX`） |
 | `add-watch!` / `remove-watch!` 隐式观察回调 | 显式纯 `updater` 函数与确定性投影（如 Calcium Workflow） | 已在 `0.63.0` 物理移除（`E_REMOVED_CORE_FUNCTION`）；顶层可变状态受 `:state` 与 `:feature-policy (:global-state :error)` 约束 |
 | 裸 `nil` 与隐式可空习惯 | `Option<T>` 配合 `let-some?`、`Option :some` / `None`；JS 空值边界使用 `JsNullish<T>` | 严格模式拦截隐式 `nil` 分支，`--static-core` 拒绝裸 `nil` 与 `nil?` |
 | 匿名 `::` 构造与动态 `%{}` 记录 | 具名 `defenum` / `defstruct` 直接构造器（如 `Result :ok v`、`Order :id id`） | `--static-core` 拦截匿名 `::` / `%::`；低层 `%{}` / `%::` 仅留给动态 prototype 边界 |

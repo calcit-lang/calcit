@@ -78,7 +78,7 @@ let
 | 分类 | 典型写法 | 说明 |
 | --- | --- | --- |
 | **基础与宽度标量** | `Bool`、`Number`、`Int32`、`UInt16`、`Float64`、`String`、`Tag`、`Buffer`、`Unit` | 精确宽度类型通过 `number->uint16` 等受检函数构造；用户代码禁止 `Nil`/`:nil` 类型注解（`E_NIL_LITERAL_FORBIDDEN`）与普通表达式裸 `nil`（`E_NIL_LITERAL_FORBIDDEN`） |
-| **名义与复合类型** | `User`、`Option String`、`Result Data Err`、`List T`、`Map Tag Number`、`Tuple Tag Number` | Snapshot `:schema` 外层保留 `quote $ ...`；表达式位置不写 `quote`；禁止裸 `::` / `%{}` / `?{}`（`E_LEGACY_SYNTAX`） |
+| **名义与复合类型** | `User`、`Option String`、`Result User Err`、`List T`、`BufList T`、`Map Tag Number`、`Tuple Tag Number` | Snapshot `:schema` 外层保留 `quote $ ...`；表达式位置不写 `quote`；禁止裸 `::` / `%{}` / `?{}`（`E_LEGACY_SYNTAX`） |
 | **函数、泛型与约束** | `Fn (List T) (Fn T (-> U)) (-> (List U)) (:generics T U) (:where (T ToString))` | 支持泛型类型变量与静态 Trait 约束；用户侧变长 `& args`（`E_REMOVED_SYNTAX`）已于 `0.65.0` 移除，改用 `List<T>` 或尾部 `Option<T>` |
 | **异构接口与擦除** | `(Dyn ToString)`、`Any` | `dyn:box` 装箱对象安全 Trait；`any:box` / `any:downcast` 擦除还原封闭单态值 |
 | **效应与开放边界** | `(:features :state :io :js-ffi :pass)`、`(:open :decode)` / `:reflect` / `:host` | 显式追踪可变引用、宿主 I/O、JS 互操作及开放边界；`(:open :cache)` 已于 `0.63.0` 移除 |

@@ -17,7 +17,7 @@ aliases:
 ## 1. `deps.cirru` 清单与 Snapshot 模块挂载
 
 ```cirru
-{} (:version |0.2.0) (:calcit-version |0.57.0)
+{} (:version |0.2.0) (:calcit-version |0.69.0)
   :dependencies $ {} (|calcit-lang/memof |0.0.21) (|Respo/respo.calcit |0.16.30)
   :dev-dependencies $ {} $ |calcit-lang/lilac |0.5.0
 ```
