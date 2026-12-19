@@ -150,9 +150,9 @@ for (const file of allRustFiles) {
 // `format!("E_{}", error.kind…)` producing `E_SYNTAX`; index one code per
 // `CalcitErrKind` variant at each such site.
 const kindFallbackPattern = /format!\("E_\{\}",\s*[\w.]*kind\b/;
-const kindEnumPath = join(repository, "crates/calcit-core/src/calcit.rs");
+const kindEnumPath = join(repository, "crates/calcit-core/src/calcit/error.rs");
 const kindEnum = readFileSync(kindEnumPath, "utf8").match(/pub enum CalcitErrKind \{([^}]*)\}/);
-if (!kindEnum) throw new Error("CalcitErrKind enum not found in crates/calcit-core/src/calcit.rs");
+if (!kindEnum) throw new Error("CalcitErrKind enum not found in crates/calcit-core/src/calcit/error.rs");
 const kindCodes = kindEnum[1]
   .split(",")
   .map((variant) => variant.trim())
