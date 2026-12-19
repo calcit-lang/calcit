@@ -140,11 +140,22 @@ mod core_snapshot_tests {
   fn optional_proc_schemas_preserve_argument_types_and_arity() {
     let snapshot = load_core_snapshot().expect("load generated core snapshot");
     let core = &snapshot.files["calcit.core"];
+    let qualify = |annotation: &Arc<CalcitTypeAnnotation>| {
+      calcit::type_refs::map_type_references(annotation.clone(), &|name, args| {
+        let name = if core.defs.contains_key(name.as_ref()) {
+          Arc::from(format!("{}/{name}", calcit::CORE_NS))
+        } else {
+          name.clone()
+        };
+        Arc::new(CalcitTypeAnnotation::TypeRef(name, args))
+      })
+    };
     for (proc, required) in [(CalcitProc::Trim, 1), (CalcitProc::FormatCirru, 1), (CalcitProc::GenerateId, 0)] {
       let schema = core.defs[proc.as_ref()].schema.as_function().expect("callable core schema");
       let runtime = proc.get_type_signature().expect("runtime signature");
-      assert_eq!(schema.arg_types, runtime.arg_types, "{proc}");
-      assert_eq!(schema.return_type, runtime.return_type, "{proc}");
+      let expected_args: Vec<_> = schema.arg_types.iter().map(qualify).collect();
+      assert_eq!(expected_args, runtime.arg_types, "{proc}");
+      assert_eq!(qualify(&schema.return_type), runtime.return_type, "{proc}");
       assert!(schema.rest_type.is_none(), "{proc}");
       assert_eq!(
         proc.arity(),

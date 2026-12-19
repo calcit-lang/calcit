@@ -1063,7 +1063,7 @@ fn p6_part9_core_proofs_and_part10_wasm_codegen_rejections() {
     ),
     (
       "runtime-builtin-registration",
-      "register-calcit-builtin-impls (format-to-lisp 42)",
+      "fn (obj) (fn-type $ Fn JsObject (-> Unit)) (register-calcit-builtin-impls obj)",
       "runtime builtin impl registration must be eliminated before WASM codegen",
     ),
     (
