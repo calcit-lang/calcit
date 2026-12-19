@@ -1451,7 +1451,7 @@
         '&display-stack $ %{} 'CodeEntry (:doc "|打印当前调用栈并返回 Unit。可以省略参数。历史调用的参数按从左到右求值，值不进入栈输出。")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn (& Dynamic) (-> Unit) (:open :reflect)
+          :schema $ quote $ Fn (& T) (-> Unit) (:generics T)
           :tags $ #{} :builtin :internal :io :log
           :tests $ [] $ %{} 'TestEntry (:name |returns-unit-and-evaluates-legacy-arguments)
             :code $ quote $ let
@@ -4009,15 +4009,26 @@
         '&list? $ %{} 'CodeEntry (:doc "|检查值是否为 List，其他值返回 false。")
           :code $ quote $ def &list? &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Bool) (:open :reflect)
+          :schema $ quote $ Fn T (-> Bool) (:generics T)
           :tags $ #{} :builtin :dynamic :internal
-          :tests $ [] $ %{} 'TestEntry (:name |recognizes-list-values)
-            :code $ quote $ do
-              assert= true $ &list? $ []
-              assert= true $ &list? $ [] 1 2
-              assert= false $ &list? $ &{} |key 1
-              assert= false $ &list? 1
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |recognizes-list-values)
+              :code $ quote $ do
+                assert= true $ &list? $ []
+                assert= true $ &list? $ [] 1 2
+                assert= false $ &list? $ &{} |key 1
+                assert= false $ &list? 1
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |preserves-generic-observer-contract)
+              :code $ quote $ let
+                  check $ fn (x)
+                    fn-type $ Fn T (-> Bool) (:generics T)
+                    &list? x
+                assert= true $ check $ [] 1 2
+                assert= false $ check |abc
+                assert= false $ check true
+                assert= false $ check $ &{} :a 1
+              :tags $ #{} :core :unit
         '&map:assoc $ %{} 'CodeEntry
           :doc "|internal function for map association\nSyntax: (&map:assoc map key value & key-values)\nParams: map (map), key (any), value (any), key-values (any, variadic)\nReturns: map\nReturns new map with key-value associations"
           :code $ quote &runtime-implementation
@@ -4917,7 +4928,7 @@
         '&str $ %{} 'CodeEntry (:doc "|将首个实参格式化为字符串。额外实参仍按顺序求值，但不参与格式化。")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic (& Dynamic) (-> String) (:open :reflect)
+          :schema $ quote $ Fn T (& Dynamic) (-> String) (:generics T) (:open :reflect)
           :tags $ #{} :builtin :internal
           :tests $ []
             %{} 'TestEntry (:name |converts-values-to-strings)
@@ -4933,6 +4944,18 @@
                   do (println |str-trailing-two) 9
                 assert= |7 $ .debug 7
               :tags $ #{} :core :str-arity :unit
+            %{} 'TestEntry
+              :name |accepts-generic-first-and-heterogeneous-trailing-args
+              :code $ quote $ let
+                  render $ fn (x)
+                    fn-type $ Fn T (-> String) (:generics T)
+                    &str x
+                assert-type (render 42) String
+                assert= |42 $ render 42
+                assert= |hi $ render |hi
+                assert= |true $ render true
+                assert= |42 $ &str 42 |ignored true :extra
+              :tags $ #{} :core :unit
         '&str-spaced $ %{} 'CodeEntry
           :doc "|内部 String 拼接函数；仅供 str-spaced 在过滤 nil、完成文本转换后调用。head? 表示首项是否免于前置空格。"
           :code $ quote $ defn &str-spaced (head? x0 & xs)
@@ -4966,7 +4989,7 @@
           :doc "|internal function for string concatenation\nSyntax: (&str:concat a b)\nParams: a (any value), b (any value)\nReturns: string\nConcatenates two strings together"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic Dynamic (-> String) (:open :reflect)
+          :schema $ quote $ Fn A B (-> String) (:generics A B)
           :tags $ #{} :builtin :internal
           :tests $ []
             %{} 'TestEntry (:name |concatenates-string-and-number-values)
@@ -4987,6 +5010,16 @@
                 assert= |true:ok $ str true :ok
                 assert= |true,false $ join-string ([] true false) |,
                 assert= |:a,:b $ join-string ([] :a :b) |,
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |accepts-independent-generic-operands)
+              :code $ quote $ let
+                  join2 $ fn (a b)
+                    fn-type $ Fn A B (-> String) (:generics A B)
+                    &str:concat a b
+                assert-type (join2 :k 42) String
+                assert= |:k42 $ join2 :k 42
+                assert= |true! $ join2 true |!
+                assert= |x&unit $ join2 |x &unit
               :tags $ #{} :core :unit
         '&str:contains? $ %{} 'CodeEntry
           :doc "|String 索引谓词的内部实现，检查 Unicode 标量索引是否有效；应用代码首选 text .contains-index? index。检查子串请用 text .includes? fragment。"
@@ -5457,8 +5490,23 @@
           :doc "|内部标量转换 primitive，仅供内建 ToString 实现使用；支持 Bool、Number、String、Tag、Symbol（0.47.0 起不再接受 nil）。应用代码使用 to-string。"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> String) (:open :reflect)
+          :schema $ quote $ Fn String (-> String)
+            :cases
+              Fn Bool $ -> String
+              Fn Number $ -> String
+              Fn String $ -> String
+              Fn Tag $ -> String
+              Fn Symbol $ -> String
           :tags $ #{} :builtin :internal
+          :tests $ [] $ %{} 'TestEntry (:name |converts-builtin-scalars)
+            :code $ quote $ do
+              assert-type (&turn-string true) String
+              assert= |true $ &turn-string true
+              assert= |false $ &turn-string false
+              assert= |42 $ &turn-string 42
+              assert= |hello $ &turn-string |hello
+              assert= |ready $ &turn-string :ready
+            :tags $ #{} :core :unit
         '&turn-tag $ %{} 'CodeEntry
           :doc "|Internal runtime primitive converting string/symbol/tag to a Tag; used by to-tag and calcit.core macros. Application code should use static tag literals or to-tag."
           :code $ quote $ def &turn-tag &runtime-implementation
@@ -16932,7 +16980,7 @@
             quote $ assert= |abc $ str |a |b |c
             quote $ assert= |123 $ str 1 2 3
             quote $ assert= "|hello world" $ str |hello "| " |world
-          :schema $ quote $ Fn Dynamic (& Dynamic) (-> String) (:open :reflect)
+          :schema $ quote $ Fn T (& Dynamic) (-> String) (:generics T) (:open :reflect)
           :tests $ []
             %{} 'TestEntry (:name |concats-dynamic-values)
               :code $ quote $ do
@@ -16953,6 +17001,17 @@
                 assert= |-0 $ str $ &* -1 0
                 assert= |1000000000000000000000 $ str 1e21
                 assert= |0.0000001 $ str 1e-7
+              :tags $ #{} :core :unit
+            %{} 'TestEntry
+              :name |preserves-heterogeneous-variadic-and-generic-first-arg
+              :code $ quote $ let
+                  prefix-bang $ fn (x)
+                    fn-type $ Fn T (-> String) (:generics T)
+                    str x |!
+                assert-type (str |n= 1 true :ok) String
+                assert= |n=1true:ok $ str |n= 1 true :ok
+                assert= |42! $ prefix-bang 42
+                assert= |:ok! $ prefix-bang :ok
               :tags $ #{} :core :unit
         'str-find-index $ %{} 'CodeEntry
           :doc "|返回首次匹配的 Unicode 标量索引 Option<Number>，可直接用于 .get/.slice；不是 UTF-8 字节或 UTF-16 单元偏移，也不按 grapheme 分组。未找到返回 Option :none，空 pattern 返回 Option :some 0。"
@@ -17042,7 +17101,7 @@
           :examples $ []
             quote $ assert= "|a b c" $ str-spaced |a |b |c
             quote $ assert= "|1 2 3" $ str-spaced 1 2 3
-          :schema $ quote $ Fn Dynamic (& Dynamic) (-> String) (:open :reflect)
+          :schema $ quote $ Fn T (& Dynamic) (-> String) (:generics T) (:open :reflect)
           :tests $ []
             %{} 'TestEntry (:name |joins-non-nil-values)
               :code $ quote $ assert= "|a c 12" (str-spaced |a nil |c 12)
@@ -17056,6 +17115,17 @@
                 assert= "|A 12 false" $ str-spaced |A nil 12 false
                 assert= | $ str-spaced nil
               :tags $ #{} :core :tail-return-proof :unit
+            %{} 'TestEntry
+              :name |preserves-generic-first-arg-with-heterogeneous-tail
+              :code $ quote $ let
+                  with-tail $ fn (x)
+                    fn-type $ Fn T (-> String) (:generics T)
+                    str-spaced x 1 true :ok
+                assert-type (str-spaced |n= 1 true :ok) String
+                assert= "|n= 1 true :ok" $ str-spaced |n= 1 true :ok
+                assert= "|head 1 true :ok" $ with-tail |head
+                assert= "|7 1 true :ok" $ with-tail 7
+              :tags $ #{} :core :unit
         'str:to-utf8-bytes $ %{} 'CodeEntry
           :doc "|String 的内部方法实现；公开代码使用 .to-utf8-bytes。将 String 按 UTF-8 编码为不可变 Buffer。"
           :code $ quote $ defn str:to-utf8-bytes (s) (&buffer:from-utf8 s)

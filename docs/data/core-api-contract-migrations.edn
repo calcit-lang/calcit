@@ -1257,3 +1257,189 @@
         :parameters $ []
         :returns $ quote 'String
       :after nil
+    {} (:family |definitions) (:version |0.68.0) (:issue |#3613)
+      :reason "|tighten_required_first_argument_of_str-spaced_from_Dynamic_to_generic_T_while_keeping_heterogeneous_variadic_rest"
+      :before $ {} (:declaration nil)
+        :name 'calcit.core/str-spaced
+        :runtime-arity $ {} (:max nil) (:min 1)
+        :schema $ quote $ {} (:kind :fn) (:rest 'Dynamic) (:return 'String)
+          :args $ [] 'Dynamic
+      :after $ {} (:declaration nil)
+        :name 'calcit.core/str-spaced
+        :runtime-arity $ {} (:max nil) (:min 1)
+        :schema $ quote $ {} (:kind :fn) (:rest 'Dynamic) (:return 'String)
+          :args $ [] 'T
+          :generics $ [] 'T
+    {} (:family |definitions) (:version |0.68.0) (:issue |#3613)
+      :reason "|tighten_required_first_argument_of_str_from_Dynamic_to_generic_T_while_keeping_heterogeneous_variadic_rest"
+      :before $ {} (:declaration nil)
+        :name 'calcit.core/str
+        :runtime-arity $ {} (:max nil) (:min 1)
+        :schema $ quote $ {} (:kind :fn) (:rest 'Dynamic) (:return 'String)
+          :args $ [] 'Dynamic
+      :after $ {} (:declaration nil)
+        :name 'calcit.core/str
+        :runtime-arity $ {} (:max nil) (:min 1)
+        :schema $ quote $ {} (:kind :fn) (:rest 'Dynamic) (:return 'String)
+          :args $ [] 'T
+          :generics $ [] 'T
+    {} (:family |methods) (:version |0.68.0) (:issue |#3613)
+      :reason "|tighten_&turn-string_from_Dynamic_to_explicit_five-scalar_:cases_contract"
+      :before $ {}
+        :failure "|返回原_String，不添加_debug_引号或转义"
+        :name |.to-string
+        :provenance 'calcit.core/&turn-string
+        :receiver |'String
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn) (:return 'String)
+          :args $ [] 'Dynamic
+      :after $ {}
+        :failure "|返回原_String，不添加_debug_引号或转义"
+        :name |.to-string
+        :provenance 'calcit.core/&turn-string
+        :receiver |'String
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ :: 'Fn
+          {} (:return 'String)
+            :args $ [] 'String
+            :cases $ []
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Bool
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Number
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'String
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Tag
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Symbol
+    {} (:family |methods) (:version |0.68.0) (:issue |#3613)
+      :reason "|tighten_&turn-string_from_Dynamic_to_explicit_five-scalar_:cases_contract"
+      :before $ {}
+        :failure "|返回统一的_Number_文本，不解析或改变数值"
+        :name |.to-string
+        :provenance 'calcit.core/&turn-string
+        :receiver |'Number
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn) (:return 'String)
+          :args $ [] 'Dynamic
+      :after $ {}
+        :failure "|返回统一的_Number_文本，不解析或改变数值"
+        :name |.to-string
+        :provenance 'calcit.core/&turn-string
+        :receiver |'Number
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ :: 'Fn
+          {} (:return 'String)
+            :args $ [] 'String
+            :cases $ []
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Bool
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Number
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'String
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Tag
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Symbol
+    {} (:family |methods) (:version |0.68.0) (:issue |#3613)
+      :reason "|tighten_&turn-string_from_Dynamic_to_explicit_five-scalar_:cases_contract"
+      :before $ {}
+        :failure "|返回_Bool_文本，不接受任意_Dynamic"
+        :name |.to-string
+        :provenance 'calcit.core/&turn-string
+        :receiver |'Bool
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn) (:return 'String)
+          :args $ [] 'Dynamic
+      :after $ {}
+        :failure "|返回_Bool_文本，不接受任意_Dynamic"
+        :name |.to-string
+        :provenance 'calcit.core/&turn-string
+        :receiver |'Bool
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ :: 'Fn
+          {} (:return 'String)
+            :args $ [] 'String
+            :cases $ []
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Bool
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Number
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'String
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Tag
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Symbol
+    {} (:family |methods) (:version |0.68.0) (:issue |#3613)
+      :reason "|tighten_&turn-string_from_Dynamic_to_explicit_five-scalar_:cases_contract"
+      :before $ {}
+        :failure "|返回_Tag_名称文本，不等同_Debug_显示"
+        :name |.to-string
+        :provenance 'calcit.core/&turn-string
+        :receiver |'Tag
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn) (:return 'String)
+          :args $ [] 'Dynamic
+      :after $ {}
+        :failure "|返回_Tag_名称文本，不等同_Debug_显示"
+        :name |.to-string
+        :provenance 'calcit.core/&turn-string
+        :receiver |'Tag
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ :: 'Fn
+          {} (:return 'String)
+            :args $ [] 'String
+            :cases $ []
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Bool
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Number
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'String
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Tag
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Symbol
+    {} (:family |methods) (:version |0.68.0) (:issue |#3613)
+      :reason "|tighten_&turn-string_from_Dynamic_to_explicit_five-scalar_:cases_contract"
+      :before $ {}
+        :failure "|返回_Symbol_名称文本，不求值该符号"
+        :name |.to-string
+        :provenance 'calcit.core/&turn-string
+        :receiver |'Symbol
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ {} (:kind :fn) (:return 'String)
+          :args $ [] 'Dynamic
+      :after $ {}
+        :failure "|返回_Symbol_名称文本，不求值该符号"
+        :name |.to-string
+        :provenance 'calcit.core/&turn-string
+        :receiver |'Symbol
+        :features $ []
+        :runtime-arity $ {} (:max 1) (:min 1)
+        :schema $ quote $ :: 'Fn
+          {} (:return 'String)
+            :args $ [] 'String
+            :cases $ []
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Bool
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Number
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'String
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Tag
+              :: 'Fn $ {} (:return 'String)
+                :args $ [] 'Symbol

@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::super::checked_call_contract::{resolve_checked_call_contract, select_fn_case};
+use super::super::checked_call_contract::{instantiate_fn_case_expected_types, resolve_checked_call_contract, select_fn_case};
 use super::super::{ScopeTypes, check_enum_construction, gen_check_warning_code_at, resolve_type_value, tag_annotation};
 use super::*;
 use crate::calcit::{
@@ -302,7 +302,17 @@ pub(crate) fn check_proc_arg_types(
     CalcitProc::Sort | CalcitProc::NativeListSort => specialize_collection_sort_expected_types(args, scope_types, &signature.arg_types)
       .map(|specialized| carry_callback_slot_features(&signature.arg_types, specialized))
       .unwrap_or_else(|| signature.arg_types.clone()),
-    _ => signature.arg_types.clone(),
+    _ => {
+      if let CalcitTypeAnnotation::Fn(schema_fn) = program::lookup_def_schema(calcit::CORE_NS, proc.as_ref()).as_ref()
+        && !schema_fn.cases.is_empty()
+        && let Some(case) = select_fn_case(schema_fn, calcit::CORE_NS, args, scope_types)
+        && let Some(instantiated) = instantiate_fn_case_expected_types(&case, calcit::CORE_NS, args, scope_types)
+      {
+        instantiated
+      } else {
+        signature.arg_types.clone()
+      }
+    }
   };
 
   // Parameter omission is represented by Proc arity metadata. A nil-joined

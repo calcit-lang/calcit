@@ -256,6 +256,52 @@ fn strict_mode_keeps_explicit_enum_representation_and_plain_stringification() {
 }
 
 #[test]
+fn turn_string_accepts_only_five_builtin_scalars_at_compile_time() {
+  run_with_large_stack(|| {
+    let _strict = StrictTypesReset::enabled();
+    let main_schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::String));
+    for expr in [
+      "&turn-string true",
+      "&turn-string 42",
+      "&turn-string |hello",
+      "&turn-string :ready",
+      "&turn-string $ quote sym",
+    ] {
+      let source = format!("defn main! ()\n  {expr}");
+      let entries = load_snippet_entries_with_main_schema(&source, Some(main_schema.clone()));
+      let (res, warnings) = preprocess_entries(&entries);
+      res.unwrap_or_else(|err| panic!("expected `{expr}` to pass preprocessing, got: {err:?}"));
+      assert!(warnings.is_empty(), "expected `{expr}` to produce no warnings, got: {warnings:?}");
+    }
+
+    for (expr, actual_fragment) in [
+      ("&turn-string $ [] 1 2", "list<number>"),
+      ("&turn-string &unit", ":unit"),
+      ("&turn-string $ &{} :a 1", "map<"),
+      ("&turn-string $ #{} 1", "set<number>"),
+    ] {
+      let source = format!("defn main! ()\n  {expr}");
+      let entries = load_snippet_entries_with_main_schema(&source, Some(main_schema.clone()));
+      let (res, warnings) = preprocess_entries(&entries);
+      assert!(res.is_ok(), "proc argument mismatch should be reported as warning for `{expr}`");
+      assert_has_warning(
+        &warnings,
+        "E_FN_ARG_TYPE_MISMATCH",
+        &["Proc `&turn-string` arg 1 expects type `:string`", actual_fragment],
+        expr,
+      );
+    }
+
+    let nil_entries = load_snippet_entries_with_main_schema("defn main! ()\n  &turn-string nil", Some(main_schema));
+    let (nil_res, nil_warnings) = preprocess_entries(&nil_entries);
+    assert!(
+      nil_res.is_err() || !nil_warnings.is_empty(),
+      "`&turn-string nil` must be rejected at compile time"
+    );
+  });
+}
+
+#[test]
 fn dynamic_option_method_receiver_fails_during_preprocessing() {
   run_with_large_stack(|| {
     let entries =
