@@ -182,7 +182,7 @@
           :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
         'enum-index-helper $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn enum-index-helper (value key) (contains? value key)
+          :code $ quote $ defn enum-index-helper (value key) (.contains? value key)
           :examples $ []
           :schema $ quote $ Fn T K (-> Bool) (:generics T K)
             :where $ T Contains
@@ -251,7 +251,7 @@
                 do (println |recur-receiver) value
                 do (println |recur-key)
                   if (= index 1) (raise |recur-key-error) (- index 1)
-              contains? value 0
+              .contains? value 0
           :examples $ []
           :schema $ quote $ Fn T Number (-> Bool) (:generics T)
             :where $ T Contains
@@ -263,7 +263,7 @@
                 do (println |recur-receiver)
                   if (= index 1) (raise |recur-receiver-error) value
                 do (println |recur-key) (- index 1)
-              contains? value 0
+              .contains? value 0
           :examples $ []
           :schema $ quote $ Fn T Number (-> Bool) (:generics T)
             :where $ T Contains

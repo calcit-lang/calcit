@@ -68,22 +68,35 @@ pub(in super::super) fn try_specialize_polymorphic_call(
   // keep the matrix small; negative folding would need to enumerate every
   // other variant of `CalcitTypeAnnotation`, which is fragile as the enum
   // grows. Leaving dynamic / unknown / mismatched cases to runtime is safe.
-  if bundled_predicate_guards().get(fn_def).is_some_and(|guard| {
-    let Calcit::Tag(kind) = guard.to_calcit() else {
-      return false;
-    };
-    let kind = kind.ref_str();
-    let actual_kind = match receiver_type.as_ref() {
-      T::Enum(_, _) => Some("enum"),
-      T::Struct(_, _) => Some("struct"),
-      T::StructDef(_) => Some("struct-def"),
-      T::EnumDef(_) => Some("enum-def"),
-      T::Fn(_) => Some("fn"),
-      ty => ty.builtin_tag_name(),
-    };
-    // Preserve the set of predicates whose runtime calls can be elided.
-    !matches!(kind, "symbol" | "cirru-quote" | "ref") && !matches!(receiver_type.as_ref(), T::Numeric(_)) && actual_kind == Some(kind)
-  }) {
+  // Preserve the runtime `bool?` postcondition guard inside the dynamic
+  // `calcit.core/empty?` and `calcit.core/contains?` fallback facades: a
+  // dynamically dispatched receiver may implement a different trait whose
+  // `.empty?`/`.contains?` returns a non-Bool value.
+  let keep_runtime_bool_guard = fn_ns == calcit::CORE_NS
+    && fn_def == "bool?"
+    && matches!(
+      receiver,
+      Calcit::Local(local)
+        if local.info.at_ns.as_ref() == calcit::CORE_NS && matches!(local.info.at_def.as_ref(), "empty?" | "contains?")
+    );
+  if !keep_runtime_bool_guard
+    && bundled_predicate_guards().get(fn_def).is_some_and(|guard| {
+      let Calcit::Tag(kind) = guard.to_calcit() else {
+        return false;
+      };
+      let kind = kind.ref_str();
+      let actual_kind = match receiver_type.as_ref() {
+        T::Enum(_, _) => Some("enum"),
+        T::Struct(_, _) => Some("struct"),
+        T::StructDef(_) => Some("struct-def"),
+        T::EnumDef(_) => Some("enum-def"),
+        T::Fn(_) => Some("fn"),
+        ty => ty.builtin_tag_name(),
+      };
+      // Preserve the set of predicates whose runtime calls can be elided.
+      !matches!(kind, "symbol" | "cirru-quote" | "ref") && !matches!(receiver_type.as_ref(), T::Numeric(_)) && actual_kind == Some(kind)
+    })
+  {
     // A local already contains an evaluated value. Reading it is inert and
     // must not force a statically specialized closure to escape in WASM.
     if matches!(receiver, Calcit::Local(_)) {
@@ -148,6 +161,24 @@ pub(in super::super) fn try_specialize_polymorphic_call(
     ("empty?", T::Set(_)) => NativeSetEmpty,
     ("empty?", T::String) => NativeStrEmpty,
     // contains?
+    ("contains?", T::List(_))
+      if processed_args.len() == 2
+        && processed_args
+          .get(1)
+          .and_then(|index| resolve_type_value(index, scope_types))
+          .is_some_and(|index_type| matches!(index_type.as_ref(), T::Number)) =>
+    {
+      NativeListContains
+    }
+    ("contains?", T::String)
+      if processed_args.len() == 2
+        && processed_args
+          .get(1)
+          .and_then(|index| resolve_type_value(index, scope_types))
+          .is_some_and(|index_type| matches!(index_type.as_ref(), T::Number)) =>
+    {
+      NativeStrContains
+    }
     ("contains?", T::Map(_, _)) => NativeMapContains,
     ("contains?", T::Set(_)) => NativeSetIncludes,
     ("contains?", T::Struct(def, _))
@@ -244,6 +275,13 @@ pub(in super::super) fn qualify_trait_bound_method_call_inner(
   let Calcit::Method(method_name, calcit::MethodKind::Invoke(inferred_receiver_type)) = head else {
     return None;
   };
+  // `calcit.core/empty?` and `calcit.core/contains?` are dynamic fallback facades:
+  // when invoked through a Dynamic function value, they must dispatch via the
+  // receiver's actual `.empty?`/`.contains?` method (and run their `bool?` guard),
+  // rather than bypassing custom user traits via `&trait-call`.
+  if file_ns == calcit::CORE_NS && matches!((def_name, method_name.as_ref()), ("empty?", "empty?") | ("contains?", "contains?")) {
+    return None;
+  }
   let receiver = args.first()?;
   let receiver_type = resolve_type_value(receiver, scope_types).unwrap_or_else(|| inferred_receiver_type.clone());
   let traits = trait_list_for_receiver(receiver_type.as_ref(), scope_types)?;

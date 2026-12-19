@@ -62,6 +62,75 @@ pub(super) fn is_core_direct_struct_update_call(fn_info: &CalcitFn, args: &Calci
     }
 }
 
+pub(super) fn is_core_public_predicate_method_call_by_name(
+  op: &str,
+  args: &CalcitList,
+  file_ns: &str,
+  scope_types: &ScopeTypes,
+) -> bool {
+  let has_spread = args
+    .iter()
+    .any(|arg| matches!(arg, Calcit::Syntax(crate::calcit::CalcitSyntax::ArgSpread, _)));
+  let expanded_args;
+  let effective_args = if has_spread {
+    let Ok(expanded) = super::super::type_inference::expand_literal_call_arguments(args) else {
+      return false;
+    };
+    expanded_args = expanded;
+    &expanded_args
+  } else {
+    args
+  };
+  let expected_arity = if op == "empty?" { 1 } else { 2 };
+  if effective_args.len() != expected_arity {
+    return false;
+  }
+  let Some(receiver) = effective_args.first() else {
+    return false;
+  };
+  let Some(receiver_type) = resolve_type_value(receiver, scope_types) else {
+    return false;
+  };
+  let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type);
+  if matches!(
+    expanded.as_ref(),
+    CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never | CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::TypeSlot(_)
+  ) {
+    return false;
+  }
+  if super::super::public_predicate_dispatch(receiver, expanded.as_ref(), op, file_ns, scope_types).is_none() {
+    return false;
+  }
+  let trait_name = if op == "empty?" {
+    "calcit.core/EmptyCheck"
+  } else {
+    "calcit.core/ContainsKey"
+  };
+  let has_custom_method = if let Some(def) = expanded.resolve_to_struct() {
+    def.impls.iter().any(|imp| imp.get(op).is_some())
+  } else if let Some(def) = expanded.resolve_to_enum() {
+    def.impls().iter().any(|imp| imp.get(op).is_some())
+  } else {
+    false
+  };
+  has_custom_method || !expanded.satisfies_trait_bound(&calcit::CalcitTrait::new_reference(trait_name))
+}
+
+pub(super) fn is_core_public_predicate_method_call(
+  fn_info: &CalcitFn,
+  args: &CalcitList,
+  file_ns: &str,
+  scope_types: &ScopeTypes,
+) -> bool {
+  if fn_info.def_ns.as_ref() != calcit::CORE_NS {
+    return false;
+  }
+  match fn_info.name.as_ref() {
+    "empty?" | "contains?" => is_core_public_predicate_method_call_by_name(fn_info.name.as_ref(), args, file_ns, scope_types),
+    _ => false,
+  }
+}
+
 pub(in super::super::super) fn check_fn_where_bounds(
   head_form: &Calcit,
   fn_info: &CalcitFn,
@@ -75,7 +144,10 @@ pub(in super::super::super) fn check_fn_where_bounds(
   // with literal bounds checking (`E_TUPLE_INDEX`), rather than `Sequence::nth`.
   // Direct plain-Struct `update` is checked via its field-dependent contract in
   // `checked_call_contract.rs` rather than a generic `Updatable` impl.
-  if is_core_tuple_nth_call(fn_info, args, scope_types) || is_core_direct_struct_update_call(fn_info, args, scope_types) {
+  if is_core_tuple_nth_call(fn_info, args, scope_types)
+    || is_core_direct_struct_update_call(fn_info, args, scope_types)
+    || is_core_public_predicate_method_call(fn_info, args, call_info.file_ns, scope_types)
+  {
     return;
   }
   let declared = program::lookup_def_schema(&fn_info.def_ns, &fn_info.name);
@@ -190,7 +262,7 @@ fn never_at_type_var(actual: &CalcitTypeAnnotation, expected: &CalcitTypeAnnotat
   }
 }
 
-fn bound_solely_by_never(
+pub(super) fn bound_solely_by_never(
   args: &CalcitList,
   arg_types: &[Arc<CalcitTypeAnnotation>],
   rest_type: Option<&Arc<CalcitTypeAnnotation>>,
@@ -267,6 +339,24 @@ pub(super) fn check_generic_trait_bounds_with_proof_and_declared(
   };
   if let Some((op, trait_ref)) = core_struct_op
     && is_direct_plain_struct_update_args(op, trait_ref, ctx.args, ctx.scope_types)
+  {
+    return;
+  }
+  let core_predicate_op = match ctx.head_form {
+    Calcit::Import(import) if import.ns.as_ref() == calcit::CORE_NS => match import.def.as_ref() {
+      "empty?" => Some("empty?"),
+      "contains?" => Some("contains?"),
+      _ => None,
+    },
+    Calcit::Fn { info, .. } if info.def_ns.as_ref() == calcit::CORE_NS => match info.name.as_ref() {
+      "empty?" => Some("empty?"),
+      "contains?" => Some("contains?"),
+      _ => None,
+    },
+    _ => None,
+  };
+  if let Some(op) = core_predicate_op
+    && is_core_public_predicate_method_call_by_name(op, ctx.args, ctx.file_ns, ctx.scope_types)
   {
     return;
   }

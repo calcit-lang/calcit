@@ -1660,9 +1660,33 @@ fn infer_builtin_receiver_method_return_type(
     (CalcitTypeAnnotation::Ref(inner, _), "deref") => Some(inner.clone()),
     (_, "count" | "len" | "utf8-byte-count") => Some(Arc::new(CalcitTypeAnnotation::Number)),
     (
+      CalcitTypeAnnotation::List(_)
+      | CalcitTypeAnnotation::Tuple(_)
+      | CalcitTypeAnnotation::Map(..)
+      | CalcitTypeAnnotation::Set(_)
+      | CalcitTypeAnnotation::String,
+      "empty?" | "contains?",
+    ) => Some(Arc::new(CalcitTypeAnnotation::Bool)),
+    (CalcitTypeAnnotation::Struct(def, _), "empty?" | "contains?") if !def.impls.iter().any(|imp| imp.get(method_name).is_some()) => {
+      Some(Arc::new(CalcitTypeAnnotation::Bool))
+    }
+    (CalcitTypeAnnotation::Enum(def, _), "empty?" | "contains?") if !def.impls().iter().any(|imp| imp.get(method_name).is_some()) => {
+      Some(Arc::new(CalcitTypeAnnotation::Bool))
+    }
+    (CalcitTypeAnnotation::TypeRef(_, _), "empty?" | "contains?")
+      if expanded_recv
+        .resolve_to_struct()
+        .is_some_and(|def| !def.impls.iter().any(|imp| imp.get(method_name).is_some()))
+        || expanded_recv
+          .resolve_to_enum()
+          .is_some_and(|def| !def.impls.iter().any(|imp| imp.get(method_name).is_some())) =>
+    {
+      Some(Arc::new(CalcitTypeAnnotation::Bool))
+    }
+    (
       _,
-      "empty?" | "blank?" | "includes?" | "contains?" | "contains-key?" | "contains-value?" | "contains-index?" | "contains-field?"
-      | "starts-with?" | "ends-with?" | "some?" | "none?" | "ok?" | "err?" | "any?" | "every?",
+      "blank?" | "includes?" | "contains-key?" | "contains-value?" | "contains-index?" | "contains-field?" | "starts-with?"
+      | "ends-with?" | "some?" | "none?" | "ok?" | "err?" | "any?" | "every?",
     ) => Some(Arc::new(CalcitTypeAnnotation::Bool)),
     (_, "to-string" | "trim" | "escape" | "pad-left" | "pad-right") => Some(Arc::new(CalcitTypeAnnotation::String)),
     (CalcitTypeAnnotation::String, "replace" | "rest" | "slice" | "strip-prefix" | "strip-suffix") => {

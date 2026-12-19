@@ -3084,6 +3084,168 @@ fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_cal
 }
 
 #[test]
+fn predicate_constraints_carry_through_generic_wrappers_higher_order_calls_and_custom_containers() {
+  let content = fs::read_to_string("calcit/test-traits.cirru").unwrap();
+  let mut doc = cirru_edn::parse(&content).unwrap();
+
+  set_edn_def(
+    &mut doc,
+    "test-traits.main",
+    "KeyBag",
+    "quote $ defstruct KeyBag (:tag Tag) (:size Number) (:impls ContainsKey EmptyCheck)",
+    false,
+  );
+  set_edn_def(
+    &mut doc,
+    "test-traits.main",
+    "KeyBagContainsImpl",
+    "quote $ defimpl KeyBag ContainsKey (:types (Key Tag)) $ .contains? $ fn (self k) (fn-type $ Fn KeyBag Tag (-> Bool)) (&= (:tag self) k)",
+    false,
+  );
+  set_edn_def(
+    &mut doc,
+    "test-traits.main",
+    "KeyBagEmptyImpl",
+    "quote $ defimpl KeyBag EmptyCheck $ .empty? $ fn (self) (fn-type $ Fn KeyBag (-> Bool)) (&= 0 (:size self))",
+    false,
+  );
+  set_edn_def(
+    &mut doc,
+    "test-traits.main",
+    "wrap-empty",
+    "quote $ defn wrap-empty (x) (fn-type $ Fn T (-> Bool) (:generics T) (:where $ T EmptyCheck)) (empty? x)",
+    false,
+  );
+  set_edn_schema(
+    &mut doc,
+    "test-traits.main",
+    "wrap-empty",
+    "quote $ Fn T (-> Bool) (:generics T) (:where $ T EmptyCheck)",
+  );
+  set_edn_def(
+    &mut doc,
+    "test-traits.main",
+    "wrap-contains",
+    "quote $ defn wrap-contains (x k) (fn-type $ Fn T T::Key (-> Bool) (:generics T) (:where $ T ContainsKey)) (contains? x k)",
+    false,
+  );
+  set_edn_schema(
+    &mut doc,
+    "test-traits.main",
+    "wrap-contains",
+    "quote $ Fn T T::Key (-> Bool) (:generics T) (:where $ T ContainsKey)",
+  );
+  set_edn_def(
+    &mut doc,
+    "test-traits.main",
+    "apply-pred-1",
+    "quote $ defn apply-pred-1 (p x) (fn-type $ Fn (Fn T (-> Bool)) T (-> Bool) (:generics T)) (p x)",
+    false,
+  );
+  set_edn_schema(
+    &mut doc,
+    "test-traits.main",
+    "apply-pred-1",
+    "quote $ Fn (Fn T (-> Bool)) T (-> Bool) (:generics T)",
+  );
+  set_edn_def(
+    &mut doc,
+    "test-traits.main",
+    "apply-pred-2",
+    "quote $ defn apply-pred-2 (p x k) (fn-type $ Fn (Fn T K (-> Bool)) T K (-> Bool) (:generics T K)) (p x k)",
+    false,
+  );
+  set_edn_schema(
+    &mut doc,
+    "test-traits.main",
+    "apply-pred-2",
+    "quote $ Fn (Fn T K (-> Bool)) T K (-> Bool) (:generics T K)",
+  );
+  set_edn_def(
+    &mut doc,
+    "test-traits.main",
+    "emptyable-only-wrapper",
+    "quote $ defn emptyable-only-wrapper (x) (fn-type $ Fn T (-> Bool) (:generics T) (:where $ T Emptyable)) (empty? x)",
+    false,
+  );
+  set_edn_schema(
+    &mut doc,
+    "test-traits.main",
+    "emptyable-only-wrapper",
+    "quote $ Fn T (-> Bool) (:generics T) (:where $ T Emptyable)",
+  );
+
+  // Positive: custom container implementing ContainsKey + EmptyCheck works directly and via constrained wrappers.
+  let target = "test-traits.main/test-qualified-contains-boundary";
+  set_edn_default_entry_fns(&mut doc, target, target);
+  set_edn_def(
+    &mut doc,
+    "test-traits.main",
+    "test-qualified-contains-boundary",
+    "quote $ defn test-qualified-contains-boundary () (let ((bag (KeyBag :tag :ready :size 0))) (and (wrap-empty bag) (wrap-contains bag :ready) (not (wrap-contains bag :done)) (wrap-empty ([])) (wrap-contains ([] 1 2) 1) (wrap-contains |abc 0) (wrap-contains ({} (:k 1)) :k) (wrap-contains (#{} :x) :x)))",
+    true,
+  );
+  let pos = check_default_edn_doc(&doc);
+  assert!(
+    pos.is_ok(),
+    "positive wrapper/custom container check failed:\n{}",
+    format_check_diagnostics(&pos)
+  );
+
+  // Negative: wrong keys through wrapper, higher-order calls, unconstrained wrappers, and Emptyable != EmptyCheck.
+  for (expr, expected_code) in [
+    ("wrap-contains (KeyBag :tag :ready :size 0) 42", "E_FN_ARG_TYPE_MISMATCH"),
+    ("wrap-contains ([] 1 2) :bad", "E_FN_ARG_TYPE_MISMATCH"),
+    ("wrap-contains |abc :bad", "E_FN_ARG_TYPE_MISMATCH"),
+    ("wrap-contains ({} (:k 1)) 42", "E_FN_ARG_TYPE_MISMATCH"),
+    ("wrap-contains (#{} :x) 42", "E_FN_ARG_TYPE_MISMATCH"),
+    ("wrap-empty 42", "E_GENERIC_WHERE_BOUND_MISMATCH"),
+    ("wrap-contains 42 :k", "E_GENERIC_WHERE_BOUND_MISMATCH"),
+    ("apply-pred-1 empty? 42", "E_FN_ARG_TYPE_MISMATCH"),
+    ("apply-pred-2 contains? 42 :a", "E_FN_ARG_TYPE_MISMATCH"),
+    ("apply-pred-2 contains? ([] 1) :bad", "E_FN_ARG_TYPE_MISMATCH"),
+    ("map ([] 42) empty?", "E_FN_ARG_TYPE_MISMATCH"),
+  ] {
+    let form = format!("quote $ defn test-qualified-contains-boundary () $ {expr}");
+    set_edn_def(&mut doc, "test-traits.main", "test-qualified-contains-boundary", &form, true);
+    let outcome = check_default_edn_doc(&doc);
+    let diag = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{expr} should fail type checking");
+    assert!(
+      diag.contains(expected_code),
+      "{expr}: expected diagnostic `{expected_code}`, got:\n{diag}"
+    );
+  }
+
+  // Negative: unconstrained generic wrappers and Emptyable-only wrappers must be rejected at definition site.
+  for (name, form) in [
+    (
+      "bad-wrap-empty",
+      "quote $ defn bad-wrap-empty (x) (fn-type $ Fn T (-> Bool) (:generics T)) (empty? x)",
+    ),
+    (
+      "bad-wrap-contains",
+      "quote $ defn bad-wrap-contains (x k) (fn-type $ Fn T K (-> Bool) (:generics T K)) (contains? x k)",
+    ),
+    (
+      "emptyable-only-wrapper",
+      "quote $ defn emptyable-only-wrapper (x) (fn-type $ Fn T (-> Bool) (:generics T) (:where $ T Emptyable)) (empty? x)",
+    ),
+  ] {
+    set_edn_def(&mut doc, "test-traits.main", name, form, true);
+    let target = format!("test-traits.main/{name}");
+    set_edn_default_entry_fns(&mut doc, &target, &target);
+    let outcome = check_default_edn_doc(&doc);
+    let diag = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{name} should fail without EmptyCheck/ContainsKey bound");
+    assert!(
+      diag.contains("E_GENERIC_WHERE_BOUND_MISMATCH"),
+      "{name}: expected E_GENERIC_WHERE_BOUND_MISMATCH, got:\n{diag}"
+    );
+  }
+}
+
+#[test]
 fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preserve_open_boundaries() {
   let content = fs::read_to_string("calcit/test-traits.cirru").unwrap();
   let mut doc = cirru_edn::parse(&content).unwrap();

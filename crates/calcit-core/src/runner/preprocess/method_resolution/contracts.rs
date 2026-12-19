@@ -772,7 +772,7 @@ pub(in super::super) fn checked_predicate_method<'a>(
     }
     PredicateDispatch::Interface(_) => return Ok(None),
   };
-  if let Some(signature) = signature
+  if let Some(signature) = &signature
     && !signature.call_arity().accepts(args.len())
   {
     return Err(CalcitErr::use_msg_stack_location_with_code(
@@ -786,6 +786,30 @@ pub(in super::super) fn checked_predicate_method<'a>(
       call_stack,
       location,
     ));
+  }
+  if strict && let Some(signature) = &signature {
+    for (idx, arg) in args.iter().enumerate().skip(1) {
+      let Some(expected) = signature.arg_types.get(idx).or(signature.rest_type.as_ref()) else {
+        continue;
+      };
+      if let Some(actual) = resolve_type_value(arg, scope_types)
+        && !actual.is_compatible_with(expected)
+      {
+        return Err(CalcitErr::use_msg_stack_location_with_code(
+          CalcitErrKind::Type,
+          format!(
+            "`{name}` arg {} expects type `{}` for `.{name}` on {}, but got `{}`",
+            idx + 1,
+            expected.describe(),
+            receiver.describe(),
+            actual.describe()
+          ),
+          "E_FN_ARG_TYPE_MISMATCH",
+          call_stack,
+          location,
+        ));
+      }
+    }
   }
   if requires_bool_return
     && let Some(result) = result
@@ -805,41 +829,6 @@ pub(in super::super) fn checked_predicate_method<'a>(
     ));
   }
   Ok(selected)
-}
-
-pub(in super::super) fn public_contains_key_type(
-  value: &Calcit,
-  receiver: &CalcitTypeAnnotation,
-  scope: &ScopeTypes,
-) -> Option<Arc<CalcitTypeAnnotation>> {
-  use CalcitTypeAnnotation as T;
-  // A literal anonymous constructor has no attached impls. An AnyEnum
-  // parameter, in contrast, can be a nominal Enum with its own key type.
-  if matches!(value, Calcit::List(items) if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeEnum)))) {
-    return Some(Arc::new(T::Number));
-  }
-  match receiver {
-    T::DynTrait(trait_def) => {
-      let method = selected_trait_method(std::slice::from_ref(trait_def), "contains?")?;
-      let signature = method.method_type.resolve_to_nonoptional_fn()?;
-      signature.arg_types.get(1).or(signature.rest_type.as_ref()).cloned()
-    }
-    T::Map(k, _) | T::Set(k) => Some(k.clone()),
-    T::List(_) | T::Tuple(_) | T::String => Some(Arc::new(T::Number)),
-    _ if receiver.open_family_name().is_some() || matches!(receiver, T::Nullable(..)) => None,
-    _ => {
-      let (core, attached) = nominal_impl_tables(receiver)?;
-      if !type_inference::expr_has_complete_impls(value, receiver, scope) {
-        return None;
-      }
-      if attached.iter().any(|imp| imp.get("contains?").is_some()) {
-        let contract = static_method_contract_with_impls(receiver, "contains?", None, Some(&attached), Some(scope));
-        contract.arg_types?.into_iter().next().or(contract.rest_type)
-      } else {
-        (core == "&core-enum-impls").then(|| Arc::new(T::Number))
-      }
-    }
-  }
 }
 
 pub(in super::super) fn find_method_entry_for_type<'a>(

@@ -951,6 +951,18 @@
               &impl::new Associable
                 :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'Dynamic)
                 :: :assoc &enum:assoc
+              &impl::new ContainsKey
+                :: :&associated-types $ [] $ [] :Key 'Number
+                :: :contains? $ fn (x k)
+                  fn-type $ Fn T Number (-> Bool) (:generics T)
+                  if (number? k)
+                    if (&>= k 0)
+                      &< k $ &enum:count x
+                      , false
+                    raise "|Enum .contains? expected a Number index"
+              &impl::new EmptyCheck $ :: :empty? $ fn (x)
+                fn-type $ Fn T (-> Bool) (:generics T)
+                &= 0 $ &enum:count x
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -1012,6 +1024,13 @@
               :: :empty? $ defn &enum:empty?-impl (x)
                 fn-type $ Fn T (-> Bool) (:generics T)
                 &= 0 $ &enum:count x
+              :: :contains? $ fn (x k)
+                fn-type $ Fn T K (-> Bool) (:generics T K)
+                if (number? k)
+                  if (&>= k 0)
+                    &< k $ &enum:count x
+                    , false
+                  raise "|Enum .contains? expected a Number index"
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -1125,6 +1144,10 @@
               &impl::new Dissociable
                 :: :&associated-types $ [] $ [] :Key 'Number
                 :: :dissoc &list:dissoc
+              &impl::new ContainsKey
+                :: :&associated-types $ [] $ [] :Key 'Number
+                :: :contains? &list:contains?
+              &impl::new EmptyCheck $ :: :empty? &list:empty?
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -1171,6 +1194,10 @@
               &impl::new Dissociable
                 :: :&associated-types $ [] $ [] :Key 'K
                 :: :dissoc &map:dissoc
+              &impl::new ContainsKey
+                :: :&associated-types $ [] $ [] :Key 'K
+                :: :contains? &map:contains?
+              &impl::new EmptyCheck $ :: :empty? &map:empty?
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -1258,6 +1285,10 @@
               &impl::new Searchable
                 :: :&associated-types $ [] $ [] :Member 'T
                 :: :includes? &set:includes?
+              &impl::new ContainsKey
+                :: :&associated-types $ [] $ [] :Key 'T
+                :: :contains? &set:includes?
+              &impl::new EmptyCheck $ :: :empty? &set:empty?
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -1284,6 +1315,10 @@
               &impl::new Searchable
                 :: :&associated-types $ [] $ [] :Member 'String
                 :: :includes? &str:includes?
+              &impl::new ContainsKey
+                :: :&associated-types $ [] $ [] :Key 'Number
+                :: :contains? &str:contains?
+              &impl::new EmptyCheck $ :: :empty? &str:empty?
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -1296,6 +1331,12 @@
         '&core-struct-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for struct values.")
           :code $ quote $ def &core-struct-impls
             [] &core-struct-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Countable internal/&core-countable-struct-impl) (&impl::new Contains internal/&core-contains-struct-impl) (&impl::new ContainsField internal/&core-contains-field-struct-impl)
+              &impl::new ContainsKey
+                :: :&associated-types $ [] $ [] :Key 'Tag
+                :: :contains? &struct:contains?
+              &impl::new EmptyCheck $ :: :empty? $ fn (x)
+                fn-type $ Fn Struct $ -> Bool
+                &= 0 $ &struct:count x
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -5608,6 +5649,13 @@
             .contains-index? $ Fn Self Number $ -> Bool
           :examples $ []
           :schema $ quote Trait
+        'ContainsKey $ %{} 'CodeEntry
+          :doc "|按关联键/索引类型检查存在性的能力（关联类型 Key）。用于前缀函数 contains?：List、String、Tuple 与 Enum 的 Key 为 Number（索引位置），Map 的 Key 为 K，Set 的 Key 为 T（元素），Struct 的 Key 为 Tag（字段名）。与按值/子串搜索的 Searchable 及旧 Contains trait 区分。"
+          :code $ quote $ deftrait ContainsKey (:types Key)
+            .contains? $ Fn Self Self::Key $ -> Bool
+          :examples $ []
+          :schema $ quote Trait
+          :tags $ #{} :trait
         'ControlFlow $ %{} 'CodeEntry
           :doc "|Step result returned by fold-while and foldr-shortcut reducers: :continue carries the next accumulator, :break stops the fold and returns its value."
           :code $ quote $ def ControlFlow
@@ -5901,6 +5949,13 @@
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
+        'EmptyCheck $ %{} 'CodeEntry
+          :doc "|判断接收者是否为空的能力，.empty? 返回 Bool。用于前缀函数 empty?；内建实现覆盖 List、Map、Set、String、Tuple、Struct 与 Enum。与创建同类型空值的 Emptyable（.empty）区分，Number 不实现 EmptyCheck。"
+          :code $ quote $ deftrait EmptyCheck
+            .empty? $ Fn Self $ -> Bool
+          :examples $ []
+          :schema $ quote Trait
+          :tags $ #{} :trait
         'Emptyable $ %{} 'CodeEntry
           :doc "|产生与接收者保持同一类型的空值。Self 是方法自身声明的接收者泛型，不是新语法；泛型函数通过 Emptyable 约束调用 .empty。内建实现覆盖 Number、String、List、Map、Set。"
           :code $ quote $ deftrait Emptyable
@@ -8100,7 +8155,8 @@
               {} $ :a 1
               , :a
             quote $ assert= true $ contains? (#{} 1 2 3) 2
-          :schema $ quote $ Fn T K (-> Bool) (:generics T K)
+          :schema $ quote $ Fn T T::Key (-> Bool) (:generics T)
+            :where $ T ContainsKey
           :tests $ []
             %{} 'TestEntry (:name |finds-map-key)
               :code $ quote $ assert= true
@@ -8108,9 +8164,11 @@
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |checks-open-map-keys-and-set-members)
               :code $ quote $ assert= ([] true true false false)
-                map
-                  [] (&{} :a 1) (#{} :a) (&{} :b :a) (#{} :b)
-                  fn (x) (contains? x :a)
+                []
+                  contains? (&{} :a 1) :a
+                  contains? (#{} :a) :a
+                  contains? (&{} :b :a) :a
+                  contains? (#{} :b) :a
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |checks-string-indices)
               :code $ quote $ do
@@ -8210,13 +8268,17 @@
               :tags $ #{} :core :naming-contract :unit
             %{} 'TestEntry (:name |rejects-non-number-list-index)
               :code $ quote $ let
-                  open-keys $ assert-type ([] :a) (List Dynamic)
+                  fns $ assert-type ([] contains?) (List Dynamic)
+                  dyn-contains $ assert-type (&list:nth fns 0)
+                    Fn Dynamic Dynamic (-> Bool) (:open :reflect)
+                  open-key $ &list:nth
+                    .unwrap $ &try-parse-cirru-edn Result "|[] :a"
+                    , 0
                 do
                   assert= |rejected $ try
-                    contains? ([] 1 2) (&list:nth open-keys 0)
+                    dyn-contains ([] 1 2) open-key
                     fn (message) |rejected
-                  assert= |rejected $ try
-                    contains? |ab $ &list:nth open-keys 0
+                  assert= |rejected $ try (dyn-contains |ab open-key)
                     fn (message) |rejected
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |finds-nan-keys)
@@ -8391,6 +8453,59 @@
                       contains? ([] :a) 1
                       , Bool
                     has-index (JsonValue :number 42) 1
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |generic-contains-key-and-higher-order)
+              :code $ quote $ let
+                  has-key? $ fn (coll k)
+                    fn-type $ Fn T T::Key (-> Bool) (:generics T)
+                      :where $ T ContainsKey
+                    contains? coll k
+                  apply-contains $ fn (pred coll k)
+                    fn-type $ Fn
+                      Fn T K $ -> Bool
+                      , T K (-> Bool) (:generics T K)
+                    pred coll k
+                assert= false $ has-key? ([]) 0
+                assert= false $ has-key? ([] 10 20) 2
+                assert= false $ has-key? ([] 10 20) -1
+                assert= true $ has-key? ([] 10 20) 1
+                assert= false $ has-key? | 0
+                assert= false $ has-key? |ab 2
+                assert= true $ has-key? |ab 1
+                assert= false $ has-key?
+                  assert-type ({}) (Map Tag Number)
+                  , :a
+                assert= true $ has-key?
+                  {} (:a 1) (:b 2)
+                  , :a
+                assert= false $ has-key?
+                  {} (:a 1) (:b 2)
+                  , :c
+                assert= false $ has-key?
+                  assert-type (#{}) (Set Number)
+                  , 1
+                assert= true $ has-key? (#{} 1 2) 2
+                assert= false $ has-key? (#{} 1 2) 3
+                assert= true $ apply-contains contains? ([] 10 20) 0
+                assert= false $ apply-contains contains? ([] 10 20) 99
+                assert= true $ apply-contains contains?
+                  {} $ :k 1
+                  , :k
+                assert= true $ apply-contains contains? (#{} :x) :x
+                assert= true $ apply-contains contains? |abc 0
+                assert= false $ apply-contains contains? |abc 9
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |custom-container-and-single-eval-order)
+              :code $ quote $ let
+                  *log $ ref $ [] :start
+                assert= false $ contains?
+                  do
+                    swap! *log $ fn (xs) (append xs :recv)
+                    [] 1 2
+                  do
+                    swap! *log $ fn (xs) (append xs :key)
+                    , 5
+                assert= ([] :start :recv :key) @*log
               :tags $ #{} :core :unit
         'cos $ %{} 'CodeEntry
           :doc "|公开的余弦函数。cos n 接收以弧度表示的 Number，返回 Number；保留原有非有限数语义。"
@@ -10063,6 +10178,7 @@
             quote $ assert= true $ empty? ([])
             quote $ assert= false $ empty? ([] 1)
           :schema $ quote $ Fn T (-> Bool) (:generics T)
+            :where $ T EmptyCheck
           :tests $ []
             %{} 'TestEntry (:name |recognizes-empty-map)
               :code $ quote $ assert= true
@@ -10092,6 +10208,38 @@
                   assert-type
                     empty? $ [] :a
                     , Bool
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |generic-empty-check-custom-and-higher-order)
+              :code $ quote $ let
+                  is-empty? $ fn (coll)
+                    fn-type $ Fn T (-> Bool) (:generics T)
+                      :where $ T EmptyCheck
+                    empty? coll
+                  apply-empty $ fn (pred coll)
+                    fn-type $ Fn
+                      Fn T $ -> Bool
+                      , T (-> Bool) (:generics T)
+                        :where $ T EmptyCheck
+                    pred coll
+                  *log $ ref $ [] :start
+                  xss $ assert-type
+                    [] ([]) ([] 1)
+                    List $ List Number
+                assert= true $ is-empty? $ []
+                assert= false $ is-empty? $ [] 1
+                assert= true $ is-empty? $ {}
+                assert= false $ is-empty? $ {} (:a 1)
+                assert= true $ is-empty? $ #{}
+                assert= false $ is-empty? $ #{} :a
+                assert= true $ is-empty? |
+                assert= false $ is-empty? |a
+                assert= true $ apply-empty empty? $ []
+                assert= false $ apply-empty empty? $ [] 1
+                assert= ([] true false) (map xss empty?)
+                assert= false $ empty? $ do
+                  swap! *log $ fn (xs) (append xs :empty-arg)
+                  [] 1
+                assert= ([] :start :empty-arg) @*log
               :tags $ #{} :core :unit
         'encode-map-as $ %{} 'CodeEntry
           :doc "|Encode a typed value into the open data shape that `decode-map-as` reads back, so `decode-map-as (encode-map-as x T) T` equals `x`. Syntax: (encode-map-as value TypeExpr). Structs become tag-keyed maps; an `Option :some x` struct field stores `x` and an `Option :none` field is left out. Enum values keep their nominal form with encoded payloads; lists, tuples, sets, maps and union members are encoded by their declared shape. The value must already have the declared type: a known mismatch is rejected during preprocessing with E_CODEC_DERIVE; in native and JavaScript, a union whose members share one map shape fails at runtime instead of encoding ambiguously, while WASM and WASI reject `Union`, `Ref`, `Symbol`, `Buffer`, and `CirruQuote` shape nodes during compilation with E_WASM_EDN_SHAPE before evaluating the value. Use `format-cirru-edn` or `calcit.js/to-js-data` on the result to write it out."

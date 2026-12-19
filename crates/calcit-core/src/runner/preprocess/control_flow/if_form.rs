@@ -52,7 +52,24 @@ pub(in crate::runner::preprocess) fn preprocess_if(
   // outside it whenever a non-literal condition is proven dead without side
   // effects (e.g. macro-expanded `struct?` / `list?` / `map?` dispatch under #2944).
   // Hand-written `if true` / `if false` literals keep checking both branches.
-  let prune_dead_branches = in_case_body_verification() || (!raw_cond_is_bool_literal && narrowing.preserves_locals);
+  let in_core_predicate_bool_guard = ctx.file_ns == calcit::CORE_NS
+    && matches!(
+      &cond_form,
+      Calcit::List(items) if matches!(
+        (items.first(), items.get(1)),
+        (Some(Calcit::Proc(CalcitProc::BoolQuestion)), Some(Calcit::Local(local)))
+          if local.info.at_ns.as_ref() == calcit::CORE_NS && matches!(local.info.at_def.as_ref(), "empty?" | "contains?")
+      ) || matches!(
+        (items.first(), items.get(1)),
+        (Some(Calcit::Import(import)), Some(Calcit::Local(local)))
+          if import.ns.as_ref() == calcit::CORE_NS
+            && import.def.as_ref() == "bool?"
+            && local.info.at_ns.as_ref() == calcit::CORE_NS
+            && matches!(local.info.at_def.as_ref(), "empty?" | "contains?")
+      )
+    );
+  let prune_dead_branches =
+    !in_core_predicate_bool_guard && (in_case_body_verification() || (!raw_cond_is_bool_literal && narrowing.preserves_locals));
   let prune_true = prune_dead_branches && !narrowing.true_reachable && narrowing.false_reachable;
   let prune_false = prune_dead_branches && narrowing.true_reachable && !narrowing.false_reachable;
 

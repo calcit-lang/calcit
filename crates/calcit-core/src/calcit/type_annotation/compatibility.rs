@@ -173,8 +173,16 @@ impl CalcitTypeAnnotation {
 
   /// Shared builtin core trait names for nominal structs (used by both frontend
   /// type checking and Core Lint so both layers agree on one table).
-  pub(crate) const BUILTIN_STRUCT_TRAIT_NAMES: &'static [&'static str] =
-    &["Debug", "Eq", "Hash", "Countable", "Contains", "ContainsField"];
+  pub(crate) const BUILTIN_STRUCT_TRAIT_NAMES: &'static [&'static str] = &[
+    "Debug",
+    "Eq",
+    "Hash",
+    "Countable",
+    "Contains",
+    "ContainsKey",
+    "ContainsField",
+    "EmptyCheck",
+  ];
 
   /// Shared builtin core trait names for nominal enums (used by both frontend
   /// type checking and Core Lint so both layers agree on one table).
@@ -184,7 +192,9 @@ impl CalcitTypeAnnotation {
     "Hash",
     "Countable",
     "Contains",
+    "ContainsKey",
     "ContainsIndex",
+    "EmptyCheck",
     "Sequence",
     "Lookup",
     "Updatable",
@@ -193,7 +203,8 @@ impl CalcitTypeAnnotation {
 
   /// Shared builtin core trait names for heterogeneous tuples (used by both
   /// frontend type checking and Core Lint).
-  pub(crate) const BUILTIN_TUPLE_TRAIT_NAMES: &'static [&'static str] = &["Debug", "Eq", "Hash", "Countable", "Len"];
+  pub(crate) const BUILTIN_TUPLE_TRAIT_NAMES: &'static [&'static str] =
+    &["Debug", "Eq", "Hash", "Countable", "Len", "ContainsKey", "EmptyCheck"];
 
   /// Shared builtin core trait names for homogeneous tuples (used by both
   /// frontend type checking and Core Lint).
@@ -203,6 +214,8 @@ impl CalcitTypeAnnotation {
     "Hash",
     "Countable",
     "Len",
+    "ContainsKey",
+    "EmptyCheck",
     "Mappable",
     "Sequence",
     "Lookup",
@@ -473,6 +486,8 @@ impl CalcitTypeAnnotation {
         "Countable",
         "Sliceable",
         "Emptyable",
+        "EmptyCheck",
+        "ContainsKey",
         "Sequence",
         "Lookup",
         "Iterable",
@@ -490,6 +505,8 @@ impl CalcitTypeAnnotation {
         "Mappable",
         "Countable",
         "Emptyable",
+        "EmptyCheck",
+        "ContainsKey",
         "Lookup",
         "Iterable",
         "Filterable",
@@ -506,6 +523,8 @@ impl CalcitTypeAnnotation {
         "Mappable",
         "Countable",
         "Emptyable",
+        "EmptyCheck",
+        "ContainsKey",
         "Iterable",
         "Filterable",
         "Searchable",
@@ -521,6 +540,8 @@ impl CalcitTypeAnnotation {
         "Sliceable",
         "ToString",
         "Emptyable",
+        "EmptyCheck",
+        "ContainsKey",
         "Sequence",
         "Lookup",
         "Searchable",
@@ -599,7 +620,7 @@ impl CalcitTypeAnnotation {
   /// origins from calcit-core; this table prevents preprocessing order from
   /// changing whether an otherwise identical core call emits a warning.
   pub(super) fn builtin_core_trait_names(&self) -> &'static [&'static str] {
-    if matches!(self, Self::Struct(_, _)) {
+    if matches!(self, Self::Struct(_, _) | Self::OpenFamily(OpenTypeFamily::Struct)) {
       return Self::BUILTIN_STRUCT_TRAIT_NAMES;
     }
     if matches!(self, Self::Enum(_, _)) {

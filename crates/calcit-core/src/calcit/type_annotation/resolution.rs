@@ -1470,6 +1470,10 @@ impl CalcitTypeAnnotation {
           assoc.clone(),
           Arc::new(CalcitTypeAnnotation::Number),
         )),
+        ("&core-struct-impls", "Key") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
+          assoc.clone(),
+          Arc::new(CalcitTypeAnnotation::Tag),
+        )),
         ("&core-set-impls", "Item" | "Member") => Some(crate::calcit::CalcitAssociatedTypeBinding::simple(
           assoc.clone(),
           Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
@@ -1532,6 +1536,13 @@ impl CalcitTypeAnnotation {
 
     match resolved_base.as_ref() {
       Self::Dynamic => return crate::calcit::DYNAMIC_TYPE.clone(),
+      Self::Never => {
+        return if matches!(assoc.ref_str(), "Member" | "Key") {
+          crate::calcit::DYNAMIC_TYPE.clone()
+        } else {
+          Arc::new(Self::Never)
+        };
+      }
       Self::Struct(struct_def, args) => {
         if let Some(found) = lookup_in_impls(&struct_def.impls, &assoc, &struct_def.generics, args, &assoc_args, required_trait) {
           return found;
@@ -1544,6 +1555,9 @@ impl CalcitTypeAnnotation {
           &assoc_args,
           required_trait,
         ) {
+          return found;
+        }
+        if let Some(found) = lookup_in_core_impl_list("&core-struct-impls", &assoc, &[], &[], &assoc_args, required_trait) {
           return found;
         }
       }
@@ -1578,6 +1592,9 @@ impl CalcitTypeAnnotation {
             &assoc_args,
             required_trait,
           ) {
+            return found;
+          }
+          if let Some(found) = lookup_in_core_impl_list("&core-struct-impls", &assoc, &[], &[], &assoc_args, required_trait) {
             return found;
           }
         } else if let Some(enum_def) = resolved_base.resolve_to_enum() {
@@ -1624,6 +1641,11 @@ impl CalcitTypeAnnotation {
         }
       }
       Self::Tuple(slots) => {
+        if assoc.ref_str() == "Key"
+          && required_trait.is_some_and(|req| trait_name_matches("ContainsKey", Some("calcit.core/ContainsKey"), req))
+        {
+          return Arc::new(Self::Number);
+        }
         if let Some(elem) = Self::homogeneous_tuple_item(slots) {
           if assoc.ref_str() == "Mapped"
             && let [mapped_elem] = assoc_args.as_slice()
@@ -1679,6 +1701,11 @@ impl CalcitTypeAnnotation {
           } else {
             found
           };
+        }
+      }
+      Self::OpenFamily(OpenTypeFamily::Struct) => {
+        if let Some(found) = lookup_in_core_impl_list("&core-struct-impls", &assoc, &[], &[], &assoc_args, required_trait) {
+          return found;
         }
       }
       _ => {
