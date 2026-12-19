@@ -205,8 +205,12 @@ fn cirru_format_and_parse_procs_reject_number_inputs_before_runtime() {
   run_with_large_stack(|| {
     for (source, proc_name, expected_type) in [
       ("parse-cirru-list 1", "parse-cirru-list", ":string"),
-      ("format-cirru 1", "format-cirru", "list"),
-      ("format-cirru-one-liner 1", "format-cirru-one-liner", "list"),
+      ("format-cirru 1", "format-cirru", "list<type calcit.core/CirruNode>"),
+      (
+        "format-cirru-one-liner 1",
+        "format-cirru-one-liner",
+        "list<type calcit.core/CirruNode>",
+      ),
     ] {
       let (res, warnings) = preprocess_snippet(source);
       res.expect("invalid cirru proc input should produce a type warning before runtime");
