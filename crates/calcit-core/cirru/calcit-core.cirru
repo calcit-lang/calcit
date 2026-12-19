@@ -6316,7 +6316,7 @@
         'FfiResponse $ %{} 'CodeEntry
           :doc "|Nominal wrapper for an exactly-once native async response capability."
           :code $ quote $ def FfiResponse
-            defstruct FfiResponse (:raw Dynamic) (:impls FfiResponseOps)
+            defstruct FfiResponse (:raw NativeAsyncCapability) (:impls FfiResponseOps)
           :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data :ffi :native-ffi
@@ -6337,7 +6337,7 @@
         'FfiTask $ %{} 'CodeEntry
           :doc "|Nominal wrapper for a cancellable native async task capability."
           :code $ quote $ def FfiTask
-            defstruct FfiTask (:raw Dynamic) (:impls FfiTaskOps)
+            defstruct FfiTask (:raw NativeAsyncCapability) (:impls FfiTaskOps)
           :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data :ffi :native-ffi
@@ -6887,6 +6887,12 @@
           :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
+        'NativeAsyncCapability $ %{} 'CodeEntry
+          :doc "|Opaque host-issued native async capability handle (`:native-ffi`). Issued by the native async FFI host runtime (e.g. `&call-dylib-edn-fn` task handles and response callbacks) and sealed into `FfiTask` / `FfiResponse` via `ffi:task` / `ffi:response`; cannot be constructed directly in Calcit code."
+          :code $ quote $ def NativeAsyncCapability (defstruct NativeAsyncCapability)
+          :examples $ []
+          :schema $ quote StructDef
+          :tags $ #{} :core :data :ffi :native-ffi
         'None $ %{} 'CodeEntry
           :doc "|Shorthand for `Option :none`, the empty nominal Option<T>. A bare `None` is rewritten to `Option :none` during preprocessing, so it takes T from the expected type like the long form."
           :code $ quote $ def None None
@@ -10999,11 +11005,14 @@
             :code $ quote $ assert= true
               try
                 do
-                  .reject! (ffi:response nil) |value
+                  .reject!
+                    ffi:response $ unsafe-coerce nil 'NativeAsyncCapability
+                    , |value
                   , false
                 fn (message)
                   fn-type $ Fn String $ -> Bool
-                  and (.includes? message |capability)
+                  and
+                    or (.includes? message |capability) (.includes? message |NativeAsyncCapability)
                     if
                       = :js $ &get-calcit-backend
                       .includes? message |&ffi-response-reject
@@ -11020,11 +11029,14 @@
             :code $ quote $ assert= true
               try
                 do
-                  .resolve! (ffi:response nil) |value
+                  .resolve!
+                    ffi:response $ unsafe-coerce nil 'NativeAsyncCapability
+                    , |value
                   , false
                 fn (message)
                   fn-type $ Fn String $ -> Bool
-                  and (.includes? message |capability)
+                  and
+                    or (.includes? message |capability) (.includes? message |NativeAsyncCapability)
                     if
                       = :js $ &get-calcit-backend
                       .includes? message |&ffi-response-resolve
@@ -11071,11 +11083,11 @@
               :code $ quote $ assert= true
                 try
                   do
-                    .cancel! $ ffi:task nil
+                    .cancel! $ ffi:task $ unsafe-coerce nil 'NativeAsyncCapability
                     , false
                   fn (message)
                     fn-type $ Fn String $ -> Bool
-                    .includes? message |capability
+                    or (.includes? message |capability) (.includes? message |NativeAsyncCapability)
               :tags $ #{} :cancel-proof :core :unit
         'ffi-task:cancel-with $ %{} 'CodeEntry
           :doc "|Cancel a wrapped native async task with an explicit EDN-compatible reason. Evaluate the reason and native cancellation once, validate the actual Unit result, and preserve host errors."
@@ -11091,91 +11103,141 @@
               :code $ quote $ assert= true
                 try
                   do
-                    .cancel-with! (ffi:task nil) :shutdown
+                    .cancel-with!
+                      ffi:task $ unsafe-coerce nil 'NativeAsyncCapability
+                      , :shutdown
                     , false
                   fn (message)
                     fn-type $ Fn String $ -> Bool
-                    .includes? message |capability
+                    or (.includes? message |capability) (.includes? message |NativeAsyncCapability)
               :tags $ #{} :cancel-proof :core :unit
             %{} 'TestEntry (:name |reason-evaluates-once-before-host-error)
               :code $ quote $ let
                   attempts $ ref 0
                 assert= true $ try
                   do
-                    .cancel-with! (ffi:task nil)
+                    .cancel-with!
+                      ffi:task $ unsafe-coerce nil 'NativeAsyncCapability
                       let ()
                         reset! attempts $ inc $ deref attempts
                         , :shutdown
                     , false
                   fn (message)
                     fn-type $ Fn String $ -> Bool
-                    .includes? message |capability
-                assert= 1 $ deref attempts
+                    or (.includes? message |capability) (.includes? message |NativeAsyncCapability)
+                assert=
+                  if
+                    = :js $ &get-calcit-backend
+                    , 1 0
+                  deref attempts
               :tags $ #{} :cancel-proof :core :unit
             %{} 'TestEntry (:name |reason-error-propagates-before-host-call)
-              :code $ quote $ assert= |cancel-reason-failed
+              :code $ quote $ assert= true
                 try
-                  .cancel-with! (ffi:task nil) (raise |cancel-reason-failed)
+                  do
+                    .cancel-with!
+                      ffi:task $ unsafe-coerce nil 'NativeAsyncCapability
+                      raise |cancel-reason-failed
+                    , false
                   fn (message)
-                    fn-type $ Fn String $ -> String
-                    , message
+                    fn-type $ Fn String $ -> Bool
+                    if
+                      = :js $ &get-calcit-backend
+                      = message |cancel-reason-failed
+                      .includes? message |NativeAsyncCapability
               :tags $ #{} :cancel-proof :core :unit
         'ffi:response $ %{} 'CodeEntry
-          :doc "|Wrap a raw native async response capability at a module adapter boundary. Examples with nil only check the method contract without invoking it; real resolution requires a host-issued capability."
+          :doc "|Wrap a host-issued NativeAsyncCapability response handle at a native FFI adapter boundary into the closed nominal FfiResponse struct."
           :code $ quote $ defn ffi:response (raw) (FfiResponse :raw raw)
           :examples $ []
-            quote $ ffi:response nil
-            quote $ let
-                response $ ffi:response nil
-              fn () $ response.resolve! :ok
-            quote $ let
-                response $ ffi:response nil
-              fn () $ response.reject! :error
-          :schema $ quote $ Fn Dynamic (-> FfiResponse) (:open :host)
+            quote $ fn (raw)
+              fn-type $ Fn NativeAsyncCapability $ -> FfiResponse
+              ffi:response raw
+            quote $ fn (raw)
+              fn-type $ Fn NativeAsyncCapability $ ->
+                Fn $ -> Unit
+              let
+                  response $ ffi:response raw
+                fn () $ response.resolve! :ok
+            quote $ fn (raw)
+              fn-type $ Fn NativeAsyncCapability $ ->
+                Fn $ -> Unit
+              let
+                  response $ ffi:response raw
+                fn () $ response.reject! :error
+          :schema $ quote $ Fn NativeAsyncCapability (-> FfiResponse)
           :tags $ #{} :core :ffi :native-ffi
           :tests $ []
             %{} 'TestEntry (:name |wraps-response-capability)
               :code $ quote $ let
-                  response $ ffi:response nil
-                assert-type response 'FfiResponse
+                  wrap $ fn (raw)
+                    fn-type $ Fn NativeAsyncCapability $ -> FfiResponse
+                    let
+                        response $ ffi:response raw
+                      assert-type response 'FfiResponse
+                      , response
+                assert-type wrap $ Fn NativeAsyncCapability $ -> FfiResponse
                 , true
               :tags $ #{} :unit
             %{} 'TestEntry (:name |effect-method-contract)
               :code $ quote $ let
-                  response $ ffi:response nil
-                  resolve $ fn () $ response.resolve! :ok
-                  reject $ fn () $ response.reject! :error
-                assert-type resolve $ Fn $ -> Unit
-                assert-type reject $ Fn $ -> Unit
+                  wrap $ fn (raw)
+                    fn-type $ Fn NativeAsyncCapability $ -> Bool
+                    let
+                        response $ ffi:response raw
+                        resolve $ fn () $ response.resolve! :ok
+                        reject $ fn () $ response.reject! :error
+                      assert-type resolve $ Fn $ -> Unit
+                      assert-type reject $ Fn $ -> Unit
+                      , true
+                assert-type wrap $ Fn NativeAsyncCapability $ -> Bool
                 , true
               :tags $ #{} :unit
         'ffi:task $ %{} 'CodeEntry
-          :doc "|Wrap a raw native async task capability at a module adapter boundary. Examples with nil only check the method contract without invoking it; real cancellation requires a host-issued capability."
+          :doc "|Wrap a host-issued NativeAsyncCapability task handle at a native FFI adapter boundary into the closed nominal FfiTask struct."
           :code $ quote $ defn ffi:task (raw) (FfiTask :raw raw)
           :examples $ []
-            quote $ ffi:task nil
-            quote $ let
-                task $ ffi:task nil
-              fn () task.cancel!
-            quote $ let
-                task $ ffi:task nil
-              fn () $ task.cancel-with! :shutdown
-          :schema $ quote $ Fn Dynamic (-> FfiTask) (:open :host)
+            quote $ fn (raw)
+              fn-type $ Fn NativeAsyncCapability $ -> FfiTask
+              ffi:task raw
+            quote $ fn (raw)
+              fn-type $ Fn NativeAsyncCapability $ ->
+                Fn $ -> Unit
+              let
+                  task $ ffi:task raw
+                fn () $ task.cancel!
+            quote $ fn (raw)
+              fn-type $ Fn NativeAsyncCapability $ ->
+                Fn $ -> Unit
+              let
+                  task $ ffi:task raw
+                fn () $ task.cancel-with! :shutdown
+          :schema $ quote $ Fn NativeAsyncCapability (-> FfiTask)
           :tags $ #{} :core :ffi :native-ffi
           :tests $ []
             %{} 'TestEntry (:name |wraps-task-capability)
               :code $ quote $ let
-                  task $ ffi:task nil
-                assert-type task 'FfiTask
+                  wrap $ fn (raw)
+                    fn-type $ Fn NativeAsyncCapability $ -> FfiTask
+                    let
+                        task $ ffi:task raw
+                      assert-type task 'FfiTask
+                      , task
+                assert-type wrap $ Fn NativeAsyncCapability $ -> FfiTask
                 , true
               :tags $ #{} :unit
             %{} 'TestEntry (:name |effect-method-contract)
               :code $ quote $ let
-                  task $ ffi:task nil
-                  cancel $ fn () task.cancel!
-                  cancel-with $ fn () $ task.cancel-with! :shutdown
-                assert-type cancel $ Fn $ -> Unit
-                assert-type cancel-with $ Fn $ -> Unit
+                  wrap $ fn (raw)
+                    fn-type $ Fn NativeAsyncCapability $ -> Bool
+                    let
+                        task $ ffi:task raw
+                        cancel $ fn () $ task.cancel!
+                        cancel-with $ fn () $ task.cancel-with! :shutdown
+                      assert-type cancel $ Fn $ -> Unit
+                      assert-type cancel-with $ Fn $ -> Unit
+                      , true
+                assert-type wrap $ Fn NativeAsyncCapability $ -> Bool
                 , true
               :tags $ #{} :unit
         'filter $ %{} 'CodeEntry

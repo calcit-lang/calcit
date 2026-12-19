@@ -160,14 +160,6 @@ const reviewedPublicBoundaryPositions = new Map([
     "The pair callback receives heterogeneous key/value slots from a homogeneous List; its value stays open while the callback result is preserved by generic R.",
   ],
   [
-    "ffi:response|schema.args.0",
-    "Handwritten :native-ffi host adapter boundary sealing an opaque host-issued async response capability token into the closed nominal FfiResponse struct (FfiResponseOps: .resolve!, .reject!); raw capability tokens are never exposed to generated bindings or application types.",
-  ],
-  [
-    "ffi:task|schema.args.0",
-    "Handwritten :native-ffi host adapter boundary sealing an opaque host-issued async task capability token into the closed nominal FfiTask struct (FfiTaskOps: .cancel!, .cancel-with!); raw capability tokens are never exposed to generated bindings or application types.",
-  ],
-  [
     "str|schema.rest",
     "Variadic string conversion deliberately accepts every runtime value; Dynamic is the honest universal presentation input rather than a relation between arguments.",
   ],

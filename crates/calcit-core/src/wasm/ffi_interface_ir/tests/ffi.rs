@@ -342,10 +342,13 @@ fn classifies_core_host_managed_capabilities_separately_from_missing_declaration
       &snapshot(vec![(
         "serve",
         function_entry(
-          vec![Arc::new(CalcitTypeAnnotation::TypeRef(
-            Arc::from("calcit.core/FfiResponse"),
-            Arc::new(vec![]),
-          ))],
+          vec![
+            Arc::new(CalcitTypeAnnotation::TypeRef(
+              Arc::from("calcit.core/FfiResponse"),
+              Arc::new(vec![]),
+            )),
+            Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("NativeAsyncCapability"), Arc::new(vec![]))),
+          ],
           Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("FfiTask"), Arc::new(vec![]))),
           native_metadata("serve"),
         ),
@@ -357,7 +360,7 @@ fn classifies_core_host_managed_capabilities_separately_from_missing_declaration
   let report = export();
 
   assert_eq!(report.summary.unsupported, 1);
-  assert_eq!(report.summary.diagnostics, 2);
+  assert_eq!(report.summary.diagnostics, 3);
   assert!(report.interface.definitions[0].signature.is_none());
   assert!(
     report
@@ -371,7 +374,7 @@ fn classifies_core_host_managed_capabilities_separately_from_missing_declaration
       .iter()
       .map(|diagnostic| diagnostic.path.as_str())
       .collect::<Vec<_>>(),
-    ["signature.parameters.0.type", "signature.result"]
+    ["signature.parameters.0.type", "signature.parameters.1.type", "signature.result"]
   );
   assert_eq!(report, export(), "host-managed capability diagnostics must be deterministic");
 }

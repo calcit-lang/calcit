@@ -10318,6 +10318,57 @@ fn js_callable_boundary_requires_js_ffi_and_js_target_and_rejects_direct_constru
 }
 
 #[test]
+fn rejects_opaque_native_async_capability_construction() {
+  let capability_def = Calcit::Import(CalcitImport {
+    ns: Arc::from(calcit::CORE_NS),
+    def: Arc::from("NativeAsyncCapability"),
+    info: Arc::new(ImportInfo::Core {
+      at_ns: Arc::from("tests.native-async-capability"),
+    }),
+    def_id: None,
+  });
+  let direct_err =
+    reject_opaque_native_async_capability_construction(&capability_def, &CalcitList::default(), &CallStackList::default(), None)
+      .expect_err("direct (NativeAsyncCapability) construction must be rejected");
+  assert!(
+    direct_err
+      .msg
+      .contains("NativeAsyncCapability is an opaque native async host capability handle"),
+    "{direct_err}"
+  );
+
+  let raw_args = CalcitList::from(&[capability_def.clone()][..]);
+  let raw_err = reject_opaque_native_async_capability_construction(
+    &Calcit::Proc(CalcitProc::NativeStruct),
+    &raw_args,
+    &CallStackList::default(),
+    None,
+  )
+  .expect_err("raw (&%{} NativeAsyncCapability) construction must be rejected");
+  assert!(
+    raw_err
+      .msg
+      .contains("NativeAsyncCapability is an opaque native async host capability handle"),
+    "{raw_err}"
+  );
+
+  let from_map_args = CalcitList::from(&[capability_def, Calcit::Map(Default::default())][..]);
+  let from_map_err = reject_opaque_native_async_capability_construction(
+    &Calcit::Proc(CalcitProc::NativeStructFromMap),
+    &from_map_args,
+    &CallStackList::default(),
+    None,
+  )
+  .expect_err("raw (&struct:from-map NativeAsyncCapability {}) construction must be rejected");
+  assert!(
+    from_map_err
+      .msg
+      .contains("NativeAsyncCapability is an opaque native async host capability handle"),
+    "{from_map_err}"
+  );
+}
+
+#[test]
 fn explicit_dynamic_return_uses_fallback_location_for_unlocated_two_arg_if() {
   let _guard = lock_preprocess_test_state();
   let _strict = StrictTypesGuard::new(true);

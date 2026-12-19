@@ -108,6 +108,7 @@ fn core_host_managed_type(name: &str) -> Option<&str> {
   match normalized_type_name(name) {
     "FfiTask" | "calcit.core/FfiTask" => Some("FfiTask"),
     "FfiResponse" | "calcit.core/FfiResponse" => Some("FfiResponse"),
+    "NativeAsyncCapability" | "calcit.core/NativeAsyncCapability" => Some("NativeAsyncCapability"),
     _ => None,
   }
 }

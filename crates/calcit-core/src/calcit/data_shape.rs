@@ -945,6 +945,15 @@ impl GraphBuilder {
         "JsValue is an opaque JavaScript host value; narrow it with `js-value:as-*` or `js-value:nullish?` at the `:js-ffi` boundary",
       ));
     }
+    if nominal.definition_ref.as_deref() == Some("calcit.core/NativeAsyncCapability")
+      || nominal_path
+        .as_ref()
+        .is_some_and(|(ns, def)| ns.as_ref() == super::CORE_NS && def.as_ref() == "NativeAsyncCapability")
+    {
+      return Err(unsupported_type(
+        "NativeAsyncCapability is an opaque native async host capability handle and cannot be decoded or serialized",
+      ));
+    }
     validate_generic_application(&nominal.name.to_string(), &nominal.generics, args)?;
     if nominal.fields.len() != nominal.field_types.len() {
       return Err(DataShapeError::new(format!(

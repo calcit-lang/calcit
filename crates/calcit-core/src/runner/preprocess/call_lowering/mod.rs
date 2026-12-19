@@ -410,6 +410,7 @@ fn check_call_head_guards(head_form: &Calcit, args: &CalcitList, ctx: &Preproces
   }
   reject_opaque_component_handle_construction(head_form, args, ctx.call_stack, ctx.call_location.clone())?;
   reject_opaque_js_callable_construction(head_form, args, ctx.call_stack, ctx.call_location.clone())?;
+  reject_opaque_native_async_capability_construction(head_form, args, ctx.call_stack, ctx.call_location.clone())?;
   reject_raw_primitive_in_strict_source(
     head_form,
     args,

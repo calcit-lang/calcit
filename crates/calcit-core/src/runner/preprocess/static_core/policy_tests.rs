@@ -619,6 +619,7 @@ fn core_metadata_index_reads_layers_and_forbidden_tags_from_core_snapshot() {
   assert_eq!(core_builtin_layer("FsPath"), Some(ApiLayer::WasiHostBoundary));
   assert_eq!(core_builtin_layer("ffi:task"), Some(ApiLayer::NativeFfiBoundary));
   assert_eq!(core_builtin_layer("FfiResponse"), Some(ApiLayer::NativeFfiBoundary));
+  assert_eq!(core_builtin_layer("NativeAsyncCapability"), Some(ApiLayer::NativeFfiBoundary));
   assert_eq!(core_builtin_layer("defmacro"), Some(ApiLayer::CompileTimeMacro));
   assert_eq!(core_builtin_layer("&cirru-type"), Some(ApiLayer::CompileTimeMacro));
   assert_eq!(core_builtin_layer("%{}"), Some(ApiLayer::DynamicBoundary));
@@ -634,6 +635,10 @@ fn core_metadata_index_reads_layers_and_forbidden_tags_from_core_snapshot() {
     Some(ApiLayer::WasiHostBoundary)
   );
   assert_eq!(classify_type_ref_name("FfiTaskOps"), Some(ApiLayer::NativeFfiBoundary));
+  assert_eq!(
+    classify_type_ref_name("calcit.core/NativeAsyncCapability"),
+    Some(ApiLayer::NativeFfiBoundary)
+  );
   assert_eq!(classify_type_ref_name("read-file"), None);
 
   // Forbidden reflection/open/host-divergent names derived from `:dynamic` and `:non-static-core` tags.

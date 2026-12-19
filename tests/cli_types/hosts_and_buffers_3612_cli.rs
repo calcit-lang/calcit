@@ -33,6 +33,9 @@ fn host_and_buffer_contracts_accept_valid_and_reject_invalid_calls() {
     "bad-buf-list-number",
     "bad-fs-read-dir-path",
     "bad-fs-read-dir-recursive",
+    "bad-ffi-response-number",
+    "bad-ffi-task-string",
+    "bad-ffi-response-unit",
   ] {
     assert!(
       text.contains(&format!("demo.main/{rejected}")),
@@ -58,7 +61,7 @@ fn ffi_response_and_task_reject_cross_trait_methods() {
             let
                 resp $ ffi:response raw
               .cancel! resp
-          :schema $ quote $ Fn Dynamic (-> Unit) (:open :host)
+          :schema $ quote $ Fn NativeAsyncCapability (-> Unit)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () &unit
           :schema $ quote $ Fn (-> Unit)
@@ -86,7 +89,7 @@ fn ffi_response_and_task_reject_cross_trait_methods() {
             let
                 task $ ffi:task raw
               .resolve! task :ok
-          :schema $ quote $ Fn Dynamic (-> Unit) (:open :host)
+          :schema $ quote $ Fn NativeAsyncCapability (-> Unit)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () &unit
           :schema $ quote $ Fn (-> Unit)
@@ -95,4 +98,70 @@ fn ffi_response_and_task_reject_cross_trait_methods() {
   let task_text = format_check_diagnostics(&task_outcome);
   assert!(!task_outcome.is_ok(), "{task_text}");
   assert!(task_text.contains("unknown method `.resolve!` for struct FfiTask"), "{task_text}");
+}
+
+#[test]
+fn native_async_capability_rejects_user_construction_and_decoding() {
+  for (name, body, expected) in [
+    (
+      "direct-ctor",
+      "(NativeAsyncCapability)",
+      "NativeAsyncCapability is an opaque native async host capability handle",
+    ),
+    ("raw-struct-literal", "(&%{} NativeAsyncCapability)", "E_STRUCT_CONTRACT"),
+    (
+      "decode-map",
+      "(decode-map-as ({}) 'NativeAsyncCapability)",
+      "NativeAsyncCapability is an opaque native async host capability handle",
+    ),
+  ] {
+    let source = format!(
+      r#"{{}}
+  :package |demo
+  :entries $ {{}}
+    :default $ {{}} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:mode :native) (:target :native)
+      :modules $ []
+  :files $ {{}}
+    'demo.main $ %{{}} 'FileEntry
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+      :defs $ {{}}
+        'forged $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn forged () {body}
+          :schema $ quote $ Fn (-> NativeAsyncCapability)
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#
+    );
+    let outcome = check_all_defs_edn(&source);
+    let text = format_check_diagnostics(&outcome);
+    assert!(!outcome.is_ok(), "{name}: expected failure, got:\n{text}");
+    assert!(text.contains(expected), "{name}: expected `{expected}`, got:\n{text}");
+  }
+
+  let dynamic_to_task = r#"{}
+  :package |demo
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:mode :native) (:target :native)
+      :modules $ []
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+      :defs $ {}
+        'bad-ffi-task-dynamic $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-ffi-task-dynamic (raw) (ffi:task raw)
+          :schema $ quote $ Fn Dynamic (-> FfiTask) (:open :host)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#;
+  let dyn_outcome = check_all_defs_edn(dynamic_to_task);
+  let dyn_text = format_check_diagnostics(&dyn_outcome);
+  assert!(!dyn_outcome.is_ok(), "{dyn_text}");
+  assert!(
+    dyn_text.contains("E_CALL_ARGUMENT_UNPROVEN") && dyn_text.contains("NativeAsyncCapability"),
+    "{dyn_text}"
+  );
 }

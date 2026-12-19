@@ -652,6 +652,23 @@ pub fn is_native_ffi_resource(reference: &EdnAnyRef) -> bool {
     .is_ok_and(|guard| guard.as_any().downcast_ref::<NativeFfiResource>().is_some())
 }
 
+/// Opaque host-issued async FFI capability token (`calcit.core/NativeAsyncCapability`).
+/// Wrapped in `Calcit::AnyRef` by the native async FFI host runtime so user code cannot forge it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeAsyncCapability {
+  pub handle: FfiAsyncHandle,
+  pub kind: FfiAsyncHandleKind,
+}
+
+/// Returns `true` when `reference` wraps a host-issued `NativeAsyncCapability`,
+/// as opposed to an arbitrary Rust `AnyRef`.
+pub fn is_native_async_capability(reference: &EdnAnyRef) -> bool {
+  reference
+    .0
+    .read()
+    .is_ok_and(|guard| guard.as_any().downcast_ref::<NativeAsyncCapability>().is_some())
+}
+
 /// Construct a host-managed `resource-v1` `EdnAnyRef` for unit tests without loading a dylib.
 #[cfg(test)]
 pub fn new_test_resource_anyref(

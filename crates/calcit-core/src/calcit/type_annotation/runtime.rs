@@ -74,16 +74,24 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
     CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Fn(_) => matches!(value, Calcit::Fn { .. } | Calcit::Proc(_)),
     CalcitTypeAnnotation::Macro(_) => matches!(value, Calcit::Macro { .. }),
     CalcitTypeAnnotation::Syntax(_) => false,
-    CalcitTypeAnnotation::Struct(expected_struct, _) => match value {
-      Calcit::Struct(r) => r.struct_ref.name == expected_struct.name,
-      _ => false,
-    },
+    CalcitTypeAnnotation::Struct(expected_struct, _) => {
+      if expected_struct.definition_ref.as_deref() == Some("calcit.core/NativeAsyncCapability") {
+        return is_native_async_capability_value(value);
+      }
+      match value {
+        Calcit::Struct(r) => r.struct_ref.name == expected_struct.name,
+        _ => false,
+      }
+    }
     CalcitTypeAnnotation::Enum(expected_enum, _) => match value {
       Calcit::Enum(t) => t.sum_type.as_ref().is_some_and(|st| st.name() == expected_enum.name()),
       _ => false,
     },
     CalcitTypeAnnotation::TypeRef(expected_name, expected_args) => {
       if let Some(nominal) = expected.resolve_to_struct() {
+        if nominal.definition_ref.as_deref() == Some("calcit.core/NativeAsyncCapability") {
+          return is_native_async_capability_value(value);
+        }
         return matches!(value, Calcit::Struct(actual) if actual.struct_ref.same_nominal_definition(&nominal));
       }
       if let Some(nominal) = expected.resolve_to_enum() {
@@ -207,6 +215,22 @@ pub(crate) fn is_native_ffi_resource_ref(reference: &cirru_edn::EdnAnyRef) -> bo
 
 pub(crate) fn is_native_ffi_resource_value(value: &Calcit) -> bool {
   matches!(value, Calcit::AnyRef(reference) if is_native_ffi_resource_ref(reference))
+}
+
+pub(crate) fn is_native_async_capability_ref(reference: &cirru_edn::EdnAnyRef) -> bool {
+  #[cfg(not(target_arch = "wasm32"))]
+  {
+    crate::wasm::ffi_abi::is_native_async_capability(reference)
+  }
+  #[cfg(target_arch = "wasm32")]
+  {
+    let _ = reference;
+    false
+  }
+}
+
+pub(crate) fn is_native_async_capability_value(value: &Calcit) -> bool {
+  matches!(value, Calcit::AnyRef(reference) if is_native_async_capability_ref(reference))
 }
 
 /// Element types that every runtime value satisfies, so a container walk can be skipped.
@@ -433,6 +457,8 @@ pub fn brief_type_of_value(value: &Calcit) -> &'static str {
     Calcit::AnyRef(reference) => {
       if is_native_ffi_resource_ref(reference) {
         "ffi-resource"
+      } else if is_native_async_capability_ref(reference) {
+        "native-async-capability"
       } else {
         "any-ref"
       }
