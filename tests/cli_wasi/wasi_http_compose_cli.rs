@@ -25,6 +25,10 @@ impl WasmtimeServeGuard {
         "127.0.0.1:0",
         "--max-instance-reuse-count",
         "64",
+        "--max-concurrent-requests",
+        "1",
+        "--max-concurrent-connections",
+        "1",
         "--idle-instance-timeout",
         "60s",
         "-W",
@@ -318,6 +322,14 @@ fn send_http(
     }
   }
   drop(stream);
+  // Give `wasmtime serve`'s pooled WASIp2 worker task time to finish returning
+  // from `incoming-handler::handle` and mark the instance available in
+  // `ProxyHandler` (`worker_count > 0`) before the next sequential request
+  // opens. Under CI CPU contention, Hyper can flush and close the TCP socket
+  // right after `outgoing-body::finish` while the worker epilogue is still
+  // completing, causing `ProxyHandler::handle` to spawn a fresh instance with
+  // `X-Instance-Turn: 1`.
+  thread::sleep(Duration::from_millis(20));
 
   let header_end = response.windows(4).position(|w| w == b"\r\n\r\n").expect("HTTP header separator");
   let head_text = std::str::from_utf8(&response[..header_end]).expect("UTF-8 HTTP response head");
