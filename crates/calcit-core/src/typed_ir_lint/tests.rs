@@ -2703,6 +2703,73 @@ fn coderabbit_pr3289_soundness_regressions() {
     nil_fold_errs.is_empty(),
     "expected `foldl-shortcut` with `nil` init and `:: false x` continuation to infer `T = Number`, got: {nil_fold_errs:?}"
   );
+
+  // 8d. `foldl-shortcut` with nominal `&fold-step<A, R>` preserves distinct A (`Number`) and R (`String`)
+  // and rejects wrong `:continue` / `:stop` branch payloads with TypeMismatch.
+  let fold_step_ok_ty = CalcitTypeAnnotation::core_fold_step_type(num_ty(), str_ty());
+  let fold_step_bad_cont_ty = CalcitTypeAnnotation::core_fold_step_type(str_ty(), str_ty());
+  let fold_step_bad_stop_ty = CalcitTypeAnnotation::core_fold_step_type(num_ty(), num_ty());
+  for (step_ty, expect_ok, expected_substr) in [
+    (fold_step_ok_ty, true, ""),
+    (fold_step_bad_cont_ty, false, ":continue"),
+    (fold_step_bad_stop_ty, false, ":stop"),
+  ] {
+    let cb_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![num_ty(), num_ty()],
+      return_type: step_ty,
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    })));
+    let expr = TypedExpr {
+      ty: str_ty(),
+      kind: TypedExprKind::CallProc {
+        proc: CalcitProc::NativeListFoldlShortcut,
+        args: vec![
+          TypedExpr {
+            ty: Arc::new(CalcitTypeAnnotation::List(num_ty())),
+            kind: TypedExprKind::ListLiteral {
+              elem_ty: num_ty(),
+              elements: vec![],
+            },
+            location: None,
+          },
+          num_lit(0.0),
+          str_lit("default"),
+          TypedExpr {
+            ty: cb_ty.clone(),
+            kind: TypedExprKind::Local {
+              sym: Arc::from("step_cb"),
+              idx: 88,
+            },
+            location: None,
+          },
+        ],
+      },
+      location: None,
+    };
+    let mut sc = LocalScope::new();
+    sc.insert((Arc::from("step_cb"), 88), cb_ty);
+    let mut errs = Vec::new();
+    let inferred = verify_expr(&ctx, &expr, &sc, &mut dummy_report, &mut errs);
+    if expect_ok {
+      assert!(errs.is_empty(), "expected valid &fold-step<Number, String>, got: {errs:?}");
+      assert_eq!(inferred, Some(str_ty()), "expected foldl-shortcut to return R=String");
+    } else {
+      assert!(
+        errs
+          .iter()
+          .any(|e| e.kind == CoreLintErrorKind::TypeMismatch && e.message.contains(expected_substr)),
+        "expected TypeMismatch mentioning {expected_substr}, got: {errs:?}"
+      );
+    }
+  }
 }
 
 #[test]

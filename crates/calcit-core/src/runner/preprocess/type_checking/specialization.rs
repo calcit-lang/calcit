@@ -211,7 +211,7 @@ pub(in super::super::super) fn specialize_collection_fold_expected_types(
   };
   let initial = args.get(1)?;
   let mut accumulator_type = resolve_type_value(initial, scope_types)?;
-  if let Some(callback) = callback
+  if let Some(ref callback) = callback
     && let Some(parameter) = callback.expected_arg_type(0)
     && (super::super::empty_container_has_no_type_evidence(initial, parameter)
       || super::super::type_inference::has_inferred_empty_slot(&accumulator_type))
@@ -239,19 +239,36 @@ pub(in super::super::super) fn specialize_collection_fold_expected_types(
   let mut specialized = expected_types.to_vec();
   specialized[0] = receiver_type;
   specialized[1] = accumulator_type.clone();
-  if shortcut {
-    specialized[2] = accumulator_type.clone();
-  }
+  let shortcut_default_type = if shortcut {
+    let default_arg = args.get(2)?;
+    let default_type = resolve_type_value(default_arg, scope_types)?;
+    specialized[2] = default_type.clone();
+    Some(default_type)
+  } else {
+    None
+  };
   let mut callback_inputs = vec![accumulator_type.clone()];
   callback_inputs.extend(member_types);
-  specialized[if shortcut { 3 } else { 2 }] = Arc::new(CalcitTypeAnnotation::from_function_parts(
-    callback_inputs,
-    if shortcut {
-      crate::calcit::DYNAMIC_TYPE.clone()
+  let callback_return = if let Some(default_type) = shortcut_default_type {
+    if let Some((cb_acc, cb_ret)) = callback.as_ref().and_then(|sig| sig.return_type.extract_fold_step_inners()) {
+      let exp_acc = if accumulator_type.contains_never() && accumulator_type.is_proven_for(&cb_acc) {
+        cb_acc
+      } else {
+        accumulator_type
+      };
+      let exp_ret = if default_type.contains_never() && default_type.is_proven_for(&cb_ret) {
+        cb_ret
+      } else {
+        default_type
+      };
+      CalcitTypeAnnotation::core_fold_step_type(exp_acc, exp_ret)
     } else {
-      accumulator_type
-    },
-  ));
+      crate::calcit::DYNAMIC_TYPE.clone()
+    }
+  } else {
+    accumulator_type
+  };
+  specialized[if shortcut { 3 } else { 2 }] = Arc::new(CalcitTypeAnnotation::from_function_parts(callback_inputs, callback_return));
   Some(carry_callback_slot_features(expected_types, specialized))
 }
 

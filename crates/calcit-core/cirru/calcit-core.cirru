@@ -2555,6 +2555,13 @@
                       , 1
                     fn (message) message
               :tags $ #{} :core :unit
+        '&fold-step $ %{} 'CodeEntry
+          :doc "|Internal tagged step result for &list:foldl-shortcut: :continue carries the next accumulator (A), :stop carries the early return result (R)."
+          :code $ quote $ def &fold-step
+            &enum-def:new :&fold-step ([] 'A 'R) ([] :continue 'A) ([] :stop 'R)
+          :examples $ []
+          :schema $ quote EnumDef
+          :tags $ #{} :internal
         '&fs-read-bytes $ %{} 'CodeEntry
           :doc "|内部 二进制 文件读取边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
@@ -3290,7 +3297,7 @@
                   let[] (k v) entry (assert-type k Tag) (assert-type v Number) (&+ acc v)
             :tags $ #{} :core :unit
         '&list:foldl-shortcut $ %{} 'CodeEntry
-          :doc "|Short-circuit left fold over a List, Set, or Map. Map reducers receive a two-item List. The reducer returns :: Bool payload; true returns the payload and false continues. Exhaustion returns the supplied default."
+          :doc "|Short-circuit left fold over a List, Set, or Map. Map reducers receive a two-item List. The reducer returns &fold-step (:continue A or :stop R), or legacy :: Bool payload (false continues with A, true stops and returns R). Exhaustion returns the supplied default (R). Accumulator A and result R are distinct."
           :code $ quote $ &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic Dynamic Fn (-> Dynamic) (:open :intrinsic)
@@ -3361,6 +3368,95 @@
                 assert-type answer Number
                 assert= 2 answer
               :tags $ #{} :open-fold-proof :unit
+            %{} 'TestEntry (:name |fold-step-distinct-acc-and-result-stop)
+              :code $ quote $ let
+                  result $ &list:foldl-shortcut ([] 1 2 3) 0 |missing $ fn (acc item)
+                    let
+                        next $ + acc item
+                      if (&= item 2) (&fold-step :stop |found) (&fold-step :continue next)
+                assert-type result String
+                assert= |found result
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |fold-step-distinct-acc-and-result-exhaust)
+              :code $ quote $ let
+                  result $ &list:foldl-shortcut ([] 1 2 3) 0 |missing $ fn (acc item)
+                    &fold-step :continue $ + acc item
+                assert-type result String
+                assert= |missing result
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |fold-step-distinct-acc-and-option-result)
+              :code $ quote $ let
+                  result $ &list:foldl-shortcut ([] 1 2 3 4) 0 None $ fn (acc item)
+                    let
+                        next $ + acc item
+                      if (&>= next 4)
+                        &fold-step :stop $ Some next
+                        &fold-step :continue next
+                assert-type result $ Option Number
+                assert= (Some 6) result
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |fold-step-empty-skips-callback)
+              :code $ quote $ let
+                  *calls $ ref 0
+                  result $ &list:foldl-shortcut ([]) 0 |empty $ fn (acc item)
+                    swap! *calls $ fn (n) (+ n 1)
+                    &fold-step :stop |bad
+                assert-type result String
+                assert= |empty result
+                assert= 0 $ deref *calls
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |fold-step-stops-without-calling-after-stop)
+              :code $ quote $ let
+                  *seen $ ref $ assert-type ([]) (List Number)
+                  result $ &list:foldl-shortcut ([] 1 2 3 4) 0 |missing $ fn (acc item) (swap! *seen append item)
+                    let
+                        next $ + acc item
+                      if (&= item 2) (&fold-step :stop |stopped) (&fold-step :continue next)
+                assert-type result String
+                assert= |stopped result
+                assert= ([] 1 2) (deref *seen)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |fold-step-typed-fn-value)
+              :code $ quote $ let
+                  step $ fn (acc item)
+                    fn-type $ Fn Number Number $ -> (calcit.core/&fold-step Number String)
+                    let
+                        next $ + acc item
+                      if (&>= next 5) (&fold-step :stop |hit) (&fold-step :continue next)
+                  result $ &list:foldl-shortcut ([] 1 2 3 4) 0 |miss step
+                assert-type result String
+                assert= |hit result
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |legacy-bool-distinct-acc-and-result)
+              :code $ quote $ let
+                  result $ &list:foldl-shortcut ([] 1 2 3) 0 |missing $ fn (acc item)
+                    let
+                        next $ + acc item
+                      if (&= item 2) (:: true |found) (:: false next)
+                assert-type result String
+                assert= |found result
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |fold-step-set-and-map)
+              :code $ quote $ let
+                  set-res $ &list:foldl-shortcut (#{} 1 2 3) 0 |no $ fn (acc item)
+                    if (&= item 2) (&fold-step :stop |yes)
+                      &fold-step :continue $ + acc item
+                  map-res $ &list:foldl-shortcut
+                    {} (:a 1) (:b 2)
+                    , 0 |no $ fn (acc entry)
+                      if
+                        &= (&list:nth entry 1) 2
+                        &fold-step :stop |yes
+                        &fold-step :continue $ + acc 1
+                assert-type set-res String
+                assert= |yes set-res
+                assert-type map-res String
+                assert= |yes map-res
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap |boom) (:name |fold-step-callback-raise)
+              :code $ quote $ &list:foldl-shortcut ([] 1 2) 0 |fallback
+                fn (acc item) (raise |boom)
+              :tags $ #{} :core :unit
         '&list:includes? $ %{} 'CodeEntry
           :doc "|内部原语：检查 List 中是否包含指定元素，参数为 List<T> 和 T，返回 Bool。它与按 Number 索引检查范围的 &list:contains? 不同；业务代码优先使用接收者方法 .includes?。"
           :code $ quote &runtime-implementation
@@ -18416,7 +18512,7 @@
               &let
                 matched $ f x
                 if (bool? matched)
-                  if matched (:: true true) (:: false acc)
+                  if matched (&fold-step :stop true) (&fold-step :continue acc)
                   raise "|any? predicate must return Bool"
           :examples $ []
           :schema $ quote $ Fn (List T)
@@ -18443,7 +18539,7 @@
               &let
                 matched $ f x
                 if (bool? matched)
-                  if matched (:: false acc) (:: true false)
+                  if matched (&fold-step :continue acc) (&fold-step :stop false)
                   raise "|every? predicate must return Bool"
           :examples $ []
           :schema $ quote $ Fn (List T)
@@ -18457,7 +18553,7 @@
               &let
                 matched $ f x
                 if (bool? matched)
-                  if matched (:: true true) (:: false acc)
+                  if matched (&fold-step :stop true) (&fold-step :continue acc)
                   raise "|any? predicate must return Bool"
           :examples $ []
           :schema $ quote $ Fn (Map K V)
@@ -18483,7 +18579,7 @@
               &let
                 matched $ f x
                 if (bool? matched)
-                  if matched (:: false acc) (:: true false)
+                  if matched (&fold-step :continue acc) (&fold-step :stop false)
                   raise "|every? predicate must return Bool"
           :examples $ []
           :schema $ quote $ Fn (Map K V)
@@ -18497,7 +18593,7 @@
               &let
                 matched $ f x
                 if (bool? matched)
-                  if matched (:: true true) (:: false acc)
+                  if matched (&fold-step :stop true) (&fold-step :continue acc)
                   raise "|any? predicate must return Bool"
           :examples $ []
           :schema $ quote $ Fn (Set T)
@@ -18523,7 +18619,7 @@
               &let
                 matched $ f x
                 if (bool? matched)
-                  if matched (:: false acc) (:: true false)
+                  if matched (&fold-step :continue acc) (&fold-step :stop false)
                   raise "|every? predicate must return Bool"
           :examples $ []
           :schema $ quote $ Fn (Set T)

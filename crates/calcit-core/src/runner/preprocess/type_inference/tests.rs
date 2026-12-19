@@ -1533,7 +1533,43 @@ fn shortcut_payload_preserves_rigid_caller_binders() {
         typed_local("payload", Arc::new(CalcitTypeAnnotation::List(member))),
       ],
     );
-    assert_eq!(shortcut_payload_is_proven(&expression, &accumulator, &scope), proven);
+    let (mut continues, mut stops) = (Vec::new(), Vec::new());
+    let collected = collect_shortcut_branch_payloads(&expression, &scope, &mut continues, &mut stops);
+    let actual_proven = collected
+      && continues.is_empty()
+      && stops.iter().all(|payload| {
+        scope
+          .call_type_proof(&[], std::slice::from_ref(&accumulator), std::slice::from_ref(payload))
+          .prove(payload, &accumulator)
+          .is_proven()
+      });
+    assert_eq!(actual_proven, proven);
+  }
+  // Distinct A (`false` continue) vs R (`true` stop) vs dynamic Bool (pushed to both).
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let str_ty = Arc::new(CalcitTypeAnnotation::String);
+  let dyn_scope = ScopeTypes::new();
+  {
+    let (mut continues, mut stops) = (Vec::new(), Vec::new());
+    let cont_expr = proc_call(CalcitProc::NativeEnum, vec![Calcit::Bool(false), typed_local("a", num_ty.clone())]);
+    let stop_expr = proc_call(CalcitProc::NativeEnum, vec![Calcit::Bool(true), typed_local("r", str_ty.clone())]);
+    assert!(collect_shortcut_branch_payloads(&cont_expr, &dyn_scope, &mut continues, &mut stops));
+    assert!(collect_shortcut_branch_payloads(&stop_expr, &dyn_scope, &mut continues, &mut stops));
+    assert_eq!(continues, vec![num_ty.clone()]);
+    assert_eq!(stops, vec![str_ty]);
+  }
+  {
+    let (mut continues, mut stops) = (Vec::new(), Vec::new());
+    let dyn_expr = proc_call(
+      CalcitProc::NativeEnum,
+      vec![
+        typed_local("flag", Arc::new(CalcitTypeAnnotation::Bool)),
+        typed_local("p", num_ty.clone()),
+      ],
+    );
+    assert!(collect_shortcut_branch_payloads(&dyn_expr, &dyn_scope, &mut continues, &mut stops));
+    assert_eq!(continues, vec![num_ty.clone()]);
+    assert_eq!(stops, vec![num_ty]);
   }
 }
 

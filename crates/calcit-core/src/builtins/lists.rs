@@ -398,8 +398,74 @@ pub fn foldl(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, Calcit
   }
 }
 
+enum ShortcutStep {
+  Continue(Calcit),
+  Stop(Calcit),
+}
+
+fn step_shortcut_result(pair: Calcit, call_stack: &CallStackList) -> Result<ShortcutStep, CalcitErr> {
+  match pair {
+    Calcit::Enum(CalcitEnumValue {
+      tag: x0, extra, sum_type, ..
+    }) => {
+      let is_fold_step = sum_type.as_deref().is_some_and(|def| {
+        def.definition_ref().map(AsRef::as_ref) == Some("calcit.core/&fold-step") || def.name().ref_str() == "&fold-step"
+      });
+      if is_fold_step {
+        let x1 = extra.first().ok_or_else(|| {
+          CalcitErr::use_msg_stack_location(
+            CalcitErrKind::Arity,
+            "&list:foldl-shortcut expected a value in &fold-step",
+            call_stack,
+            x0.get_location(),
+          )
+        })?;
+        return match &*x0 {
+          Calcit::Tag(tag) if tag.ref_str() == "stop" => Ok(ShortcutStep::Stop((*x1).to_owned())),
+          Calcit::Tag(tag) if tag.ref_str() == "continue" => Ok(ShortcutStep::Continue((*x1).to_owned())),
+          other => Err(CalcitErr::use_msg_stack_location(
+            CalcitErrKind::Type,
+            format!("&list:foldl-shortcut invalid &fold-step tag: {other}"),
+            call_stack,
+            other.get_location(),
+          )),
+        };
+      }
+      match &*x0 {
+        Calcit::Bool(b) => {
+          let x1 = extra.first().ok_or_else(|| {
+            CalcitErr::use_msg_stack_location(
+              CalcitErrKind::Arity,
+              "&list:foldl-shortcut expected a value in the enum",
+              call_stack,
+              x0.get_location(),
+            )
+          })?;
+          if *b {
+            Ok(ShortcutStep::Stop((*x1).to_owned()))
+          } else {
+            Ok(ShortcutStep::Continue((*x1).to_owned()))
+          }
+        }
+        a => Err(CalcitErr::use_msg_stack_location(
+          CalcitErrKind::Type,
+          format!("&list:foldl-shortcut return value must be a boolean, but received: {a}"),
+          call_stack,
+          a.get_location(),
+        )),
+      }
+    }
+    _ => Err(CalcitErr::use_msg_stack(
+      CalcitErrKind::Type,
+      format!("&list:foldl-shortcut return value must be `:: boolean accumulator` or `&fold-step`, but received: {pair}"),
+      call_stack,
+    )),
+  }
+}
+
 /// `&list:foldl-shortcut` using syntax for performance, it's supposed to be a function
-/// by returning `:: bool acc`, bool indicates where performace a shortcut return
+/// accepting either nominal `&fold-step` (`:continue acc` / `:stop result`)
+/// or legacy `:: bool payload` (`false` continues, `true` stops and returns payload).
 pub fn foldl_shortcut(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
   if xs.len() == 4 {
     let acc = &xs[1];
@@ -410,39 +476,9 @@ pub fn foldl_shortcut(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calci
         let mut state = acc.to_owned();
         for x in xs.iter() {
           let pair = runner::run_fn(&[state.to_owned(), (*x).to_owned()], info, call_stack)?;
-          match pair {
-            Calcit::Enum(CalcitEnumValue { tag: x0, extra, .. }) => match &*x0 {
-              Calcit::Bool(b) => {
-                let x1 = extra.first().ok_or_else(|| {
-                  CalcitErr::use_msg_stack_location(
-                    CalcitErrKind::Arity,
-                    "&list:foldl-shortcut expected a value in the enum",
-                    call_stack,
-                    x0.get_location(),
-                  )
-                })?;
-                if *b {
-                  return Ok((*x1).to_owned());
-                } else {
-                  x1.clone_into(&mut state)
-                }
-              }
-              a => {
-                return Err(CalcitErr::use_msg_stack_location(
-                  CalcitErrKind::Type,
-                  format!("&list:foldl-shortcut return value must be a boolean, but received: {a}"),
-                  call_stack,
-                  a.get_location(),
-                ));
-              }
-            },
-            _ => {
-              return Err(CalcitErr::use_msg_stack(
-                CalcitErrKind::Type,
-                format!("&list:foldl-shortcut return value must be `:: boolean accumulator`, but received: {pair}"),
-                call_stack,
-              ));
-            }
+          match step_shortcut_result(pair, call_stack)? {
+            ShortcutStep::Stop(value) => return Ok(value),
+            ShortcutStep::Continue(next) => state = next,
           }
         }
         Ok(default_value.to_owned())
@@ -452,39 +488,9 @@ pub fn foldl_shortcut(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calci
         let mut state = acc.to_owned();
         for x in xs {
           let pair = runner::run_fn(&[state.to_owned(), x.to_owned()], info, call_stack)?;
-          match pair {
-            Calcit::Enum(CalcitEnumValue { tag: x0, extra, .. }) => match &*x0 {
-              Calcit::Bool(b) => {
-                let x1 = extra.first().ok_or_else(|| {
-                  CalcitErr::use_msg_stack_location(
-                    CalcitErrKind::Arity,
-                    "&list:foldl-shortcut expected a value in the enum",
-                    call_stack,
-                    x0.get_location(),
-                  )
-                })?;
-                if *b {
-                  return Ok((*x1).to_owned());
-                } else {
-                  x1.clone_into(&mut state)
-                }
-              }
-              a => {
-                return Err(CalcitErr::use_msg_stack_location(
-                  CalcitErrKind::Type,
-                  format!("&list:foldl-shortcut return value must be a boolean, but received: {a}"),
-                  call_stack,
-                  a.get_location(),
-                ));
-              }
-            },
-            _ => {
-              return Err(CalcitErr::use_msg_stack(
-                CalcitErrKind::Type,
-                format!("&list:foldl-shortcut return value must be `:: boolean accumulator`, but received: {pair}"),
-                call_stack,
-              ));
-            }
+          match step_shortcut_result(pair, call_stack)? {
+            ShortcutStep::Stop(value) => return Ok(value),
+            ShortcutStep::Continue(next) => state = next,
           }
         }
         Ok(default_value.to_owned())
@@ -498,39 +504,9 @@ pub fn foldl_shortcut(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calci
             info,
             call_stack,
           )?;
-          match pair {
-            Calcit::Enum(CalcitEnumValue { tag: x0, extra, .. }) => match &*x0 {
-              Calcit::Bool(b) => {
-                let x1 = extra.first().ok_or_else(|| {
-                  CalcitErr::use_msg_stack_location(
-                    CalcitErrKind::Arity,
-                    "&list:foldl-shortcut expected a value in the enum",
-                    call_stack,
-                    x0.get_location(),
-                  )
-                })?;
-                if *b {
-                  return Ok((*x1).to_owned());
-                } else {
-                  (*x1).clone_into(&mut state)
-                }
-              }
-              a => {
-                return Err(CalcitErr::use_msg_stack_location(
-                  CalcitErrKind::Type,
-                  format!("&list:foldl-shortcut return value must be a boolean, but received: {a}"),
-                  call_stack,
-                  a.get_location(),
-                ));
-              }
-            },
-            _ => {
-              return Err(CalcitErr::use_msg_stack(
-                CalcitErrKind::Type,
-                format!("&list:foldl-shortcut return value must be `:: boolean accumulator`, but received: {pair}"),
-                call_stack,
-              ));
-            }
+          match step_shortcut_result(pair, call_stack)? {
+            ShortcutStep::Stop(value) => return Ok(value),
+            ShortcutStep::Continue(next) => state = next,
           }
         }
         Ok(default_value.to_owned())

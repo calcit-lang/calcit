@@ -384,7 +384,19 @@ impl TypeRegistry {
         }
       }
       CalcitProc::NativeListFoldlShortcut => {
-        self.uses_anon_enum = true;
+        let mut uses_fold_step = false;
+        if let Some(arg3) = args.get(3) {
+          let cb_eff = resolve_effective_expr_type(arg3, local_types);
+          if let Some(sig) = cb_eff.resolve_to_fn()
+            && sig.return_type.extract_fold_step_inners().is_some()
+          {
+            self.collect_type(sig.return_type.as_ref());
+            uses_fold_step = true;
+          }
+        }
+        if !uses_fold_step {
+          self.uses_anon_enum = true;
+        }
         if let Some(arg0) = args.first() {
           let xs_eff = resolve_effective_expr_type(arg0, local_types);
           if let Some((kt, vt)) = extract_map_kv_types(xs_eff.as_ref()) {

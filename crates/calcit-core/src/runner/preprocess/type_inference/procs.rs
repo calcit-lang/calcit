@@ -427,48 +427,101 @@ pub(crate) fn tuple_literal_index(index: &Calcit, arity: usize) -> Result<usize,
 // Specialised inference helpers
 // ---------------------------------------------------------------------------
 
-/// Anonymous enum schemas do not describe their control/payload slots. Inspect
-/// the actual reducer implementation instead of trusting a declared Enum return.
-pub(super) fn shortcut_payload_is_proven(expr: &Calcit, accumulator: &Arc<CalcitTypeAnnotation>, scope_types: &ScopeTypes) -> bool {
+/// Collect reachable shortcut reducer branch payloads split into `(continues, stops)`.
+/// Supports both nominal `calcit.core/&fold-step<A, R>` constructors and legacy
+/// `(:: Bool payload)` pairs (`false` -> continue `A`, `true` -> stop `R`,
+/// non-literal `Bool` -> constrained to both `A` and `R`).
+pub(super) fn collect_shortcut_branch_payloads(
+  expr: &Calcit,
+  scope_types: &ScopeTypes,
+  continues: &mut Vec<Arc<CalcitTypeAnnotation>>,
+  stops: &mut Vec<Arc<CalcitTypeAnnotation>>,
+) -> bool {
   let Calcit::List(items) = expr else { return false };
   match items.first() {
     Some(Calcit::Proc(CalcitProc::NativeEnum)) if items.len() == 3 => {
-      items
-        .get(1)
-        .and_then(|control| resolve_type_value(control, scope_types))
-        .is_some_and(|control| control.is_proven_for(&CalcitTypeAnnotation::Bool))
-        && items
-          .get(2)
-          .and_then(|payload| resolve_type_value(payload, scope_types))
-          .is_some_and(|payload| {
-            scope_types
-              .call_type_proof(&[], std::slice::from_ref(accumulator), std::slice::from_ref(&payload))
-              .prove(&payload, accumulator)
-              .is_proven()
-          })
+      let Some(control) = items.get(1) else { return false };
+      let Some(control_ty) = resolve_type_value(control, scope_types) else {
+        return false;
+      };
+      if !control_ty.is_proven_for(&CalcitTypeAnnotation::Bool) {
+        return false;
+      }
+      let Some(payload) = items.get(2).and_then(|p| resolve_type_value(p, scope_types)) else {
+        return false;
+      };
+      match control {
+        Calcit::Bool(false) => continues.push(payload),
+        Calcit::Bool(true) => stops.push(payload),
+        _ => {
+          continues.push(payload.clone());
+          stops.push(payload);
+        }
+      }
+      true
+    }
+    Some(Calcit::Proc(CalcitProc::NativeNamedEnumNew)) if items.len() == 4 => {
+      let Some(step_ty) = resolve_type_value(expr, scope_types) else {
+        return false;
+      };
+      let Some((acc_ty, ret_ty)) = step_ty.extract_fold_step_inners() else {
+        return false;
+      };
+      match items.get(2) {
+        Some(Calcit::Tag(tag)) if tag.ref_str() == "continue" => continues.push(acc_ty),
+        Some(Calcit::Tag(tag)) if tag.ref_str() == "stop" => stops.push(ret_ty),
+        _ => {
+          continues.push(acc_ty);
+          stops.push(ret_ty);
+        }
+      }
+      true
     }
     Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => items
       .get(items.len().saturating_sub(1))
-      .is_some_and(|tail| shortcut_payload_is_proven(tail, accumulator, &core_let_scope(items, scope_types))),
+      .is_some_and(|tail| collect_shortcut_branch_payloads(tail, &core_let_scope(items, scope_types), continues, stops)),
     Some(Calcit::Syntax(CalcitSyntax::If, _)) if items.len() == 4 => [items.get(2), items.get(3)].into_iter().all(|branch| {
-      branch
-        .is_some_and(|branch| expression_definitely_diverges(branch) || shortcut_payload_is_proven(branch, accumulator, scope_types))
+      branch.is_some_and(|branch| {
+        expression_definitely_diverges(branch) || collect_shortcut_branch_payloads(branch, scope_types, continues, stops)
+      })
     }),
     Some(Calcit::Syntax(CalcitSyntax::Match, _)) => preprocessed_match_branches(items).is_some_and(|branches| {
       !branches.is_empty()
         && branches.into_iter().all(|(pattern, branch)| {
           let mut branch_scope = scope_types.clone();
           bind_pattern_scope(pattern, &mut branch_scope);
-          expression_definitely_diverges(branch) || shortcut_payload_is_proven(branch, accumulator, &branch_scope)
+          expression_definitely_diverges(branch) || collect_shortcut_branch_payloads(branch, &branch_scope, continues, stops)
         })
     }),
-    _ => false,
+    _ => {
+      if let Some(step_ty) = resolve_type_value(expr, scope_types)
+        && let Some((acc_ty, ret_ty)) = step_ty.extract_fold_step_inners()
+      {
+        continues.push(acc_ty);
+        stops.push(ret_ty);
+        return true;
+      }
+      false
+    }
   }
 }
 
-/// Prove a shortcut fold result from its concrete accumulator, default and reducer.
-/// Every reachable reducer result must have a Bool control and a proven payload;
-/// unavailable source or open evidence leaves the result unproven, not narrowed.
+/// Join two concrete types when widening `Never` slots (such as `None` + `Some T`).
+/// Returns `None` if joining produces `Dynamic`.
+fn join_shortcut_types(base: &Arc<CalcitTypeAnnotation>, extra: &Arc<CalcitTypeAnnotation>) -> Option<Arc<CalcitTypeAnnotation>> {
+  if matches!(extra.as_ref(), CalcitTypeAnnotation::Never) {
+    return Some(base.clone());
+  }
+  if matches!(base.as_ref(), CalcitTypeAnnotation::Never) {
+    return Some(extra.clone());
+  }
+  let joined = join_return_types(base.clone(), extra.clone())?;
+  (!super::super::contains_dynamic_type(&joined)).then_some(joined)
+}
+
+/// Prove a shortcut fold result from its concrete accumulator (`A`), default (`R`) and reducer.
+/// Continue payloads must satisfy `A` and stop payloads must satisfy `R`; `A` and `R` stay distinct.
+/// Unavailable source or open evidence leaves the result unproven, not narrowed.
 pub(super) fn infer_shortcut_fold_return(xs: &CalcitList, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {
   if xs.len() != 5 {
     return None;
@@ -478,16 +531,37 @@ pub(super) fn infer_shortcut_fold_return(xs: &CalcitList, scope_types: &ScopeTyp
     super::super::type_checking::specialize_collection_fold_expected_types(&args, scope_types, &vec![calcit::DYNAMIC_TYPE.clone(); 4])?;
   let accumulator = expected.get(1)?.clone();
   let default = resolve_type_value(xs.get(3)?, scope_types)?;
+  if super::super::contains_dynamic_type(&accumulator) || super::super::contains_dynamic_type(&default) {
+    return None;
+  }
   let proven = |actual: &Arc<CalcitTypeAnnotation>, expected: &Arc<CalcitTypeAnnotation>| {
     scope_types
       .call_type_proof(&[], std::slice::from_ref(expected), std::slice::from_ref(actual))
       .prove(actual, expected)
       .is_proven()
   };
-  if !proven(&default, &accumulator) || super::super::contains_dynamic_type(&accumulator) {
-    return None;
-  }
   let reducer = xs.get(4)?;
+  // First check nominal `&fold-step<A, R>` directly from the reducer's return type:
+  // this handles opaque typed function values, parameters, and complex control flow.
+  if let Some(reducer_ty) = resolve_type_value(reducer, scope_types)
+    && let Some(sig) = reducer_ty.resolve_to_nonoptional_fn()
+    && !sig.is_async_invocation()
+    && let Some((cb_acc, cb_ret)) = sig.return_type.extract_fold_step_inners()
+  {
+    let acc_ok = !super::super::contains_dynamic_type(&cb_acc)
+      && (proven(&cb_acc, &accumulator) || (accumulator.contains_never() && proven(&accumulator, &cb_acc)));
+    if !acc_ok || super::super::contains_dynamic_type(&cb_ret) {
+      return None;
+    }
+    let result_ty = if proven(&cb_ret, &default) {
+      default
+    } else if default.contains_never() && proven(&default, &cb_ret) {
+      cb_ret
+    } else {
+      return None;
+    };
+    return Some(result_ty);
+  }
   // Use compiled source only: resolving a runtime thunk here could re-enter
   // preprocessing, and open callable metadata cannot prove enum slot values.
   let owned;
@@ -521,5 +595,35 @@ pub(super) fn infer_shortcut_fold_return(xs: &CalcitList, scope_types: &ScopeTyp
     .skip(3)
     .filter(|form| !crate::builtins::syntax::is_function_metadata_hint(form))
     .last()?;
-  shortcut_payload_is_proven(tail, &accumulator, &reducer_scope).then_some(accumulator)
+  let (mut continues, mut stops) = (Vec::new(), Vec::new());
+  if !collect_shortcut_branch_payloads(tail, &reducer_scope, &mut continues, &mut stops) {
+    return None;
+  }
+  let mut acc_ty = accumulator;
+  for c in &continues {
+    if super::super::contains_dynamic_type(c) {
+      return None;
+    }
+    if !proven(c, &acc_ty) {
+      if acc_ty.contains_never() {
+        acc_ty = join_shortcut_types(&acc_ty, c)?;
+      } else {
+        return None;
+      }
+    }
+  }
+  let mut result_ty = default;
+  for s in &stops {
+    if super::super::contains_dynamic_type(s) {
+      return None;
+    }
+    if !proven(s, &result_ty) {
+      if result_ty.contains_never() {
+        result_ty = join_shortcut_types(&result_ty, s)?;
+      } else {
+        return None;
+      }
+    }
+  }
+  Some(result_ty)
 }

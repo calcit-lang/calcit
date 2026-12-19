@@ -124,7 +124,7 @@ fn specialize_fold_callback(
 fn specialize_foldl_shortcut_callback(
   coll_ty: &Arc<CalcitTypeAnnotation>,
   init_ty: &Arc<CalcitTypeAnnotation>,
-  default_ty: &Arc<CalcitTypeAnnotation>,
+  _default_ty: &Arc<CalcitTypeAnnotation>,
   raw_cb: &Calcit,
   cb: &mut TypedExpr,
   scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
@@ -135,7 +135,8 @@ fn specialize_foldl_shortcut_callback(
     CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k.clone(), v.clone()]))),
     _ => return,
   };
-  let acc = infer_homogeneous_type([init_ty, default_ty].into_iter());
+  // Accumulator `A` comes only from `init_ty`; never mix `default_ty` (`R`) into it.
+  let acc = init_ty.clone();
   specialize_callback_expr_arg(raw_cb, cb, &[acc, elem], None, scope, compiled);
 }
 

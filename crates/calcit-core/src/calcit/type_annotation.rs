@@ -1025,6 +1025,11 @@ impl CalcitTypeAnnotation {
     Arc::new(Self::TypeRef(Arc::from("calcit.core/Result"), Arc::new(vec![ok_ty, err_ty])))
   }
 
+  /// Construct the canonical `calcit.core/&fold-step<Acc, Ret>` annotation.
+  pub fn core_fold_step_type(acc_ty: Arc<Self>, ret_ty: Arc<Self>) -> Arc<Self> {
+    Arc::new(Self::TypeRef(Arc::from("calcit.core/&fold-step"), Arc::new(vec![acc_ty, ret_ty])))
+  }
+
   /// Canonical variadic IO schema shared by `println`, `eprintln`, and `echo`.
   pub(crate) fn core_io_print_schema() -> Arc<Self> {
     let t_var = Arc::new(Self::TypeVar(Arc::from("T")));
@@ -1050,6 +1055,12 @@ impl CalcitTypeAnnotation {
     matches!(stripped, "Result" | "calcit.core/Result")
   }
 
+  /// Whether a bare or qualified `TypeRef` name denotes `calcit.core/&fold-step`.
+  pub(crate) fn is_core_fold_step_ref_name(name: &str) -> bool {
+    let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+    matches!(stripped, "&fold-step" | "calcit.core/&fold-step")
+  }
+
   /// Extract the payload type of a nominal `calcit.core/Option<T>` annotation
   /// (either an applied `TypeRef` or a resolved `Enum`), without treating
   /// legacy `Nullable` wrappers as `Option`.
@@ -1071,6 +1082,32 @@ impl CalcitTypeAnnotation {
         Some((&args[0], &args[1]))
       }
       _ => None,
+    }
+  }
+
+  /// Extract owned `(Acc, Ret)` payload types of `calcit.core/&fold-step<Acc, Ret>`,
+  /// following type aliases.
+  pub fn extract_fold_step_inners(&self) -> Option<(Arc<Self>, Arc<Self>)> {
+    match self {
+      Self::TypeRef(name, args) if args.len() == 2 && Self::is_core_fold_step_ref_name(name) => {
+        Some((args[0].clone(), args[1].clone()))
+      }
+      Self::Enum(base, args)
+        if base.definition_ref().map(AsRef::as_ref) == Some("calcit.core/&fold-step") || base.name().ref_str() == "&fold-step" =>
+      {
+        match args.as_slice() {
+          [acc, ret] => Some((acc.clone(), ret.clone())),
+          [] => Some((Arc::new(Self::Never), Arc::new(Self::Never))),
+          _ => None,
+        }
+      }
+      _ => {
+        let expanded = Self::expand_schema_alias(&Arc::new(self.clone()));
+        if expanded.as_ref() == self {
+          return None;
+        }
+        expanded.extract_fold_step_inners()
+      }
     }
   }
 
