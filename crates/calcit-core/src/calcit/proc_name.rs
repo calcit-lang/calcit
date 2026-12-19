@@ -185,14 +185,10 @@ pub enum CalcitProc {
   FormatCirru,
   #[strum(serialize = "format-cirru-one-liner")]
   FormatCirruOneLiner,
-  #[strum(serialize = "&try-parse-cirru-edn")]
-  NativeTryParseCirruEdn,
   #[strum(serialize = "&try-parse-edn-value")]
   NativeTryParseEdnValue,
   #[strum(serialize = "format-cirru-edn")]
   FormatCirruEdn,
-  #[strum(serialize = "&try-parse-json")]
-  NativeTryParseJson,
   #[strum(serialize = "&try-parse-json-value")]
   NativeTryParseJsonValue,
   #[strum(serialize = "json-stringify")]

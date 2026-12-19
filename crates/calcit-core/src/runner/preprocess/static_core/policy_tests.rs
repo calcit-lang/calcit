@@ -453,14 +453,10 @@ fn dynamic_boundary_policy_flags_unisolated_open_calls_and_unhinted_local_lambda
   let mut snap = build_test_snapshot(
     app_ns,
     &[
-      ("open-helper", "defn open-helper (s)\n  &try-parse-cirru-edn Result s"),
+      ("open-helper", "defn open-helper (s)\n  &get-def-schema s"),
       (
-        "bad-json-parse",
-        "defn bad-json-parse (s)\n  let ((_v $ &try-parse-json Result s))\n    , 0",
-      ),
-      (
-        "bad-edn-parse",
-        "defn bad-edn-parse (s)\n  match (&try-parse-cirru-edn Result s)\n    (:ok _v) 1\n    (:err _e) 0",
+        "bad-def-schema",
+        "defn bad-def-schema (s)\n  let ((_v $ &get-def-schema s))\n    , 0",
       ),
       ("bad-open-callee", "defn bad-open-callee (s)\n  let ((_v $ open-helper s))\n    , 0"),
       (
@@ -468,8 +464,8 @@ fn dynamic_boundary_policy_flags_unisolated_open_calls_and_unhinted_local_lambda
         "defn bad-unhinted-lambda ()\n  let\n      f $ fn (x) (str x)\n    + (count (f 41)) (count (f |ok))",
       ),
       (
-        "open-json-parse",
-        "defn open-json-parse (s)\n  let ((_v $ &try-parse-json Result s))\n    , 0",
+        "open-def-schema",
+        "defn open-def-schema (s)\n  let ((_v $ &get-def-schema s))\n    , 0",
       ),
       (
         "ok-closed-exprs",
@@ -482,12 +478,11 @@ fn dynamic_boundary_policy_flags_unisolated_open_calls_and_unhinted_local_lambda
     let parsed = cirru_parser::parse(src).expect("schema parses").pop().expect("form");
     snapshot::parse_schema_annotation_for_write(&parsed).expect("valid schema")
   };
-  defs.get_mut("open-helper").unwrap().schema = parse_schema("Fn String (-> Dynamic) (:open :decode)");
-  defs.get_mut("bad-json-parse").unwrap().schema = parse_schema("Fn String (-> Number)");
-  defs.get_mut("bad-edn-parse").unwrap().schema = parse_schema("Fn String (-> Number)");
+  defs.get_mut("open-helper").unwrap().schema = parse_schema("Fn String (-> Dynamic) (:open :reflect)");
+  defs.get_mut("bad-def-schema").unwrap().schema = parse_schema("Fn String (-> Number)");
   defs.get_mut("bad-open-callee").unwrap().schema = parse_schema("Fn String (-> Number)");
   defs.get_mut("bad-unhinted-lambda").unwrap().schema = parse_schema("Fn (-> Number)");
-  defs.get_mut("open-json-parse").unwrap().schema = parse_schema("Fn String (-> Number) (:open :decode)");
+  defs.get_mut("open-def-schema").unwrap().schema = parse_schema("Fn String (-> Number) (:open :reflect)");
   defs.get_mut("ok-closed-exprs").unwrap().schema = parse_schema("Fn String (-> Number)");
 
   {
@@ -505,8 +500,7 @@ fn dynamic_boundary_policy_flags_unisolated_open_calls_and_unhinted_local_lambda
     let warnings = RefCell::new(vec![]);
     let call_stack = CallStackList::default();
     for (name, expected_hint) in [
-      ("bad-json-parse", "json:parse"),
-      ("bad-edn-parse", "edn:parse"),
+      ("bad-def-schema", "any:box"),
       ("bad-open-callee", "open-helper"),
       ("bad-unhinted-lambda", "fn-type"),
     ] {
@@ -529,7 +523,7 @@ fn dynamic_boundary_policy_flags_unisolated_open_calls_and_unhinted_local_lambda
       );
     }
 
-    for ok_name in ["open-helper", "open-json-parse", "ok-closed-exprs"] {
+    for ok_name in ["open-helper", "open-def-schema", "ok-closed-exprs"] {
       let source = program::lookup_def_code(app_ns, ok_name).expect("program def source");
       let _ = runner::preprocess::ensure_ns_def_compiled(app_ns, ok_name, &warnings, &call_stack);
       let resolved = program::lookup_compiled_def(app_ns, ok_name)

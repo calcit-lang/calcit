@@ -15,7 +15,7 @@ fn schema_synthesis_never_uses_an_unproven_assertion_as_machine_evidence() {
         "--input-format",
         "cirru",
         "--code",
-        "quote $ defn asserted-number ()\n  let\n      value $ .unwrap (&try-parse-cirru-edn Result \"|do nil\")\n    assert-type value 'Number\n    , value",
+        "quote $ defn asserted-number ()\n  let\n      value $ &list:nth (assert-type ([] 1) (List Dynamic)) 0\n    assert-type value 'Number\n    , value",
       ],
     ),
     "create independent source evidence regression",
@@ -66,19 +66,19 @@ fn schema_synthesis_requires_independent_producer_and_coercion_evidence() {
   for (name, source, schema) in [
     (
       "unproven-producer",
-      "quote $ defn unproven-producer ()\n  .unwrap (&try-parse-cirru-edn Result \"|do nil\")",
+      "quote $ defn unproven-producer ()\n  &list:nth (assert-type ([] 1) (List Dynamic)) 0",
       Some("quote $ Fn (-> Number)"),
     ),
     ("producer-consumer", "quote $ defn producer-consumer ()\n  unproven-producer", None),
     (
       "coerced-number",
-      "quote $ defn coerced-number ()\n  unsafe-coerce (.unwrap (&try-parse-cirru-edn Result \"|do nil\")) 'Number",
+      "quote $ defn coerced-number ()\n  unsafe-coerce (&list:nth (assert-type ([] 1) (List Dynamic)) 0) 'Number",
       Some("quote $ Fn (-> Dynamic) (:features :js-ffi)"),
     ),
     ("argument-proof", "quote $ defn argument-proof (value)\n  , 3", None),
     (
       "coerced-caller",
-      "quote $ defn coerced-caller ()\n  argument-proof $ unsafe-coerce (.unwrap (&try-parse-cirru-edn Result \"|do nil\")) 'Number",
+      "quote $ defn coerced-caller ()\n  argument-proof $ unsafe-coerce (&list:nth (assert-type ([] 1) (List Dynamic)) 0) 'Number",
       Some("quote $ Fn (-> Number) (:features :js-ffi)"),
     ),
     ("owner-proof", "quote $ defn owner-proof (value)\n  , 3", None),
@@ -89,7 +89,7 @@ fn schema_synthesis_requires_independent_producer_and_coercion_evidence() {
     ),
     (
       "unproven-owner",
-      "quote $ defn unproven-owner ()\n  owner-proof 3\n  let\n      value $ .unwrap (&try-parse-cirru-edn Result \"|do nil\")\n    assert-type value 'Number\n    , value",
+      "quote $ defn unproven-owner ()\n  owner-proof 3\n  let\n      value $ &list:nth (assert-type ([] 1) (List Dynamic)) 0\n    assert-type value 'Number\n    , value",
       Some("quote $ Fn (-> Number)"),
     ),
     (
@@ -334,7 +334,7 @@ fn schema_synthesis_keeps_proven_assertions_decoders_and_discarded_coercions() {
     ),
     (
       "discarded-coercion",
-      "quote $ defn discarded-coercion ()\n  unsafe-coerce (.unwrap (&try-parse-cirru-edn Result \"|do nil\")) 'Number\n  , 3",
+      "quote $ defn discarded-coercion ()\n  unsafe-coerce (&list:nth (assert-type ([] 1) (List Dynamic)) 0) 'Number\n  , 3",
       true,
     ),
   ] {

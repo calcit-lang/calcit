@@ -29,7 +29,7 @@ pub use buffers_and_predicates::{
 pub use cirru_format::{
   cirru_nth, cirru_quote_leaf_text, cirru_quote_to_list, cirru_type, data_to_code, extract_code_into_edn, format_cirru,
   format_cirru_edn, format_cirru_one_liner, format_to_cirru, format_to_lisp, parse_cirru, parse_cirru_list, try_parse_cirru,
-  try_parse_cirru_edn, try_parse_cirru_list, try_parse_edn_value, turn_symbol, turn_tag,
+  try_parse_cirru_list, try_parse_edn_value, turn_symbol, turn_tag,
 };
 pub use enums::{
   assoc, enum_count, enum_def_has_variant, enum_def_variant_arity, enum_definition, enum_impls, enum_nth, enum_params, enum_validate,

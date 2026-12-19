@@ -229,8 +229,16 @@ fn retired_core_function_migration(name: &str) -> Option<(&'static str, &'static
       "0.62.0",
       "use `json:parse` (Result<JsonValue, String>) and `try-decode-map-as` / `decode-map-as`",
     )),
+    "&try-parse-json" => Some((
+      "0.68.0",
+      "use `json:parse` (Result<JsonValue, String>) and `try-decode-map-as` / `decode-map-as`",
+    )),
     "parse-cirru-edn" | "try-parse-cirru-edn" => Some((
       "0.62.0",
+      "use `edn:parse` (Result<EdnValue, String>) or typed `try-parse-cirru-edn-as` / `parse-cirru-edn-as`",
+    )),
+    "&try-parse-cirru-edn" => Some((
+      "0.68.0",
       "use `edn:parse` (Result<EdnValue, String>) or typed `try-parse-cirru-edn-as` / `parse-cirru-edn-as`",
     )),
     "type-of" => Some((

@@ -79,7 +79,7 @@ try {
     ["conflicting use", "defn bad () $ &str:count $ helper-number"],
     ["invalid helper dependency", "defn bad () $ cycle-peer", undefined, "defn cycle-peer () $ &str:count 1"],
     ["explicit Dynamic", "defn bad () 1", "quote $ :: 'Dynamic"],
-    ["open container", "defn bad () $ [] $ .unwrap (&try-parse-cirru-edn Result |1)"],
+    ["open container", "defn bad () $ [] $ &list:nth (assert-type ([] 1) (List Dynamic)) 0"],
   ];
   for (const [label, code, schema, peer] of failures) {
     const bad = join(fixture, "bad.cirru");

@@ -2553,16 +2553,10 @@
                 assert= 5 $ test-traits.struct-left/read-origin-point $ .assoc point :x 4
               :tags $ #{} :struct-origin :unit
             %{} 'TestEntry (:name |does-not-recover-owner-from-edn-roundtrip)
-              :code $ quote $
-                fn ()
-                  hint-fn $ Fn (-> Unit) (:open :reflect)
-                  let
-                      restored $ .unwrap $ &try-parse-cirru-edn Result
-                        format-cirru-edn $ test-traits.struct-left/Point :x 2
-                    if (&struct? restored)
-                      assert= false $ &struct:matches? restored test-traits.struct-left/Point
-                      raise "|expected restored Struct"
-                  , &unit
+              :code $ quote $ let
+                  wire $ format-cirru-edn $ test-traits.struct-left/Point :x 2
+                  other $ parse-cirru-edn-as wire test-traits.struct-right/Point
+                assert= false $ &struct:matches? other test-traits.struct-left/Point
               :tags $ #{} :struct-origin :unit
             %{} 'TestEntry (:name |preserves-generic-declaration-matching)
               :code $ quote $ do

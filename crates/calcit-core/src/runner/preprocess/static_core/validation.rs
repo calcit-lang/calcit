@@ -97,7 +97,7 @@ fn is_forbidden_proc(proc: &CalcitProc) -> Option<&'static str> {
       "legacy anonymous untyped enum constructor `::` (define a nominal `defenum` and use direct constructor syntax, e.g. `Result :ok value`)",
     ),
     TurnTag | TurnSymbol => Some("dynamic runtime interning primitive (use literal tags/symbols)"),
-    ParseCirru | NativeTryParseCirru | ParseCirruList | NativeTryParseCirruList | NativeTryParseCirruEdn | NativeTryParseJson => {
+    ParseCirru | NativeTryParseCirru | ParseCirruList | NativeTryParseCirruList => {
       Some("open Dynamic parser (use closed `edn:parse`, `json:parse`, `try-parse-cirru-edn-as`, or `try-decode-map-as`)")
     }
     NativeGetOs

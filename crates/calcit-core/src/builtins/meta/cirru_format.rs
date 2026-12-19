@@ -154,15 +154,6 @@ pub fn try_parse_cirru(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   result_from_parse(result_type, parsed)
 }
 
-/// Parse Cirru EDN text into an open value wrapped as `Result<Dynamic, String>`.
-pub fn try_parse_cirru_edn(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
-  let (result_type, s) = extract_result_and_source(xs, "&try-parse-cirru-edn")?;
-  let parsed = cirru_edn::parse(s)
-    .map(|nodes| edn::edn_to_calcit(&nodes, &Calcit::Nil))
-    .map_err(|e| format!("parse-cirru-edn failed:\n{e}"));
-  result_from_parse(result_type, parsed)
-}
-
 fn edn_to_edn_value(edn_value_type: &Calcit, value: &cirru_edn::Edn) -> Result<Calcit, String> {
   match value {
     cirru_edn::Edn::Nil => new_named_enum_value(&[edn_value_type.to_owned(), Calcit::tag("nil")]).map_err(|err| err.msg),

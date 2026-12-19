@@ -5377,19 +5377,6 @@ function $jsonPretty(x) {
   return JSON.stringify($toJsonPlain(x), null, 2);
 }
 
-function $fromJsonPlainToCalcit(x) {
-  if (x === null || typeof x === "boolean" || typeof x === "number" || typeof x === "string") return x;
-  if (Array.isArray(x)) return x.map($fromJsonPlainToCalcit);
-  if (typeof x === "object") {
-    const out = new Map();
-    for (const [k, v] of Object.entries(x)) {
-      out.set(k, $fromJsonPlainToCalcit(v));
-    }
-    return out;
-  }
-  return null;
-}
-
 function $fromJsonPlainToJsonValue(x) {
   if (x === null) return Object.freeze({ __enum: "calcit.core/JsonValue", tag: "null", fields: [] });
   if (typeof x === "boolean") return Object.freeze({ __enum: "calcit.core/JsonValue", tag: "bool", fields: [x] });
@@ -5403,15 +5390,6 @@ function $fromJsonPlainToJsonValue(x) {
     m.set(k, $fromJsonPlainToJsonValue(v));
   }
   return Object.freeze({ __enum: "calcit.core/JsonValue", tag: "object", fields: [m] });
-}
-
-function $tryParseJson(raw) {
-  if (typeof raw !== "string") return $err(`try-parse-json expected a String, got ${$toStr(raw)}`);
-  try {
-    return $ok($fromJsonPlainToCalcit(JSON.parse(raw)));
-  } catch (err) {
-    return $err(err instanceof Error ? err.message : String(err));
-  }
 }
 
 function $jsonParseValue(raw) {

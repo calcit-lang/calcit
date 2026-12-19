@@ -129,7 +129,7 @@
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'main-unsupported! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main-unsupported! ()
-            assert= true $ result:ok? $ &try-parse-cirru-edn Result "|do 1"
+            assert= true $ .some? $ try-struct->map (fs:path |a)
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io) (:open :decode)

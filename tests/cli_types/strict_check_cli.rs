@@ -3534,7 +3534,7 @@ fn wasm_try_parse_json_rejects_an_unproven_result_prototype() {
     &mut doc,
     "app.main",
     "check-prototype",
-    "quote $ defwasm-export check-prototype () (if (.ok? (&try-parse-json (.unwrap (&try-parse-json Result |1)) |1)) 1 0)",
+    "quote $ defwasm-export check-prototype () (if (.ok? (&try-parse-json-value (&list:nth (assert-type ([] Result) (List Dynamic)) 0) JsonValue |1)) 1 0)",
     false,
   );
   set_edn_schema(&mut doc, "app.main", "check-prototype", "quote $ Fn (-> Number)");
@@ -7539,19 +7539,13 @@ fn dynamic_policy_catches_unisolated_open_calls_and_unhinted_local_lambdas() {
       :defs $ {{}}
         'open-wire-reader $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn open-wire-reader (raw)
-            &try-parse-cirru-edn Result raw
-          :schema $ quote $ Fn String (-> Dynamic) (:open :decode)
-        'bad-json $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
-          :code $ quote $ defn bad-json (raw)
+            &get-def-schema raw
+          :schema $ quote $ Fn String (-> Dynamic) (:open :reflect)
+        'bad-def-schema $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-def-schema (raw)
             let
-                _parsed $ &try-parse-json Result raw
+                _schema $ &get-def-schema raw
               , 0
-          :schema $ quote $ Fn String (-> Number)
-        'bad-try-edn $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
-          :code $ quote $ defn bad-try-edn (raw)
-            match (&try-parse-cirru-edn Result raw)
-              (:ok _v) 1
-              (:err _e) 0
           :schema $ quote $ Fn String (-> Number)
         'bad-open-call $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-open-call (raw)
@@ -7570,9 +7564,9 @@ fn dynamic_policy_catches_unisolated_open_calls_and_unhinted_local_lambdas() {
         'ok-isolated-open $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn ok-isolated-open (raw)
             let
-                _parsed $ &try-parse-json Result raw
+                _schema $ &get-def-schema raw
               , 1
-          :schema $ quote $ Fn String (-> Number) (:open :decode)
+          :schema $ quote $ Fn String (-> Number) (:open :reflect)
         'main! $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
             let
@@ -7603,8 +7597,7 @@ fn dynamic_policy_catches_unisolated_open_calls_and_unhinted_local_lambdas() {
   let warn_json: serde_json::Value = serde_json::from_slice(&warn_out.stdout).expect("parse warn json");
   let warn_advisories = warn_json["data"]["advisories"].as_array().expect("warn advisories");
   for (def_id, expected_hint) in [
-    ("app.main/bad-json", "json:parse"),
-    ("app.main/bad-try-edn", "edn:parse"),
+    ("app.main/bad-def-schema", "any:box"),
     ("app.main/bad-open-call", "open-wire-reader"),
     ("app.main/bad-local-fn", "fn-type"),
   ] {
@@ -7640,8 +7633,7 @@ fn dynamic_policy_catches_unisolated_open_calls_and_unhinted_local_lambdas() {
   let err_json: serde_json::Value = serde_json::from_slice(&err_all.stdout).expect("parse err json");
   let defs = err_json["data"]["definitions"].as_array().expect("definitions array");
   for (def_id, expected_hint) in [
-    ("app.main/bad-json", "json:parse"),
-    ("app.main/bad-try-edn", "edn:parse"),
+    ("app.main/bad-def-schema", "any:box"),
     ("app.main/bad-open-call", "open-wire-reader"),
     ("app.main/bad-local-fn", "fn-type"),
   ] {

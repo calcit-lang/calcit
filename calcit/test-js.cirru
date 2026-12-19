@@ -69,7 +69,7 @@
           :schema $ quote Trait
         'load-data-code $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defmacro load-data-code (s)
-            &data-to-code $ .unwrap $ &try-parse-cirru-edn Result (unsafe-coerce s String)
+            &data-to-code $ parse-cirru-edn-as (unsafe-coerce s String) (Map Tag CirruQuote)
           :examples $ []
           :schema $ quote $ Macro (Expr String)
             -> $ Expr Dynamic
@@ -208,8 +208,8 @@
         'test-data-gen $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn () (log-title "|Testing code gen from Cirru Edn")
             assert=
-              :: :code $ &cirru-nth (parse-cirru "|+ 1 2") 0
-              load-data-code "|:: :code $ quote $ + 1 2"
+              {} $ :code $ &cirru-nth (parse-cirru "|+ 1 2") 0
+              load-data-code "|{} $ :code $ quote $ + 1 2"
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'test-for-await $ %{} 'CodeEntry (:doc "|for await")
@@ -322,9 +322,10 @@
             let
                 reel $ make-reel-for-tag-access
               assert= (Some 1) (.get reel :store)
-              assert= (Some 1) $ let
-                  another $ make-reel-for-tag-access
-                .get another :store
+              assert= (Some 1)
+                let
+                    another $ make-reel-for-tag-access
+                  .get another :store
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tests $ [] $ %{} 'TestEntry (:name |registers-method-only-tag)
