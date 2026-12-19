@@ -2246,11 +2246,6 @@ export let parse_cirru_edn = (code: string, options: CalcitValue) => {
   }
 };
 
-/** Parse Cirru EDN text into Result<Dynamic, String> without throwing syntax errors. */
-export let _$n_try_parse_cirru_edn = (resultType: CalcitEnumDef, code: string): CalcitEnumValue => {
-  return try_parse_with_result(resultType, code, "&try-parse-cirru-edn", (text) => parse_cirru_edn(text, null));
-};
-
 /** Parse Cirru EDN text into closed Result<EdnValue, String> without throwing syntax errors. */
 export let _$n_try_parse_edn_value = (resultType: CalcitEnumDef, ednValueType: CalcitEnumDef, code: string): CalcitEnumValue => {
   if (!(ednValueType instanceof CalcitEnumDef)) {
@@ -3107,11 +3102,6 @@ const json_to_json_value = (jsonValueType: CalcitEnumDef, value: any): CalcitEnu
     return new CalcitEnumValue(newTag("object"), [new CalcitSliceMap(entries)], jsonValueType);
   }
   throw new Error(`Unsupported JSON value: ${value}`);
-};
-
-/** Parse JSON text into Result<Dynamic, String> without throwing syntax errors. */
-export let _$n_try_parse_json = (resultType: CalcitEnumDef, code: string): CalcitEnumValue => {
-  return try_parse_with_result(resultType, code, "&try-parse-json", (text) => json_parse(text));
 };
 
 /** Parse JSON text into closed Result<JsonValue, String> without throwing syntax errors. */

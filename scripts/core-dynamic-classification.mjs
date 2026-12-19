@@ -118,8 +118,6 @@ const runtimePolymorphic = new Set([
 ]);
 const openDataBoundaries = new Set([
   "&struct:try-to-map",
-  "&try-parse-cirru-edn",
-  "&try-parse-json",
   "data-definition-clause?",
   "data-definition-clauses",
   "data-definition-form",
@@ -358,25 +356,11 @@ function classify(entry) {
       rationale: "The low-level runtime operation is deliberately representation-polymorphic; typed project APIs must not use it as an escape hatch.",
     };
   }
-  if (name === "&try-parse-cirru-edn") {
-    return {
-      owner: "open-data-boundaries",
-      decision: "retain-reviewed",
-      rationale: "Internal open-EDN parser primitive kept for legacy tests and backend lowering; application code uses closed `edn:parse` (`Result EdnValue String`) or `try-parse-cirru-edn-as` (`Result T String`).",
-    };
-  }
-  if (name === "&try-parse-json") {
-    return {
-      owner: "open-data-boundaries",
-      decision: "retain-reviewed",
-      rationale: "Internal open-JSON parser primitive kept for legacy tests and backend lowering; application code uses closed `json:parse` (`Result JsonValue String`) with `try-decode-map-as`.",
-    };
-  }
   if (name === "decode-map-as" || name === "try-decode-map-as") {
     return {
       owner: "open-data-boundaries",
       decision: "retain-reviewed",
-      rationale: "Only the runtime input value stays open (`EdnValue`, `JsonValue`, `Map`, or host data); the target type argument is `Syntax`, already-nominal structs are rejected, and the result is typed (`T` or `Result T String`).",
+      rationale: "Only the runtime input value stays open on Native/JS (`EdnValue`, `JsonValue`, `Map`, `List`, `Ref`, or host data); Perceus WASM/WASI strictly enforces closed `JsonValue`, `EdnValue`, `Map`, or `List` wire inputs. The target type argument is `Syntax`, already-nominal structs are rejected, and the result is typed (`T` or `Result T String`).",
     };
   }
   if (name === "encode-map-as") {

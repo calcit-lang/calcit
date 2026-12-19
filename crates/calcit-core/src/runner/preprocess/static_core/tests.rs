@@ -164,7 +164,7 @@ fn classifies_all_explicit_architectural_layers() {
     ApiLayer::NativeFfiBoundary
   );
   assert_eq!(classify_special_builtin("calcit.core", "range", &["list"]), ApiLayer::StaticCore);
-  for dyn_name in ["&try-parse-cirru-edn", "&try-parse-json", "unsafe-coerce", "&type-of", "::"] {
+  for dyn_name in ["&get-def-schema", "unsafe-coerce", "&type-of", "::"] {
     assert_eq!(
       classify_special_builtin("calcit.core", dyn_name, &[]),
       ApiLayer::DynamicBoundary,
@@ -351,9 +351,9 @@ fn static_core_rejects_host_boundaries_reflection_and_unproven_dynamic() {
       "defn bad-turn-tag (s)\n  hint-fn $ Fn String (-> Tag)\n  &turn-tag s",
     ),
     (
-      "&try-parse-cirru-edn open parser",
-      "bad-parse-cirru-edn",
-      "defn bad-parse-cirru-edn ()\n  hint-fn $ Fn (-> String)\n  &try-parse-cirru-edn Result \"|:ok\"\n  , |done",
+      "&try-parse-cirru open parser",
+      "bad-parse-cirru",
+      "defn bad-parse-cirru ()\n  hint-fn $ Fn (-> String)\n  &try-parse-cirru Result \"|a b\"\n  , |done",
     ),
     ("unannotated defref", "*bad-unannotated-ref", "defref *bad-unannotated-ref $ {}"),
   ];
@@ -733,4 +733,49 @@ fn classifies_wasi_native_trait_methods_and_shadowed_bindings_accurately() {
     classify_schema_boundary(&CalcitTypeAnnotation::DynTrait(js_trait), &mut HashSet::new(), true),
     Some(ApiLayer::JsFfiBoundary)
   );
+}
+
+#[test]
+fn retired_open_parse_primitives_report_removed_core_function() {
+  let _program_guard = program::lock_program_test_state();
+  let app_ns = "app.static_core_removed_open_parse_test";
+  let snap = build_test_snapshot(
+    app_ns,
+    &[
+      (
+        "bad-edn-prim",
+        "defn bad-edn-prim ()\n  fn-type $ Fn (-> String)\n  &try-parse-cirru-edn Result \"|do 1\"\n  , |done",
+      ),
+      (
+        "bad-json-prim",
+        "defn bad-json-prim ()\n  fn-type $ Fn (-> String)\n  &try-parse-json Result \"|1\"\n  , |done",
+      ),
+    ],
+  );
+  runner::preprocess::set_project_namespaces(&HashSet::from([app_ns.to_owned()]));
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program write lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program data");
+  }
+  program::clear_runtime_caches_for_reload(app_ns.into(), app_ns.into(), true).expect("clear runtime caches");
+
+  for (name, def, expected_hint) in [
+    ("&try-parse-cirru-edn", "bad-edn-prim", "edn:parse"),
+    ("&try-parse-json", "bad-json-prim", "json:parse"),
+  ] {
+    let warnings: RefCell<Vec<crate::LocatedWarning>> = RefCell::new(vec![]);
+    let call_stack = CallStackList::default();
+    let res = runner::preprocess::ensure_ns_def_compiled(app_ns, def, &warnings, &call_stack);
+    let warning_list = warnings.borrow();
+    let found = match &res {
+      Err(err) => err.code.as_deref() == Some("E_REMOVED_CORE_FUNCTION") && err.msg.contains(expected_hint),
+      Ok(()) => warning_list
+        .iter()
+        .any(|w| w.code() == Some("E_REMOVED_CORE_FUNCTION") && w.message().contains(expected_hint)),
+    };
+    assert!(
+      found,
+      "{name} must report E_REMOVED_CORE_FUNCTION suggesting `{expected_hint}`; res={res:?}, warnings={warning_list:?}"
+    );
+  }
 }

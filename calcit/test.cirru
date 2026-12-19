@@ -181,7 +181,7 @@
               update (TestEnum :n3 0 0 0) 3 $ fn (v)
                 inc $ decode-map-as v 'Number
             assert= 1 $ &enum:count $ TestEnum :none
-            assert-detect enum? $ .unwrap $ &try-parse-cirru-edn Result "|:: :none"
+            assert-detect enum? $ parse-cirru-edn-as "|%:: :TestEnum :none" TestEnum
             assert= false $ &= (TestEnum :t 1) (TestEnum :t 2)
             assert= false $ &= (TestEnum :t 1) (TestEnum :t2 1 2)
             let
@@ -235,9 +235,12 @@
             assert= (parse-cirru-list "|&call-dylib-edn-fn x")
               [] $ [] |&call-dylib-edn-fn |x
             assert=
-              .unwrap $ &try-parse-cirru-edn Result "|{} (:a 1) (:b ([] 3 |4 false))"
-              {} (:a 1)
-                :b $ [] 3 |4 false
+              .unwrap $ edn:parse "|{} (:a 1) (:b ([] 3 |4 false))"
+              EdnValue :map $ {}
+                  EdnValue :tag |a
+                  EdnValue :number 1
+                (EdnValue :tag |b)
+                  EdnValue :list $ [] (EdnValue :number 3) (EdnValue :string |4) (EdnValue :bool false)
             assert= "|[] |a |b $ [] |c |d" $ trim $ format-cirru-edn
               [] |a |b $ [] |c |d
             assert= "|a b $ c d" $ trim $ format-cirru
@@ -339,18 +342,21 @@
           :code $ quote $ fn () (log-title "|Testing JSON")
             let
                 parsed $ decode-map-as
-                  .unwrap $ &try-parse-json Result "|{\"name\":\"demo\",\"items\":[1,false,true],\"meta\":{\"flag\":false}}"
-                  Map Tag Dynamic
-              assert= (Some |demo) (get parsed :name)
+                  .unwrap $ json:parse "|{\"name\":\"demo\",\"items\":[1,false,true],\"meta\":{\"flag\":false}}"
+                  Map String JsonValue
               assert=
-                Some $ [] 1 false true
-                get parsed :items
+                Some $ JsonValue :string |demo
+                get parsed |name
+              assert=
+                Some $ JsonValue :array $ [] (JsonValue :number 1) (JsonValue :bool false) (JsonValue :bool true)
+                get parsed |items
             assert=
-              .unwrap $ &try-parse-json Result $ json-stringify
+              .unwrap $ json:parse $ json-stringify
                 {} (:status |ok)
                   :items $ [] 1 true false
-              {} (:status |ok)
-                :items $ [] 1 true false
+              JsonValue :object $ {}
+                |status $ JsonValue :string |ok
+                |items $ JsonValue :array $ [] (JsonValue :number 1) (JsonValue :bool true) (JsonValue :bool false)
             assert= "|\"ok\"" $ json-stringify :ok
             assert= "|{\n  \"a\": 1\n}" $ json-pretty $ {} (:a 1)
           :examples $ []

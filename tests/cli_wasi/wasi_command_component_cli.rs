@@ -524,7 +524,7 @@ fn component_file_capabilities_check_only_without_writing_an_artifact() {
   assert!(!output.path().join("program.wasm").exists());
 
   for (entry, diagnostic) in [
-    ("app.main/main-unsupported!", "E_WASI_COMMAND"),
+    ("app.main/main-unsupported!", "E_WASM_TARGET"),
     ("app.main/main-unsupported-alias!", "E_WASI_COMMAND"),
     ("app.main/main-dynamic-unsupported!", "E_WASI_COMMAND"),
   ] {

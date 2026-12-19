@@ -1403,7 +1403,7 @@ defn main! ()
 
     let bad_component_wasi = bad_wasi_code.replace(
       "hint-fn $ Fn BadWorker (-> Number)\n  do (wait-ms 1)",
-      "hint-fn $ Fn BadWorker (-> Number) (:open :decode)\n  do (&try-parse-cirru-edn Result \"|do 1\")",
+      "hint-fn $ Fn BadWorker (-> Number) (:open :decode)\n  do (try-struct->map (fs:path |a))",
     );
     let bad_component_entries = load_wasi_entries(&bad_component_wasi);
     run_check_only(&bad_component_entries).expect("bad component snippet preprocesses");
@@ -1416,7 +1416,7 @@ defn main! ()
     .expect_err("WASI 0.3 command component check must catch unsupported op inside reachable Dyn Trait impl");
     assert!(
       !comp_err.is_empty(),
-      "expected WASI component rejection for &try-parse-cirru-edn, got: {comp_err}"
+      "expected WASI component rejection for try-struct->map, got: {comp_err}"
     );
   });
 }

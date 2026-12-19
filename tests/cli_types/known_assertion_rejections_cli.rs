@@ -1017,7 +1017,10 @@ fn part9_proof_audit_and_shortcut_fold_rejections() {
   // 1. Mixed/open callable outputs in `.apply` (2 cases)
   for (name, callbacks) in [
     ("mixed-callable-outputs", "[] (fn (x) (str x)) (fn (x) (+ x 1))"),
-    ("open-callable-output", "[] (fn (x) (.unwrap (&try-parse-cirru-edn Result |1)))"),
+    (
+      "open-callable-output",
+      "[] (fn (x) (&list:nth (assert-type ([] 1) (List Dynamic)) 0))",
+    ),
   ] {
     let mut doc = base.clone();
     set_edn_def(
@@ -1049,7 +1052,7 @@ fn part9_proof_audit_and_shortcut_fold_rejections() {
       "open-payload",
       "[] 1 2",
       "0",
-      "fn (acc item) (:: true (.unwrap (&try-parse-cirru-edn Result \"|do 1\")))",
+      "fn (acc item) (:: true (&list:nth (assert-type ([] 1) (List Dynamic)) 0))",
     ),
     (
       "mixed-branches",
@@ -1122,11 +1125,11 @@ fn part9_proof_audit_and_shortcut_fold_rejections() {
   for (name, shadow_body) in [
     (
       "shadow-let",
-      "let ((payload (.unwrap (&try-parse-cirru-edn Result \"|do |bad\")))) (:: true payload)",
+      "let ((payload (&list:nth (assert-type ([] |bad) (List Dynamic)) 0))) (:: true payload)",
     ),
     (
       "shadow-match",
-      "match (Option :some (.unwrap (&try-parse-cirru-edn Result \"|do |bad\"))) ((:some payload) (:: true payload)) ((:none) (:: true acc))",
+      "match (Option :some (&list:nth (assert-type ([] |bad) (List Dynamic)) 0)) ((:some payload) (:: true payload)) ((:none) (:: true acc))",
     ),
   ] {
     let mut doc = base.clone();
@@ -1598,7 +1601,7 @@ fn part8_env_reset_and_update_rejections() {
       &mut doc,
       "calcit.update-proof",
       "rejected",
-      "quote $ defn rejected () (update (.unwrap (&try-parse-cirru-edn Result \"|{} (:n |wrong)\")) :n inc) &unit",
+      "quote $ defn rejected () (update (&list:nth (assert-type ([] ({} (:n |wrong))) (List Dynamic)) 0) :n inc) &unit",
       true,
     );
     set_edn_schema(&mut doc, "calcit.update-proof", "rejected", "quote $ Fn (-> Unit)");
@@ -2603,7 +2606,7 @@ fn part12_count_map_assignment_and_predicate_rejections() {
       "value",
       "count value",
       "quote $ Fn Dynamic (-> Number)",
-      "(.unwrap (&try-parse-cirru-edn Result |1))",
+      "(&list:nth (assert-type ([] 1) (List Dynamic)) 0)",
     ),
     (
       "unbounded-generic",

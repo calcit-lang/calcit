@@ -89,7 +89,7 @@
         'test-atom $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-atom () (log-title "|Testing atom to edn")
             let
-                a $ .unwrap $ &try-parse-cirru-edn Result "|atom 1"
+                a $ parse-cirru-edn-as "|atom 1" $ Ref Number
               println "|Check a" a
               assert= true $ ref? a
               assert= 1 $ deref a
@@ -111,12 +111,12 @@
               ; "untyped parse output is not a nominal Person on the native runtime, decode with a type to compare"
               assert= (parse-cirru-edn-as edn-demo Person)
                 %{} Person (:name |Chen) (:age 23)
-              assert= 'a $ .unwrap $ &try-parse-cirru-edn Result "|do 'a"
+              assert= 'a $ parse-cirru-edn-as "|do 'a" Symbol
               assert=
                 {} $ :code $ cirru-quote (+ 1 2 3)
-                .unwrap $ &try-parse-cirru-edn Result "|{} $ :code $ quote (+ 1 2 3)"
-              assert= (:: :a 1)
-                .unwrap $ &try-parse-cirru-edn Result "|:: :a 1"
+                parse-cirru-edn-as "|{} $ :code $ quote (+ 1 2 3)" $ Map Tag CirruQuote
+              assert= (Option :some 1)
+                parse-cirru-edn-as "|%:: :Option :some 1" $ Option Number
               assert= :cirru-quote $ &type-of $ parse-cirru "|a b"
               let
                   tree $ parse-cirru "|a b"
@@ -163,12 +163,12 @@
           :code $ quote $ defn test-edn-comment () (log-title "|Testing edn comment")
             assert=
               [] 1 2 (; comment) 3
-              .unwrap $ &try-parse-cirru-edn Result "|[] 1 2 (; comment) 3"
+              parse-cirru-edn-as "|[] 1 2 (; comment) 3" $ List Number
             assert=
               {} (:a 1) (:b 2) (; comment)
-              .unwrap $ &try-parse-cirru-edn Result "|{} (:a 1) (:b 2)"
-            assert= (:: :a 1)
-              .unwrap $ &try-parse-cirru-edn Result "|:: :a (; comment) 1"
+              parse-cirru-edn-as "|{} (:a 1) (:b 2)" $ Map Tag Number
+            assert= (Option :some 1)
+              parse-cirru-edn-as "|%:: :Option :some (; comment) 1" $ Option Number
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'test-imported-type-names $ %{} 'CodeEntry (:doc |)

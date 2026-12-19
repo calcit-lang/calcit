@@ -37,6 +37,16 @@ related:
   - **保留能力**：CLI 调试子命令 `calcit eval`（先编译再执行一次性代码片段）以及编译期宏代码生成/反射原语（`defmacro`、`&data-to-code`、`&extract-code-into-edn`）完整保留。
   - **迁移方式**：将依赖运行时动态构造并求值代码的逻辑迁移至编译期 `defmacro`；交互式或脚本化验证一次性表达式使用 `calcit eval` CLI 子命令。
 
+## 0.68.0 破坏性变更：退役开放解析原语 `&try-parse-cirru-edn` / `&try-parse-json`
+
+内部开放解析原语 `&try-parse-cirru-edn` 与 `&try-parse-json`（均返回 `Result Dynamic String`）已在 `0.68.0` 中移除。
+
+- **阻断与提示**：继续调用 `&try-parse-cirru-edn` 或 `&try-parse-json` 会在预处理阶段直接报 `E_REMOVED_CORE_FUNCTION` 并提示迁移入口。
+- **迁移方式**：
+  - Cirru EDN 解析改用封闭 ADT `edn:parse`（返回 `Result EdnValue String`）或类型驱动的 `try-parse-cirru-edn-as` / `parse-cirru-edn-as`（返回 `Result T String` / `T`）。
+  - JSON 解析改用封闭 ADT `json:parse`（返回 `Result JsonValue String`），再结合 `try-decode-map-as` / `decode-map-as` 解码到目标名义类型。
+  - `decode-map-as` / `try-decode-map-as` 在 Native/JS 上保留开放宿主与线缆输入边界；在 Perceus WASM/WASI 上严格限定封闭输入（`JsonValue`、`EdnValue`、`Map`、`List`），无动态回退。
+
 ## 即将推出的变更：`hint-fn` 重命名为 `fn-type`
 
 局部函数签名标注关键字从 `hint-fn` 重命名为更贴合语义的 `fn-type`（例如 `fn-type $ Fn Number (-> Number)`、`fn-type Async`）。

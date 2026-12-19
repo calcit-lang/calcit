@@ -7,28 +7,6 @@ use crate::util::number::is_integer;
 use cirru_parser::Cirru;
 use serde_json::{Map, Number, Value};
 
-/// Parse JSON text into a nominal Result enum without throwing exceptions.
-pub fn try_parse(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
-  if xs.len() != 2 {
-    return err_arity("&try-parse-json expected 2 arguments", xs);
-  }
-  let [result_type @ Calcit::EnumDef(_), Calcit::Str(content)] = xs else {
-    let msg = format!(
-      "&try-parse-json expected the Result enum definition and a string, but received: {} and {}",
-      type_of(std::slice::from_ref(&xs[0]))?.lisp_str(),
-      type_of(std::slice::from_ref(&xs[1]))?.lisp_str()
-    );
-    return CalcitErr::err_str(CalcitErrKind::Type, msg);
-  };
-  let parsed = serde_json::from_str::<Value>(content)
-    .map_err(|err| format!("json-parse expected valid JSON string, got parse error: {err}"))
-    .and_then(|value| json_to_calcit(value).map_err(|err| err.msg));
-  match parsed {
-    Ok(value) => new_named_enum_value(&[result_type.to_owned(), Calcit::tag("ok"), value]),
-    Err(message) => new_named_enum_value(&[result_type.to_owned(), Calcit::tag("err"), Calcit::new_str(message)]),
-  }
-}
-
 /// Parse JSON text into a closed nominal `Result<JsonValue, String>` without throwing exceptions.
 pub fn try_parse_value(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   if xs.len() != 3 {
@@ -84,32 +62,6 @@ pub fn pretty(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
       xs,
       format_proc_examples_hint(&CalcitProc::JsonPretty).unwrap_or_default(),
     ),
-  }
-}
-
-fn json_to_calcit(value: Value) -> Result<Calcit, CalcitErr> {
-  match value {
-    Value::Null => Ok(Calcit::Nil),
-    Value::Bool(flag) => Ok(Calcit::Bool(flag)),
-    Value::Number(number) => number
-      .as_f64()
-      .map(Calcit::Number)
-      .ok_or_else(|| CalcitErr::use_str(CalcitErrKind::Type, format!("json number cannot fit into calcit number: {number}"))),
-    Value::String(text) => Ok(Calcit::new_str(text)),
-    Value::Array(items) => {
-      let mut values = Vec::with_capacity(items.len());
-      for item in items {
-        values.push(json_to_calcit(item)?);
-      }
-      Ok(Calcit::from(values))
-    }
-    Value::Object(entries) => {
-      let mut map = rpds::HashTrieMap::new_sync();
-      for (key, value) in entries {
-        map.insert_mut(Calcit::tag(&key), json_to_calcit(value)?);
-      }
-      Ok(Calcit::Map(map))
-    }
   }
 }
 

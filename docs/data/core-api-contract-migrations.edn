@@ -1,6 +1,26 @@
 
 {}
   :migrations $ []
+    {} (:family |definitions) (:issue |#3629)
+      :reason "|retired_open_parse_primitive_&try-parse-cirru-edn_in_0.68.0_in_favor_of_closed_edn:parse_and_try-parse-cirru-edn-as"
+      :version |0.68.0
+      :before $ {} (:declaration nil)
+        :name 'calcit.core/&try-parse-cirru-edn
+        :runtime-arity $ {} (:max 2) (:min 2)
+        :schema $ quote $ {} (:kind :fn) (:open :decode)
+          :args $ [] 'EnumDef 'String
+          :return $ :: 'Result 'Dynamic 'String
+      :after nil
+    {} (:family |definitions) (:issue |#3629)
+      :reason "|retired_open_parse_primitive_&try-parse-json_in_0.68.0_in_favor_of_closed_json:parse_and_try-decode-map-as"
+      :version |0.68.0
+      :before $ {} (:declaration nil)
+        :name 'calcit.core/&try-parse-json
+        :runtime-arity $ {} (:max 2) (:min 2)
+        :schema $ quote $ {} (:kind :fn) (:open :decode)
+          :args $ [] 'EnumDef 'String
+          :return $ :: 'Result 'Dynamic 'String
+      :after nil
     {} (:family |definitions) (:issue |#3423)
       :reason "|retired_nil->option_in_0.65.0_alongside_NullableOrigin_Inferred"
       :version |0.65.0

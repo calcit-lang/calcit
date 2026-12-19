@@ -5538,14 +5538,6 @@
           :schema $ quote $ Fn EnumDef String
             -> $ Result CirruQuote String
           :tags $ #{} :builtin :dynamic :internal
-        '&try-parse-cirru-edn $ %{} 'CodeEntry
-          :doc "|内部 Cirru EDN 解析边界；显式接收 Result 原型，将语法失败收敛为 Result :err，供内部测试与 backend lowering 使用；用户代码请使用 `edn:parse` 或 `try-parse-cirru-edn-as`。"
-          :code $ quote $ def &try-parse-cirru-edn &runtime-implementation
-          :examples $ []
-          :schema $ quote $ Fn EnumDef String
-            -> $ Result Dynamic String
-            :open :decode
-          :tags $ #{} :builtin :dynamic :internal
         '&try-parse-cirru-list $ %{} 'CodeEntry
           :doc "|内部 Cirru 列表解析边界；显式接收 Result 原型，将语法失败收敛为 Result :err，供 try-parse-cirru-list 使用。"
           :code $ quote $ def &try-parse-cirru-list &runtime-implementation
@@ -5560,14 +5552,6 @@
           :schema $ quote $ Fn EnumDef EnumDef String
             -> $ Result EdnValue String
           :tags $ #{} :builtin :internal
-        '&try-parse-json $ %{} 'CodeEntry
-          :doc "|内部 JSON 解析边界；显式接收 Result 原型，将语法失败收敛为 Result :err，供 backend lowering 使用；用户代码请使用 `json:parse` 与 `try-decode-map-as`。"
-          :code $ quote $ def &try-parse-json &runtime-implementation
-          :examples $ []
-          :schema $ quote $ Fn EnumDef String
-            -> $ Result Dynamic String
-            :open :decode
-          :tags $ #{} :builtin :dynamic :internal
         '&try-parse-json-value $ %{} 'CodeEntry
           :doc "|内部封闭 JSON 解析边界；显式接收 Result 与 JsonValue 原型，将语法失败收敛为 Result :err，供 json:parse 与 backend lowering 使用。"
           :code $ quote $ def &try-parse-json-value &runtime-implementation
@@ -8626,9 +8610,8 @@
                   fns $ assert-type ([] contains?) (List Dynamic)
                   dyn-contains $ assert-type (&list:nth fns 0)
                     Fn Dynamic Dynamic (-> Bool) (:open :reflect)
-                  open-key $ &list:nth
-                    .unwrap $ &try-parse-cirru-edn Result "|[] :a"
-                    , 0
+                  open-keys $ assert-type ([] :a) (List Dynamic)
+                  open-key $ &list:nth open-keys 0
                 do
                   assert= |rejected $ try
                     dyn-contains ([] 1 2) open-key
@@ -9148,7 +9131,7 @@
             quote $ assert= -4 $ dec -3
           :schema $ quote $ Fn Number (-> Number)
         'decode-map-as $ %{} 'CodeEntry
-          :doc "|Decode an evaluated Calcit value into a typed Struct or other closed data shape. Syntax: (decode-map-as value TypeExpr). Struct maps are decoded recursively; an already-constructed Struct is accepted only when its nominal definition, fields, and payload types match, and the original value is retained if decoding does not transform any field. Unknown keys and missing required fields fail with a path. Missing Option fields become `Option :none` and present raw values become `Option :some value`. Explicit Dynamic leaves are allowed only at this runtime boundary. Use this instead of ad-hoc read-field or Lilac validators for host/JSON maps. Native and JavaScript support this syntax; WASM does not currently support typed decoder syntaxes."
+          :doc "|Decode an evaluated Calcit value into a typed Struct or other closed data shape. Syntax: (decode-map-as value TypeExpr). Struct maps are decoded recursively; already-nominal Struct inputs are rejected at compile time. Unknown keys and missing required fields fail with a path. Missing Option fields become `Option :none` and present raw values become `Option :some value`. Explicit Dynamic leaves are allowed only at this runtime boundary. Native and JavaScript accept open host/wire inputs; Perceus WASM/WASI enforces closed `JsonValue`, `EdnValue`, `Map`, or `List` wire inputs with full static closure."
           :code $ quote $ def decode-map-as &runtime-implementation
           :examples $ []
             quote $ let
@@ -17795,7 +17778,7 @@
                   fn (message) message
               :tags $ #{} :core :unit
         'try-decode-map-as $ %{} 'CodeEntry
-          :doc "|Decode an evaluated Calcit value into a compile-time-derived type and return Result<T,String>. Runtime shape failures become :err with a structural path; invalid TypeExpr decoder derivation remains a compile-time error. Syntax: (try-decode-map-as value TypeExpr). Native and JavaScript are supported; WASM typed decoding is not yet supported."
+          :doc "|Decode an evaluated Calcit value into a compile-time-derived type and return Result<T,String>. Runtime shape failures become :err with a structural path; invalid TypeExpr decoder derivation and already-nominal Struct inputs remain compile-time errors. Syntax: (try-decode-map-as value TypeExpr). Native and JavaScript accept open host/wire inputs; Perceus WASM/WASI enforces closed `JsonValue`, `EdnValue`, `Map`, or `List` wire inputs with full static closure."
           :code $ quote $ def try-decode-map-as &runtime-implementation
           :examples $ []
             quote $ try-decode-map-as 1 'Number
@@ -17841,7 +17824,9 @@
               :tags $ #{} :unit
             %{} 'TestEntry (:name |decoded-ref-keeps-original-alias-open)
               :code $ quote $ let
-                  original $ ref $ .unwrap (&try-parse-cirru-edn Result "|do 1")
+                  xs $ assert-type ([] 1 |x) (List Dynamic)
+                  idx $ if (= 1 1) 0 1
+                  original $ ref $ &list:nth xs idx
                   alias original
                 match
                   try-decode-map-as original $ Ref Number
@@ -17858,7 +17843,9 @@
               :tags $ #{} :ref-alias-boundary :unit
             %{} 'TestEntry (:name |rejected-ref-decode-preserves-original)
               :code $ quote $ let
-                  original $ ref $ .unwrap (&try-parse-cirru-edn Result "|do |bad")
+                  xs $ assert-type ([] |bad 1) (List Dynamic)
+                  idx $ if (= 1 1) 0 1
+                  original $ ref $ &list:nth xs idx
                   alias original
                 match
                   try-decode-map-as original $ Ref Number
@@ -18519,19 +18506,20 @@
                 assert= 4 @calls
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |rejects-open-non-number-indices)
-              :code $ quote $ do
-                assert= |rejected $ try
-                  .update
-                    .unwrap $ &try-parse-cirru-edn Result "|[] 1"
-                    .unwrap $ &try-parse-cirru-edn Result |:bad
-                    fn (x) x
-                  fn (message) |rejected
-                assert= |rejected $ try
-                  .update
-                    .unwrap $ &try-parse-cirru-edn Result "|:: :entry 1"
-                    .unwrap $ &try-parse-cirru-edn Result |:bad
-                    fn (x) x
-                  fn (message) |rejected
+              :code $ quote $ let
+                  open-vals $ assert-type
+                    [] ([] 1) (:: :entry 1) :bad
+                    List Dynamic
+                  open-list $ &list:nth open-vals 0
+                  open-enum $ &list:nth open-vals 1
+                  open-key $ &list:nth open-vals 2
+                do
+                  assert= |rejected $ try
+                    .update open-list open-key $ fn (x) x
+                    fn (message) |rejected
+                  assert= |rejected $ try
+                    .update open-enum open-key $ fn (x) x
+                    fn (message) |rejected
               :tags $ #{} :core :unit
         'wait-ms $ %{} 'CodeEntry
           :doc "|同步等待整数毫秒并返回 Result<Unit,String>；允许 0..4294967295，不做隐式舍入。"
