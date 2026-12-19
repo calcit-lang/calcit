@@ -277,42 +277,67 @@
             -> $ List Dynamic
             :open :reflect
           :tags $ #{} :builtin :internal :state
-          :tests $ [] $ %{} 'TestEntry (:name |freezes-heterogeneous-members-in-order)
-            :code $ quote $ let
-                buf $ &buf-list:new
-              assert-type buf BufList
-              assert= :buf-list $ &type-of buf
-              &buf-list:push buf 1
-              &buf-list:concat buf $ [] |x
-              let
-                  frozen $ &buf-list:to-list buf
-                &buf-list:push buf 2
-                assert= 3 $ &buf-list:count buf
-                assert= ([] 1 |x) frozen
-                assert= ([] 1 |x 2) (&buf-list:to-list buf)
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |freezes-heterogeneous-members-in-order)
+              :code $ quote $ let
+                  buf $ &buf-list:new
+                assert-type buf BufList
+                assert= :buf-list $ &type-of buf
+                &buf-list:push buf 1
+                &buf-list:concat buf $ [] |x
+                let
+                    frozen $ &buf-list:to-list buf
+                  &buf-list:push buf 2
+                  assert= 3 $ &buf-list:count buf
+                  assert= ([] 1 |x) frozen
+                  assert= ([] 1 |x 2) (&buf-list:to-list buf)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |freezes-homogeneous-numbers-in-order)
+              :code $ quote $ let
+                  buf $ &buf-list:new
+                assert-type buf BufList
+                &buf-list:push buf 10
+                &buf-list:concat buf $ [] 20 30
+                let
+                    frozen $ &buf-list:to-list buf
+                  &buf-list:push buf 40
+                  assert= 4 $ &buf-list:count buf
+                  assert= ([] 10 20 30) frozen
+                  assert= ([] 10 20 30 40) (&buf-list:to-list buf)
+              :tags $ #{} :core :unit
         '&buffer $ %{} 'CodeEntry
-          :doc "|internal function for buffer operations\nSyntax: (&buffer & bytes)\nParams: bytes (zero or more byte numbers or two-digit hex strings)\nReturns: buffer object\nCreates an immutable binary buffer (0 arguments produces an empty buffer)"
+          :doc "|internal function for buffer operations\nSyntax: (&buffer & bytes)\nParams: bytes (zero or more BufferByte values: byte numbers 0..=255 or two-digit hex strings)\nReturns: buffer object\nCreates an immutable binary buffer (0 arguments produces an empty buffer)"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn (& Dynamic) (-> Buffer) (:open :decode)
+          :schema $ quote $ Fn (& BufferByte) (-> Buffer)
           :tags $ #{} :builtin :internal :state
-          :tests $ [] $ %{} 'TestEntry (:name |empty-buffer-roundtrip-and-length)
-            :code $ quote $ let
-                empty-buf $ &buffer
-                from-empty $ .to-utf8-bytes |
-                sample $ &buffer |0a |ff 1
-              assert= empty-buf from-empty
-              assert= "|(&buffer)" $ .debug empty-buf
-              assert= 0 $ .len empty-buf
-              assert= 0 $ .count empty-buf
-              assert= 0 $ count empty-buf
-              assert= 0 $ &buffer:count empty-buf
-              assert= 3 $ .len sample
-              assert= 3 $ .count sample
-              assert= 3 $ count sample
-              assert= 3 $ &buffer:count sample
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |empty-buffer-roundtrip-and-length)
+              :code $ quote $ let
+                  empty-buf $ &buffer
+                  from-empty $ .to-utf8-bytes |
+                  sample $ &buffer |0a |ff 1
+                assert= empty-buf from-empty
+                assert= "|(&buffer)" $ .debug empty-buf
+                assert= 0 $ .len empty-buf
+                assert= 0 $ .count empty-buf
+                assert= 0 $ count empty-buf
+                assert= 0 $ &buffer:count empty-buf
+                assert= 3 $ .len sample
+                assert= 3 $ .count sample
+                assert= 3 $ count sample
+                assert= 3 $ &buffer:count sample
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |mixed-number-and-hex-string-bytes)
+              :code $ quote $ let
+                  from-nums $ &buffer 10 255 1
+                  from-hex $ &buffer |0a |ff |01
+                  mixed $ &buffer |0a 255 |01
+                assert-type mixed Buffer
+                assert= from-nums from-hex
+                assert= from-nums mixed
+                assert= "|(&buffer 0a ff 01)" $ .debug mixed
+              :tags $ #{} :core :unit
         '&buffer:count $ %{} 'CodeEntry
           :doc "|internal primitive for getting the byte length of a Buffer; public code should use .len or count.\nSyntax: (&buffer:count buf)\nParams: buf (Buffer)\nReturns: Number"
           :code $ quote &runtime-implementation
@@ -2575,6 +2600,15 @@
           :examples $ []
           :schema $ quote $ Fn EnumDef StructDef String String Bool (-> Dynamic) (:open :intrinsic)
           :tags $ #{} :builtin :file :internal :io :wasi
+          :tests $ [] $ %{} 'TestEntry (:name |missing-path-returns-typed-result-err)
+            :code $ quote $ let
+                shallow $ &fs-read-dir Result FsPath |/calcit-core-missing-dir-3612 "|read-dir failed"
+                walked $ &fs-read-dir Result FsPath |/calcit-core-missing-dir-3612 "|walk-dir failed" true
+              assert-type shallow $ Result (List FsPath) String
+              assert-type walked $ Result (List FsPath) String
+              assert= true $ .err? shallow
+              assert= true $ .err? walked
+            :tags $ #{} :core :unit
         '&fs-read-text $ %{} 'CodeEntry
           :doc "|内部 UTF-8 文件读取边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
@@ -5848,6 +5882,22 @@
           :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
+        'BufferByte $ %{} 'CodeEntry
+          :doc "|A single byte operand accepted by &buffer: either a byte Number (0..=255) or a two-digit hex String (such as |0a or |ff)."
+          :code $ quote $ defunion BufferByte Number String
+          :examples $ []
+          :schema $ quote UnionDef
+          :tags $ #{} :core :type
+          :tests $ [] $ %{} 'TestEntry (:name |accepts-number-and-string-members)
+            :code $ quote $ let
+                describe $ fn (x)
+                  fn-type $ Fn BufferByte $ -> String
+                  match x
+                    (Number n) (str |num: n)
+                    (String s) (str |hex: s)
+              assert= |num:10 $ describe 10
+              assert= |hex:ff $ describe |ff
+            :tags $ #{} :core :unit
         'CirruNode $ %{} 'CodeEntry
           :doc "|A Cirru tree as plain data: a leaf is its token String, a list is a List of nodes. Since 0.35.0 it is the element type of CirruQuote .to-list and .parse-cirru-list results (#2556)."
           :code $ quote $ defunion CirruNode String (List CirruNode)
