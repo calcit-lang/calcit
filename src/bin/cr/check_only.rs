@@ -100,12 +100,11 @@ pub(crate) fn run_check_only_with_output(entries: &ProgramEntries, emit_output: 
 }
 
 fn verify_static_core_entries_if_eligible(entries: &ProgramEntries) -> Result<(), String> {
-  calcit::typed_ir_eval::verify_static_core_entry_if_eligible(&entries.init_ns, &entries.init_def).map_err(|err| err.headline())?;
+  let mut roots: Vec<(&str, &str)> = vec![(&entries.init_ns, &entries.init_def)];
   if entries.reload_ns != entries.init_ns || entries.reload_def != entries.init_def {
-    calcit::typed_ir_eval::verify_static_core_entry_if_eligible(&entries.reload_ns, &entries.reload_def)
-      .map_err(|err| err.headline())?;
+    roots.push((&entries.reload_ns, &entries.reload_def));
   }
-  Ok(())
+  calcit::typed_ir_eval::verify_static_core_entries_if_eligible(&roots).map_err(|err| err.headline())
 }
 
 /// Eval snippets and the public-definition preflight keep ordinary checking;
@@ -271,7 +270,7 @@ pub(crate) fn run_js_check_only_if_eligible(entries: &ProgramEntries) -> Result<
 }
 
 fn validate_typed_js_check_only_if_eligible(entries: &ProgramEntries) -> Result<(), String> {
-  let Ok(compiled) = program::clone_reachable_compiled_program_snapshot() else {
+  let Ok(compiled) = program::clone_entry_compiled_program_snapshot() else {
     return Ok(());
   };
   let Ok(typed_program) = calcit::typed_ir::lower_compiled_program(&compiled, None) else {
@@ -382,7 +381,7 @@ fn check_entries_before_banner(entries: &ProgramEntries, emit_output: bool, prov
 }
 
 fn validate_typed_js_check_only(entries: &ProgramEntries) -> Result<(), String> {
-  let compiled = program::clone_reachable_compiled_program_snapshot()?;
+  let compiled = program::clone_entry_compiled_program_snapshot()?;
   let typed_program = calcit::typed_ir::lower_compiled_program(&compiled, None)?;
   let emit_options = codegen::typed_ir_codegen::TypedJsEmitOptions {
     reload_fn: Some(entries.reload_fn.to_string()),

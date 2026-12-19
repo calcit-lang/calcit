@@ -38,7 +38,7 @@ mod tests;
 pub use entry::{
   NativeTypedIrAttempt, VerifiedNativeTypedProgram, eval_verified_native_typed_ir, lower_and_verify_native_entry,
   program_has_dynamic_type_defs, program_has_open_family_type, program_has_unresolved_type_slot, run_verified_native_typed_ir,
-  try_run_native_typed_ir, verify_static_core_entry_if_eligible,
+  try_run_native_typed_ir, verify_static_core_entries_if_eligible, verify_static_core_entry_if_eligible,
 };
 pub use evaluator::TypedIrEvaluator;
 

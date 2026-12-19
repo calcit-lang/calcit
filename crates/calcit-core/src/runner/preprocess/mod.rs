@@ -1045,7 +1045,7 @@ pub fn preprocess_expr(
     // only pass them onward. Derive this dependency from the shared contract.
     ensure_ns_def_compiled(calcit::CORE_NS, definition, check_warnings, call_stack)?;
   }
-  if scope_types.has_refinements() && !condition_evidence::preserves_locals(&processed, scope_types) {
+  if has_assignable_refinements(scope_types) && !condition_evidence::preserves_locals(&processed, scope_types) {
     invalidate_assignable_refinements(scope_types);
   }
   if matches!(expr, Calcit::Symbol { .. }) {

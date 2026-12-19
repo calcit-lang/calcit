@@ -135,9 +135,13 @@ fn visit_sequence<'a, const EFFECTS_ONLY: bool, const PORTABLE: bool>(
     let Some(prefix) = common(result.truthy.take(), result.falsey.take()) else {
       return result;
     };
-    let mut body_scope = scope.clone();
-    body_scope.extend(prefix.facts.clone());
-    let current = visit::<EFFECTS_ONLY, PORTABLE>(form, &body_scope, &body_aliases, remaining, depth + 1);
+    let current = if EFFECTS_ONLY || prefix.facts.is_empty() {
+      visit::<EFFECTS_ONLY, PORTABLE>(form, scope, &body_aliases, remaining, depth + 1)
+    } else {
+      let mut body_scope = scope.clone();
+      body_scope.extend(prefix.facts.clone());
+      visit::<EFFECTS_ONLY, PORTABLE>(form, &body_scope, &body_aliases, remaining, depth + 1)
+    };
     if !current.preserves_locals() {
       body_aliases.clear();
     }
@@ -443,11 +447,15 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
         (condition.falsey, items.get(3).unwrap_or(&Calcit::Unit)),
       ] {
         if let Some(path) = path {
-          let mut branch_scope = scope.clone();
-          branch_scope.extend(path.facts.clone());
           let empty_aliases = HashMap::new();
           let branch_aliases = if path.preserves_locals { aliases } else { &empty_aliases };
-          let branch = visit::<EFFECTS_ONLY, PORTABLE>(branch, &branch_scope, branch_aliases, remaining, depth + 1);
+          let branch = if EFFECTS_ONLY || path.facts.is_empty() {
+            visit::<EFFECTS_ONLY, PORTABLE>(branch, scope, branch_aliases, remaining, depth + 1)
+          } else {
+            let mut branch_scope = scope.clone();
+            branch_scope.extend(path.facts.clone());
+            visit::<EFFECTS_ONLY, PORTABLE>(branch, &branch_scope, branch_aliases, remaining, depth + 1)
+          };
           result.truthy = common(result.truthy, following(&path, branch.truthy));
           result.falsey = common(result.falsey, following(&path, branch.falsey));
         }
