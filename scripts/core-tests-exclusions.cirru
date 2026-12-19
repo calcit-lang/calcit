@@ -406,6 +406,8 @@
       |calcit.core/&fn:bind#preserves-lazy-construction-and-effects "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/&fn:map#preserves-construction-and-callback-effects "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/&fn:mappend#calls-f-then-g-once-without-changing-input "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
+      |calcit.core/&list:foldl-shortcut#fold-step-empty-skips-callback "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
+      |calcit.core/&list:foldl-shortcut#fold-step-stops-without-calling-after-stop "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/&map:filter#visits-original-pairs-once-in-order "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/and#short-circuits-side-effects "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/any?#short-circuits-list-set-and-map "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
