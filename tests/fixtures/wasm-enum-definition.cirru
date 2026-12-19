@@ -220,7 +220,7 @@
         'check-repacked! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn check-repacked! ()
             let
-                p $ Pair :pair true false
+                p $ assert-type (Pair :pair true false) Dynamic
                 q $ &enum:assoc p 1 |text
                 r $ &enum:assoc q 1 |again
                 anon $ &enum:assoc (AltEnum :pair true false) 1 |text
