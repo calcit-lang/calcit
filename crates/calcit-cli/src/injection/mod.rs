@@ -96,7 +96,7 @@ pub fn inject_platform_apis() {
       stability: RegisteredProcStability::Public,
       docs_hint: Some(Arc::from("Fix: use native runtime and pass (lib-name method ...args).")),
       callback_last: false,
-      type_signature: Some(try_dylib_signature.clone()),
+      type_signature: Some(try_dylib_signature),
       tags: proc_tags(["interop", "io"]),
     },
   );
@@ -132,6 +132,29 @@ pub fn inject_platform_apis() {
       ..Default::default()
     },
   );
+  let native_async_capability_type = Arc::new(CalcitTypeAnnotation::TypeRef(
+    Arc::from("calcit.core/NativeAsyncCapability"),
+    Arc::new(vec![]),
+  ));
+  let async_dylib_signature = ProcTypeSignature {
+    arg_types: vec![
+      Arc::new(CalcitTypeAnnotation::String),
+      Arc::new(CalcitTypeAnnotation::String),
+      Arc::new(CalcitTypeAnnotation::Variadic(calcit_core::calcit::DYNAMIC_TYPE.clone())),
+    ],
+    return_type: native_async_capability_type.clone(),
+  };
+  let try_async_dylib_signature = ProcTypeSignature {
+    arg_types: vec![
+      Arc::new(CalcitTypeAnnotation::String),
+      Arc::new(CalcitTypeAnnotation::String),
+      Arc::new(CalcitTypeAnnotation::Variadic(calcit_core::calcit::DYNAMIC_TYPE.clone())),
+    ],
+    return_type: Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Result"),
+      Arc::new(vec![native_async_capability_type, Arc::new(CalcitTypeAnnotation::String)]),
+    )),
+  };
   builtins::register_import_proc_with_descriptor(
     "&call-dylib-edn-fn",
     call_dylib_edn_fn,
@@ -142,8 +165,8 @@ pub fn inject_platform_apis() {
       stability: RegisteredProcStability::Public,
       docs_hint: Some(Arc::from("Fix: use native runtime and put callback fn as last argument.")),
       callback_last: true,
+      type_signature: Some(async_dylib_signature),
       tags: proc_tags(["interop", "io"]),
-      ..Default::default()
     },
   );
   builtins::register_import_proc_with_descriptor(
@@ -156,7 +179,7 @@ pub fn inject_platform_apis() {
       stability: RegisteredProcStability::Public,
       docs_hint: Some(Arc::from("Fix: use native runtime and put callback fn as last argument.")),
       callback_last: true,
-      type_signature: Some(try_dylib_signature),
+      type_signature: Some(try_async_dylib_signature),
       tags: proc_tags(["interop", "io"]),
     },
   );
