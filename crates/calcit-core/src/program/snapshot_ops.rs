@@ -82,25 +82,29 @@ pub fn clone_compiled_program_snapshot() -> Result<CompiledProgram, String> {
   let mut compiled: CompiledProgram = PROGRAM_COMPILED_DATA_STATE.read().expect("read compiled program data").to_owned();
   let tasks = collect_snapshot_fill_tasks(&compiled);
 
+  let mut built_any = false;
   for task in tasks {
     let ns = task.ns.clone();
     let def = task.def.clone();
     if let Some(compiled_def) = build_snapshot_fill_compiled_def(task) {
       let compiled_file = compiled.entry(ns).or_insert_with(|| CompiledFileData { defs: HashMap::new() });
       compiled_file.defs.insert(def, compiled_def);
+      built_any = true;
     }
   }
 
   // Filling an unused source definition can synthesize a nominal method
   // callable and compile further dependencies. Keep those actual compiled
   // definitions as well as snapshot-only fallbacks, before codegen freezes its view.
-  for (ns, file) in PROGRAM_COMPILED_DATA_STATE.read().expect("read compiled program data").iter() {
-    let compiled_file = compiled
-      .entry(ns.clone())
-      .or_insert_with(|| CompiledFileData { defs: HashMap::new() });
-    compiled_file
-      .defs
-      .extend(file.defs.iter().map(|(name, definition)| (name.clone(), definition.clone())));
+  if built_any {
+    for (ns, file) in PROGRAM_COMPILED_DATA_STATE.read().expect("read compiled program data").iter() {
+      let compiled_file = compiled
+        .entry(ns.clone())
+        .or_insert_with(|| CompiledFileData { defs: HashMap::new() });
+      compiled_file
+        .defs
+        .extend(file.defs.iter().map(|(name, definition)| (name.clone(), definition.clone())));
+    }
   }
 
   Ok(compiled)
@@ -125,22 +129,26 @@ pub fn clone_reachable_compiled_program_snapshot() -> Result<CompiledProgram, St
       // A runtime-only definition referenced by compiled code is kept
       // wherever it lives, as the full snapshot does.
       .filter(|task| task.referenced_by_compiled || scope.contains(&task.ns));
+    let mut built_any = false;
     for task in tasks {
       let ns = task.ns.clone();
       let def = task.def.clone();
       if let Some(compiled_def) = build_snapshot_fill_compiled_def(task) {
         let compiled_file = compiled.entry(ns).or_insert_with(|| CompiledFileData { defs: HashMap::new() });
         compiled_file.defs.insert(def, compiled_def);
+        built_any = true;
       }
     }
     // Filling can compile further dependencies; keep them, as the full
     // snapshot does, and fill their namespaces in the next round.
-    for (ns, file) in PROGRAM_COMPILED_DATA_STATE.read().expect("read compiled program data").iter() {
-      let compiled_file = compiled
-        .entry(ns.clone())
-        .or_insert_with(|| CompiledFileData { defs: HashMap::new() });
-      for (name, definition) in &file.defs {
-        compiled_file.defs.insert(name.clone(), definition.clone());
+    if built_any {
+      for (ns, file) in PROGRAM_COMPILED_DATA_STATE.read().expect("read compiled program data").iter() {
+        let compiled_file = compiled
+          .entry(ns.clone())
+          .or_insert_with(|| CompiledFileData { defs: HashMap::new() });
+        for (name, definition) in &file.defs {
+          compiled_file.defs.insert(name.clone(), definition.clone());
+        }
       }
     }
     pending = compiled.keys().filter(|ns| !scope.contains(*ns)).cloned().collect();
@@ -185,30 +193,109 @@ pub(super) fn extend_with_import_closure(scope: &mut HashSet<Arc<str>>, roots: V
 /// source definition. It is intended for read-only dependency queries after
 /// callers have explicitly compiled their roots.
 pub fn clone_existing_compiled_program() -> CompiledProgram {
-  PROGRAM_COMPILED_DATA_STATE.read().expect("read compiled program data").clone()
+  PROGRAM_COMPILED_DATA_STATE.read().expect("read compiled program data").to_owned()
+}
+
+/// Clone only the already-compiled definitions needed to lower a bundled-core
+/// synthetic test entry `(init_ns, init_def)`: the entry itself, its directly
+/// referenced definitions (for signature/nominal lookup), and transitively
+/// referenced non-core or synthesized `:impl-` callables.
+///
+/// Avoids cloning all 1,000+ bundled `calcit.core` definitions on every unit test.
+pub fn clone_compiled_core_test_closure(init_ns: &str, init_def: &str) -> CompiledProgram {
+  let state = PROGRAM_COMPILED_DATA_STATE.read().expect("read compiled program data");
+  let mut result: CompiledProgram = HashMap::new();
+  let mut expanded: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+  let mut queue: Vec<(Arc<str>, Arc<str>)> = vec![(Arc::from(init_ns), Arc::from(init_def))];
+
+  while let Some((ns, def)) = queue.pop() {
+    if !expanded.insert((ns.clone(), def.clone())) {
+      continue;
+    }
+    let Some(entry) = state.get(ns.as_ref()).and_then(|file| file.defs.get(def.as_ref())) else {
+      continue;
+    };
+    result
+      .entry(ns.clone())
+      .or_insert_with(|| CompiledFileData { defs: HashMap::new() })
+      .defs
+      .entry(def.clone())
+      .or_insert_with(|| entry.clone());
+
+    if let Some(meta) = &entry.synthesized_impl
+      && let Some(owner) = meta.impl_owner.as_deref()
+      && let Some(type_cand) = owner.split(':').next()
+      && let Some(owner_entry) = state.get(ns.as_ref()).and_then(|file| file.defs.get(type_cand))
+    {
+      result
+        .entry(ns.clone())
+        .or_insert_with(|| CompiledFileData { defs: HashMap::new() })
+        .defs
+        .entry(Arc::from(type_cand))
+        .or_insert_with(|| owner_entry.clone());
+    }
+
+    let mut refs = Vec::new();
+    collect_compiled_dep_keys(&entry.preprocessed_code, &mut refs);
+    for (ref_ns, ref_def) in refs {
+      let Some(ref_entry) = state.get(ref_ns.as_ref()).and_then(|file| file.defs.get(ref_def.as_ref())) else {
+        continue;
+      };
+      result
+        .entry(ref_ns.clone())
+        .or_insert_with(|| CompiledFileData { defs: HashMap::new() })
+        .defs
+        .entry(ref_def.clone())
+        .or_insert_with(|| ref_entry.clone());
+
+      let should_recurse =
+        !crate::calcit::is_bundled_core_ns(ref_ns.as_ref()) || ref_def.contains(":impl-") || ref_entry.synthesized_impl.is_some();
+      if should_recurse {
+        queue.push((ref_ns, ref_def));
+      }
+    }
+  }
+
+  result
 }
 
 /// Restore the compiled cache on drop unless the caller commits the new cache.
+/// Uses an O(1) undo-log frame instead of deep-cloning the compiled program map.
 /// Like other program-state mutations, this requires exclusive compiler ownership.
-pub struct CompiledProgramCheckpoint(Option<CompiledProgram>);
+pub struct CompiledProgramCheckpoint {
+  id: Option<u64>,
+}
 
 impl CompiledProgramCheckpoint {
   /// Keep the current cache instead of restoring the checkpoint on drop.
+  /// If nested inside an outer checkpoint, transfers undo entries to the parent frame.
   pub fn commit(mut self) {
-    self.0 = None;
+    if let Some(id) = self.id.take() {
+      PROGRAM_COMPILED_DATA_STATE
+        .write()
+        .unwrap_or_else(|error| error.into_inner())
+        .commit_checkpoint(id);
+    }
   }
 }
 
 impl Drop for CompiledProgramCheckpoint {
   fn drop(&mut self) {
-    if let Some(saved) = self.0.take() {
-      *PROGRAM_COMPILED_DATA_STATE.write().unwrap_or_else(|error| error.into_inner()) = saved;
+    if let Some(id) = self.id.take() {
+      PROGRAM_COMPILED_DATA_STATE
+        .write()
+        .unwrap_or_else(|error| error.into_inner())
+        .rollback_checkpoint(id);
     }
   }
 }
 
 pub fn checkpoint_compiled_program() -> CompiledProgramCheckpoint {
-  CompiledProgramCheckpoint(Some(clone_existing_compiled_program()))
+  let id = PROGRAM_COMPILED_DATA_STATE
+    .write()
+    .expect("push compiled program checkpoint")
+    .push_checkpoint();
+  CompiledProgramCheckpoint { id: Some(id) }
 }
 
 /// Snapshot the set of already-compiled non-bundled `(ns, def)` keys so
@@ -232,13 +319,7 @@ pub fn snapshot_non_bundled_compiled_keys() -> HashSet<(Arc<str>, Arc<str>)> {
 /// that were not present in `prior_keys`.
 pub fn prune_new_non_bundled_compiled_keys(prior_keys: &HashSet<(Arc<str>, Arc<str>)>) {
   let mut state = PROGRAM_COMPILED_DATA_STATE.write().expect("write compiled program data");
-  for (ns, file) in state.iter_mut() {
-    if crate::calcit::is_bundled_core_ns(ns.as_ref()) {
-      continue;
-    }
-    file.defs.retain(|def, _| prior_keys.contains(&(ns.clone(), def.clone())));
-  }
-  state.retain(|ns, file| crate::calcit::is_bundled_core_ns(ns.as_ref()) || !file.defs.is_empty());
+  state.retain_defs(|ns, def, _| crate::calcit::is_bundled_core_ns(ns.as_ref()) || prior_keys.contains(&(ns.clone(), def.clone())));
 }
 
 /// Install one explicitly named source namespace for an isolated compiler test.

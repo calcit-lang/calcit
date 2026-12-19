@@ -750,7 +750,7 @@ fn clear_runtime_caches_for_changes_clears_transitive_dependents() {
 
     {
       let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("seed compiled data");
-      compiled.insert(
+      compiled.data_mut_for_test().insert(
         Arc::from("app.main"),
         CompiledFileData {
           defs: HashMap::from([
@@ -814,6 +814,7 @@ fn clear_runtime_caches_for_changes_expands_namespace_header_invalidation() {
 
   {
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("seed compiled data");
+    let compiled = compiled.data_mut_for_test();
     compiled.insert(
       Arc::from("app.main"),
       CompiledFileData {
@@ -880,6 +881,7 @@ fn clear_runtime_caches_for_reload_clears_selected_packages_and_dependents() {
 
   {
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("seed compiled data");
+    let compiled = compiled.data_mut_for_test();
     compiled.insert(
       Arc::from("app.main"),
       CompiledFileData {
@@ -945,6 +947,7 @@ fn clear_runtime_caches_for_reload_with_reload_libs_clears_all_namespaces() {
 
   {
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("seed compiled data");
+    let compiled = compiled.data_mut_for_test();
     compiled.insert(
       Arc::from("app.main"),
       CompiledFileData {
@@ -1246,7 +1249,7 @@ fn removed_source_def_changes_still_invalidate_transitive_dependents() {
 
   {
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("seed compiled data");
-    compiled.extend(HashMap::from([
+    compiled.data_mut_for_test().extend(HashMap::from([
       (
         Arc::from("app.main"),
         CompiledFileData {
@@ -1413,7 +1416,7 @@ fn snapshot_keeps_referenced_runtime_only_defs() {
 
   {
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("seed compiled data");
-    compiled.insert(
+    compiled.data_mut_for_test().insert(
       Arc::from("app.consumer"),
       CompiledFileData {
         defs: HashMap::from([(Arc::from("use-shared"), compiled_def_for_test(consumer_def, vec![runtime_def]))]),
@@ -1443,7 +1446,7 @@ fn snapshot_skips_unserializable_referenced_runtime_only_defs() {
 
   {
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("seed compiled data");
-    compiled.insert(
+    compiled.data_mut_for_test().insert(
       Arc::from("app.consumer"),
       CompiledFileData {
         defs: HashMap::from([(Arc::from("use-shared-atom"), compiled_def_for_test(consumer_def, vec![runtime_def]))]),
@@ -1533,6 +1536,7 @@ fn lenient_compiled_fallback_backfills_runtime_cache() {
   {
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("adjust compiled kind");
     compiled
+      .data_mut_for_test()
       .get_mut("app.compiled")
       .and_then(|file| file.defs.get_mut("callable"))
       .expect("compiled callable")
@@ -1764,6 +1768,7 @@ fn compiled_executable_code_only_exposes_executable_kinds() {
   {
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("adjust compiled kind");
     compiled
+      .data_mut_for_test()
       .get_mut("app.compiled")
       .and_then(|file| file.defs.get_mut("callable"))
       .expect("compiled callable")
@@ -1778,6 +1783,7 @@ fn compiled_executable_code_only_exposes_executable_kinds() {
   {
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("adjust compiled kind");
     compiled
+      .data_mut_for_test()
       .get_mut("app.compiled")
       .and_then(|file| file.defs.get_mut("callable"))
       .expect("compiled callable")
@@ -1952,7 +1958,7 @@ fn incremental_metadata_only_change_replaces_metadata_and_invalidates_dependents
   let keep_def = ensure_def_id("app.consumer", "keep");
   {
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("seed compiled data");
-    compiled.extend(HashMap::from([
+    compiled.data_mut_for_test().extend(HashMap::from([
       (
         Arc::from("app.inc"),
         CompiledFileData {
@@ -2219,7 +2225,7 @@ fn incremental_changes_apply_all_namespaces_or_none() {
   let demo_def = ensure_def_id("app.a", "demo");
   {
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("seed compiled data");
-    compiled.insert(
+    compiled.data_mut_for_test().insert(
       Arc::from("app.a"),
       CompiledFileData {
         defs: HashMap::from([(Arc::from("demo"), compiled_def_for_test(demo_def, vec![]))]),
@@ -2441,7 +2447,7 @@ fn reload_preserves_program_and_caches_when_impls_validation_fails() {
   write_runtime_ready("app.m", "P", Calcit::Number(42.0)).expect("seed runtime value for P");
   {
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("seed compiled cache");
-    compiled.insert(
+    compiled.data_mut_for_test().insert(
       Arc::from("app.m"),
       CompiledFileData {
         defs: HashMap::from([(Arc::from("P"), compiled_def_for_test(p_id, vec![]))]),
@@ -2708,4 +2714,114 @@ fn impl_attach_normalizes_trait_aliases() {
   );
   let dup_err = impl_attach::attach_source_impls(&mut dup_alias_and_origin).expect_err("duplicate impl via alias must fail");
   assert!(dup_err.starts_with("[E_DUPLICATE_TRAIT_IMPL] app.m/P"), "{dup_err}");
+}
+
+fn compiled_def_with_version(def_id: DefId, version_id: u32) -> CompiledDef {
+  let mut def = compiled_def_for_test(def_id, vec![]);
+  def.version_id = version_id;
+  def
+}
+
+#[test]
+fn compiled_program_checkpoint_rollback_restores_all_mutation_kinds() {
+  let _guard = lock_program_test_state();
+  reset_program_test_state();
+
+  let a1 = register_program_def_id("app.a", "d1");
+  let a2 = register_program_def_id("app.a", "d2");
+  let b1 = register_program_def_id("app.b", "d1");
+  let c1 = register_program_def_id("app.c", "d1");
+  let d1 = register_program_def_id("app.d", "d1");
+
+  write_compiled_def("app.a", "d1", compiled_def_with_version(a1, 10));
+  write_compiled_def("app.a", "d2", compiled_def_with_version(a2, 20));
+  write_compiled_def("app.b", "d1", compiled_def_with_version(b1, 30));
+
+  {
+    let _cp = checkpoint_compiled_program();
+    // Insert into existing ns and brand-new ns.
+    write_compiled_def("app.a", "d3", compiled_def_with_version(c1, 40));
+    write_compiled_def("app.c", "d1", compiled_def_with_version(c1, 50));
+    // Overwrite existing def twice.
+    write_compiled_def("app.a", "d1", compiled_def_with_version(a1, 11));
+    write_compiled_def("app.a", "d1", compiled_def_with_version(a1, 12));
+    // Remove single def and remove whole namespace.
+    remove_compiled_def("app.a", "d2");
+    remove_compiled_ns("app.b");
+    // Clear entire compiled cache and insert fresh entry after clear.
+    PROGRAM_COMPILED_DATA_STATE.write().expect("clear compiled data").clear();
+    write_compiled_def("app.d", "d1", compiled_def_with_version(d1, 99));
+
+    assert_eq!(lookup_compiled_def("app.d", "d1").map(|d| d.version_id), Some(99));
+    assert!(lookup_compiled_def("app.a", "d1").is_none());
+  }
+
+  // Exact original state must be restored.
+  assert_eq!(lookup_compiled_def("app.a", "d1").map(|d| d.version_id), Some(10));
+  assert_eq!(lookup_compiled_def("app.a", "d2").map(|d| d.version_id), Some(20));
+  assert_eq!(lookup_compiled_def("app.b", "d1").map(|d| d.version_id), Some(30));
+  assert!(lookup_compiled_def("app.a", "d3").is_none());
+  assert!(lookup_compiled_def("app.c", "d1").is_none());
+  assert!(lookup_compiled_def("app.d", "d1").is_none());
+  let state = PROGRAM_COMPILED_DATA_STATE.read().expect("read compiled state");
+  assert_eq!(state.len(), 2);
+}
+
+#[test]
+fn compiled_program_checkpoint_nested_commit_rollback_and_prune() {
+  let _guard = lock_program_test_state();
+  reset_program_test_state();
+
+  let a1 = register_program_def_id("app.a", "d1");
+  let a2 = register_program_def_id("app.a", "d2");
+  let b1 = register_program_def_id("app.b", "d1");
+  write_compiled_def("app.a", "d1", compiled_def_with_version(a1, 1));
+
+  // Case 1: inner commits, outer rolls back -> both inner and outer mutations undone.
+  {
+    let _outer = checkpoint_compiled_program();
+    write_compiled_def("app.a", "d2", compiled_def_with_version(a2, 2));
+    {
+      let inner = checkpoint_compiled_program();
+      write_compiled_def("app.a", "d1", compiled_def_with_version(a1, 100));
+      write_compiled_def("app.b", "d1", compiled_def_with_version(b1, 200));
+      inner.commit();
+    }
+    assert_eq!(lookup_compiled_def("app.a", "d1").map(|d| d.version_id), Some(100));
+    assert_eq!(lookup_compiled_def("app.b", "d1").map(|d| d.version_id), Some(200));
+  }
+  assert_eq!(lookup_compiled_def("app.a", "d1").map(|d| d.version_id), Some(1));
+  assert!(lookup_compiled_def("app.a", "d2").is_none());
+  assert!(lookup_compiled_def("app.b", "d1").is_none());
+
+  // Case 2: inner rolls back (including prune + clear), outer commits -> only outer mutations persist.
+  {
+    let outer = checkpoint_compiled_program();
+    write_compiled_def("app.a", "d2", compiled_def_with_version(a2, 2));
+    let prior_keys = snapshot_non_bundled_compiled_keys();
+    {
+      let _inner = checkpoint_compiled_program();
+      write_compiled_def("app.b", "d1", compiled_def_with_version(b1, 3));
+      prune_new_non_bundled_compiled_keys(&prior_keys);
+      remove_compiled_def("app.a", "d1");
+      PROGRAM_COMPILED_DATA_STATE.write().expect("clear compiled data").clear();
+    }
+    assert_eq!(lookup_compiled_def("app.a", "d1").map(|d| d.version_id), Some(1));
+    assert_eq!(lookup_compiled_def("app.a", "d2").map(|d| d.version_id), Some(2));
+    assert!(lookup_compiled_def("app.b", "d1").is_none());
+    outer.commit();
+  }
+  assert_eq!(lookup_compiled_def("app.a", "d1").map(|d| d.version_id), Some(1));
+  assert_eq!(lookup_compiled_def("app.a", "d2").map(|d| d.version_id), Some(2));
+
+  // Case 3: panic unwind rolls back cleanly without poisoning the store.
+  let panic_result = std::panic::catch_unwind(|| {
+    let _cp = checkpoint_compiled_program();
+    write_compiled_def("app.a", "d1", compiled_def_with_version(a1, 999));
+    remove_compiled_def("app.a", "d2");
+    panic!("simulated panic inside checkpoint");
+  });
+  assert!(panic_result.is_err());
+  assert_eq!(lookup_compiled_def("app.a", "d1").map(|d| d.version_id), Some(1));
+  assert_eq!(lookup_compiled_def("app.a", "d2").map(|d| d.version_id), Some(2));
 }

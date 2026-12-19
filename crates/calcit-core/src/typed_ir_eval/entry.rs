@@ -236,7 +236,26 @@ fn format_core_lint_errors(errors: &[CoreLintError]) -> String {
 /// Snapshot the reachable compiled program, lower it to [`TypedProgram`], and
 /// prune to the static closure reachable from `(init_ns, init_def)`.
 fn lower_and_prune_entry_program(init_ns: &str, init_def: &str) -> Result<TypedProgram, CalcitErr> {
-  let compiled = {
+  let is_core_synthetic_test = is_bundled_core_ns(init_ns) && init_def.starts_with("&calcit:test:");
+  let compiled = if is_core_synthetic_test {
+    let closure = program::clone_compiled_core_test_closure(init_ns, init_def);
+    if closure.get(init_ns).is_some_and(|file| file.defs.contains_key(init_def)) {
+      closure
+    } else {
+      let prior_non_bundled = program::snapshot_non_bundled_compiled_keys();
+      let snapshot_result = program::clone_reachable_compiled_program_snapshot();
+      program::prune_new_non_bundled_compiled_keys(&prior_non_bundled);
+      snapshot_result.map_err(|msg| {
+        CalcitErr::use_msg_stack_location_with_code(
+          CalcitErrKind::Unexpected,
+          format!("failed to snapshot compiled program for Native Typed Core IR: {msg}"),
+          NATIVE_TYPED_IR_ERROR_CODE,
+          &CallStackList::default(),
+          None,
+        )
+      })?
+    }
+  } else {
     // Speculative sibling compilation inside `clone_reachable_compiled_program_snapshot`
     // must not leave unchecked non-bundled sibling defs in `PROGRAM_COMPILED_DATA_STATE`,
     // while keeping the bundled `calcit.core` compiled cache warm across tests.
@@ -256,10 +275,12 @@ fn lower_and_prune_entry_program(init_ns: &str, init_def: &str) -> Result<TypedP
 
   let mut target_namespaces: HashSet<String> = compiled
     .keys()
-    .filter(|ns| !is_bundled_core_ns(ns.as_ref()) || ns.as_ref() == init_ns)
+    .filter(|ns| !is_bundled_core_ns(ns.as_ref()) || (!is_core_synthetic_test && ns.as_ref() == init_ns))
     .map(|ns| ns.to_string())
     .collect();
-  target_namespaces.insert(init_ns.to_owned());
+  if !is_core_synthetic_test {
+    target_namespaces.insert(init_ns.to_owned());
+  }
 
   let mut typed_program = lower_compiled_program(&compiled, Some(&target_namespaces)).map_err(|msg| {
     CalcitErr::use_msg_stack_location_with_code(
@@ -271,13 +292,46 @@ fn lower_and_prune_entry_program(init_ns: &str, init_def: &str) -> Result<TypedP
     )
   })?;
 
+  // For bundled-core synthetic tests, sibling core defs were not lowered into
+  // `typed_program.modules`; expose their schemas in `external_schemas` so
+  // Core Lint has the exact same type metadata as the full-lower-then-prune path.
+  if is_core_synthetic_test {
+    for (ns, file) in &compiled {
+      if !is_bundled_core_ns(ns.as_ref()) {
+        continue;
+      }
+      let lowered_defs = typed_program.modules.get(ns.as_ref()).map(|m| &m.defs);
+      for (def_name, entry) in &file.defs {
+        if lowered_defs.is_some_and(|defs| defs.contains_key(def_name.as_ref())) {
+          continue;
+        }
+        let fallback_ty = match &entry.preprocessed_code {
+          Calcit::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
+          Calcit::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
+          _ => {
+            if let Some(trait_def) = runner::preprocess::lookup_source_backed_trait_def(ns, def_name) {
+              Arc::new(CalcitTypeAnnotation::trait_bound(Arc::new(trait_def)))
+            } else {
+              entry.schema.clone()
+            }
+          }
+        };
+        if !matches!(fallback_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+          typed_program
+            .external_schemas
+            .entry((ns.clone(), def_name.clone()))
+            .or_insert(fallback_ty);
+        }
+      }
+    }
+  }
+
   // Prune to the entry-reachable static closure so unrelated sibling definitions do not
   // pollute per-entry verification, while keeping every definition reachable from the entry.
   // For synthetic definition-attached `:tests` living inside a bundled core namespace
   // (`calcit.core/&calcit:test:<n>`), treat only the test wrapper itself as the lowered
   // unit and move sibling bundled core schemas into `external_schemas`, matching how user
   // namespaces call `calcit.core` definitions without auditing core's internal bodies.
-  let is_core_synthetic_test = is_bundled_core_ns(init_ns) && init_def.starts_with("&calcit:test:");
   let reachable = if is_core_synthetic_test {
     let mut kept: BTreeSet<(Arc<str>, Arc<str>)> = BTreeSet::new();
     let mut queue: Vec<(Arc<str>, Arc<str>)> = vec![(Arc::from(init_ns), Arc::from(init_def))];
