@@ -2282,11 +2282,19 @@ fn try_call_dylib_edn_returns_result_without_deprecated_try_and_gates_static_cor
   .expect("write try-call-dylib snapshot");
 
   let annotated = fs::read_to_string(&snap).expect("read snapshot");
-  for call in [
-    "&try-call-dylib-edn |/nonexistent/libcalcit_missing.dylib |paste",
-    "&try-call-dylib-edn-fn |/nonexistent/libcalcit_missing.dylib |paste (fn (event) event)",
+  for (call, ok_branch) in [
+    (
+      "&try-call-dylib-edn |/nonexistent/libcalcit_missing.dylib |paste",
+      "(:ok v) (try-decode-map-as v String)",
+    ),
+    (
+      "&try-call-dylib-edn-fn |/nonexistent/libcalcit_missing.dylib |paste (fn (event) event)",
+      "(:ok cap) (do (ffi:task cap) (Result :ok |ok))",
+    ),
   ] {
-    let source = annotated.replace("&try-call-dylib-edn |/nonexistent/libcalcit_missing.dylib |paste", call);
+    let source = annotated
+      .replace("&try-call-dylib-edn |/nonexistent/libcalcit_missing.dylib |paste", call)
+      .replace("(:ok v) (try-decode-map-as v String)", ok_branch);
     let ok = check_all_defs_edn(&source);
     assert!(ok.is_ok(), "declared dylib I/O failed:\n{}", format_check_diagnostics(&ok));
     let unannotated = check_all_defs_edn(&source.replace("(:open :decode) (:features :io)", "(:open :decode)"));
