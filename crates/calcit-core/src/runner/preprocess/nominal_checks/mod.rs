@@ -33,4 +33,5 @@ pub use type_safety::{PerceusRefSafeModeGuard, perceus_ref_safe_mode};
 pub(super) use type_safety::{
   reject_cyclic_ref_types_in_definition, reject_non_hashable_collection_types_in_definition,
   reject_opaque_component_handle_construction, reject_opaque_js_callable_construction,
+  reject_opaque_native_async_capability_construction,
 };

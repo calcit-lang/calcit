@@ -1455,3 +1455,27 @@
         :runtime-arity $ {} (:max 2) (:min 1)
         :schema $ quote $ {} (:kind :fn) (:return 'String)
           :args $ [] (:: 'List 'CirruNode) 'Bool
+    {} (:family |definitions) (:version |0.68.0) (:issue |#3630)
+      :reason "|replace_FfiTask_raw_Dynamic_with_opaque_NativeAsyncCapability"
+      :before $ {} (:failure |显式宿主边界，raw_仍为_Dynamic，不扩大到业务值)
+        :name 'calcit.core/FfiTask
+        :runtime-arity nil
+        :declaration $ quote $ defstruct FfiTask (:raw 'Dynamic)
+        :schema $ quote 'StructDef
+      :after $ {} (:failure |显式宿主边界，raw_仍为_Dynamic，不扩大到业务值)
+        :name 'calcit.core/FfiTask
+        :runtime-arity nil
+        :declaration $ quote $ defstruct FfiTask (:raw 'NativeAsyncCapability)
+        :schema $ quote 'StructDef
+    {} (:family |definitions) (:version |0.68.0) (:issue |#3630)
+      :reason "|replace_FfiResponse_raw_Dynamic_with_opaque_NativeAsyncCapability"
+      :before $ {} (:failure |显式宿主边界，raw_仍为_Dynamic，不扩大到业务值)
+        :name 'calcit.core/FfiResponse
+        :runtime-arity nil
+        :declaration $ quote $ defstruct FfiResponse (:raw 'Dynamic)
+        :schema $ quote 'StructDef
+      :after $ {} (:failure |显式宿主边界，raw_仍为_Dynamic，不扩大到业务值)
+        :name 'calcit.core/FfiResponse
+        :runtime-arity nil
+        :declaration $ quote $ defstruct FfiResponse (:raw 'NativeAsyncCapability)
+        :schema $ quote 'StructDef

@@ -110,6 +110,33 @@ pub(in super::super) fn reject_opaque_js_callable_construction(
   Err(CalcitErr::use_msg_stack_location(CalcitErrKind::Type, msg, call_stack, location))
 }
 
+pub(in super::super) fn reject_opaque_native_async_capability_construction(
+  head: &Calcit,
+  args: &CalcitList,
+  call_stack: &CallStackList,
+  location: Option<NodeLocation>,
+) -> Result<(), CalcitErr> {
+  let is_native_async_capability = |value: &Calcit| -> bool {
+    match value {
+      Calcit::Import(CalcitImport { ns, def, .. }) => ns.as_ref() == calcit::CORE_NS && def.as_ref() == "NativeAsyncCapability",
+      Calcit::StructDef(struct_def) => struct_def.definition_ref.as_deref() == Some("calcit.core/NativeAsyncCapability"),
+      _ => false,
+    }
+  };
+  let constructed = is_native_async_capability(head)
+    || (matches!(head, Calcit::Proc(CalcitProc::NativeStruct | CalcitProc::NativeStructFromMap))
+      && args.first().is_some_and(is_native_async_capability));
+  if !constructed {
+    return Ok(());
+  }
+  Err(CalcitErr::use_msg_stack_location(
+    CalcitErrKind::Type,
+    "NativeAsyncCapability is an opaque native async host capability handle and cannot be constructed directly; obtain it from the native async FFI host runtime",
+    call_stack,
+    location,
+  ))
+}
+
 thread_local! {
   static PERCEUS_REF_SAFE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

@@ -1412,6 +1412,7 @@ pub(super) fn preprocess_known_function_call(
           let constructor_args = constructor.drop_left();
           reject_opaque_component_handle_construction(head, &constructor_args, call_stack, call_location.clone())?;
           reject_opaque_js_callable_construction(head, &constructor_args, call_stack, call_location.clone())?;
+          reject_opaque_native_async_capability_construction(head, &constructor_args, call_stack, call_location.clone())?;
           if matches!(head, Calcit::Proc(CalcitProc::NativeNamedEnumNew)) {
             reject_strict_unproven_enum_payload(&constructor_args, scope_types, file_ns, call_stack, call_location.clone())?;
             check_enum_construction(&constructor_args, scope_types, file_ns, def_name, check_warnings);

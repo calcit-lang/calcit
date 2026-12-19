@@ -63,13 +63,22 @@
             let
                 resp $ ffi:response raw
               fn () $ .resolve! resp :ok
-          :schema $ quote $ Fn Dynamic (-> (Fn (-> Unit))) (:open :host)
+          :schema $ quote $ Fn NativeAsyncCapability (-> (Fn (-> Unit)))
         'ok-ffi-task-ops $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn ok-ffi-task-ops (raw)
             let
                 task $ ffi:task raw
               fn () $ .cancel-with! task :shutdown
-          :schema $ quote $ Fn Dynamic (-> (Fn (-> Unit))) (:open :host)
+          :schema $ quote $ Fn NativeAsyncCapability (-> (Fn (-> Unit)))
+        'bad-ffi-response-number $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-ffi-response-number () (ffi:response 123)
+          :schema $ quote $ Fn (-> FfiResponse)
+        'bad-ffi-task-string $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-ffi-task-string () (ffi:task |bad)
+          :schema $ quote $ Fn (-> FfiTask)
+        'bad-ffi-response-unit $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-ffi-response-unit () (ffi:response &unit)
+          :schema $ quote $ Fn (-> FfiResponse)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () &unit
           :schema $ quote $ Fn (-> Unit)

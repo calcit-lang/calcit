@@ -152,11 +152,7 @@ impl NativeAsyncResponseIndex {
   }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct NativeAsyncCapability {
-  pub(super) handle: FfiAsyncHandle,
-  pub(super) kind: FfiAsyncHandleKind,
-}
+pub(super) use calcit_core::wasm::ffi_abi::NativeAsyncCapability;
 
 pub(super) struct NativeAsyncRuntime {
   pub(super) registry: FfiAsyncHandleRegistry<NativeAsyncResource>,
