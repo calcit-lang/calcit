@@ -70,6 +70,55 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalSet(out));
         Ok(out)
       }
+      CalcitTypeAnnotation::Symbol => {
+        let byte_len = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalGet(val_local));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::LocalSet(byte_len));
+        let out = if tag_with_colon {
+          let out_len = self.alloc_local(ValType::I32);
+          self.emit(Instruction::LocalGet(byte_len));
+          self.emit(Instruction::I32Const(1));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalSet(out_len));
+          let dst = self.emit_alloc_bytes_of_len(out_len, DESC_STRING);
+          self.emit(Instruction::LocalGet(dst));
+          self.emit(Instruction::I32Const(b'\'' as i32));
+          self.emit(Instruction::I32Store8(mem_u8(12)));
+          self.emit(Instruction::LocalGet(dst));
+          self.emit(Instruction::I32Const(13));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(val_local));
+          self.emit(Instruction::I32Const(12));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(byte_len));
+          self.emit(Instruction::MemoryCopy { src_mem: 0, dst_mem: 0 });
+          dst
+        } else {
+          let dst = self.emit_alloc_bytes_of_len(byte_len, DESC_STRING);
+          self.emit(Instruction::LocalGet(dst));
+          self.emit(Instruction::I32Const(12));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(val_local));
+          self.emit(Instruction::I32Const(12));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(byte_len));
+          self.emit(Instruction::MemoryCopy { src_mem: 0, dst_mem: 0 });
+          dst
+        };
+        self.emit_rc_drop(val_local);
+        Ok(out)
+      }
+      CalcitTypeAnnotation::Ref(_, _) => {
+        self.emit_rc_drop(val_local);
+        let (addr, len) = self.registry.lookup_string(b"(&ref ...)");
+        let out = self.alloc_local(ValType::I32);
+        self.emit(Instruction::I32Const(addr));
+        self.emit(Instruction::I32Const(len));
+        self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+        self.emit(Instruction::LocalSet(out));
+        Ok(out)
+      }
       CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => {
         self.emit_rc_drop(val_local);
         let (addr, len) = self.registry.lookup_string(b"(&fn)");

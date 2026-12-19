@@ -367,21 +367,80 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::TurnSymbol => {
         self.expect_arity("turn-symbol", args, 1)?;
         if let PerceusExprKind::Literal(TypedLiteral::Str(s)) = &args[0].kind {
-          let id = self.registry.tag_ids.get(s.as_ref()).copied().unwrap_or(0);
-          self.emit(Instruction::I32Const(id));
+          let (addr, len) = self.registry.lookup_string(s.as_bytes());
+          let ptr = self.alloc_local(ValType::I32);
+          self.emit(Instruction::I32Const(addr));
+          self.emit(Instruction::I32Const(len));
+          self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+          self.emit(Instruction::LocalTee(ptr));
+          self.emit(Instruction::LocalGet(ptr));
+          self.emit(Instruction::I32Load(mem_i32(4)));
+          self.emit(Instruction::I32Const(!0xFFFF));
+          self.emit(Instruction::I32And);
+          self.emit(Instruction::I32Const(DESC_SYMBOL));
+          self.emit(Instruction::I32Or);
+          self.emit(Instruction::I32Store(mem_i32(4)));
+          self.emit(Instruction::LocalGet(ptr));
           Ok(())
         } else {
           let eff = self.effective_type(&args[0]);
-          if matches!(eff.as_ref(), CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::Symbol) {
-            self.emit_expr(&args[0])
-          } else {
-            Err(PerceusCodegenError::new(
+          match eff.as_ref() {
+            CalcitTypeAnnotation::Symbol => {
+              self.emit_expr(&args[0])?;
+              if args[0].borrowed {
+                let tmp = self.alloc_local(ValType::I32);
+                self.emit(Instruction::LocalTee(tmp));
+                self.emit(Instruction::Call(FN_RC_DUP));
+                self.emit(Instruction::LocalGet(tmp));
+              }
+              Ok(())
+            }
+            CalcitTypeAnnotation::String => {
+              let src = self.alloc_local(ValType::I32);
+              let byte_len = self.alloc_local(ValType::I32);
+              self.emit_expr(&args[0])?;
+              self.emit(Instruction::LocalTee(src));
+              self.emit(Instruction::I32Load(mem_i32(8)));
+              self.emit(Instruction::LocalSet(byte_len));
+              let dst = self.emit_alloc_bytes_of_len(byte_len, DESC_SYMBOL);
+              self.emit(Instruction::LocalGet(dst));
+              self.emit(Instruction::I32Const(12));
+              self.emit(Instruction::I32Add);
+              self.emit(Instruction::LocalGet(src));
+              self.emit(Instruction::I32Const(12));
+              self.emit(Instruction::I32Add);
+              self.emit(Instruction::LocalGet(byte_len));
+              self.emit(Instruction::MemoryCopy { src_mem: 0, dst_mem: 0 });
+              if !args[0].borrowed {
+                self.emit(Instruction::LocalGet(src));
+                self.emit(Instruction::Call(FN_RC_DROP));
+              }
+              self.emit(Instruction::LocalGet(dst));
+              Ok(())
+            }
+            CalcitTypeAnnotation::Tag => {
+              let tmp = self.alloc_local(ValType::I32);
+              self.emit_expr(&args[0])?;
+              self.emit(Instruction::LocalSet(tmp));
+              let ptr = self.emit_local_to_str(tmp, &CalcitTypeAnnotation::Tag, false, false)?;
+              self.emit(Instruction::LocalGet(ptr));
+              self.emit(Instruction::LocalGet(ptr));
+              self.emit(Instruction::I32Load(mem_i32(4)));
+              self.emit(Instruction::I32Const(!0xFFFF));
+              self.emit(Instruction::I32And);
+              self.emit(Instruction::I32Const(DESC_SYMBOL));
+              self.emit(Instruction::I32Or);
+              self.emit(Instruction::I32Store(mem_i32(4)));
+              self.emit(Instruction::LocalGet(ptr));
+              Ok(())
+            }
+            _ => Err(PerceusCodegenError::new(
               self.owner.to_owned(),
               format!(
-                "E_WASM_TARGET: reachable `{}` cannot compile: turn-symbol requires a static string literal, tag, or symbol on Perceus WASM, got `{eff}`",
+                "E_WASM_TARGET: reachable `{}` cannot compile: turn-symbol requires a string, tag, or symbol on Perceus WASM, got `{eff}`",
                 self.owner
               ),
-            ))
+            )),
           }
         }
       }

@@ -172,7 +172,7 @@ impl TypeRegistry {
           ..
         }) = args.first()
         {
-          self.intern_tag(&EdnTag::new(s.as_ref()));
+          self.intern_string(s.as_bytes());
         }
       }
       CalcitProc::Ref => {

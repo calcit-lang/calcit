@@ -74,7 +74,11 @@ pub(in crate::perceus_codegen) fn is_core_def_eta_expandable(
           return false;
         }
       }
-      calcit_core::calcit::Calcit::Proc(_) => {}
+      calcit_core::calcit::Calcit::Proc(proc) => {
+        if matches!(proc, CalcitProc::FormatCirru) {
+          return false;
+        }
+      }
       _ => return false,
     }
   }

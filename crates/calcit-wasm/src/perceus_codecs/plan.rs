@@ -98,6 +98,9 @@ pub(crate) fn prepare_codecs_for_program(
     plan.uses_sb = true;
     registry.intern_string(b"parse-cirru-list failed: invalid Cirru syntax");
   }
+  if plan.uses_cirru_emit {
+    plan.uses_sb = true;
+  }
   if plan.uses_cirru_parser {
     plan.uses_sb = true;
     registry.intern_string(b"invalid Cirru EDN syntax");
@@ -1274,6 +1277,9 @@ fn scan_expr_for_codecs(
         CalcitProc::ParseCirruList | CalcitProc::NativeTryParseCirruList => {
           plan.uses_cirru_list_parse = true;
         }
+        CalcitProc::FormatCirru | CalcitProc::FormatCirruOneLiner => {
+          plan.uses_cirru_emit = true;
+        }
         CalcitProc::NativeStr | CalcitProc::TurnString | CalcitProc::NativeStrConcat => {
           for a in args {
             let a_eff = resolve_effective_expr_type(a, local_types);
@@ -1415,6 +1421,9 @@ fn scan_combinator_core_callback(
       }
       "edn:parse" | "&edn:parse-pure" => {
         plan.uses_edn_value_parse = true;
+      }
+      "format-cirru" | "format-cirru-one-liner" => {
+        plan.uses_cirru_emit = true;
       }
       _ => {}
     }
@@ -1622,6 +1631,9 @@ fn scan_core_codec_op(
     }
     "parse-cirru-list" | "try-parse-cirru-list" => {
       plan.uses_cirru_list_parse = true;
+    }
+    "format-cirru" | "format-cirru-one-liner" => {
+      plan.uses_cirru_emit = true;
     }
     "try-parse-cirru-edn-as" | "parse-cirru-edn-as" => {
       let Some(PerceusExprKind::Literal(TypedLiteral::Str(shape_json))) = args.get(1).map(|a| &a.kind) else {

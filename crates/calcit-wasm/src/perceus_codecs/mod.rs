@@ -5,6 +5,7 @@
 //! `FN_RC_DROP`, maintaining a single `$live_allocs` ledger with zero leaks on
 //! both `:ok` and `:err` paths.
 
+mod cirru_emit;
 mod cirru_parse;
 mod data_shape;
 mod dispatch;
@@ -38,6 +39,10 @@ pub(crate) use dispatch::{
 };
 pub(crate) use plan::prepare_codecs_for_program;
 
+use cirru_emit::{
+  build_fn_cirru_format_entry, build_fn_cirru_node_kind, build_fn_cirru_one_liner, build_fn_cirru_one_liner_entry,
+  build_fn_cirru_push_inline, build_fn_cirru_push_leaf, build_fn_cirru_write_tree,
+};
 use cirru_parse::{
   build_fn_cirru_alloc_node, build_fn_cirru_append_form, build_fn_cirru_free_arena, build_fn_cirru_has_later_key,
   build_fn_cirru_node_to_val, build_fn_cirru_parse, build_fn_cirru_parse_items, build_fn_cirru_parse_list,
@@ -140,6 +145,7 @@ pub(crate) struct CodecModulePlan {
   uses_json_parse: bool,
   uses_cirru_parser: bool,
   uses_cirru_list_parse: bool,
+  uses_cirru_emit: bool,
   uses_edn_value_parse: bool,
   uses_number_parse: bool,
 
@@ -181,6 +187,13 @@ pub(crate) struct CodecModulePlan {
   fn_cirru_parse_list: u32,
   fn_cirru_node_to_val: u32,
   fn_cirru_parse_list_entry: u32,
+  fn_cirru_push_leaf: u32,
+  fn_cirru_push_inline: u32,
+  fn_cirru_one_liner: u32,
+  fn_cirru_node_kind: u32,
+  fn_cirru_write_tree: u32,
+  fn_cirru_format_entry: u32,
+  fn_cirru_one_liner_entry: u32,
   fn_edn_parse_ev_node: u32,
   fn_edn_parse_ev_entry: u32,
 
@@ -394,6 +407,16 @@ impl CodecModulePlan {
       self.fn_cirru_parse_list_entry = reg(vec![ValType::I32], vec![ValType::I32]);
     }
 
+    if self.uses_cirru_emit {
+      self.fn_cirru_push_leaf = reg(vec![ValType::I32, ValType::I32], vec![]);
+      self.fn_cirru_push_inline = reg(vec![ValType::I32, ValType::I32], vec![]);
+      self.fn_cirru_one_liner = reg(vec![ValType::I32, ValType::I32], vec![]);
+      self.fn_cirru_node_kind = reg(vec![ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_write_tree = reg(vec![ValType::I32; 6], vec![]);
+      self.fn_cirru_format_entry = reg(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_one_liner_entry = reg(vec![ValType::I32], vec![ValType::I32]);
+    }
+
     if self.uses_edn_value_parse {
       self.fn_edn_parse_ev_node = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
       self.fn_edn_parse_ev_entry = reg(vec![ValType::I32], vec![ValType::I32]);
@@ -547,6 +570,16 @@ impl CodecModulePlan {
       code_sec.function(&build_fn_cirru_parse_list(self, io));
       code_sec.function(&build_fn_cirru_node_to_val(self, io));
       code_sec.function(&build_fn_cirru_parse_list_entry(self, env)?);
+    }
+
+    if self.uses_cirru_emit {
+      code_sec.function(&build_fn_cirru_push_leaf(self));
+      code_sec.function(&build_fn_cirru_push_inline(self));
+      code_sec.function(&build_fn_cirru_one_liner(self));
+      code_sec.function(&build_fn_cirru_node_kind());
+      code_sec.function(&build_fn_cirru_write_tree(self));
+      code_sec.function(&build_fn_cirru_format_entry(self, io));
+      code_sec.function(&build_fn_cirru_one_liner_entry(self, io));
     }
 
     if self.uses_edn_value_parse {

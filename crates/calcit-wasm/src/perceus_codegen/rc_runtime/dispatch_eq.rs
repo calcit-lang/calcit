@@ -612,10 +612,14 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
   cg.emit(Instruction::End);
   cg.block_depth -= 1;
 
-  // String & Buffer
+  // String, Symbol & Buffer
   cg.emit(Instruction::LocalGet(desc_a));
   cg.emit(Instruction::I32Const(DESC_STRING));
   cg.emit(Instruction::I32Eq);
+  cg.emit(Instruction::LocalGet(desc_a));
+  cg.emit(Instruction::I32Const(DESC_SYMBOL));
+  cg.emit(Instruction::I32Eq);
+  cg.emit(Instruction::I32Or);
   cg.emit(Instruction::LocalGet(desc_a));
   cg.emit(Instruction::I32Const(DESC_BUFFER));
   cg.emit(Instruction::I32Eq);

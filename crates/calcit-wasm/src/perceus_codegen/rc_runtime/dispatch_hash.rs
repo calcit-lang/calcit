@@ -44,10 +44,14 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_hash_borrow(
   cg.emit(Instruction::I32And);
   cg.emit(Instruction::LocalSet(desc));
 
-  // String & Buffer byte FNV-1a
+  // String, Symbol & Buffer byte FNV-1a
   cg.emit(Instruction::LocalGet(desc));
   cg.emit(Instruction::I32Const(DESC_STRING));
   cg.emit(Instruction::I32Eq);
+  cg.emit(Instruction::LocalGet(desc));
+  cg.emit(Instruction::I32Const(DESC_SYMBOL));
+  cg.emit(Instruction::I32Eq);
+  cg.emit(Instruction::I32Or);
   cg.emit(Instruction::LocalGet(desc));
   cg.emit(Instruction::I32Const(DESC_BUFFER));
   cg.emit(Instruction::I32Eq);

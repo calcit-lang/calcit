@@ -338,6 +338,16 @@ pub(super) fn build_fn_edn_formatter(
       f.instruction(&Instruction::I32Const(b'|' as i32));
       f.instruction(&Instruction::Call(plan.fn_sb_push_cirru_token));
     }
+    CalcitTypeAnnotation::Symbol => {
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::LocalGet(1));
+      f.instruction(&Instruction::I32Const(12));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalGet(1));
+      f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::I32Const(b'\'' as i32));
+      f.instruction(&Instruction::Call(plan.fn_sb_push_cirru_token));
+    }
     CalcitTypeAnnotation::Tag => {
       let mut open = 0usize;
       for (tname, &tid) in &env.registry.tag_ids {
