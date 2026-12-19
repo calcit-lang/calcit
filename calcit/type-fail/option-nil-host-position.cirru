@@ -81,7 +81,7 @@
           :code $ quote $ defn local-do-before-host (m)
             let
                 do $ fn (a b)
-                  hint-fn $ Fn Dynamic Dynamic (-> String)
+                  fn-type $ Fn Dynamic Dynamic (-> String)
                   str b
               js/console.log $ do 1 $ .unwrap-or (get m :a) nil
           :examples $ []

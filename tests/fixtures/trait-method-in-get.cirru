@@ -44,7 +44,7 @@
         'ItemImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl %item ItemOps
             .get-name $ fn (self)
-              hint-fn $ Fn app.model/%item $ -> String
+              fn-type $ Fn app.model/%item $ -> String
               match self $
                 :item text
                 , text

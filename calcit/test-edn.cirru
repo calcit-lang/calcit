@@ -413,7 +413,7 @@
             %{} 'TestEntry (:name |closed-wire-union-option-nil)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
+                    fn-type $ Fn (-> Unit) (:open :host)
                     assert= (Result :ok None)
                       try-decode-map-as
                         .unwrap $ json:parse |null

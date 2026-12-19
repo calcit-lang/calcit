@@ -978,7 +978,7 @@ fn nominal_constructor_context_rejects_wrong_inline_dispatch_input() {
       "declare nominal callback fixture",
     );
   }
-  let positive = "quote $ defn main! ()\n  notify\n    fn (op)\n      hint-fn $ Fn app.main/Op (-> Unit)\n      assert= (Op :clear) op\n      , &unit\n    Props :callback $ fn (d!)\n      d! $ Op :clear\n      , &unit\n  , &unit";
+  let positive = "quote $ defn main! ()\n  notify\n    fn (op)\n      fn-type $ Fn app.main/Op (-> Unit)\n      assert= (Op :clear) op\n      , &unit\n    Props :callback $ fn (d!)\n      d! $ Op :clear\n      , &unit\n  , &unit";
   assert_success(
     &run_calcit(
       &snapshot,

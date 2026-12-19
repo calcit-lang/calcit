@@ -213,7 +213,7 @@
             %{} 'TestEntry (:name |attached-source)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
+                    fn-type $ Fn (-> Unit) (:open :host)
                     assert= true $ nil? $ &map:get (&{} :k nil) :k
                     , &unit
                 run!

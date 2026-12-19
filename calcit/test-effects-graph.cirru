@@ -22,7 +22,7 @@
           :code $ quote $ defref *store 0
           :examples $ []
         'async-hint-helper $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn async-hint-helper (x) (hint-fn Async) x
+          :code $ quote $ defn async-hint-helper (x) (fn-type Async) x
           :examples $ []
         'binding-helper $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn binding-helper (x)
@@ -87,7 +87,7 @@
           :examples $ []
         'nested-async-hint-helper $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn nested-async-hint-helper (callback)
-            hint-fn $ Fn
+            fn-type $ Fn
               Fn Number (-> Unit) (:async)
               -> Unit
             , &unit
@@ -118,7 +118,7 @@
           :schema $ quote Dynamic
         'sync-hint-helper $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn sync-hint-helper (x)
-            hint-fn $ {} $ :async false
+            fn-type $ {} $ :async false
             , x
           :examples $ []
         'tag-caller $ %{} 'CodeEntry (:doc |)

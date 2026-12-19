@@ -57,7 +57,7 @@ ns tests.control_flow_match
 defenum Status (:ok Number) (:err String)
 
 defn check-dup (s)
-  hint-fn $ Fn Status (-> Number)
+  fn-type $ Fn Status (-> Number)
   match s
     (:ok n) n
     (:ok m) m
@@ -81,7 +81,7 @@ ns tests.control_flow_match
 defenum Status (:ok Number) (:err String)
 
 defn bad-nominal (s)
-  hint-fn $ Fn Status (-> Number)
+  fn-type $ Fn Status (-> Number)
   match s
     _ 0
     (:ok n) n
@@ -96,7 +96,7 @@ defn bad-nominal (s)
 ns tests.control_flow_match
 
 defn bad-open (x)
-  hint-fn $ Fn Dynamic (-> Number)
+  fn-type $ Fn Dynamic (-> Number)
   match x
     _ 0
     (:dyn v) 1
@@ -112,7 +112,7 @@ ns tests.control_flow_match
 defenum Status (:ok Number) (:err String)
 
 defn bad-dup-wildcard (s)
-  hint-fn $ Fn Status (-> Number)
+  fn-type $ Fn Status (-> Number)
   match s
     (:ok n) n
     _ 0
@@ -133,7 +133,7 @@ ns tests.control_flow_match
 defenum Status (:ok Number) (:err String)
 
 defn describe (s)
-  hint-fn $ Fn Status (-> String)
+  fn-type $ Fn Status (-> String)
   match s
     (:ok n) (str n)
     (:err msg) msg
@@ -152,7 +152,7 @@ fn anonymous_enum_match_same_tag_different_arities_succeeds_cleanly() {
 ns tests.control_flow_match
 
 defn try-size (x)
-  hint-fn $ Fn Dynamic (-> Number)
+  fn-type $ Fn Dynamic (-> Number)
   match x
     (:dyn) 1
     (:dyn a) 2
@@ -173,19 +173,19 @@ ns tests.control_flow_match
 deftype NumResult (Result Number String)
 
 defn read-num (r)
-  hint-fn $ Fn NumResult (-> Number)
+  fn-type $ Fn NumResult (-> Number)
   match r
     (:ok n) (&+ n 1)
     (:err msg) (count msg)
 
 defn bad-payload (r)
-  hint-fn $ Fn NumResult (-> Number)
+  fn-type $ Fn NumResult (-> Number)
   match r
     (:ok n) (count n)
     (:err _msg) 0
 
 defn read-slot (v)
-  hint-fn $ Fn *slot-res (-> Number)
+  fn-type $ Fn *slot-res (-> Number)
   match v
     (:ok n) (&+ n 1)
     (:err msg) (count msg)
@@ -223,22 +223,22 @@ fn never_scrutinee_avoids_false_not_exhaustive_while_validating_branch_bodies() 
 ns tests.control_flow_match
 
 defn diverge-ok ()
-  hint-fn $ Fn (-> Number)
+  fn-type $ Fn (-> Number)
   match (raise |boom)
     (:ok v) 1
 
 defn diverge-unreachable-ok ()
-  hint-fn $ Fn (-> Number)
+  fn-type $ Fn (-> Number)
   match (unreachable! |dead)
     (:only x) 42
 
 defn diverge-bad-body ()
-  hint-fn $ Fn (-> Number)
+  fn-type $ Fn (-> Number)
   match (raise |boom)
     (:ok _v) (&+ 1 |bad)
 
 defn diverge-bad-wildcard ()
-  hint-fn $ Fn (-> Number)
+  fn-type $ Fn (-> Number)
   match (raise |boom)
     _ 0
     (:ok _v) 1
@@ -272,7 +272,7 @@ fn literal_match_preserves_prepare_phase_for_loop_empty_accumulator() {
 ns tests.control_flow_match
 
 defn loop-lit (n tag)
-  hint-fn $ Fn Number Tag (-> (List Number))
+  fn-type $ Fn Number Tag (-> (List Number))
   loop
       i n
       acc $ []
@@ -304,7 +304,7 @@ defenum Color (:red) (:green)
 defunion Item Number String
 
 defn if-match-empty-containers (flag opt item)
-  hint-fn $ Fn Bool (Option Number) Item (-> (Map String Number))
+  fn-type $ Fn Bool (Option Number) Item (-> (Map String Number))
   if flag
     match opt
       (:some n) ({} (|k n))
@@ -314,7 +314,7 @@ defn if-match-empty-containers (flag opt item)
       (String _s) ({})
 
 defn if-match-empty-list-and-set (flag opt)
-  hint-fn $ Fn Bool (Option Number) (-> (Tuple (List Number) (Set Number)))
+  fn-type $ Fn Bool (Option Number) (-> (Tuple (List Number) (Set Number)))
   []
     if flag
       match opt
@@ -328,7 +328,7 @@ defn if-match-empty-list-and-set (flag opt)
       #{}
 
 defn if-match-bare-tags (flag opt)
-  hint-fn $ Fn Bool (Option Number) (-> Color)
+  fn-type $ Fn Bool (Option Number) (-> Color)
   if flag
     match opt
       (:some _n) :red
@@ -356,17 +356,17 @@ defenum Event (:click)
 defstruct Button (:on-click (Option (Fn Event (-> Unit) (:features :io))))
 
 defn apply-op (f x)
-  hint-fn $ Fn (Fn Number (-> Number)) Number (-> Number)
+  fn-type $ Fn (Fn Number (-> Number)) Number (-> Number)
   f x
 
 defn return-fn-branches (flag)
-  hint-fn $ Fn Bool (-> (Fn Number (-> Number)))
+  fn-type $ Fn Bool (-> (Fn Number (-> Number)))
   if flag
     fn (x) (&+ x 1)
     fn (x) (&+ x 2)
 
 defn call-arg-fn-branches (flag)
-  hint-fn $ Fn Bool (-> Number)
+  fn-type $ Fn Bool (-> Number)
   apply-op
     if flag
       fn (x) (&+ x 10)
@@ -374,11 +374,11 @@ defn call-arg-fn-branches (flag)
     , 5
 
 defn log-event! (e)
-  hint-fn $ Fn Event (-> Unit) (:features :io)
+  fn-type $ Fn Event (-> Unit) (:features :io)
   , &unit
 
 defn struct-callback-branches (flag)
-  hint-fn $ Fn Bool (-> Button) (:features :io)
+  fn-type $ Fn Bool (-> Button) (:features :io)
   Button :on-click $ if flag
     fn (e) (log-event! e)
     fn (e) (log-event! e)

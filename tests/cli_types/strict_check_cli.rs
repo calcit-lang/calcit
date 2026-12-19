@@ -261,7 +261,7 @@ fn enum_slot_accepts_nominal_enum_but_rejects_other_values() {
     &mut doc,
     "demo.main",
     "invoke",
-    "quote $ defn invoke (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f 42)",
+    "quote $ defn invoke (f) (fn-type $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f 42)",
     true,
   );
   let rejected = check_all_defs_edn_doc(&doc);
@@ -310,7 +310,7 @@ fn deftype_enum_slot_preserves_open_enum_calls() {
     &mut doc,
     "demo.main",
     "anonymous",
-    "quote $ defn anonymous (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f $ RemoteOp :send |sample)",
+    "quote $ defn anonymous (f) (fn-type $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f $ RemoteOp :send |sample)",
     false,
   );
   let ok = check_all_defs_edn_doc(&doc);
@@ -324,7 +324,7 @@ fn deftype_enum_slot_preserves_open_enum_calls() {
     &mut doc,
     "demo.main",
     "anonymous",
-    "quote $ defn anonymous (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f 42)",
+    "quote $ defn anonymous (f) (fn-type $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f 42)",
     true,
   );
   let rejected = check_all_defs_edn_doc(&doc);
@@ -359,7 +359,7 @@ fn deftype_struct_slot_preserves_family_and_nominal_boundaries() {
     &mut doc,
     "demo.main",
     "invoke",
-    "quote $ defn invoke (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f 42)",
+    "quote $ defn invoke (f) (fn-type $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f 42)",
     true,
   );
   let rejected = check_all_defs_edn_doc(&doc);
@@ -371,7 +371,7 @@ fn deftype_struct_slot_preserves_family_and_nominal_boundaries() {
     &mut doc,
     "demo.main",
     "invoke",
-    "quote $ defn invoke (f) (hint-fn $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f $ RemoteOp :send |hello)",
+    "quote $ defn invoke (f) (fn-type $ Fn (Fn *dispatch-op (-> Unit)) (-> Unit)) (f $ RemoteOp :send |hello)",
     true,
   );
   set_edn_def(
@@ -2156,10 +2156,10 @@ fn each_method_keeps_the_element_callback_relation() {
     format_check_diagnostics(&ok)
   );
 
-  let typed_callback = "hint-fn $ Fn app.main/Res (-> Unit)";
-  let open_receiver = "hint-fn $ Fn (List app.main/Res) (List app.main/Res) (-> Unit)";
+  let typed_callback = "fn-type $ Fn app.main/Res (-> Unit)";
+  let open_receiver = "fn-type $ Fn (List app.main/Res) (List app.main/Res) (-> Unit)";
   let mismatched = fixture
-    .replace(typed_callback, "hint-fn $ Fn String (-> Unit)")
+    .replace(typed_callback, "fn-type $ Fn String (-> Unit)")
     .replace("assert |kind $ = (:kind r) :font", ", &unit");
   assert_ne!(mismatched, fixture, "callback for another element type: fixture edit should apply");
   let outcome = check_default_edn(&mismatched);
@@ -2172,7 +2172,7 @@ fn each_method_keeps_the_element_callback_relation() {
 
   // Open receiver check relies on the default proof-audit pass.
   let open_source = fixture
-    .replace(open_receiver, "hint-fn $ Fn (List Dynamic) (List Dynamic) (-> Unit)")
+    .replace(open_receiver, "fn-type $ Fn (List Dynamic) (List Dynamic) (-> Unit)")
     .replace(
       ":schema $ quote $ Fn (List app.main/Res) (List app.main/Res) (-> Unit)",
       ":schema $ quote $ Fn (List Dynamic) (List Dynamic) (-> Unit)",
@@ -2193,7 +2193,7 @@ fn keep_going_and_all_defs_fail_on_an_option_erased_to_nil() {
   edit_def_at(
     &snapshot,
     "app.main/erase-field",
-    "quote $ defn erase-field (m) (hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic) (:open :host)) (.unwrap-or (get m :a) nil)",
+    "quote $ defn erase-field (m) (fn-type $ Fn (Map Tag Dynamic) (-> Dynamic) (:open :host)) (.unwrap-or (get m :a) nil)",
   );
   assert_success(
     &run_calcit(
@@ -2490,7 +2490,7 @@ fn later_union_argument_widens_generic_binding() {
       root,
       "app.main",
       "merge-maps",
-      "quote $ defn merge-maps (left right) (hint-fn $ Fn (Map Tag V) (Map Tag V) (-> (Map Tag V)) (:generics V)) (&merge left right)",
+      "quote $ defn merge-maps (left right) (fn-type $ Fn (Map Tag V) (Map Tag V) (-> (Map Tag V)) (:generics V)) (&merge left right)",
       false,
     );
     set_edn_schema(
@@ -2503,7 +2503,7 @@ fn later_union_argument_widens_generic_binding() {
       root,
       "app.main",
       "same-ref",
-      "quote $ defn same-ref (a b) (hint-fn $ Fn (Ref V) (Ref V) (-> Bool) (:generics V)) (identical? a b)",
+      "quote $ defn same-ref (a b) (fn-type $ Fn (Ref V) (Ref V) (-> Bool) (:generics V)) (identical? a b)",
       false,
     );
     set_edn_schema(root, "app.main", "same-ref", "quote $ Fn (Ref V) (Ref V) (-> Bool) (:generics V)");
@@ -2512,7 +2512,7 @@ fn later_union_argument_widens_generic_binding() {
   });
   let body = |calls: &str| {
     format!(
-      "quote $ defn main! () (hint-fn $ Fn (-> Unit)) (let ((overrides $ assert-type ({{}} (:color |red)) (Map Tag app.main/Scalar)) (words $ assert-type ({{}} (:a |x)) (Map Tag String)) (r1 $ assert-type (ref 1) (Ref Number)) (r2 $ assert-type (ref 2) (Ref app.main/Scalar))) {calls} &unit)"
+      "quote $ defn main! () (fn-type $ Fn (-> Unit)) (let ((overrides $ assert-type ({{}} (:color |red)) (Map Tag app.main/Scalar)) (words $ assert-type ({{}} (:a |x)) (Map Tag String)) (r1 $ assert-type (ref 1) (Ref Number)) (r2 $ assert-type (ref 2) (Ref app.main/Scalar))) {calls} &unit)"
     )
   };
   let check = |calls: &str| {
@@ -2778,7 +2778,7 @@ fn quoted_compound_types_are_rejected_until_edit_format() {
   edit_definition(
     &snapshot,
     "xs",
-    "quote $ defn xs () (hint-fn $ Fn (-> (List Number))) (assert-type ([] 1) (List Number))",
+    "quote $ defn xs () (fn-type $ Fn (-> (List Number))) (assert-type ([] 1) (List Number))",
     false,
   );
   set_schema(&snapshot, "xs", "quote $ Fn (-> (List Number))");
@@ -3022,7 +3022,7 @@ fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_cal
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Bool))) (empty? x)))) true",
+      "let ((p (fn (x) (fn-type (Fn FfiResource (-> Bool))) (empty? x)))) true",
       "E_UNKNOWN_METHOD",
     ),
     ("empty? & ([] 42)", "E_UNKNOWN_METHOD"),
@@ -3293,15 +3293,15 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     ("filter (dyn:box 42 Debug) (fn (x) true)", "E_GENERIC_WHERE_BOUND_MISMATCH"),
     ("includes? (dyn:box 42 Debug) :x", "E_FN_ARG_TYPE_MISMATCH"),
     (
-      "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Bool))) (any? x (fn (_y) true))))) true",
+      "let ((p (fn (x) (fn-type (Fn FfiResource (-> Bool))) (any? x (fn (_y) true))))) true",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "let ((p (fn (x) (fn-type (Fn FfiResource (-> Dynamic))) (filter x (fn (_y) true))))) true",
       "E_GENERIC_WHERE_BOUND_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Bool))) (includes? x :k)))) true",
+      "let ((p (fn (x) (fn-type (Fn FfiResource (-> Bool))) (includes? x :k)))) true",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     ("let ((pred any?)) (pred 42 (fn (x) true))", "E_FN_ARG_TYPE_MISMATCH"),
@@ -3315,55 +3315,55 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     ("any? & ([] ([] 1 2) inc)", "E_FN_ARG_TYPE_MISMATCH"),
     ("every? & ([] ([] 1 2) inc)", "E_FN_ARG_TYPE_MISMATCH"),
     (
-      "each & ([] ([] 1 2) (fn (s) (hint-fn (Fn String (-> Number))) 1))",
+      "each & ([] ([] 1 2) (fn (s) (fn-type (Fn String (-> Number))) 1))",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Bool))) (any? x (fn (_y) true))))) true",
+      "let ((p (fn (x) (fn-type (Fn ClosedScalar (-> Bool))) (any? x (fn (_y) true))))) true",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Bool))) (any? x (fn (_y) true))))) true",
+      "let ((p (fn (x) (fn-type (Fn MixedCollection (-> Bool))) (any? x (fn (_y) true))))) true",
       "E_GENERIC_WHERE_BOUND_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Bool))) (any? x (fn (_y) true))))) true",
+      "let ((p (fn (x) (fn-type (Fn (JsNullish (List Number)) (-> Bool))) (any? x (fn (_y) true))))) true",
       "E_GENERIC_WHERE_BOUND_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "let ((p (fn (x) (fn-type (Fn ClosedScalar (-> Dynamic))) (filter x (fn (_y) true))))) true",
       "E_GENERIC_WHERE_BOUND_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "let ((p (fn (x) (fn-type (Fn MixedCollection (-> Dynamic))) (filter x (fn (_y) true))))) true",
       "E_GENERIC_WHERE_BOUND_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "let ((p (fn (x) (fn-type (Fn (JsNullish (List Number)) (-> Dynamic))) (filter x (fn (_y) true))))) true",
       "E_GENERIC_WHERE_BOUND_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Bool))) (includes? x :k)))) true",
+      "let ((p (fn (x) (fn-type (Fn ClosedScalar (-> Bool))) (includes? x :k)))) true",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Bool))) (includes? x 1)))) true",
+      "let ((p (fn (x) (fn-type (Fn MixedCollection (-> Bool))) (includes? x 1)))) true",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Bool))) (includes? x 1)))) true",
+      "let ((p (fn (x) (fn-type (Fn (JsNullish (List Number)) (-> Bool))) (includes? x 1)))) true",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Bool))) (any? x (fn (_y) true))))) true",
+      "let ((p (fn (x) (fn-type (Fn (JsNullish Number) (-> Bool))) (any? x (fn (_y) true))))) true",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "let ((p (fn (x) (fn-type (Fn (JsNullish Number) (-> Dynamic))) (filter x (fn (_y) true))))) true",
       "E_GENERIC_WHERE_BOUND_MISMATCH",
     ),
     (
-      "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Bool))) (includes? x :k)))) true",
+      "let ((p (fn (x) (fn-type (Fn (JsNullish Number) (-> Bool))) (includes? x :k)))) true",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     ("filter (FilterBox :items ([] 1 2)) inc", "E_FN_ARG_TYPE_MISMATCH"),
@@ -3438,7 +3438,7 @@ fn a_single_local_call_uses_positional_evidence_without_assuming_its_result() {
     ("let ((f (fn (v) v))) (f |bad)", "E_FN_RETURN_TYPE_MISMATCH"),
     ("let ((f (fn (v) (&+ v 1)))) (f 41) (f |bad)", "E_FN_ARG_TYPE_MISMATCH"),
     (
-      "let ((f (fn (v) (hint-fn (Fn Number (-> Number))) v))) (f |bad)",
+      "let ((f (fn (v) (fn-type (Fn Number (-> Number))) v))) (f |bad)",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     ("let ((f (fn (v) (&+ v 1))) (fs ([] f))) 42", "E_CALL_ARGUMENT_UNPROVEN"),
@@ -4614,7 +4614,7 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
                 assert= (Some 10) (get & $ [] (next-map!) (next-key!))
                 assert= 8 @*eval-count
                 let ((shadowed first))
-                  let ((shadowed (fn (x) (hint-fn (Fn Number (-> Number))) x)))
+                  let ((shadowed (fn (x) (fn-type (Fn Number (-> Number))) x)))
                     assert= 42 (shadowed 42)
                 assert= :shadow-ok (shadow/run-shadowed)
                 println |indexed-ok
@@ -4624,14 +4624,14 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
           :code $ quote
             defn js-main! ()
               let
-                  f-list $ fn (xs) (hint-fn (Fn (List Number) (-> (Option Number)))) (first xs)
+                  f-list $ fn (xs) (fn-type (Fn (List Number) (-> (Option Number)))) (first xs)
                   f-chain f-list
-                  l-list $ fn (xs) (hint-fn (Fn (List Number) (-> (Option Number)))) (last xs)
-                  n-list $ fn (xs i) (hint-fn (Fn (List Number) Number (-> (Option Number)))) (nth xs i)
-                  g-map $ fn (m k) (hint-fn (Fn (Map Tag Number) Tag (-> (Option Number)))) (get m k)
-                  f-str $ fn (s) (hint-fn (Fn String (-> (Option String)))) (first s)
-                  l-str $ fn (s) (hint-fn (Fn String (-> (Option String)))) (last s)
-                  n-str $ fn (s i) (hint-fn (Fn String Number (-> (Option String)))) (nth s i)
+                  l-list $ fn (xs) (fn-type (Fn (List Number) (-> (Option Number)))) (last xs)
+                  n-list $ fn (xs i) (fn-type (Fn (List Number) Number (-> (Option Number)))) (nth xs i)
+                  g-map $ fn (m k) (fn-type (Fn (Map Tag Number) Tag (-> (Option Number)))) (get m k)
+                  f-str $ fn (s) (fn-type (Fn String (-> (Option String)))) (first s)
+                  l-str $ fn (s) (fn-type (Fn String (-> (Option String)))) (last s)
+                  n-str $ fn (s i) (fn-type (Fn String Number (-> (Option String)))) (nth s i)
                   tup $ assert-type ([] 7 |ok) (Tuple Number String)
                 assert-type (f-list ([] 4)) (Option Number)
                 assert-type (g-map ({} (:a 1)) :a) (Option Number)
@@ -4668,7 +4668,7 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
                 assert= 6 @*eval-count
                 assert= (Some 10) (get & $ [] (next-map!) (next-key!))
                 assert= 8 @*eval-count
-                let ((shadowed (fn (x) (hint-fn (Fn Number (-> Number))) x)))
+                let ((shadowed (fn (x) (fn-type (Fn Number (-> Number))) x)))
                   assert= 42 (shadowed 42)
                 assert= :shadow-ok (shadow/run-shadowed)
                 println |indexed-ok
@@ -4685,7 +4685,7 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
         |probe-arg $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote
             defn probe-arg (n)
-              hint-fn $ Fn Number (-> Dynamic)
+              fn-type $ Fn Number (-> Dynamic)
               , &unit
           :schema $ quote $ Fn Number (-> Dynamic)
 "#;
@@ -4883,7 +4883,7 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
     ("let ((pred first)) (pred n)", vec![4, 2, 1]),
     ("first & $ [] n", vec![4, 2, 1]),
   ] {
-    let form = format!("quote $ defn probe-arg (n) (hint-fn $ Fn Number (-> Dynamic)) $ {body}");
+    let form = format!("quote $ defn probe-arg (n) (fn-type $ Fn Number (-> Dynamic)) $ {body}");
     assert_success(
       &run_calcit(&snapshot, &["edit", "def", "demo.main/probe-arg", "--overwrite", "--code", &form]),
       &format!("set probe-arg for {body}"),
@@ -5223,17 +5223,17 @@ fn static_core_flag_checks_portable_subset_and_enforces_boundaries() {
           :code $ quote $ deftype CountAlias 'Number
         'sum-point $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn sum-point (p)
-            hint-fn $ Fn Point (-> Number)
+            fn-type $ Fn Point (-> Number)
             + (:x p) (:y p)
         'show-value $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn show-value (v)
-            hint-fn $ Fn Value (-> Number)
+            fn-type $ Fn Value (-> Number)
             match v
               (Number n) n
               (Point p) (sum-point p)
         'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> CountAlias)
+            fn-type $ Fn (-> CountAlias)
             show-value (Point :x 1 :y 2)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main
@@ -5272,31 +5272,31 @@ fn static_core_flag_checks_portable_subset_and_enforces_boundaries() {
       :defs $ {}
         'bad-js $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-js (x)
-            hint-fn $ Fn String (-> Unit)
+            fn-type $ Fn String (-> Unit)
             .!log js/console x
         'bad-wasi $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-wasi ()
-            hint-fn $ Fn (-> String)
+            fn-type $ Fn (-> String)
             let ((p $ FsPath :value |demo.txt))
               match (.read-text p)
                 (:ok s) s
                 (:err e) e
         'bad-dynamic $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-dynamic (x)
-            hint-fn $ Fn Dynamic (-> String)
+            fn-type $ Fn Dynamic (-> String)
             , |dyn
         'bad-reflect $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-reflect (x)
-            hint-fn $ Fn (List Number) (-> Bool) (:open :reflect)
+            fn-type $ Fn (List Number) (-> Bool) (:open :reflect)
             list? x
         'bad-nil $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-nil ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             let ((_x nil))
               , &unit
         'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             , &unit
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main
@@ -5378,19 +5378,19 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
           :code $ quote $ defunion RefOrNum Number (Ref Number)
         'read-buf $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn read-buf (v)
-            hint-fn $ Fn BufOrNum (-> Number)
+            fn-type $ Fn BufOrNum (-> Number)
             match v
               (Number n) n
               (Buffer _b) 0
         'read-ref $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn read-ref (v)
-            hint-fn $ Fn RefOrNum (-> Number)
+            fn-type $ Fn RefOrNum (-> Number)
             match v
               (Number n) n
               (Ref r) @r
         'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Number)
+            fn-type $ Fn (-> Number)
             + (read-buf 1) (read-ref 2)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main
@@ -5416,7 +5416,7 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
           :ffi $ {} (:kind :external-object) (:target :browser)
         'use-counter-host $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn use-counter-host (host)
-            hint-fn $ Fn CounterHost (-> Number)
+            fn-type $ Fn CounterHost (-> Number)
             .inc host
           :schema $ quote $ Fn app.host/CounterHost (-> Number)
       :ns $ %{} 'NsEntry (:doc |)
@@ -5425,56 +5425,56 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
       :defs $ {}
         'bad-nested-dyn $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-nested-dyn ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             let ((f $ fn (x)
-                hint-fn $ Fn Dynamic (-> String)
+                fn-type $ Fn Dynamic (-> String)
                 , |ok))
               , &unit
         'bad-nested-js-ffi $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-nested-js-ffi ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             let ((f $ fn (x)
-                hint-fn $ Fn String (-> String) (:features :js-ffi)
+                fn-type $ Fn String (-> String) (:features :js-ffi)
                 , x))
               , &unit
         'bad-unix-time $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-unix-time ()
-            hint-fn $ Fn (-> Number)
+            fn-type $ Fn (-> Number)
             unix-time-ms
         'bad-qualified-list? $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-qualified-list? (xs)
-            hint-fn $ Fn (List Number) (-> Bool)
+            fn-type $ Fn (List Number) (-> Bool)
             calcit.core/list? xs
         'bad-aliased-list? $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-aliased-list? (xs)
-            hint-fn $ Fn (List Number) (-> Bool)
+            fn-type $ Fn (List Number) (-> Bool)
             c/list? xs
         'bad-fs-exists $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-fs-exists (p)
-            hint-fn $ Fn String (-> Bool)
+            fn-type $ Fn String (-> Bool)
             fs/existsSync p
         'bad-buffer-pred $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-buffer-pred (b)
-            hint-fn $ Fn Buffer (-> Bool)
+            fn-type $ Fn Buffer (-> Bool)
             buffer? b
         'use-fspath $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn use-fspath ()
-            hint-fn $ Fn (-> String)
+            fn-type $ Fn (-> String)
             let ((p $ FsPath :value |demo.txt))
               match (.read-text p)
                 (:ok s) s
                 (:err e) e
         'use-stdin $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn use-stdin ()
-            hint-fn $ Fn (-> (Result String String))
+            fn-type $ Fn (-> (Result String String))
             read-stdin-text
         'shadowed-exists $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn shadowed-exists (exists?)
-            hint-fn $ Fn Bool (-> Bool)
+            fn-type $ Fn Bool (-> Bool)
             , exists?
         'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             , &unit
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main
@@ -6228,97 +6228,97 @@ fn static_core_and_dynamic_policy_reject_legacy_js_aliases_and_dynamic_construct
       :defs $ {}
         'bad-js-get $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-js-get (x)
-            hint-fn $ Fn String (-> Unit)
+            fn-type $ Fn String (-> Unit)
             js-get x :k
             , &unit
         'bad-js-set $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-js-set (x)
-            hint-fn $ Fn String (-> Unit)
+            fn-type $ Fn String (-> Unit)
             js-set x :k 1
             , &unit
         'bad-js-delete $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-js-delete (x)
-            hint-fn $ Fn String (-> Bool)
+            fn-type $ Fn String (-> Bool)
             js-delete x :k
         'bad-js-array $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-js-array ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             js-array 1 2
             , &unit
         'bad-js-object $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-js-object ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             js-object (:a 1)
             , &unit
         'bad-raw-js-object $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-raw-js-object ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             &js-object :a 1
             , &unit
         'bad-js-await $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-js-await (x)
-            hint-fn $ Fn String (-> Unit)
+            fn-type $ Fn String (-> Unit)
             js-await x
             , &unit
         'bad-js-for-await $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-js-for-await (x)
-            hint-fn $ Fn String (-> Unit)
+            fn-type $ Fn String (-> Unit)
             js-for-await x
             , &unit
         'bad-to-js-data $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-to-js-data (x)
-            hint-fn $ Fn String (-> Unit)
+            fn-type $ Fn String (-> Unit)
             to-js-data x
             , &unit
         'bad-to-calcit-data $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-to-calcit-data (x)
-            hint-fn $ Fn String (-> Unit)
+            fn-type $ Fn String (-> Unit)
             to-calcit-data x
             , &unit
         'bad-to-cirru-edn $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-to-cirru-edn (x)
-            hint-fn $ Fn String (-> Unit)
+            fn-type $ Fn String (-> Unit)
             to-cirru-edn x
             , &unit
         'bad-extract-cirru-edn $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-extract-cirru-edn (x)
-            hint-fn $ Fn String (-> Unit)
+            fn-type $ Fn String (-> Unit)
             extract-cirru-edn x
             , &unit
         'bad-aget $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-aget (x)
-            hint-fn $ Fn String (-> Unit)
+            fn-type $ Fn String (-> Unit)
             aget x :k
             , &unit
         'bad-aset $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-aset (x)
-            hint-fn $ Fn String (-> Unit)
+            fn-type $ Fn String (-> Unit)
             aset x :k 1
             , &unit
         'bad-core-to-js $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-core-to-js (x)
-            hint-fn $ Fn String (-> Unit)
+            fn-type $ Fn String (-> Unit)
             calcit.core/to-js-data x
             , &unit
         'bad-try $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-try ()
-            hint-fn $ Fn (-> Number)
+            fn-type $ Fn (-> Number)
             try
               + 1 2
               fn (_e) 0
         'bad-anon-enum $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-anon-enum ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             let ((_e $ :: :ok 1))
               , &unit
         'bad-loose-struct $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-loose-struct ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             let ((_s $ %{} _ (:x 1)))
               , &unit
         'bad-dyn-struct $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-dyn-struct (proto)
-            hint-fn $ Fn StructDef (-> Unit)
+            fn-type $ Fn StructDef (-> Unit)
             let ((_s $ %{} proto (:x 1)))
               , &unit
     'app.static-ok $ %{} 'FileEntry
@@ -6331,21 +6331,21 @@ fn static_core_and_dynamic_policy_reject_legacy_js_aliases_and_dynamic_construct
           :code $ quote $ defenum DomainErr (:negative)
         'apply-delta $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn apply-delta (state delta)
-            hint-fn $ Fn AppState Number (-> (Result AppState DomainErr))
+            fn-type $ Fn AppState Number (-> (Result AppState DomainErr))
             let ((next $ + (:count state) delta))
               if (< next 0)
                 Result :err (DomainErr :negative)
                 Result :ok (AppState :count next)
         'step-twice $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn step-twice (state delta)
-            hint-fn $ Fn AppState Number (-> (Result AppState DomainErr))
+            fn-type $ Fn AppState Number (-> (Result AppState DomainErr))
             let?
                 s1 $ apply-delta state delta
                 s2 $ apply-delta s1 delta
               Result :ok s2
         'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Number)
+            fn-type $ Fn (-> Number)
             match (step-twice (AppState :count 1) 2)
               (:ok st) (:count st)
               (:err _e) 0
@@ -6358,11 +6358,11 @@ fn static_core_and_dynamic_policy_reject_legacy_js_aliases_and_dynamic_construct
           :ffi $ {} (:kind :external-object) (:target :browser)
         'read-title $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn read-title (el)
-            hint-fn $ Fn DomTitle (-> String) (:features :js-ffi)
+            fn-type $ Fn DomTitle (-> String) (:features :js-ffi)
             .title el
         'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             , &unit
     'app.dyn-policy $ %{} 'FileEntry
       :ns $ %{} 'NsEntry (:doc |)
@@ -7724,7 +7724,7 @@ fn retired_062_core_apis_and_deprecated_call_audit() {
       :defs $ {{}}
         |main! $ %{{}} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
-            hint-fn Async
+            fn-type Async
             {expr}
             , &unit
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi) (:async)
@@ -7912,7 +7912,7 @@ fn retired_try_apply_and_user_variadic_fail_with_compile_time_errors() {
           :code $ quote $ defn use-var-fn ()
             let
                 f $ fn (a & xs)
-                  hint-fn $ Fn Number (& Number) (-> Number)
+                  fn-type $ Fn Number (& Number) (-> Number)
                   + a $ count xs
               f 1 2 3
           :schema $ quote $ Fn (-> Number)
@@ -8108,7 +8108,7 @@ fn check_only_unifies_typed_ir_and_core_lint_with_js_and_static_core_targets() {
         'BoxMeasure $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Box Measure
             .measure $ fn (self extra)
-              hint-fn $ Fn Box Number (-> Number)
+              fn-type $ Fn Box Number (-> Number)
               &+ (:v self) extra
           :examples $ []
           :schema nil
@@ -8410,7 +8410,7 @@ fn union_match_foldl_empty_map_assoc_does_not_leak_recursive_input_slot() {
 }
 
 #[test]
-fn fn_type_and_legacy_hint_fn_compatibility_and_format_migration() {
+fn fn_type_and_retired_hint_fn_rejection_and_format_migration() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   let source = r#"{} (:package |demo)
@@ -8456,8 +8456,8 @@ fn fn_type_and_legacy_hint_fn_compatibility_and_format_migration() {
     String::from_utf8_lossy(&check_canonical.stderr)
   );
   assert!(
-    !canonical_diag.contains("W_LEGACY_SYNTAX"),
-    "canonical fn-type must not emit W_LEGACY_SYNTAX:\n{canonical_diag}"
+    !canonical_diag.contains("W_LEGACY_SYNTAX") && !canonical_diag.contains("E_REMOVED_SYNTAX"),
+    "canonical fn-type must not emit legacy or removed syntax diagnostics:\n{canonical_diag}"
   );
 
   let legacy_source = source
@@ -8470,15 +8470,22 @@ fn fn_type_and_legacy_hint_fn_compatibility_and_format_migration() {
   fs::write(&snapshot, legacy_source).expect("write legacy hint-fn snapshot");
 
   let check_legacy = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert_success(&check_legacy, "legacy hint-fn remains short-term compatible");
+  assert!(
+    !check_legacy.status.success(),
+    "retired hint-fn must be rejected during preprocessing"
+  );
   let legacy_diag = format!(
     "{}\n{}",
     String::from_utf8_lossy(&check_legacy.stdout),
     String::from_utf8_lossy(&check_legacy.stderr)
   );
   assert!(
-    legacy_diag.contains("[W_LEGACY_SYNTAX]") && legacy_diag.contains("hint-fn") && legacy_diag.contains("fn-type"),
-    "legacy hint-fn should emit non-blocking W_LEGACY_SYNTAX guiding migration to fn-type:\n{legacy_diag}"
+    legacy_diag.contains("E_REMOVED_SYNTAX")
+      && legacy_diag.contains("hint-fn")
+      && legacy_diag.contains("0.69.0")
+      && legacy_diag.contains("fn-type")
+      && legacy_diag.contains("calcit edit format"),
+    "retired hint-fn must emit E_REMOVED_SYNTAX guiding migration to fn-type / calcit edit format:\n{legacy_diag}"
   );
 
   let fmt = run_calcit(&snapshot, &["edit", "format"]);
@@ -8499,8 +8506,8 @@ fn fn_type_and_legacy_hint_fn_compatibility_and_format_migration() {
     String::from_utf8_lossy(&recheck.stderr)
   );
   assert!(
-    !recheck_diag.contains("W_LEGACY_SYNTAX"),
-    "W_LEGACY_SYNTAX must disappear after calcit edit format:\n{recheck_diag}"
+    !recheck_diag.contains("E_REMOVED_SYNTAX") && !recheck_diag.contains("W_LEGACY_SYNTAX"),
+    "E_REMOVED_SYNTAX must disappear after calcit edit format:\n{recheck_diag}"
   );
 }
 

@@ -363,7 +363,7 @@ fn lowers_traits_dyn_box_and_closed_any_cleanly() {
         'Item:Describable $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Item Describable
             .describe $ fn (self)
-              hint-fn $ Fn Item (-> String)
+              fn-type $ Fn Item (-> String)
               :label self
           :examples $ []
           :schema nil
@@ -2631,14 +2631,14 @@ fn generic_filterable_lambda_calling_filter_preserves_static_return_type() {
           :code $ quote $ defn main! ()
             let
                 keep-matching $ fn (coll pred)
-                  hint-fn $ Fn T
+                  fn-type $ Fn T
                     Fn T::Item (-> Bool) (:features :pass)
                     -> T::Output
                     :generics T
                     :where $ T Filterable
                   filter coll pred
                 keep-tagged $ fn (coll pred)
-                  hint-fn $ Fn U
+                  fn-type $ Fn U
                     Fn U::Item (-> Bool) (:features :pass)
                     -> $ Tuple U::Output Number
                     :generics U

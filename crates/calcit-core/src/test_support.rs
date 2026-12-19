@@ -416,7 +416,7 @@ mod tests {
     let outcome = check_snippet(
       r#"
 defn add-one (x)
-  hint-fn $ Fn Number (-> Number)
+  fn-type $ Fn Number (-> Number)
   + x 1
 
 add-one 41
@@ -431,7 +431,7 @@ add-one 41
     let outcome = check_snippet(
       r#"
 defn need-number (x)
-  hint-fn $ Fn Number (-> Number)
+  fn-type $ Fn Number (-> Number)
   + x 1
 
 need-number |not-a-number
@@ -451,7 +451,7 @@ need-number |not-a-number
     let outcome = eval_snippet(
       r#"
 defn square (x)
-  hint-fn $ Fn Number (-> Number)
+  fn-type $ Fn Number (-> Number)
   * x x
 
 square 9
@@ -523,7 +523,7 @@ square 9
     let first = eval_snippet_with(
       r#"
 defn leak-canary ()
-  hint-fn $ Fn (-> Number)
+  fn-type $ Fn (-> Number)
   , 99
 
 leak-canary

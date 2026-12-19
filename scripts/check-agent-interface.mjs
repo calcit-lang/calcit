@@ -1695,9 +1695,9 @@ try {
   };
   const genericOperations = [
     ["edit", "def", "app.main/query-bounded-assert", "--input-format", "cirru", "--code",
-      "quote $ defn query-bounded-assert (value)\n  hint-fn $ {} (:args $ [] 'T) (:return 'T) (:generics $ [] 'T) (:where $ {} ('T Sliceable))\n  assert-type value 'T\n  , value"],
+      "quote $ defn query-bounded-assert (value)\n  fn-type $ {} (:args $ [] 'T) (:return 'T) (:generics $ [] 'T) (:where $ {} ('T Sliceable))\n  assert-type value 'T\n  , value"],
     ["edit", "def", "app.main/query-bounded-fold", "--input-format", "cirru", "--code",
-      "quote $ defn query-bounded-fold (value)\n  hint-fn $ {} (:args $ [] 'T) (:return 'T) (:generics $ [] 'T) (:where $ {} ('T Sliceable))\n  if true value value"],
+      "quote $ defn query-bounded-fold (value)\n  fn-type $ {} (:args $ [] 'T) (:return 'T) (:generics $ [] 'T) (:where $ {} ('T Sliceable))\n  if true value value"],
   ];
   const genericCode = JSON.stringify(genericOperations);
   const genericPreview = run("edit", "transaction", "--code", genericCode, "--dry-run", "--format", "json");

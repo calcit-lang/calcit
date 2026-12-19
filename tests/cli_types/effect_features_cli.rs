@@ -104,13 +104,13 @@ fn fixture_snapshot() -> &'static str {
             run-variadic 1
               fn () &unit
               fn ()
-                hint-fn $ Fn (-> Unit) (:features :io)
+                fn-type $ Fn (-> Unit) (:features :io)
                 println |variadic
           :schema $ quote $ Fn (-> Unit)
         'cases-pass-state $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn cases-pass-state ()
             poly-hof 1 $ fn ()
-              hint-fn $ Fn (-> Unit) (:features :state)
+              fn-type $ Fn (-> Unit) (:features :state)
               deref *store
               , &unit
           :schema $ quote $ Fn (-> Unit)
@@ -123,11 +123,11 @@ fn fixture_snapshot() -> &'static str {
             let
                 cb $ if flag
                   fn ()
-                    hint-fn $ Fn (-> Unit) (:features :state)
+                    fn-type $ Fn (-> Unit) (:features :state)
                     deref *store
                     , &unit
                   fn ()
-                    hint-fn $ Fn (-> Unit) (:features :io)
+                    fn-type $ Fn (-> Unit) (:features :io)
                     println |joined-pass
               poly-hof 1 cb
           :schema $ quote $ Fn Bool (-> Unit)
@@ -139,18 +139,18 @@ fn fixture_snapshot() -> &'static str {
           :code $ quote $ defn match-mixed-each (opt)
             each ([] 1) $ match opt
               (:some _) $ fn (n)
-                hint-fn $ Fn Number (-> Unit) (:features :state)
+                fn-type $ Fn Number (-> Unit) (:features :state)
                 deref *store
                 , &unit
               (:none) $ fn (n)
-                hint-fn $ Fn Number (-> Unit) (:features :io)
+                fn-type $ Fn Number (-> Unit) (:features :io)
                 println n
           :schema $ quote $ Fn (Option Number) (-> Unit)
         'match-shadowed-ok $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn match-shadowed-ok (opt)
             let
                 cb $ fn (n)
-                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  fn-type $ Fn Number (-> Unit) (:features :io)
                   println n
               each ([] 1) $ match opt
                 (:some cb) cb
@@ -161,11 +161,11 @@ fn fixture_snapshot() -> &'static str {
             let
                 cb $ if flag
                   fn ()
-                    hint-fn $ Fn (-> Unit) (:features :state)
+                    fn-type $ Fn (-> Unit) (:features :state)
                     deref *store
                     , &unit
                   fn ()
-                    hint-fn $ Fn (-> Unit) (:features :io)
+                    fn-type $ Fn (-> Unit) (:features :io)
                     println |joined
               if (fn? cb) (cb) &unit
               , &unit
@@ -175,10 +175,10 @@ fn fixture_snapshot() -> &'static str {
             let
                 cb $ if flag
                   fn ()
-                    hint-fn $ Fn (-> Unit) (:features :io)
+                    fn-type $ Fn (-> Unit) (:features :io)
                     println |a
                   fn ()
-                    hint-fn $ Fn (-> Unit) (:features :io)
+                    fn-type $ Fn (-> Unit) (:features :io)
                     println |b
               , cb
           :schema $ quote $ Fn Bool (-> (Fn (-> Unit) (:features :io)))
@@ -187,7 +187,7 @@ fn fixture_snapshot() -> &'static str {
             let
                 cb $ assert-type (fn () &unit) Dynamic
               calcit.js/set! cb $ fn ()
-                hint-fn $ Fn (-> Unit) (:features :io)
+                fn-type $ Fn (-> Unit) (:features :io)
                 println |rebound
               if (fn? cb) (cb) &unit
               , &unit

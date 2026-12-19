@@ -977,7 +977,7 @@ fn perceus_closures_traits_first_class_and_fixed_spread_zero_leaks() {
         'PrefixBox:VarFormatter $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl PrefixBox VarFormatter
             .join-tagged $ fn (self head rest-parts)
-              hint-fn $ Fn PrefixBox String (List String) (-> String)
+              fn-type $ Fn PrefixBox String (List String) (-> String)
               str (:tag self) |: head |# (count rest-parts) |: (.join-string rest-parts |,)
           :examples $ []
           :schema nil
@@ -990,7 +990,7 @@ fn perceus_closures_traits_first_class_and_fixed_spread_zero_leaks() {
           :code $ quote $ defn sum2-plus (a b more)
             let
                 tail-sum $ foldl more 0 $ fn (acc x)
-                  hint-fn $ Fn Number Number (-> Number)
+                  fn-type $ Fn Number Number (-> Number)
                   &+ acc x
               &+ (&* a 100) (&+ (&* b 10) tail-sum)
           :examples $ []
@@ -1014,7 +1014,7 @@ fn perceus_closures_traits_first_class_and_fixed_spread_zero_leaks() {
             let
                 captured-prefix $ str |cap- |hdr
                 closure-join $ fn (sep items)
-                  hint-fn $ Fn String (List String) (-> String)
+                  fn-type $ Fn String (List String) (-> String)
                   str captured-prefix |: (.join-string items sep)
                 c1 $ if (= (closure-join |/ ([] |a |b |c)) |cap-hdr:a/b/c) 1 0
                 c2 $ if (= (closure-join |/ (assert-type ([]) (List String))) |cap-hdr:) 2 0
@@ -1027,7 +1027,7 @@ fn perceus_closures_traits_first_class_and_fixed_spread_zero_leaks() {
                   and (= (sum2-plus 3 4 (assert-type ([]) (List Number))) 340) (= (sum2-plus 3 4 ([] 5 6)) 351)
                   , 128 0
                 dyn-fixed $ fn (a b c)
-                  hint-fn $ Fn String String String (-> String)
+                  fn-type $ Fn String String String (-> String)
                   str a |- b |- c
                 c10 $ if (= (&call-spread dyn-fixed |u & ([] |v |w)) |u-v-w) 512 0
               &+ c1 (&+ c2 (&+ c4 (&+ c5 (&+ c6 (&+ c7 (&+ c8 c10))))))
@@ -1108,7 +1108,7 @@ fn perceus_variadic_and_enum_float_regressions() {
         'DummyBox:VarLenTrait $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl DummyBox VarLenTrait
             .len $ fn (self xs)
-              hint-fn $ Fn DummyBox (List Number) (-> Number)
+              fn-type $ Fn DummyBox (List Number) (-> Number)
               &+ (:v self) (count xs)
           :examples $ []
           :schema nil
@@ -1186,9 +1186,9 @@ fn perceus_variadic_and_enum_float_regressions() {
                 ord-fixed $ call-ord-fixed
                 c-order $ if (and (= ord-fixed 21) (= @*ord-cell 11)) 8 0
                 fixed-list-fn $ fn (xs)
-                  hint-fn $ Fn (List Number) (-> Number)
+                  fn-type $ Fn (List Number) (-> Number)
                   foldl xs 0 $ fn (a x)
-                    hint-fn $ Fn Number Number (-> Number)
+                    fn-type $ Fn Number Number (-> Number)
                     &+ a x
                 boxed-fixed $ any:box fixed-list-fn
                 cross-fixed-to-var $ match (any:downcast boxed-fixed (Fn (& Number) (-> Number)))
@@ -1878,7 +1878,7 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
         'ForeignExportedBox:Bumpable $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl ForeignExportedBox Bumpable
             .bump $ fn (self)
-              hint-fn $ Fn ForeignExportedBox (-> Number)
+              fn-type $ Fn ForeignExportedBox (-> Number)
               foreign-internal-helper (:v self)
           :examples $ []
           :schema nil

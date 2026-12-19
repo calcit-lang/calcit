@@ -699,47 +699,46 @@ mod tests {
   }
 
   #[test]
-  fn compact_hint_fn_reads_as_schema_map() {
+  fn compact_fn_type_reads_as_schema_map_and_leaves_retired_hint_fn_as_symbol() {
     let parse = |text: &str| cirru_parser::parse(text).expect("parse cirru").remove(0);
-    let compact = code_to_calcit(&parse("hint-fn $ Fn Number (-> String) (:async)"), "app", "f", vec![]).expect("compact hint");
+    let compact = code_to_calcit(&parse("fn-type $ Fn Number (-> String) (:async)"), "app", "f", vec![]).expect("compact fn-type");
     let canonical = code_to_calcit(
-      &parse("hint-fn $ {} (:args $ [] 'Number) (:return 'String) (:async true)"),
+      &parse("fn-type $ {} (:args $ [] 'Number) (:return 'String) (:async true)"),
       "app",
       "f",
       vec![],
     )
-    .expect("canonical hint");
+    .expect("canonical fn-type");
     assert_eq!(compact.to_string(), canonical.to_string());
-    let quoted = code_to_calcit(&parse("hint-fn $ quote $ Fn Number (-> String) (:async)"), "app", "f", vec![]).expect("quoted hint");
+    let quoted =
+      code_to_calcit(&parse("fn-type $ quote $ Fn Number (-> String) (:async)"), "app", "f", vec![]).expect("quoted fn-type");
     assert_eq!(quoted.to_string(), canonical.to_string());
 
-    let commented =
-      code_to_calcit(&parse("hint-fn $ Fn Number (; note) (-> String) (:async)"), "app", "f", vec![]).expect("commented compact hint");
+    let commented = code_to_calcit(&parse("fn-type $ Fn Number (; note) (-> String) (:async)"), "app", "f", vec![])
+      .expect("commented compact fn-type");
     assert_eq!(commented.to_string(), canonical.to_string());
 
     // Quoted data keeps its written shape, even when it is not a valid signature.
-    let data = code_to_calcit(&parse("quote $ hint-fn $ Fn Number (:bogus)"), "app", "f", vec![]).expect("quoted hint data");
+    let data = code_to_calcit(&parse("quote $ fn-type $ Fn Number (:bogus)"), "app", "f", vec![]).expect("quoted fn-type data");
     assert!(data.to_string().contains("Fn"), "{data}");
+    let legacy_data = code_to_calcit(&parse("quote $ hint-fn $ Fn Number (:bogus)"), "app", "f", vec![]).expect("quoted hint-fn data");
+    assert!(legacy_data.to_string().contains("hint-fn"), "{legacy_data}");
 
-    let marker = code_to_calcit(&parse("hint-fn Async"), "app", "f", vec![]).expect("async marker");
-    let marker_map = code_to_calcit(&parse("hint-fn $ {} (:async true)"), "app", "f", vec![]).expect("async map");
+    let marker = code_to_calcit(&parse("fn-type Async"), "app", "f", vec![]).expect("async marker");
+    let marker_map = code_to_calcit(&parse("fn-type $ {} (:async true)"), "app", "f", vec![]).expect("async map");
     assert_eq!(marker.to_string(), marker_map.to_string());
-    let ffi = code_to_calcit(&parse("hint-fn $ Async (:features :js-ffi)"), "app", "f", vec![]).expect("async ffi marker");
+    let ffi = code_to_calcit(&parse("fn-type $ Async (:features :js-ffi)"), "app", "f", vec![]).expect("async ffi marker");
     let ffi_map =
-      code_to_calcit(&parse("hint-fn $ {} (:async true) (:features $ #{} :js-ffi)"), "app", "f", vec![]).expect("async ffi map");
+      code_to_calcit(&parse("fn-type $ {} (:async true) (:features $ #{} :js-ffi)"), "app", "f", vec![]).expect("async ffi map");
     assert_eq!(ffi.to_string(), ffi_map.to_string());
 
-    let error = code_to_calcit(&parse("hint-fn $ Fn Number (:bogus)"), "app", "f", vec![]).expect_err("malformed hint");
+    let error = code_to_calcit(&parse("fn-type $ Fn Number (:bogus)"), "app", "f", vec![]).expect_err("malformed fn-type");
     assert!(error.contains("E_SYNTAX"), "{error}");
 
-    let fn_type_compact =
-      code_to_calcit(&parse("fn-type $ Fn Number (-> String) (:async)"), "app", "f", vec![]).expect("fn-type compact");
-    assert_eq!(fn_type_compact.to_string(), canonical.to_string().replace("hint-fn", "fn-type"));
-    let fn_type_marker = code_to_calcit(&parse("fn-type Async"), "app", "f", vec![]).expect("fn-type async marker");
-    assert_eq!(fn_type_marker.to_string(), marker_map.to_string().replace("hint-fn", "fn-type"));
-    let fn_type_ffi = code_to_calcit(&parse("fn-type $ Async (:features :js-ffi)"), "app", "f", vec![]).expect("fn-type async ffi");
-    assert_eq!(fn_type_ffi.to_string(), ffi_map.to_string().replace("hint-fn", "fn-type"));
-    let fn_type_data = code_to_calcit(&parse("quote $ fn-type $ Fn Number (:bogus)"), "app", "f", vec![]).expect("quoted fn-type data");
-    assert!(fn_type_data.to_string().contains("Fn"), "{fn_type_data}");
+    // Retired `hint-fn` is no longer desugared as a syntax form; it remains a plain symbol list
+    // so preprocessing rejects it with `E_REMOVED_SYNTAX`.
+    let retired =
+      code_to_calcit(&parse("hint-fn $ Fn Number (-> String)"), "app", "f", vec![]).expect("retired hint-fn parses as list");
+    assert!(retired.to_string().contains("hint-fn"), "{retired}");
   }
 }

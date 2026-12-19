@@ -50,7 +50,7 @@
             :tags $ #{} :alias-contract :unit
         'apply-text $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn apply-text (f x)
-            hint-fn $ Fn
+            fn-type $ Fn
               Fn String $ -> String
               , String $ -> String
             f x
@@ -135,7 +135,7 @@
             :tags $ #{} :alias-contract :unit
         'optional-text $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn optional-text (x)
-            hint-fn $ Fn (Option String) (-> String)
+            fn-type $ Fn (Option String) (-> String)
             .unwrap-or x |fallback
           :examples $ []
         'produce-choice $ %{} 'CodeEntry (:doc |)
@@ -170,7 +170,7 @@
             :tags $ #{} :alias-contract :unit
         'same-first $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn same-first (left right)
-            hint-fn $ Fn T T (-> T) (:generics T)
+            fn-type $ Fn T T (-> T) (:generics T)
             , left
           :examples $ []
         'shortcut-proc $ %{} 'CodeEntry (:doc |)

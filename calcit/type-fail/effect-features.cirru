@@ -27,7 +27,7 @@
         'calls-inline-io $ %{} 'CodeEntry
           :doc "|Calling an inline lambda that declares :io is a use."
           :code $ quote $ defn calls-inline-io (x)
-            (fn (y) (hint-fn (Fn Number (-> Unit) (:features :io))) (println y))
+            (fn (y) (fn-type (Fn Number (-> Unit) (:features :io))) (println y))
               , x
           :examples $ []
           :schema $ quote $ Fn Number (-> Unit)
@@ -70,7 +70,7 @@
           :doc "|Passing a lambda that declares :io to a :pass callback slot runs it here."
           :code $ quote $ defn passes-inline-io (xs)
             each xs $ fn (y)
-              hint-fn $ Fn Number (-> Unit) (:features :io)
+              fn-type $ Fn Number (-> Unit) (:features :io)
               println y
           :examples $ []
           :schema $ quote $ Fn (List Number) (-> Unit)
@@ -93,7 +93,7 @@
           :doc "|The &list:sort-by key callback runs before it returns."
           :code $ quote $ defn passes-sort-by-io (xs)
             &list:sort-by xs $ fn (y)
-              hint-fn $ Fn Number (-> Number) (:features :io)
+              fn-type $ Fn Number (-> Number) (:features :io)
               println y
               , y
           :examples $ []
@@ -103,7 +103,7 @@
           :doc "|A project function's own :pass slot charges the caller too."
           :code $ quote $ defn passes-user-pass (x)
             run-now $ fn (y)
-              hint-fn $ Fn Number (-> Unit) (:features :io)
+              fn-type $ Fn Number (-> Unit) (:features :io)
               println y
           :examples $ []
           :schema $ quote $ Fn Number (-> Unit)
@@ -147,7 +147,7 @@
           :code $ quote $ defn with-handler (x)
             let
                 handler $ fn (y)
-                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  fn-type $ Fn Number (-> Unit) (:features :io)
                   println y
               , x
           :examples $ []

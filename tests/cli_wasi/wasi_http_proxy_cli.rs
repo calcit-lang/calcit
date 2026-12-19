@@ -1344,7 +1344,7 @@ fn http_proxy_supports_get_env_with_minimal_imports_and_live_wasmtime_serve() {
       "quote $ defn handle (req)\n",
       "  let\n",
       "      fmt $ fn (opt)\n",
-      "        hint-fn $ Fn (Option String) (-> String)\n",
+      "        fn-type $ Fn (Option String) (-> String)\n",
       "        match opt\n",
       "          (:some v) (str |some: v)\n",
       "          (:none) |none\n",

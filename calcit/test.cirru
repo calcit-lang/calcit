@@ -199,7 +199,7 @@
           :code $ quote $ fn () (log-title "|Testing arguments")
             let
                 f2 $ fn (a maybe-label maybe-count)
-                  hint-fn $ Fn Number (Option String) (Option Number)
+                  fn-type $ Fn Number (Option String) (Option Number)
                     -> $ List Dynamic
                   [] a maybe-label maybe-count
               assert= (f2 1) ([] 1 None None)

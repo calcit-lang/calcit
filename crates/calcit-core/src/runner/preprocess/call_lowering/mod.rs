@@ -49,7 +49,6 @@ fn preprocess_list_call_at(
   call_location: Option<NodeLocation>,
 ) -> Result<Calcit, CalcitErr> {
   let head = &xs[0];
-  let is_legacy_hint_fn_head = matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == calcit::LEGACY_HINT_FN_SYNTAX_NAME);
   if matches!(head, Calcit::Symbol { .. } | Calcit::Import(_))
     && let Some((macro_id, info)) = source_replay::Scope::retained_static_callee(xs)
   {
@@ -197,18 +196,9 @@ fn preprocess_list_call_at(
         syntax_and_tag::preprocess_tag_call(tag, head, &head_form, &args, &def_name, inside_struct_match_expansion, &mut ctx)
       }
 
-      Calcit::Syntax(name, name_ns) => syntax_and_tag::preprocess_syntax_call(
-        name,
-        name_ns,
-        xs,
-        head,
-        &head_form,
-        &args,
-        &def_name,
-        &call_info,
-        is_legacy_hint_fn_head,
-        &mut ctx,
-      ),
+      Calcit::Syntax(name, name_ns) => {
+        syntax_and_tag::preprocess_syntax_call(name, name_ns, xs, &head_form, &args, &def_name, &call_info, &mut ctx)
+      }
 
       Calcit::Thunk(..) => Err(
         CalcitErr::use_msg_stack_location(

@@ -72,7 +72,7 @@
             %{} 'TestEntry (:name |dynamic-writes-check-the-family)
               :code $ quote $ let
                   check! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :reflect)
+                    fn-type $ Fn (-> Unit) (:open :reflect)
                     let
                         holder $ Holder :callback inc :item $ Point :x 1
                       assert= true $ &struct? $ checked-assoc holder :callback dec

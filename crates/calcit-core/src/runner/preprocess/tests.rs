@@ -2567,19 +2567,19 @@ fn rejects_empty_hint_and_keeps_call_location_without_stack_tracking() {
     Cirru::leaf("unit-step"),
     Cirru::List(vec![]),
     Cirru::List(vec![
-      Cirru::leaf("hint-fn"),
+      Cirru::leaf("fn-type"),
       Cirru::List(vec![
         Cirru::leaf("{}"),
         Cirru::List(vec![Cirru::leaf(":return"), Cirru::leaf("'Unit")]),
       ]),
     ]),
-    Cirru::List(vec![Cirru::leaf("hint-fn")]),
+    Cirru::List(vec![Cirru::leaf("fn-type")]),
   ]);
   let code = code_to_calcit(&expr, "tests.strict-nil", "unit-step", vec![7]).expect("parse legacy nil definition");
 
   let error = preprocess_test_expr(&code).expect_err("the removed `;nil` expansion is now an invalid empty hint");
   assert_eq!(error.kind, CalcitErrKind::Arity);
-  assert!(error.msg.contains("hint-fn expects") && error.msg.contains("got 0 arguments"));
+  assert!(error.msg.contains("fn-type expects") && error.msg.contains("got 0 arguments"));
   let location = error
     .location
     .expect("strict diagnostic should retain the definition call location");
@@ -7362,7 +7362,7 @@ fn rejects_legacy_hint_fn_clause_syntax() {
   use crate::data::cirru::code_to_calcit;
 
   let hint_form = Cirru::List(vec![
-    Cirru::leaf("hint-fn"),
+    Cirru::leaf("fn-type"),
     Cirru::List(vec![Cirru::leaf("return-type"), Cirru::leaf(":string")]),
     Cirru::List(vec![
       Cirru::leaf("generics"),
@@ -7377,11 +7377,11 @@ fn rejects_legacy_hint_fn_clause_syntax() {
   let stack = CallStackList::default();
 
   let err = preprocess_expr(&hint, &scope_defs, &mut scope_types, "tests.hint", &warnings, &stack)
-    .expect_err("legacy hint-fn clauses should be rejected");
+    .expect_err("legacy fn-type clauses should be rejected");
   let msg = err.msg;
   assert!(
-    msg.contains("legacy hint-fn clauses are no longer supported") && msg.contains("return-type") && msg.contains("generics"),
-    "expected hard error for legacy hint-fn clauses, got: {msg}"
+    msg.contains("legacy fn-type clauses are no longer supported") && msg.contains("return-type") && msg.contains("generics"),
+    "expected hard error for legacy fn-type clauses, got: {msg}"
   );
 }
 
@@ -7390,7 +7390,7 @@ fn accepts_schema_hint_fn_syntax() {
   use crate::data::cirru::code_to_calcit;
 
   let hint_form = Cirru::List(vec![
-    Cirru::leaf("hint-fn"),
+    Cirru::leaf("fn-type"),
     Cirru::List(vec![
       Cirru::leaf("{}"),
       Cirru::List(vec![Cirru::leaf(":args"), Cirru::List(vec![Cirru::leaf("[]")])]),
@@ -7406,7 +7406,7 @@ fn accepts_schema_hint_fn_syntax() {
 
   let result = preprocess_expr(&hint, &scope_defs, &mut scope_types, "tests.hint", &warnings, &stack);
 
-  assert!(result.is_ok(), "schema hint-fn should preprocess successfully: {result:?}");
+  assert!(result.is_ok(), "schema fn-type should preprocess successfully: {result:?}");
 }
 
 #[test]
@@ -7414,7 +7414,7 @@ fn two_argument_hint_fn_target_is_rejected() {
   use crate::data::cirru::code_to_calcit;
 
   let hint_form = Cirru::List(vec![
-    Cirru::leaf("hint-fn"),
+    Cirru::leaf("fn-type"),
     Cirru::leaf("f"),
     Cirru::List(vec![
       Cirru::leaf("{}"),
@@ -7425,7 +7425,7 @@ fn two_argument_hint_fn_target_is_rejected() {
       Cirru::List(vec![Cirru::leaf(":return"), Cirru::leaf(":number")]),
     ]),
   ]);
-  let hint = code_to_calcit(&hint_form, "tests.hint", "demo", vec![]).expect("parse hint-fn");
+  let hint = code_to_calcit(&hint_form, "tests.hint", "demo", vec![]).expect("parse fn-type");
 
   let mut scope_defs: HashSet<Arc<str>> = HashSet::new();
   scope_defs.insert(Arc::from("f"));
@@ -7459,7 +7459,7 @@ fn body_hint_fn_fills_omitted_parameter_types() {
         Cirru::leaf("defn"),
         Cirru::leaf("f%"),
         Cirru::List(vec![Cirru::leaf("x")]),
-        Cirru::List(vec![Cirru::leaf("hint-fn"), schema]),
+        Cirru::List(vec![Cirru::leaf("fn-type"), schema]),
         Cirru::List(vec![Cirru::leaf("&+"), Cirru::leaf("x"), Cirru::leaf("1")]),
       ]),
     ]),
@@ -7472,7 +7472,7 @@ fn body_hint_fn_fills_omitted_parameter_types() {
   let stack = CallStackList::default();
 
   let resolved =
-    preprocess_expr(&code, &scope_defs, &mut scope_types, "tests.hint", &warnings, &stack).expect("preprocess body hint-fn");
+    preprocess_expr(&code, &scope_defs, &mut scope_types, "tests.hint", &warnings, &stack).expect("preprocess body fn-type");
   let inferred = infer_type_from_expr(&resolved, &scope_types).expect("infer hinted anonymous function call");
   assert!(
     matches!(inferred.as_ref(), CalcitTypeAnnotation::Number),
@@ -8105,15 +8105,15 @@ fn checks_function_return_type() {
   use cirru_parser::Cirru;
 
   // Test defn with wrong return type
-  // (defn wrong-ret () (hint-fn ({} (:return :string))) (&+ 1 2))
+  // (defn wrong-ret () (fn-type ({} (:return :string))) (&+ 1 2))
   // Should return :number but declares :string
   let expr = Cirru::List(vec![
     Cirru::leaf("defn"),
     Cirru::leaf("wrong-ret"),
     Cirru::List(vec![]), // no args
     Cirru::List(vec![
-      // (hint-fn ({} (:return :string)))
-      Cirru::leaf("hint-fn"),
+      // (fn-type ({} (:return :string)))
+      Cirru::leaf("fn-type"),
       Cirru::List(vec![
         Cirru::leaf("{}"),
         Cirru::List(vec![Cirru::leaf(":return"), Cirru::leaf(":string")]),
@@ -8166,7 +8166,7 @@ fn todo_placeholder_emits_todo_warning_without_return_type_mismatch() {
     Cirru::leaf("unfinished"),
     Cirru::List(vec![]),
     Cirru::List(vec![
-      Cirru::leaf("hint-fn"),
+      Cirru::leaf("fn-type"),
       Cirru::List(vec![
         Cirru::leaf("{}"),
         Cirru::List(vec![Cirru::leaf(":return"), Cirru::leaf(":string")]),
@@ -8312,14 +8312,14 @@ fn checks_function_return_type_from_if_expression() {
   use cirru_parser::Cirru;
 
   // (defn wrong-ret-if ()
-  //   (hint-fn ({} (:return :string)))
+  //   (fn-type ({} (:return :string)))
   //   (if true 1 2))
   let expr = Cirru::List(vec![
     Cirru::leaf("defn"),
     Cirru::leaf("wrong-ret-if"),
     Cirru::List(vec![]),
     Cirru::List(vec![
-      Cirru::leaf("hint-fn"),
+      Cirru::leaf("fn-type"),
       Cirru::List(vec![
         Cirru::leaf("{}"),
         Cirru::List(vec![Cirru::leaf(":return"), Cirru::leaf(":string")]),
@@ -12081,7 +12081,7 @@ fn trait_associated_types_negative_compile_errors() {
         'IntBoxContainer $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl IntBox Container
             .first-item $ fn (self)
-              hint-fn $ Fn IntBox (-> Number)
+              fn-type $ Fn IntBox (-> Number)
               :value self
           :examples $ []
           :schema $ quote Impl
@@ -12111,7 +12111,7 @@ fn trait_associated_types_negative_compile_errors() {
           :code $ quote $ defimpl IntBox Container
             :types (Item Number) (Extra String)
             .first-item $ fn (self)
-              hint-fn $ Fn IntBox (-> Number)
+              fn-type $ Fn IntBox (-> Number)
               :value self
           :examples $ []
           :schema $ quote Impl"#,
@@ -12237,7 +12237,7 @@ fn trait_associated_types_negative_compile_errors() {
           :code $ quote $ defimpl PairStore KeyValue
             :types (Key String) (Value Number)
             .lookup $ fn (self key)
-              hint-fn $ Fn PairStore String (-> (Option Number))
+              fn-type $ Fn PairStore String (-> (Option Number))
               if (&= (:k self) key) (Some (:v self)) , None
           :examples $ []
           :schema $ quote Impl
@@ -12997,58 +12997,58 @@ defstruct ButtonAttrs
     tests.respo_types :refer $ Event DispatchFn ButtonAttrs
 
 defn run-async (f)
-  hint-fn $ Fn (Fn Number (-> Number) (:async)) (-> Unit)
+  fn-type $ Fn (Fn Number (-> Number) (:async)) (-> Unit)
   , &unit
 
 defn run-async-io (f)
-  hint-fn $ Fn (Fn Number (-> Number) (:async) (:features :io)) (-> Unit)
+  fn-type $ Fn (Fn Number (-> Number) (:async) (:features :io)) (-> Unit)
   , &unit
 
 defn as-prompt-task (f)
-  hint-fn $ Fn (Fn String (-> Unit) (:features :io :state)) (-> (Fn String (-> Unit) (:features :io :state)))
+  fn-type $ Fn (Fn String (-> Unit) (:features :io :state)) (-> (Fn String (-> Unit) (:features :io :state)))
   fn (text)
     fn-type $ Fn String (-> Unit) (:features :io :state)
     f text
     , &unit
 
 defn matching-on-click ()
-  hint-fn $ Fn (-> ButtonAttrs) (:features :io :state)
+  fn-type $ Fn (-> ButtonAttrs) (:features :io :state)
   ButtonAttrs :on-click $ fn (e d!)
     fn-type $ Fn Event DispatchFn (-> Unit) (:features :io :state)
     d! (:kind e) &unit
 
 defn pure-on-click ()
-  hint-fn $ Fn (-> ButtonAttrs)
+  fn-type $ Fn (-> ButtonAttrs)
   ButtonAttrs :on-click $ fn (e d!)
     fn-type $ Fn Event DispatchFn (-> Unit)
     , &unit
 
 defn weaker-on-click ()
-  hint-fn $ Fn (-> ButtonAttrs) (:features :io :state)
+  fn-type $ Fn (-> ButtonAttrs) (:features :io :state)
   ButtonAttrs :on-click $ fn (e d!)
     fn-type $ Fn Event DispatchFn (-> Unit) (:features :io)
     d! (:kind e) &unit
 
 defn extra-feature-on-click ()
-  hint-fn $ Fn (-> ButtonAttrs) (:features :io :state)
+  fn-type $ Fn (-> ButtonAttrs) (:features :io :state)
   ButtonAttrs :on-click $ fn (e d!)
     fn-type $ Fn Event DispatchFn (-> Unit) (:features :io :state :js-ffi)
     d! (:kind e) &unit
 
 defn matching-async ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   run-async $ fn (n)
     fn-type $ Fn Number (-> Number) (:async)
     , n
 
 defn non-matching-async ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   run-async-io $ fn (n)
     fn-type $ Fn Number (-> Number) (:async)
     , n
 
 defn if-branch-on-click (flag)
-  hint-fn $ Fn Bool (-> ButtonAttrs) (:features :io :state)
+  fn-type $ Fn Bool (-> ButtonAttrs) (:features :io :state)
   ButtonAttrs :on-click $ if flag
     fn (e d!)
       fn-type $ Fn Event DispatchFn (-> Unit) (:features :io :state)
@@ -13122,11 +13122,11 @@ fn redundant_hint_skips_return_context_dependent_empty_containers_and_self_speci
 defstruct Box (:item Dynamic)
 
 defn wrap-open (f)
-  hint-fn $ Fn (Fn Number (-> R)) (-> (Option R)) (:generics R)
+  fn-type $ Fn (Fn Number (-> R)) (-> (Option R)) (:generics R)
   Some $ f 1
 
 defn fold-empty-result-map (entries)
-  hint-fn $ Fn (List String) (-> (Result (Map String Number) String))
+  fn-type $ Fn (List String) (-> (Result (Map String Number) String))
   let
       init $ Result :ok ({})
     foldl entries init $ fn (acc item)
@@ -13136,13 +13136,13 @@ defn fold-empty-result-map (entries)
         (:ok m) (Result :ok $ &map:assoc m item 1)
 
 defn open-return-empty-map ()
-  hint-fn $ Fn (-> (Option (Result (Map String Number) String)))
+  fn-type $ Fn (-> (Option (Result (Map String Number) String)))
   wrap-open $ fn (n)
     fn-type $ Fn Number (-> (Result (Map String Number) String))
     Result :ok ({})
 
 defn map-indexed-empty-result (xs)
-  hint-fn $ Fn (List String) (-> (List (Result (Map String Number) String)))
+  fn-type $ Fn (List String) (-> (List (Result (Map String Number) String)))
   let
       mapped $ map-indexed xs $ fn (idx item)
         fn-type $ Fn Number String (-> (Result (Map String Number) String))
@@ -13150,7 +13150,7 @@ defn map-indexed-empty-result (xs)
     , mapped
 
 defn pure-redundant-map (xs)
-  hint-fn $ Fn (List Number) (-> (List Number))
+  fn-type $ Fn (List Number) (-> (List Number))
   .map xs $ fn (n)
     fn-type $ Fn Number (-> Number)
     &+ n 1
@@ -13290,4 +13290,97 @@ fn retired_runtime_eval_emits_e_removed_syntax_and_preserves_local_shadowing() {
     "main!",
   )
   .expect("quoted eval symbol/form must remain valid");
+}
+
+#[test]
+fn retired_hint_fn_alias_fails_with_e_removed_syntax_while_preserving_locals_and_quotes() {
+  let _guard = program::lock_program_test_state();
+
+  let compile_def = |ns: &str, defs_edn: &str, check_def: &str| {
+    let raw = format!(
+      r#"{{}} (:package |hint-fn-retired-test)
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn '{ns}/{check_def}) (:mode :native) (:reload-fn '{ns}/{check_def}) (:target :native)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    '{ns} $ %{{}} 'FileEntry
+      :defs $ {{}}
+{defs_edn}
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns {ns}
+"#
+    );
+    let mut snap = crate::load_core_snapshot().expect("embedded core");
+    let parsed = cirru_edn::parse(&raw).expect("parse snapshot");
+    let app = crate::snapshot::load_snapshot_data(&parsed, "hint-fn-retired.cirru").expect("load snapshot");
+    for (k, v) in app.files {
+      snap.files.insert(k, v);
+    }
+    let project_ns: HashSet<String> = HashSet::from([ns.to_owned()]);
+    set_project_namespaces(&project_ns);
+    {
+      let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+      *data = program::extract_program_data(&snap).expect("extract program data");
+    }
+    let warnings = RefCell::new(vec![]);
+    ensure_ns_def_compiled(ns, check_def, &warnings, &CallStackList::default())
+  };
+
+  let bare_err = compile_def(
+    "hint-fn-retired.bare",
+    r#"        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! (x)
+            hint-fn $ Fn Number (-> Number)
+            , x
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)"#,
+    "main!",
+  )
+  .expect_err("bare hint-fn must fail");
+  assert_eq!(bare_err.code(), Some("E_REMOVED_SYNTAX"), "err: {bare_err}");
+  assert!(
+    bare_err.msg.contains("0.69.0") && bare_err.msg.contains("fn-type") && bare_err.msg.contains("calcit edit format"),
+    "err: {bare_err}"
+  );
+
+  let qualified_err = compile_def(
+    "hint-fn-retired.qualified",
+    r#"        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            calcit.core/hint-fn Async
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)"#,
+    "main!",
+  )
+  .expect_err("qualified calcit.core/hint-fn must fail");
+  assert_eq!(qualified_err.code(), Some("E_REMOVED_SYNTAX"), "err: {qualified_err}");
+
+  compile_def(
+    "hint-fn-retired.shadow",
+    r#"        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((hint-fn 42))
+              , hint-fn
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)"#,
+    "main!",
+  )
+  .expect("local variable named hint-fn must remain valid");
+
+  compile_def(
+    "hint-fn-retired.quoted",
+    r#"        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _sym 'hint-fn
+                _form $ quote (hint-fn $ Fn Number (-> Number))
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)"#,
+    "main!",
+  )
+  .expect("quoted hint-fn symbol/form must remain valid");
 }

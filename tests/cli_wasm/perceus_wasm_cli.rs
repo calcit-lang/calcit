@@ -79,9 +79,9 @@ fn cli_wasm_perceus_emits_closures_maps_sets_and_executes_with_zero_leaks() {
         'make-tagger $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn make-tagger (prefix bonus-tags)
             fn (scale)
-              hint-fn $ Fn Number (-> (Fn User (-> User)))
+              fn-type $ Fn Number (-> (Fn User (-> User)))
               fn (u)
-                hint-fn $ Fn User (-> User)
+                fn-type $ Fn User (-> User)
                 User :name (&str:concat prefix (:name u)) :score (&+ (&* (:score u) scale) (count bonus-tags))
           :examples $ []
           :schema $ quote $ Fn String (List String) (-> (Fn Number (-> (Fn User (-> User)))))
@@ -101,10 +101,10 @@ fn cli_wasm_perceus_emits_closures_maps_sets_and_executes_with_zero_leaks() {
                   User :name |cy :score 9
                 promoted $ map raw-users promote
                 seniors $ filter promoted $ fn (u)
-                  hint-fn $ Fn User (-> Bool)
+                  fn-type $ Fn User (-> Bool)
                   &>= (:score u) 20
                 senior-sum $ reduce seniors 0 $ fn (acc u)
-                  hint-fn $ Fn Number User (-> Number)
+                  fn-type $ Fn Number User (-> Number)
                   &+ acc (&+ (:score u) (&str:count (:name u)))
                 m0 $ &{}
                 m1 $ .assoc (assoc m0 |ada (User :name |Ada :score 10)) |bob (User :name |Bob :score 20)
@@ -455,10 +455,10 @@ fn cli_wasm_perceus_dyn_trait_heterogeneous_list_dispatch_zero_leaks() {
         'Button:Widget $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Button Widget
             .weight $ fn (self mult)
-              hint-fn $ Fn Button Number (-> Number)
+              fn-type $ Fn Button Number (-> Number)
               &+ (&* (:pad self) mult) (&str:count (:caption self))
             .label $ fn (self)
-              hint-fn $ Fn Button (-> String)
+              fn-type $ Fn Button (-> String)
               &str:concat |btn: (:caption self)
           :examples $ []
           :schema nil
@@ -469,12 +469,12 @@ fn cli_wasm_perceus_dyn_trait_heterogeneous_list_dispatch_zero_leaks() {
         'Chip:Widget $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Chip Widget
             .weight $ fn (self mult)
-              hint-fn $ Fn Chip Number (-> Number)
+              fn-type $ Fn Chip Number (-> Number)
               match self
                 (:named s) (&* (&str:count s) mult)
                 (:num n) (&+ n mult)
             .label $ fn (self)
-              hint-fn $ Fn Chip (-> String)
+              fn-type $ Fn Chip (-> String)
               match self
                 (:named s) s
                 (:num n) (str n)
@@ -483,7 +483,7 @@ fn cli_wasm_perceus_dyn_trait_heterogeneous_list_dispatch_zero_leaks() {
         'score-widgets $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn score-widgets (xs)
             foldl xs 0 $ fn (acc w)
-              hint-fn $ Fn Number (Dyn Widget) (-> Number)
+              fn-type $ Fn Number (Dyn Widget) (-> Number)
               &+ acc (&+ (.weight w 3) (&str:count (&trait-call Widget :label w)))
           :examples $ []
           :schema $ quote $ Fn (List (Dyn Widget)) (-> Number)
@@ -557,7 +557,7 @@ fn cli_wasi_perceus_executes_stdio_in_wasmtime_with_zero_leaks() {
         'Person:Greeter $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Person Greeter
             .greet $ fn (self)
-              hint-fn $ Fn Person (-> String)
+              fn-type $ Fn Person (-> String)
               str (:name self) |: (:age self)
           :examples $ []
           :schema nil
@@ -1154,7 +1154,7 @@ fn cli_wasm_perceus_struct_enum_closure_and_list_inplace_reuse_hits() {
           :code $ quote $ defn apply-once-closure (m)
             let
                 updater $ fn (delta)
-                  hint-fn $ Fn Number (-> Manifest)
+                  fn-type $ Fn Number (-> Manifest)
                   Manifest :name (&str:concat |clos- (:name m)) :enabled (:enabled m) :revision (&+ (:revision m) delta)
               updater 5
           :examples $ []
@@ -1177,41 +1177,41 @@ fn cli_wasm_perceus_struct_enum_closure_and_list_inplace_reuse_hits() {
             let
                 nums0 $ [] 1 2 3 4
                 nums1 $ map nums0 $ fn (x)
-                  hint-fn $ Fn Number (-> Number)
+                  fn-type $ Fn Number (-> Number)
                   &* x 10
                 nums2 $ filter nums1 $ fn (x)
-                  hint-fn $ Fn Number (-> Bool)
+                  fn-type $ Fn Number (-> Bool)
                   &>= x 20
                 nums3 $ reverse nums2
                 nums4 $ assoc nums3 0 99
                 strs1 $ map nums4 $ fn (x)
-                  hint-fn $ Fn Number (-> String)
+                  fn-type $ Fn Number (-> String)
                   str |v x
                 strs2 $ map strs1 $ fn (s)
-                  hint-fn $ Fn String (-> String)
+                  fn-type $ Fn String (-> String)
                   &str:concat s |!
                 strs3 $ filter strs2 $ fn (s)
-                  hint-fn $ Fn String (-> Bool)
+                  fn-type $ Fn String (-> Bool)
                   not (&= s |v30!)
                 strs4 $ reverse strs3
                 strs5 $ assoc strs4 0 (&str:concat |head |!)
                 lens $ map strs5 $ fn (s)
-                  hint-fn $ Fn String (-> Number)
+                  fn-type $ Fn String (-> Number)
                   &str:count s
                 shared-src $ [] (&str:concat |keep |1) (&str:concat |keep |2)
                 shared-rev $ reverse shared-src
                 shared-filt $ filter shared-src $ fn (s)
-                  hint-fn $ Fn String (-> Bool)
+                  fn-type $ Fn String (-> Bool)
                   &= s |keep2
                 shared-map $ map shared-src $ fn (s)
-                  hint-fn $ Fn String (-> Number)
+                  fn-type $ Fn String (-> Number)
                   &str:count s
                 shared-intact $ if (and (&= (&list:nth shared-src 0) |keep1) (&= (count shared-filt) 1)) 3 0
                 sum-lens $ reduce lens 0 $ fn (acc n)
-                  hint-fn $ Fn Number Number (-> Number)
+                  fn-type $ Fn Number Number (-> Number)
                   &+ acc n
                 sum-shared $ reduce shared-map 0 $ fn (acc n)
-                  hint-fn $ Fn Number Number (-> Number)
+                  fn-type $ Fn Number Number (-> Number)
                   &+ acc n
               &+ shared-intact (&+ sum-lens (&+ sum-shared (&str:count (&list:nth shared-rev 0))))
           :examples $ []
@@ -1261,7 +1261,7 @@ fn cli_wasm_perceus_struct_enum_closure_and_list_inplace_reuse_hits() {
     .get_typed_func::<(), i32>(&mut store, "__perceus_reuse_hits")
     .expect("exported __perceus_reuse_hits");
 
-  // 1. Verify StructConstruct + ImplDef Self without hint-fn (both Score:Scalable scalar & ManifestImpl nominal)
+  // 1. Verify StructConstruct + ImplDef Self without fn-type (both Score:Scalable scalar & ManifestImpl nominal)
   //    + unique-capture closure unboxing + EnumConstruct borrow hoisting:
   // m0 = ("api", true, 3) -> scaled = ("api", true, 6) [ManifestImpl .scale-score StructConstruct reuse #1]
   // -> m1 = ("prod-api", true, 6) [rebuild-manifest Let-seeded StructConstruct reuse #2]

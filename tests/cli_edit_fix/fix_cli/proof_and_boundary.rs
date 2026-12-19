@@ -234,7 +234,7 @@ fn callable_contract_proof_preserves_open_storage_and_reviews_concrete_use() {
       "owned-feature",
       "Fn",
       "Number",
-      "consume-feature (fn (n) (hint-fn (Fn Number (-> Number) (:features :js-ffi))) (unsafe-coerce n 'Number))",
+      "consume-feature (fn (n) (fn-type (Fn Number (-> Number) (:features :js-ffi))) (unsafe-coerce n 'Number))",
     ),
     ("consume-async", async_callback, "Number", ", 1"),
     ("erased-async", "Fn", "Number", "consume-async callback"),

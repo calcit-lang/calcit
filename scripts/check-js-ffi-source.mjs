@@ -325,7 +325,7 @@ try {
   const missingFeatureTest = JSON.parse(run(moduleSnapshot, "query", "def", "app.main/checked-counter-host", "--format", "json"))
     .data.tests.find(test => test.name === "mapped-field").code;
   // Remove only the explicit local annotation; retain the exact host assertion.
-  assert.equal(missingFeatureTest[1][0][1][2][0], "hint-fn");
+  assert.equal(missingFeatureTest[1][0][1][2][0], "fn-type");
   missingFeatureTest[1][0][1].splice(2, 1);
   run(missingFeatureSnapshot, "edit", "add-test", "app.main/checked-counter-host", "mapped-field", "--overwrite",
     "--input-format", "json-ast", "--code", JSON.stringify(missingFeatureTest), "--tags", "unit");
@@ -340,7 +340,7 @@ try {
   assert.match(`${nativeMissingFeature.stdout}\n${nativeMissingFeature.stderr}`, /E_JS_FFI_FEATURE_REQUIRED/);
   run(missingFeatureSnapshot, "edit", "add-test", "app.main/checked-counter-host", "explicit-native-context",
     "--input-format", "cirru", "--code",
-    "quote $ let ((check! $ fn () (hint-fn $ Fn (-> Unit) (:features :js-ffi)) (assert= 3 $ + 1 2) &unit)) (check!)");
+    "quote $ let ((check! $ fn () (fn-type $ Fn (-> Unit) (:features :js-ffi)) (assert= 3 $ + 1 2) &unit)) (check!)");
   const nativeContext = JSON.parse(run(missingFeatureSnapshot, "test", "app.main/checked-counter-host",
     "--name", "explicit-native-context", "--format", "json"));
   assert.equal(nativeContext.passed, 1, "native tests retain explicit local annotations without needing a JS host");

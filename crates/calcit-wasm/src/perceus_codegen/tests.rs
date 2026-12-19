@@ -934,9 +934,9 @@ fn capturing_closures_nested_envs_and_higher_order_list_ops_zero_leaks() {
         'make-nested-scorer $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn make-nested-scorer (prefix base-user tags)
             fn (scale)
-              hint-fn $ Fn Number (-> (Fn User (-> Number)))
+              fn-type $ Fn Number (-> (Fn User (-> Number)))
               fn (u)
-                hint-fn $ Fn User (-> Number)
+                fn-type $ Fn User (-> Number)
                 let
                     full $ &str:concat prefix (:name u)
                   &+
@@ -961,16 +961,16 @@ fn capturing_closures_nested_envs_and_higher_order_list_ops_zero_leaks() {
                   User :name |cy :score 8
                 suffix $ &str:concat |- |ok
                 mapped $ map users $ fn (u)
-                  hint-fn $ Fn User (-> User)
+                  fn-type $ Fn User (-> User)
                   &struct:assoc
                     &struct:assoc u :name (&str:concat (:name u) suffix)
                     , :score (&+ (:score u) (count suffix))
                 min-score 10
                 filtered $ filter mapped $ fn (u)
-                  hint-fn $ Fn User (-> Bool)
+                  fn-type $ Fn User (-> Bool)
                   &>= (:score u) min-score
                 reduced $ reduce filtered 0 $ fn (acc u)
-                  hint-fn $ Fn Number User (-> Number)
+                  fn-type $ Fn Number User (-> Number)
                   &+ acc (&+ (:score u) (&str:count (:name u)))
                 top-val $ apply-fn bonus-for 6
               &+ (&+ c1 c2) (&+ reduced top-val)
@@ -1187,7 +1187,7 @@ fn deftype_aliases_over_heap_map_set_list_and_scalars_drop_with_zero_leaks() {
                   (:none) 0
                 has-core $ if (.includes? tags |core) 5 0
                 roster-sum $ reduce roster 0 $ fn (acc u)
-                  hint-fn $ Fn Number User (-> Number)
+                  fn-type $ Fn Number User (-> Number)
                   &+ acc (:score u)
               &+ (&+ ada-score has-core) roster-sum
           :examples $ []
@@ -1330,10 +1330,10 @@ fn dyn_trait_vtable_trampolines_and_heterogeneous_list_dispatch_zero_leaks() {
         'Card:Scorer $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Card Scorer
             .score $ fn (self scale)
-              hint-fn $ Fn Card Number (-> Number)
+              fn-type $ Fn Card Number (-> Number)
               &* (:pts self) scale
             .tag-len $ fn (self)
-              hint-fn $ Fn Card (-> Number)
+              fn-type $ Fn Card (-> Number)
               &str:count (:title self)
           :examples $ []
           :schema nil
@@ -1344,12 +1344,12 @@ fn dyn_trait_vtable_trampolines_and_heterogeneous_list_dispatch_zero_leaks() {
         'Badge:Scorer $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Badge Scorer
             .score $ fn (self scale)
-              hint-fn $ Fn Badge Number (-> Number)
+              fn-type $ Fn Badge Number (-> Number)
               match self
                 (:gold label) (&+ (&str:count label) scale)
                 (:flat v) (&+ v scale)
             .tag-len $ fn (self)
-              hint-fn $ Fn Badge (-> Number)
+              fn-type $ Fn Badge (-> Number)
               match self
                 (:gold label) (&str:count label)
                 (:flat _) 1
@@ -1358,7 +1358,7 @@ fn dyn_trait_vtable_trampolines_and_heterogeneous_list_dispatch_zero_leaks() {
         'sum-scorers $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn sum-scorers (items)
             foldl items 0 $ fn (acc item)
-              hint-fn $ Fn Number (Dyn Scorer) (-> Number)
+              fn-type $ Fn Number (Dyn Scorer) (-> Number)
               &+ acc (&+ (.score item 2) (&trait-call Scorer :tag-len item))
           :examples $ []
           :schema $ quote $ Fn (List (Dyn Scorer)) (-> Number)
@@ -1629,25 +1629,25 @@ fn trait_impl_lambda_supertrait_dyn_dispatch_and_merge_lambda_zero_leaks() {
         'Token:BaseScore $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Token BaseScore
             .base-pts $ fn (self)
-              hint-fn $ Fn Token (-> Number)
+              fn-type $ Fn Token (-> Number)
               &+ (:weight self) (&str:count (:label self))
           :examples $ []
           :schema nil
         'Token:OtherTrait $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Token OtherTrait
             .base-pts $ fn (self)
-              hint-fn $ Fn Token (-> Number)
+              fn-type $ Fn Token (-> Number)
               , 9999
           :examples $ []
           :schema nil
         'Token:RichScore $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Token RichScore
             .scaled-pts $ fn (self factor)
-              hint-fn $ Fn Token Number (-> Number)
+              fn-type $ Fn Token Number (-> Number)
               let
                   tag-str $ :label self
                   compute $ fn (k)
-                    hint-fn $ Fn Number (-> Number)
+                    fn-type $ Fn Number (-> Number)
                     &+ (&* (:weight self) k) (&str:count tag-str)
                 compute factor
           :examples $ []
@@ -1663,8 +1663,8 @@ fn trait_impl_lambda_supertrait_dyn_dispatch_and_merge_lambda_zero_leaks() {
                 tok $ Token :label (&str:concat |ru |by) :weight 10
                 boxed $ dyn:box tok RichScore
                 m $ &merge
-                  &{} :f (fn (x) (hint-fn $ Fn Number (-> Number)) (&+ x 5))
-                  &{} :g (fn (x) (hint-fn $ Fn Number (-> Number)) (&* x 2))
+                  &{} :f (fn (x) (fn-type $ Fn Number (-> Number)) (&+ x 5))
+                  &{} :g (fn (x) (fn-type $ Fn Number (-> Number)) (&* x 2))
                 from-map $ match (&map:get m :g)
                   (:some g) (g 6)
                   (:none) -100
@@ -1777,7 +1777,7 @@ fn recursive_list_of_any_equality_and_callable_any_downcast_distinction() {
                 outer1 $ any:box xs1
                 outer2 $ any:box xs2
                 outer3 $ any:box xs3
-                f-box $ any:box (fn () (hint-fn $ Fn (-> Number)) 21)
+                f-box $ any:box (fn () (fn-type $ Fn (-> Number)) 21)
                 fn-miss $ match (any:downcast f-box (Fn (& Number) (-> Number)))
                   (:some _) -100
                   (:none) 10
@@ -1989,21 +1989,21 @@ fn defref_and_local_ref_reset_swap_deref_execute_with_zero_leaks() {
             let
                 _ $ reset! *counter (&+ @*counter 5)
                 _ $ swap! *counter $ fn (n)
-                  hint-fn $ Fn Number (-> Number)
+                  fn-type $ Fn Number (-> Number)
                   &+ n 7
                 old-s @*label
                 _ $ reset! *label (&str:concat |step- (to-string 2))
                 _ $ swap! *label $ fn (s)
-                  hint-fn $ Fn String (-> String)
+                  fn-type $ Fn String (-> String)
                   &str:concat s |-ok
                 _ $ swap! *box $ fn (b)
-                  hint-fn $ Fn Boxed (-> Boxed)
+                  fn-type $ Fn Boxed (-> Boxed)
                   Boxed :label (&str:concat (:label b) |!) :count (&+ (:count b) 3)
                 local-num $ ref 100
                 _ $ reset! local-num (&+ (.deref local-num) 23)
                 local-str $ ref (&str:concat |lo |cal)
                 _ $ swap! local-str $ fn (s)
-                  hint-fn $ Fn String (-> String)
+                  fn-type $ Fn String (-> String)
                   &str:concat s |-done
                 combined $ &str:concat old-s (&str:concat |: (&str:concat @*label (&str:concat |: @local-str)))
               &+ @*counter

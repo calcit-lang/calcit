@@ -25,7 +25,7 @@
         'AlgebraBoxApplyImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl AlgebraBox AlgebraApply
             .apply $ fn (box fs)
-              hint-fn $ Fn AlgebraBox AlgebraBox (-> Dynamic) (:open :reflect)
+              fn-type $ Fn AlgebraBox AlgebraBox (-> Dynamic) (:open :reflect)
               let
                   f $ &struct:get fs :value
                 if (fn? f)
@@ -42,7 +42,7 @@
         'AlgebraBoxMapImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl AlgebraBox AlgebraMap
             .map $ fn (box f)
-              hint-fn $ Fn AlgebraBox
+              fn-type $ Fn AlgebraBox
                 Fn Dynamic $ -> Dynamic
                 -> Dynamic
               .assoc box :value $ f $ &struct:get box :value
@@ -51,7 +51,7 @@
         'AlgebraBoxMappendImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl AlgebraBox AlgebraMappend
             .mappend $ fn (a b)
-              hint-fn $ Fn AlgebraBox AlgebraBox $ -> Dynamic
+              fn-type $ Fn AlgebraBox AlgebraBox $ -> Dynamic
               .assoc a :value $ + (&struct:get a :value) (&struct:get b :value)
           :examples $ []
           :schema $ quote Impl

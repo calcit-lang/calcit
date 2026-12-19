@@ -43,15 +43,15 @@ fn filter_callbacks_receive_typed_entries() {
 fn callbacks_declared_over_open_lists_are_rejected() {
   for (call, code) in [
     (
-      "map m $ fn (pair) (hint-fn $ Fn (List Dynamic) (-> $ List Dynamic)) pair",
+      "map m $ fn (pair) (fn-type $ Fn (List Dynamic) (-> $ List Dynamic)) pair",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
-      ".filter m $ fn (pair) (hint-fn $ Fn (List String) (-> Bool)) true",
+      ".filter m $ fn (pair) (fn-type $ Fn (List String) (-> Bool)) true",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
-      "map m $ fn (pair) (hint-fn $ Fn (Tuple Tag Number) (-> $ List Dynamic)) ([] (&list:nth pair 0) 2)",
+      "map m $ fn (pair) (fn-type $ Fn (Tuple Tag Number) (-> $ List Dynamic)) ([] (&list:nth pair 0) 2)",
       "E_FN_ARG_TYPE_MISMATCH",
     ),
   ] {

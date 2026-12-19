@@ -152,12 +152,10 @@ pub(super) fn preprocess_syntax_call(
   name: &CalcitSyntax,
   name_ns: &Arc<str>,
   xs: &Arc<CalcitList>,
-  head: &Calcit,
   head_form: &Calcit,
   args: &CalcitList,
   def_name: &Arc<str>,
   call_info: &CallTypeCheckInfo<'_>,
-  is_legacy_hint_fn_head: bool,
   ctx: &mut PreprocessContext<'_>,
 ) -> Result<Calcit, CalcitErr> {
   let call_location = ctx.call_location.take();
@@ -183,7 +181,12 @@ pub(super) fn preprocess_syntax_call(
       Ok(form)
     }
     CalcitSyntax::Quote => preprocess_quote(name, name_ns, args, ctx.scope_defs, ctx.file_ns),
-    CalcitSyntax::HintFn => preprocess_hint_fn_syntax(name, name_ns, head, args, is_legacy_hint_fn_head, call_location, ctx),
+    CalcitSyntax::HintFn => preprocess_hint_fn(name, name_ns, args, ctx).map_err(|mut error| {
+      if error.location.is_none() {
+        error.location = call_location.clone().map(Arc::new);
+      }
+      error
+    }),
     CalcitSyntax::Defref => preprocess_defref(name, name_ns, args, ctx),
     CalcitSyntax::CallSpread => {
       // Explicit core calls must use the same proof path as surface `&` calls.
@@ -298,42 +301,4 @@ fn preprocess_try_syntax(
     check_local_fn_call_arg_types(&handler, &local, &error_args, ctx.scope_types, call_info, ctx.check_warnings);
   }
   Ok(Calcit::from(vec![head_form.clone(), body, handler]))
-}
-
-fn preprocess_hint_fn_syntax(
-  name: &CalcitSyntax,
-  name_ns: &Arc<str>,
-  head: &Calcit,
-  args: &CalcitList,
-  is_legacy_hint_fn_head: bool,
-  call_location: Option<NodeLocation>,
-  ctx: &mut PreprocessContext<'_>,
-) -> Result<Calcit, CalcitErr> {
-  if is_legacy_hint_fn_head && should_emit_project_source_lint(ctx.file_ns) {
-    let advisory_location = call_location
-      .clone()
-      .or_else(|| head.get_location())
-      .or_else(|| args.first().and_then(Calcit::get_location))
-      .or_else(|| {
-        ctx
-          .call_stack
-          .0
-          .first()
-          .map(|frame| NodeLocation::new(frame.ns.to_owned(), frame.def.to_owned(), Arc::new(vec![])))
-      });
-    if let Some(location) = advisory_location {
-      push_advisory(LocatedWarning::new_with_detail(
-        "`hint-fn` is deprecated and renamed to `fn-type`; write `fn-type $ Fn …` (or `fn-type Async`) instead, or run `calcit edit format` to migrate the Snapshot".to_owned(),
-        location,
-        Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING.to_owned()),
-        None,
-      ));
-    }
-  }
-  preprocess_hint_fn(name, name_ns, args, ctx).map_err(|mut error| {
-    if error.location.is_none() {
-      error.location = call_location.clone().map(Arc::new);
-    }
-    error
-  })
 }

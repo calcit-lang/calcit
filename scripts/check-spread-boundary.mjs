@@ -55,7 +55,7 @@ try {
     "&list:concat xs & ([]) ([] 2) & ([] ([] |wrong))",
     "&list:concat xs ([] 2) ([] |wrong)",
   ]) {
-    const expression = `let\n    append-wrong $ fn (xs)\n      hint-fn $ {}\n        :args $ [] $ :: 'List 'Number\n        :return $ :: 'List 'Number\n      ${call}\n    result $ append-wrong $ [] 1\n  &+ (.unwrap $ .get result 2) 1`;
+    const expression = `let\n    append-wrong $ fn (xs)\n      fn-type $ {}\n        :args $ [] $ :: 'List 'Number\n        :return $ :: 'List 'Number\n      ${call}\n    result $ append-wrong $ [] 1\n  &+ (.unwrap $ .get result 2) 1`;
     // This effect precedes the invalid call: runtime failure is too late.
     const source = `println |spread-must-not-run\n${expression}`;
     const transaction = JSON.stringify([
@@ -111,7 +111,7 @@ try {
   assert.equal(generated.run_tests(), 1);
 
   run("edit", "def", "calcit.spread-evidence/fixed-spread", "--input-format", "cirru", "--code",
-    "quote $ defwasm-export fixed-spread () $ let\n    f $ fn (a b)\n      hint-fn $ Fn Number Number (-> Number)\n      + a b\n  f & $ [] 1 2");
+    "quote $ defwasm-export fixed-spread () $ let\n    f $ fn (a b)\n      fn-type $ Fn Number Number (-> Number)\n      + a b\n  f & $ [] 1 2");
   run("edit", "schema", "calcit.spread-evidence/fixed-spread", "--input-format", "cirru", "--code",
     "quote $ Fn (-> Number)");
   const selector = ["fix", "--rule", "spread-call-proof-v1", "--ns", "calcit.spread-evidence", "--def", "fixed-spread", "--format", "json"];
@@ -144,7 +144,7 @@ try {
   assert.equal(wasmExports["fixed-spread"](), 3);
   // 0.65.0 (#3454): user variadic `& tail` definitions are rejected before WASM emission.
   execFileSync(binary, [wasmSnapshot, "edit", "def", "calcit.spread-evidence/sum-rest", "--input-format", "cirru", "--code",
-    "quote $ defn sum-rest (head & tail) $ &+ (&* head 1000) $ foldl tail 0 $ fn (acc item) (hint-fn $ Fn Number Number (-> Number)) (&+ (&* acc 10) item)"], options);
+    "quote $ defn sum-rest (head & tail) $ &+ (&* head 1000) $ foldl tail 0 $ fn (acc item) (fn-type $ Fn Number Number (-> Number)) (&+ (&* acc 10) item)"], options);
   execFileSync(binary, [wasmSnapshot, "edit", "schema", "calcit.spread-evidence/sum-rest", "--input-format", "cirru", "--code",
     "quote $ Fn Number (& Number) (-> Number)"], options);
   execFileSync(binary, [wasmSnapshot, "edit", "def", "calcit.spread-evidence/rest-tail-spread", "--input-format", "cirru", "--code",

@@ -222,11 +222,11 @@ fn cli_wasi_perceus_checks_cirru_edn_and_typed_map_decoding() {
     ("app.main/JsonValue", "quote $ defenum JsonValue (:mine Number)"),
     (
       "app.main/format-choice",
-      "quote $ defn format-choice (choice)\n  hint-fn $ Fn (Choice String) (-> String)\n  match choice\n    (:ok n) (.trim (format-cirru-edn n))\n    (:text text) (, text)",
+      "quote $ defn format-choice (choice)\n  fn-type $ Fn (Choice String) (-> String)\n  match choice\n    (:ok n) (.trim (format-cirru-edn n))\n    (:text text) (, text)",
     ),
     (
       "app.main/runtime-tag?",
-      "quote $ defn runtime-tag? (source)\n  hint-fn $ Fn String (-> Bool)\n  match (try-parse-cirru-edn-as source Tag)\n    (:ok _) true\n    (:err _) false",
+      "quote $ defn runtime-tag? (source)\n  fn-type $ Fn String (-> Bool)\n  match (try-parse-cirru-edn-as source Tag)\n    (:ok _) true\n    (:err _) false",
     ),
   ] {
     let edit = run_calcit(home, &[entry, "edit", "def", name, "--code", code]);

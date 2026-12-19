@@ -84,7 +84,7 @@
             %{} 'TestEntry (:name |option-union-branch-unification)
               :code $ quote $ let
                   pick $ fn (flag)
-                    hint-fn $ Fn Bool $ -> (Option CssValue)
+                    fn-type $ Fn Bool $ -> (Option CssValue)
                     if flag (Some |auto) (Some 12)
                 assert= (Some |auto) (pick true)
                 assert= (Some 12) (pick false)
@@ -97,10 +97,10 @@
           :tests $ [] $ %{} 'TestEntry (:name |preserves-recursive-edn-value-payloads)
             :code $ quote $ let
                 count-edn-map $ fn (m)
-                  hint-fn $ Fn (Map EdnValue EdnValue) (-> Number)
+                  fn-type $ Fn (Map EdnValue EdnValue) (-> Number)
                   count m
                 inspect $ fn (x)
-                  hint-fn $ Fn EdnOrLabel $ -> Number
+                  fn-type $ Fn EdnOrLabel $ -> Number
                   match x
                     (LabelA l)
                       count $ :text l
@@ -179,7 +179,7 @@
                   encode-map-as (LabelB :text |b) LabelText
                   , |unexpected-success
                 fn (message)
-                  hint-fn $ Fn String $ -> String
+                  fn-type $ Fn String $ -> String
                   , message
               assert= "|encode-map-as failed at $[0]: the encoded value would decode as another union member; the union has members that share one shape" $ try
                 do
@@ -188,7 +188,7 @@
                     Tuple LabelText Number
                   , |unexpected-success
                 fn (message)
-                  hint-fn $ Fn String $ -> String
+                  fn-type $ Fn String $ -> String
                   , message
             :tags $ #{} :union :unit
         'Loop $ %{} 'CodeEntry
@@ -425,7 +425,7 @@
               :tags $ #{} :union :unit
         'describe-upload-input $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn describe-upload-input (input)
-            hint-fn $ Fn UploadInput $ -> String
+            fn-type $ Fn UploadInput $ -> String
             match input
               (String path) (str |path: path)
               (HostBlob _blob) |blob

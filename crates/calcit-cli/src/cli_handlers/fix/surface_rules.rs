@@ -156,7 +156,7 @@ pub(super) fn plan_redundant_hint_fn_fixes(
       original: quoted_json(&node),
       replacement: None,
       applicability: "machine-applicable",
-      message: "Remove a redundant `fn-type` / `hint-fn` that repeats the signature the callback already receives from its call context; the checked types are unchanged."
+      message: "Remove a redundant `fn-type` that repeats the signature the callback already receives from its call context; the checked types are unchanged."
         .to_owned(),
       target_path,
       operation: Some(FixOperation::DeleteNode { original }),

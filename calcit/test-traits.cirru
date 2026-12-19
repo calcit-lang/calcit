@@ -23,7 +23,7 @@
           :code $ quote $ defimpl GenericBox Container
             :types $ Item T
             .first-item $ fn (self)
-              hint-fn $ Fn (GenericBox T) (-> T) (:generics T)
+              fn-type $ Fn (GenericBox T) (-> T) (:generics T)
               :value self
           :examples $ []
           :schema $ quote Impl
@@ -35,7 +35,7 @@
           :code $ quote $ defimpl IntBox Container
             :types $ Item Number
             .first-item $ fn (self)
-              hint-fn $ Fn IntBox $ -> Number
+              fn-type $ Fn IntBox $ -> Number
               :value self
           :examples $ []
           :schema $ quote Impl
@@ -52,21 +52,21 @@
           :code $ quote $ defimpl NumberBag Iterable
             :types $ Item Number
             .any? $ fn (self pred)
-              hint-fn $ Fn NumberBag
+              fn-type $ Fn NumberBag
                 Fn Number (-> Bool) (:features :pass)
                 -> Bool
               or
                 pred $ :first self
                 pred $ :second self
             .every? $ fn (self pred)
-              hint-fn $ Fn NumberBag
+              fn-type $ Fn NumberBag
                 Fn Number (-> Bool) (:features :pass)
                 -> Bool
               and
                 pred $ :first self
                 pred $ :second self
             .each $ fn (self f)
-              hint-fn $ Fn NumberBag
+              fn-type $ Fn NumberBag
                 Fn Number (-> R) (:features :pass)
                 -> Unit
                 :generics R
@@ -86,7 +86,7 @@
           :code $ quote $ defimpl NumberBasket Filterable
             :types (Item Number) (Output NumberBasket)
             .filter $ fn (self pred)
-              hint-fn $ Fn NumberBasket
+              fn-type $ Fn NumberBasket
                 Fn Number (-> Bool) (:features :pass)
                 -> NumberBasket
               NumberBasket :items $ &list:filter (:items self) pred
@@ -96,7 +96,7 @@
           :code $ quote $ defimpl NumberBasket Searchable
             :types $ Member Number
             .includes? $ fn (self target)
-              hint-fn $ Fn NumberBasket Number $ -> Bool
+              fn-type $ Fn NumberBasket Number $ -> Bool
               &list:includes? (:items self) target
           :examples $ []
           :schema $ quote Impl
@@ -108,7 +108,7 @@
           :code $ quote $ defimpl NumberPair Lookup
             :types (Key Number) (Value Number)
             .get $ fn (self k)
-              hint-fn $ Fn NumberPair Number $ -> (Option Number)
+              fn-type $ Fn NumberPair Number $ -> (Option Number)
               cond
                   &= k 0
                   Some $ :a self
@@ -121,13 +121,13 @@
           :code $ quote $ defimpl NumberPair Sequence
             :types $ Item Number
             .first $ fn (self)
-              hint-fn $ Fn NumberPair $ -> (Option Number)
+              fn-type $ Fn NumberPair $ -> (Option Number)
               Some $ :a self
             .last $ fn (self)
-              hint-fn $ Fn NumberPair $ -> (Option Number)
+              fn-type $ Fn NumberPair $ -> (Option Number)
               Some $ :b self
             .nth $ fn (self i)
-              hint-fn $ Fn NumberPair Number $ -> (Option Number)
+              fn-type $ Fn NumberPair Number $ -> (Option Number)
               cond
                   &= i 0
                   Some $ :a self
@@ -144,7 +144,7 @@
           :code $ quote $ defimpl PairStore KeyValue
             :types (Key String) (Value Number)
             .lookup $ fn (self key)
-              hint-fn $ Fn PairStore String $ -> (Option Number)
+              fn-type $ Fn PairStore String $ -> (Option Number)
               if
                 &= (:k self) key
                 Some $ :v self
@@ -161,7 +161,7 @@
           :code $ quote $ defimpl ScoreBoard Associable
             :types (Key Tag) (Value Number)
             .assoc $ fn (self k v)
-              hint-fn $ Fn ScoreBoard Tag Number $ -> ScoreBoard
+              fn-type $ Fn ScoreBoard Tag Number $ -> ScoreBoard
               ScoreBoard :entries $ &map:assoc (:entries self) k v
           :examples $ []
           :schema $ quote Impl
@@ -169,7 +169,7 @@
           :code $ quote $ defimpl ScoreBoard Dissociable
             :types $ Key Tag
             .dissoc $ fn (self k)
-              hint-fn $ Fn ScoreBoard Tag $ -> ScoreBoard
+              fn-type $ Fn ScoreBoard Tag $ -> ScoreBoard
               ScoreBoard :entries $ &map:dissoc (:entries self) k
           :examples $ []
           :schema $ quote Impl
@@ -177,7 +177,7 @@
           :code $ quote $ defimpl ScoreBoard Lookup
             :types (Key Tag) (Value Number)
             .get $ fn (self k)
-              hint-fn $ Fn ScoreBoard Tag $ -> (Option Number)
+              fn-type $ Fn ScoreBoard Tag $ -> (Option Number)
               &map:get (:entries self) k
           :examples $ []
           :schema $ quote Impl
@@ -185,7 +185,7 @@
           :code $ quote $ defimpl ScoreBoard Updatable
             :types (Key Tag) (Value Number)
             .update $ fn (self k f)
-              hint-fn $ Fn ScoreBoard Tag
+              fn-type $ Fn ScoreBoard Tag
                 Fn Number (-> Number) (:features :pass)
                 -> ScoreBoard
               ScoreBoard :entries $ update (:entries self) k f
@@ -199,7 +199,7 @@
           :code $ quote $ defimpl TaggedBox Lookup
             :types (Key Number) (Value Number)
             .get $ fn (self k)
-              hint-fn $ Fn TaggedBox Number $ -> (Option Number)
+              fn-type $ Fn TaggedBox Number $ -> (Option Number)
               if (&= k 0) (Some 42) None
           :examples $ []
           :schema $ quote Impl
@@ -211,7 +211,7 @@
           :code $ quote $ defimpl TextBox Container
             :types $ Item String
             .first-item $ fn (self)
-              hint-fn $ Fn TextBox $ -> String
+              fn-type $ Fn TextBox $ -> String
               :text self
           :examples $ []
           :schema $ quote Impl
@@ -224,7 +224,7 @@
             :types (Item T)
               (Mapped B) (WrapBox B)
             .map $ fn (self f)
-              hint-fn $ Fn (WrapBox T)
+              fn-type $ Fn (WrapBox T)
                 Fn T (-> B) (:features :pass)
                 -> $ WrapBox B
                 :generics T B
@@ -560,14 +560,14 @@
         'Alert01Base $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert01 BaseAlert
             .kind $ fn (s)
-              hint-fn $ Fn Alert01 $ -> String
+              fn-type $ Fn Alert01 $ -> String
               , |base-01
           :examples $ []
           :schema $ quote Impl
         'Alert01Impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert01 AlertPlugin
             .alert $ fn (s n)
-              hint-fn $ Fn Alert01 Number $ -> String
+              fn-type $ Fn Alert01 Number $ -> String
               &str:concat (:msg s)
                 &str:concat |: $ to-string n
           :examples $ []
@@ -575,7 +575,7 @@
         'Alert01Show $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert01 calcit.core/Show
             .show $ fn (s)
-              hint-fn $ Fn Alert01 $ -> String
+              fn-type $ Fn Alert01 $ -> String
               &str:concat |S1: $ :msg s
           :examples $ []
           :schema $ quote Impl
@@ -586,21 +586,21 @@
         'Alert02Base $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert02 BaseAlert
             .kind $ fn (s)
-              hint-fn $ Fn Alert02 $ -> String
+              fn-type $ Fn Alert02 $ -> String
               , |base-02
           :examples $ []
           :schema $ quote Impl
         'Alert02Impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert02 AlertPlugin
             .alert $ fn (s n)
-              hint-fn $ Fn Alert02 Number $ -> String
+              fn-type $ Fn Alert02 Number $ -> String
               to-string $ &+ (:code s) n
           :examples $ []
           :schema $ quote Impl
         'Alert02Show $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert02 calcit.core/Show
             .show $ fn (s)
-              hint-fn $ Fn Alert02 $ -> String
+              fn-type $ Fn Alert02 $ -> String
               &str:concat |S2: $ to-string $ :code s
           :examples $ []
           :schema $ quote Impl
@@ -611,7 +611,7 @@
         'Alert03Show $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert03 calcit.core/Show
             .show $ fn (s)
-              hint-fn $ Fn Alert03 $ -> String
+              fn-type $ Fn Alert03 $ -> String
               if (:flag s) |S3:on |S3:off
           :examples $ []
           :schema $ quote Impl
@@ -622,7 +622,7 @@
         'Alert04Show $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert04 calcit.core/Show
             .show $ fn (s)
-              hint-fn $ Fn Alert04 $ -> String
+              fn-type $ Fn Alert04 $ -> String
               &str:concat |S4: $ to-string $ :v s
           :examples $ []
           :schema $ quote Impl
@@ -633,7 +633,7 @@
         'Alert05Show $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert05 calcit.core/Show
             .show $ fn (s)
-              hint-fn $ Fn Alert05 $ -> String
+              fn-type $ Fn Alert05 $ -> String
               &str:concat |S5: $ to-string $ :v s
           :examples $ []
           :schema $ quote Impl
@@ -644,7 +644,7 @@
         'Alert06Show $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert06 calcit.core/Show
             .show $ fn (s)
-              hint-fn $ Fn Alert06 $ -> String
+              fn-type $ Fn Alert06 $ -> String
               &str:concat |S6: $ to-string $ :v s
           :examples $ []
           :schema $ quote Impl
@@ -655,7 +655,7 @@
         'Alert07Show $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert07 calcit.core/Show
             .show $ fn (s)
-              hint-fn $ Fn Alert07 $ -> String
+              fn-type $ Fn Alert07 $ -> String
               &str:concat |S7: $ to-string $ :v s
           :examples $ []
           :schema $ quote Impl
@@ -666,7 +666,7 @@
         'Alert08Show $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert08 calcit.core/Show
             .show $ fn (s)
-              hint-fn $ Fn Alert08 $ -> String
+              fn-type $ Fn Alert08 $ -> String
               &str:concat |S8: $ to-string $ :v s
           :examples $ []
           :schema $ quote Impl
@@ -677,7 +677,7 @@
         'Alert09Show $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert09 calcit.core/Show
             .show $ fn (s)
-              hint-fn $ Fn Alert09 $ -> String
+              fn-type $ Fn Alert09 $ -> String
               &str:concat |S9: $ to-string $ :v s
           :examples $ []
           :schema $ quote Impl
@@ -688,7 +688,7 @@
         'Alert10Show $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Alert10 calcit.core/Show
             .show $ fn (s)
-              hint-fn $ Fn Alert10 $ -> String
+              fn-type $ Fn Alert10 $ -> String
               &str:concat |S10: $ to-string $ :v s
           :examples $ []
           :schema $ quote Impl
@@ -780,19 +780,19 @@
         'SelfBindingBoxImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl SelfBindingBox SelfBindingOps
             .describe $ fn (self)
-              hint-fn $ Fn Self $ -> String
+              fn-type $ Fn Self $ -> String
               , |box
             .identity $ fn (self)
-              hint-fn $ Fn Self $ -> Self
+              fn-type $ Fn Self $ -> Self
               , self
             .pair $ fn (self)
-              hint-fn $ Fn Self $ -> (List Self)
+              fn-type $ Fn Self $ -> (List Self)
               [] self self
             .echo-self $ core/fn (self)
-              hint-fn $ Fn Self $ -> Self
+              fn-type $ Fn Self $ -> Self
               , self
             .keep-self $ fn (self _other)
-              hint-fn $ {}
+              fn-type $ {}
                 :args $ [] 'Self 'T
                 :return 'Self
                 |generics $ [] 'T
@@ -869,7 +869,7 @@
         'AliasFirstImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl AliasFirst AliasFirstOps
             .read-value $ fn (self)
-              hint-fn $ Fn AliasFirst $ -> Number
+              fn-type $ Fn AliasFirst $ -> Number
               , 11
           :examples $ []
           :schema $ quote Impl
@@ -895,7 +895,7 @@
         'AliasGenericImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl AliasGeneric AliasGenericOps
             .read-value $ fn (self dispatch!)
-              hint-fn $ Fn AliasGeneric
+              fn-type $ Fn AliasGeneric
                 Fn Number $ -> R
                 -> R
                 :generics R
@@ -917,7 +917,7 @@
         'AliasSecondImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl AliasSecond AliasFirstOps
             .read-value $ fn (self)
-              hint-fn $ Fn AliasSecond $ -> Number
+              fn-type $ Fn AliasSecond $ -> Number
               , 22
           :examples $ []
           :schema $ quote Impl
@@ -928,14 +928,14 @@
         'BoxCount-CountA $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl BoxCount CountTraitA
             .count $ fn (self)
-              hint-fn $ Fn BoxCount $ -> Number
+              fn-type $ Fn BoxCount $ -> Number
               , 11
           :examples $ []
           :schema $ quote Impl
         'BoxCount-CountB $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl BoxCount CountTraitB
             .count $ fn (self)
-              hint-fn $ Fn BoxCount $ -> Number
+              fn-type $ Fn BoxCount $ -> Number
               , 22
           :examples $ []
           :schema $ quote Impl
@@ -954,14 +954,14 @@
         'ChoiceContains-ContainsA $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl ChoiceContains ContainsTraitA
             .contains? $ fn (self _idx)
-              hint-fn $ Fn ChoiceContains Number $ -> Bool
+              fn-type $ Fn ChoiceContains Number $ -> Bool
               , false
           :examples $ []
           :schema $ quote Impl
         'ChoiceContains-ContainsB $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl ChoiceContains ContainsTraitB
             .contains? $ fn (self _idx)
-              hint-fn $ Fn ChoiceContains Number $ -> Bool
+              fn-type $ Fn ChoiceContains Number $ -> Bool
               , true
           :examples $ []
           :schema $ quote Impl
@@ -981,7 +981,7 @@
         'ContainsProbeImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl ContainsProbe ContainsProbeOps
             .contains? $ fn (self key)
-              hint-fn $ Fn ContainsProbe Number $ -> Number
+              fn-type $ Fn ContainsProbe Number $ -> Number
               , 1
           :examples $ []
           :schema $ quote Impl
@@ -1053,7 +1053,7 @@
                 struct-val $ BoxCount :n 0
                 enum-val $ ChoiceContains :n 0
                 call-struct-count $ fn (x)
-                  hint-fn $ Fn AnyStruct $ -> Number
+                  fn-type $ Fn AnyStruct $ -> Number
                   .count x
                 struct-err $ try
                   do (call-struct-count struct-val) |no-error
@@ -1104,7 +1104,7 @@
         'EmptyProbeImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl EmptyProbe EmptyProbeOps
             .empty? $ fn (self)
-              hint-fn $ Fn EmptyProbe $ -> Number
+              fn-type $ Fn EmptyProbe $ -> Number
               , 1
           :examples $ []
           :schema $ quote Impl
@@ -1166,7 +1166,7 @@
           :code $ quote $ defimpl IncludesBox Searchable
             :types $ Member Tag
             .includes? $ fn (self target)
-              hint-fn $ Fn IncludesBox Tag $ -> Bool
+              fn-type $ Fn IncludesBox Tag $ -> Bool
               = (:value self) target
           :examples $ []
           :schema $ quote Impl
@@ -1177,7 +1177,7 @@
         'IncludesProbeImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl IncludesProbe IncludesProbeOps
             .includes? $ fn (self key)
-              hint-fn $ Fn IncludesProbe Number $ -> Number
+              fn-type $ Fn IncludesProbe Number $ -> Number
               , 1
           :examples $ []
           :schema $ quote Impl
@@ -1302,7 +1302,7 @@
               :code $ quote $ let
                   calls $ ref 0
                   supply $ fn ()
-                    hint-fn $ Fn $ -> (List Number)
+                    fn-type $ Fn $ -> (List Number)
                     swap! calls inc
                     [] 1 2
                 assert= 13 $ &trait-call RestBoxOps :sum (RestBox :value 10) |numbers $ supply
@@ -1311,7 +1311,7 @@
         'RestBoxImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl RestBox RestBoxOps
             .sum $ fn (self label values)
-              hint-fn $ Fn RestBox String (List Number) (-> Number)
+              fn-type $ Fn RestBox String (List Number) (-> Number)
               foldl values (:value self) &+
           :examples $ []
           :schema $ quote Impl
@@ -1339,7 +1339,7 @@
         'ResultBoxImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl ResultBox ResultBoxOps
             .find $ fn (self text)
-              hint-fn $ Fn ResultBox String $ -> (Option Number)
+              fn-type $ Fn ResultBox String $ -> (Option Number)
               Some $ :value self
           :examples $ []
           :schema $ quote Impl
@@ -1355,7 +1355,7 @@
         'ReviewContainsImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl ReviewContains ReviewContainsOps
             .contains? $ fn (self key)
-              hint-fn $ Fn ReviewContains Number $ -> Bool
+              fn-type $ Fn ReviewContains Number $ -> Bool
               , false
           :examples $ []
           :schema $ quote Impl
@@ -1381,7 +1381,7 @@
           :code $ quote $ defimpl SelfFilterBox Filterable
             :types (Item Number) (Output SelfFilterBox)
             .filter $ fn (self pred)
-              hint-fn $ Fn SelfFilterBox
+              fn-type $ Fn SelfFilterBox
                 Fn Number (-> Bool) (:features :pass)
                 -> SelfFilterBox
               SelfFilterBox :items $ &list:filter (:items self) pred
@@ -1462,13 +1462,13 @@
               :tags $ #{} :trait :unit
         'alias-return-number $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn alias-return-number (value)
-            hint-fn $ Fn Number $ -> Number
+            fn-type $ Fn Number $ -> Number
             + value 42
           :examples $ []
           :schema $ quote $ Fn Number (-> Number)
         'alias-return-unit! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn alias-return-unit! (value)
-            hint-fn $ Fn Number $ -> Unit
+            fn-type $ Fn Number $ -> Unit
             assert= 0 value
           :examples $ []
           :schema $ quote $ Fn Number (-> Unit)
@@ -1547,12 +1547,12 @@
           :tests $ [] $ %{} 'TestEntry (:name |builtin-initialization-returns-unit)
             :code $ quote $
               fn ()
-                hint-fn $ Fn (-> Unit) (:open :reflect)
+                fn-type $ Fn (-> Unit) (:open :reflect)
                 let
                     initial-result $ &init-builtin-impls!
                     repeated-result $ &init-builtin-impls!
                     enum-empty? $ fn (value)
-                      hint-fn $ Fn JsonValue $ -> Bool
+                      fn-type $ Fn JsonValue $ -> Bool
                       empty? value
                   assert= &unit initial-result
                   assert= &unit repeated-result
@@ -1569,7 +1569,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |preserves-concrete-result)
             :code $ quote $
               fn ()
-                hint-fn $ Fn (-> Unit) (:open :reflect)
+                fn-type $ Fn (-> Unit) (:open :reflect)
                 let
                     actual $ mybar:bar1 &unit
                   assert= |bar1 actual
@@ -1583,7 +1583,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |preserves-concrete-result)
             :code $ quote $
               fn ()
-                hint-fn $ Fn (-> Unit) (:open :reflect)
+                fn-type $ Fn (-> Unit) (:open :reflect)
                 let
                     actual $ mybar:bar2 &unit
                   assert= |bar2 actual
@@ -1607,7 +1607,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |preserves-concrete-result)
             :code $ quote $
               fn ()
-                hint-fn $ Fn (-> Unit) (:open :reflect)
+                fn-type $ Fn (-> Unit) (:open :reflect)
                 let
                     actual $ myzap:a &unit
                   assert= |zapA actual
@@ -1621,7 +1621,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |preserves-concrete-result)
             :code $ quote $
               fn ()
-                hint-fn $ Fn (-> Unit) (:open :reflect)
+                fn-type $ Fn (-> Unit) (:open :reflect)
                 let
                     actual $ myzap:b &unit
                   assert= |zapB actual
@@ -1634,7 +1634,7 @@
                 descriptors $ [] Greeting
                 descriptor $ &list:nth descriptors 0
                 forward-metadata $ fn (value)
-                  hint-fn $ Fn Trait $ -> Trait
+                  fn-type $ Fn Trait $ -> Trait
                   , value
               forward-metadata $ identity descriptor
           :examples $ []
@@ -1642,7 +1642,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |descriptor-storage)
             :code $ quote $
               fn ()
-                hint-fn $ Fn (-> Unit) (:open :reflect)
+                fn-type $ Fn (-> Unit) (:open :reflect)
                 let
                     descriptor $ retain-trait-metadata
                   assert= :trait $ &type-of descriptor
@@ -1833,10 +1833,10 @@
             %{} 'TestEntry (:name |contains-keeps-open-enum-impl)
               :code $ quote $ let
                   via-explicit $ fn (value)
-                    hint-fn $ Fn ReviewContains $ -> Bool
+                    fn-type $ Fn ReviewContains $ -> Bool
                     &trait-call ReviewContainsOps :contains? value 0
                   via-public $ fn (value)
-                    hint-fn $ Fn ReviewContains $ -> Bool
+                    fn-type $ Fn ReviewContains $ -> Bool
                     contains? value 0
                 assert= false $ &trait-call ReviewContainsOps :contains? (ReviewContains :item 1) 0
                 assert= false $ via-explicit $ ReviewContains :item 1
@@ -1858,7 +1858,7 @@
             %{} 'TestEntry (:name |struct-empty-evaluates-receiver-once)
               :code $ quote $ let
                   check-empty $ fn (value)
-                    hint-fn $ Fn AnyStruct $ -> Bool
+                    fn-type $ Fn AnyStruct $ -> Bool
                     empty? $ do (println |struct-empty-receiver) value
                 assert= true $ check-empty $ EmptyStructProbe
                 assert= false $ check-empty $ Person0 :name |Ada
@@ -1868,11 +1868,11 @@
                   p $ Person0 :name |Ada
                   e $ Demo0 :demo 1
                   has-field? $ fn (v k)
-                    hint-fn $ Fn T Tag (-> Bool) (:generics T)
+                    fn-type $ Fn T Tag (-> Bool) (:generics T)
                       :where $ T ContainsField
                     .contains-field? v k
                   has-index? $ fn (v idx)
-                    hint-fn $ Fn T Number (-> Bool) (:generics T)
+                    fn-type $ Fn T Number (-> Bool) (:generics T)
                       :where $ T ContainsIndex
                     .contains-index? v idx
                 assert-traits p Countable Contains ContainsField
@@ -1938,7 +1938,7 @@
               :code $ quote $ let
                   calls $ ref 0
                   bump! $ fn (ok)
-                    hint-fn $ Fn Bool (-> Bool) (:features :state)
+                    fn-type $ Fn Bool (-> Bool) (:features :state)
                     reset! calls $ &+ (deref calls) 1
                     , ok
                   homog $ assert-type ([] 2 4) (Tuple Number Number)
@@ -2006,18 +2006,18 @@
                 assert= true $ inc? ibox :ok
                 assert= true $ any? & $ [] ([] 1 2)
                   fn (x)
-                    hint-fn $ Fn Number $ -> Bool
+                    fn-type $ Fn Number $ -> Bool
                     > x 1
                 assert= true $ every? & $ [] ([] 2 3)
                   fn (x)
-                    hint-fn $ Fn Number $ -> Bool
+                    fn-type $ Fn Number $ -> Bool
                     > x 1
                 assert= &unit $ each & $ [] ([] 1 2)
                   fn (_x) &unit
                 assert= ([] 2 3)
                   filter & $ [] ([] 1 2 3)
                     fn (x)
-                      hint-fn $ Fn Number $ -> Bool
+                      fn-type $ Fn Number $ -> Bool
                       > x 1
                 assert= true $ includes? & $ [] ibox :ok
               :tags $ #{} :trait :traversal-receiver :unit
@@ -2119,7 +2119,7 @@
             %{} 'TestEntry (:name |computed-method-metadata-evaluates-once)
               :code $ quote $
                 fn ()
-                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  fn-type $ Fn (-> Unit) (:open :reflect)
                   let
                       calls $ ref 0
                       signature $ fn () (swap! calls inc)
@@ -2177,7 +2177,7 @@
             let
                 p $ Person0 :name |Bob
                 call-zap-b $ fn (x)
-                  hint-fn $ Fn AnyStruct (-> Dynamic) (:open :reflect)
+                  fn-type $ Fn AnyStruct (-> Dynamic) (:open :reflect)
                   &trait-call MyZapB :zap x
               assert= |zapA $ &trait-call MyZapA :zap p
             let
@@ -2203,7 +2203,7 @@
             %{} 'TestEntry (:name |preserves-declared-generic-bound)
               :code $ quote $ let
                   count-items $ fn (x)
-                    hint-fn $ Fn T (-> Number) (:generics T)
+                    fn-type $ Fn T (-> Number) (:generics T)
                       :where $ T Countable
                     &trait-call calcit.core/Countable :count x
                 assert= 2 $ count-items $ [] 1 2
@@ -2211,7 +2211,7 @@
             %{} 'TestEntry (:name |preserves-concrete-result)
               :code $ quote $
                 fn ()
-                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  fn-type $ Fn (-> Unit) (:open :reflect)
                   let
                       actual $ test-explicit-trait-call
                     assert= &unit actual
@@ -2268,7 +2268,7 @@
                 res-ok $ Result :ok 1
                 res-err $ assert-type (Result :err |oops) (Result Number String)
                 step $ fn (x)
-                  hint-fn $ Fn Number $ -> Number
+                  fn-type $ Fn Number $ -> Number
                   inc x
               assert-type opt-some $ Option Number
               assert-type opt-none $ Option Number
@@ -2286,10 +2286,10 @@
                 res-ok $ Result :ok 1
                 res-err $ assert-type (Result :err |oops) (Result Number String)
                 to-some $ fn (x)
-                  hint-fn $ Fn Number $ -> (Option Number)
+                  fn-type $ Fn Number $ -> (Option Number)
                   Some $ inc x
                 to-ok $ fn (x)
-                  hint-fn $ Fn Number $ -> (Result Number String)
+                  fn-type $ Fn Number $ -> (Result Number String)
                   Result :ok $ inc x
               assert= true $ opt-some .some?
               assert= true $ opt-none .none?
@@ -2392,7 +2392,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |nominal-trait-callback)
             :code $ quote $
               fn ()
-                hint-fn $ Fn (-> Unit) (:open :reflect)
+                fn-type $ Fn (-> Unit) (:open :reflect)
                 assert= :fn $ &type-of $ trait-listener-host
                   fn (value) &unit
                 , &unit
@@ -2567,10 +2567,10 @@
               :name |distinguishes-definition-and-value-target-parameters
               :code $ quote $ let
                   definition-match $ fn (value target)
-                    hint-fn $ Fn AnyStruct StructDef $ -> Bool
+                    fn-type $ Fn AnyStruct StructDef $ -> Bool
                     &struct:matches? value target
                   value-match $ fn (value target)
-                    hint-fn $ Fn AnyStruct AnyStruct $ -> Bool
+                    fn-type $ Fn AnyStruct AnyStruct $ -> Bool
                     &struct:matches? value target
                   point $ test-traits.struct-left/Point :x 2
                   alias test-traits.struct-left/PointAlias
@@ -2582,7 +2582,7 @@
             %{} 'TestEntry (:name |struct-match-keeps-qualified-origin)
               :code $ quote $ let
                   read $ fn (value)
-                    hint-fn $ Fn AnyStruct $ -> Number
+                    fn-type $ Fn AnyStruct $ -> Number
                     struct-match value
                       test-traits.struct-left/Point current $ &+ (:x current) 1
                       _ other 0

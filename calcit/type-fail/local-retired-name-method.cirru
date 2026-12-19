@@ -22,7 +22,7 @@
         'LocalPathImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl LocalPath Writer
             .write-text $ fn (self content)
-              hint-fn $ Fn LocalPath String $ -> String
+              fn-type $ Fn LocalPath String $ -> String
               , content
           :examples $ []
           :schema $ quote Impl

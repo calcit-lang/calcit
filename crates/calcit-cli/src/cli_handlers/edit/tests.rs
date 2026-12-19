@@ -1004,13 +1004,13 @@ fn edit_def_can_incrementally_migrate_one_of_two_legacy_nil_defs() {
       :defs $ {}
         'first! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn first! (x)
-            hint-fn $ Fn String (-> Nil)
+            fn-type $ Fn String (-> Nil)
             , &unit
           :examples $ []
           :schema $ quote $ Fn String (-> Nil)
         'second! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn second! (x)
-            hint-fn $ Fn String (-> Nil)
+            fn-type $ Fn String (-> Nil)
             , &unit
           :examples $ []
           :schema $ quote $ Fn String (-> Nil)
@@ -1032,7 +1032,7 @@ fn edit_def_can_incrementally_migrate_one_of_two_legacy_nil_defs() {
   // `edit def` on `first!` must succeed and save even while `second!` still has legacy `Nil` in schema & code.
   let def_opts = EditDefCommand {
     target: "app.main/first!".to_owned(),
-    code: Some("quote $ defn first! (x)\n  hint-fn $ Fn String (-> Unit)\n  , &unit".to_owned()),
+    code: Some("quote $ defn first! (x)\n  fn-type $ Fn String (-> Unit)\n  , &unit".to_owned()),
     file: None,
     input_format: SyntaxInputFormat::Cirru,
     overwrite: true,

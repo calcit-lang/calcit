@@ -1715,7 +1715,7 @@ mod tests {
           :code $ quote $ defref counter 0
         |compute $ %{} :CodeEntry (:doc |)
           :code $ quote $ defn compute ()
-            hint-fn $ Fn (-> Number)
+            fn-type $ Fn (-> Number)
             let
                 unused $ + 10 20
               if (= (+ 2 3) 5)
@@ -1723,7 +1723,7 @@ mod tests {
                 - 0 1
         |main! $ %{} :CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Number) (:features :io :state)
+            fn-type $ Fn (-> Number) (:features :io :state)
             let
                 _io $ get-env |HOME
                 _st $ reset! counter (compute)

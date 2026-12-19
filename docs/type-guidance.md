@@ -50,7 +50,7 @@ assert-type map-fn $ Fn C
 
 可用位置：`assert-type`、`unsafe-coerce`、`js-cast`、`parse-cirru-edn-as`、`decode-map-as` 的类型参数，`defstruct`
 字段类型、`defenum` 载荷类型、`defunion` 成员、`deftrait` 方法类型，`fn-type` 的整个签名（`fn-type $ Fn Number (-> String) (:async)`；
-只标记异步时写 `fn-type Async`，或 `fn-type $ Async (:features :js-ffi)`；旧名 `hint-fn` 短期仍兼容并给出 `[W_LEGACY_SYNTAX]` 提示，运行 `calcit edit format` 会自动改写为 `fn-type`），
+只标记异步时写 `fn-type Async`，或 `fn-type $ Async (:features :js-ffi)`；旧名 `hint-fn` 已于 `0.69.0` 退役并报 `E_REMOVED_SYNTAX`，运行 `calcit edit format` 可自动改写为 `fn-type`），
 以及 `calcit edit schema --code 'quote $ Fn String $ -> Number'`。Snapshot 的 `:schema` 也以这种写法保存，例如
 `:schema $ quote $ Fn String (-> Number)`，单个类型名保存为 `:schema $ quote Dynamic`。检查器和各后端读到的类型相同。
 

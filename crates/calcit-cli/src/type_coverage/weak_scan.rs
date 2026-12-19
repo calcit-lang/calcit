@@ -19,7 +19,6 @@ fn classify_code_dynamic(parent: Option<&WeakCodeParent>) -> &'static str {
   match parent.and_then(|it| it.head.as_deref()) {
     Some("assert-type") => "assert-type",
     Some("fn-type") => "fn-type",
-    Some("hint-fn") => "hint-fn",
     Some("::") => "schema-tag",
     Some("defstruct") => "defstruct",
     Some("defenum") => "defenum",

@@ -80,7 +80,7 @@
             d! $ Op :add 0
             let
                 d! $ fn (m)
-                  hint-fn $ Fn Struct (-> Unit)
+                  fn-type $ Fn Struct (-> Unit)
                   , &unit
               d! $ Msg :text |a
           :examples $ []

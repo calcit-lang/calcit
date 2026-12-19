@@ -29,19 +29,19 @@ function expectStatus(result, expected, label) {
 
 // Function invocation methods must check the original callable before execution.
 for (const call of ["(f |bad)", "(.call f |bad)", "(.call-args f ([] |bad))", "(.call f)", "(f .call 1 2)"]) {
-  const source = `let ((f (fn (x) (hint-fn (Fn Number (-> Number))) (&+ x 1)))) ${call}`;
+  const source = `let ((f (fn (x) (fn-type (Fn Number (-> Number))) (&+ x 1)))) ${call}`;
   const rejected = run(["eval", source]);
   expectStatus(rejected, 1, call);
   assert.match(rejected.stderr, /E_FN_ARG_TYPE_MISMATCH/);
 }
 for (const call of ["(apply f ([] |bad))", "(apply f ([]))", "(let ((invoke apply)) (invoke f ([] |bad)))"]) {
-  const source = `let ((f (fn (x) (hint-fn (Fn Number (-> Number))) (&+ x 1)))) ${call}`;
+  const source = `let ((f (fn (x) (fn-type (Fn Number (-> Number))) (&+ x 1)))) ${call}`;
   const rejected = run(["eval", source]);
   expectStatus(rejected, 1, call);
   assert.match(rejected.stderr, /E_REMOVED_CORE_FUNCTION/);
 }
 for (const call of ["(.call f 1)", "(.call-args f ([] 1))"]) {
-  const rejected = run(["eval", `fn (f) (hint-fn (Fn AnyFn (-> Number) (:open :reflect))) ${call}`]);
+  const rejected = run(["eval", `fn (f) (fn-type (Fn AnyFn (-> Number) (:open :reflect))) ${call}`]);
   expectStatus(rejected, 1, call);
   assert.match(rejected.stderr, /E_DYNAMIC_METHOD_DISPATCH/);
 }
@@ -52,12 +52,12 @@ assert.match(aliasedApply.stderr, /E_REMOVED_CORE_FUNCTION/);
 
 // Metadata must not silently discard a malformed contract or manufacture a callable.
 for (const [label, source, diagnostic] of [
-  ["missing hint schema", "hint-fn", /hint-fn expects.*got 0 arguments/],
-  ["extra hint argument", "let ((f (fn () 1))) (hint-fn f ({} (:args ([])) (:return 'Number)) :extra) (f)", /hint-fn expects.*got 3 arguments/],
-  ["wrapped body schema", "fn (value) (hint-fn (:: 'Fn ({} (:args ([] 'String)) (:return 'String)))) value", /hint-fn expects a function type/],
-  ["callback wrapper", "hint-fn ({} (:args ([])) (:return 'Number)) (:: fn () 1)", /E_LEGACY_SYNTAX.*inside the body of the function it describes/],
-  ["local target", "let ((f (fn () 1))) (hint-fn f ({} (:args ([])) (:return 'Number))) (f)", /E_LEGACY_SYNTAX.*`hint-fn f schema` was removed in 0\.32\.0/],
-  ["numeric local target", "let ((f 7)) (hint-fn f ({} (:args ([])) (:return 'Number))) (&type-of f)", /E_LEGACY_SYNTAX/],
+  ["missing hint schema", "fn-type", /fn-type expects.*got 0 arguments/],
+  ["extra hint argument", "let ((f (fn () 1))) (fn-type f ({} (:args ([])) (:return 'Number)) :extra) (f)", /fn-type expects.*got 3 arguments/],
+  ["wrapped body schema", "fn (value) (fn-type (:: 'Fn ({} (:args ([] 'String)) (:return 'String)))) value", /fn-type expects a function type/],
+  ["callback wrapper", "fn-type ({} (:args ([])) (:return 'Number)) (:: fn () 1)", /E_LEGACY_SYNTAX.*inside the body of the function it describes/],
+  ["local target", "let ((f (fn () 1))) (fn-type f ({} (:args ([])) (:return 'Number))) (f)", /E_LEGACY_SYNTAX.*`fn-type f schema` was removed in 0\.32\.0/],
+  ["numeric local target", "let ((f 7)) (fn-type f ({} (:args ([])) (:return 'Number))) (&type-of f)", /E_LEGACY_SYNTAX/],
 ]) {
   const invalid = run(["eval", source]);
   expectStatus(invalid, 1, label);
@@ -78,10 +78,10 @@ assert.match(scoped.stdout + scoped.stderr, /E_FN_RETURN_UNPROVEN/);
 // Separately declared lexical binders are never equated.
 for (const inner of ["T", "U"]) {
   const source = `fn (outer)
-  hint-fn $ {} (:args $ [] 'T) (:return 'Number) (:generics $ [] 'T)
+  fn-type $ {} (:args $ [] 'T) (:return 'Number) (:generics $ [] 'T)
   let
       callback $ fn (other)
-        hint-fn $ {} (:args $ [] '${inner}) (:return '${inner}) (:generics $ [] '${inner})
+        fn-type $ {} (:args $ [] '${inner}) (:return '${inner}) (:generics $ [] '${inner})
         , outer
     &+ (callback 1) 1`;
   const rejected = run(["eval", source]);
@@ -92,9 +92,9 @@ for (const inner of ["T", "U"]) {
 // Ordinary argument/method diagnostics render source names, not binder keys.
 for (const [name, source, code] of [
   ["local generic collection input",
-    "fn (data)\n  hint-fn $ {} (:args $ [] 'Dynamic) (:return 'Number)\n  let\n      size $ fn (xs)\n        hint-fn $ {} (:args $ [] (:: 'List 'T)) (:return 'Number) (:generics $ [] 'T)\n        count xs\n    size data", /E_ERASED_GENERIC_RELATION/],
+    "fn (data)\n  fn-type $ {} (:args $ [] 'Dynamic) (:return 'Number)\n  let\n      size $ fn (xs)\n        fn-type $ {} (:args $ [] (:: 'List 'T)) (:return 'Number) (:generics $ [] 'T)\n        count xs\n    size data", /E_ERASED_GENERIC_RELATION/],
   ["unbound generic method",
-    "fn (value)\n  hint-fn $ {} (:args $ [] 'T) (:return 'Number) (:generics $ [] 'T)\n  .add value 1", /E_DYNAMIC_METHOD_DISPATCH/],
+    "fn (value)\n  fn-type $ {} (:args $ [] 'T) (:return 'Number) (:generics $ [] 'T)\n  .add value 1", /E_DYNAMIC_METHOD_DISPATCH/],
 ]) {
   const rejected = run(["eval", source]);
   expectStatus(rejected, 1, name);
@@ -139,14 +139,14 @@ for (const [label, body] of [
   ["returning rejection helper", "let ((reject (fn () &unit))) (when (not (fn? f)) (reject)) (f & args)"],
   ["custom Bool predicate", `let
       predicate $ fn (value)
-        hint-fn $ {} (:args $ [] 'Dynamic) (:return 'Bool)
+        fn-type $ {} (:args $ [] 'Dynamic) (:return 'Bool)
         , true
     when (not $ predicate f)
       raise |not-a-function
     f & args`],
 ]) {
   const invalid = run(["eval", `fn (f args)
-  hint-fn $ {} (:args $ [] 'Dynamic $ :: 'List 'Dynamic) (:return 'Dynamic)
+  fn-type $ {} (:args $ [] 'Dynamic $ :: 'List 'Dynamic) (:return 'Dynamic)
   ${body}`]);
   expectStatus(invalid, 1, `${label} does not prove callability`);
   assert.match(invalid.stderr, /E_DYNAMIC_METHOD_DISPATCH/, `${label} retains the existing dynamic-call diagnostic`);
@@ -194,14 +194,14 @@ try {
     ["surviving branch rebinding", "if (not (fn? f)) (raise |expected-function) (do (calcit.js/set! f 1) &unit)\n  , f", /E_FN_RETURN_UNPROVEN/],
     ["captured rebinding", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (replace) f`, /E_FN_RETURN_UNPROVEN/],
     ["known helper invokes an unknown callback", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (fake/invoke replace) f`, /E_FN_RETURN_UNPROVEN/],
-    ["argument rebinding", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) ((fn (ignored value) (hint-fn ({} (:args ([] 'Dynamic 'Fn)) (:return 'Fn))) value) (replace) f)`, /E_CALL_ARGUMENT_UNPROVEN/],
+    ["argument rebinding", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) ((fn (ignored value) (fn-type ({} (:args ([] 'Dynamic 'Fn)) (:return 'Fn))) value) (replace) f)`, /E_CALL_ARGUMENT_UNPROVEN/],
     ["condition rebinding", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (if (do (replace) true) f (fn () 1))`, /E_FN_RETURN_UNPROVEN/],
     ["readonly index query still checks argument effects", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (&list:contains? ([] 1) (do (replace) 0)) f`, /E_FN_RETURN_UNPROVEN/],
     ["initializer rebinding", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (let ((ignored (replace))) f)`, /E_FN_RETURN_UNPROVEN/],
     ["interpolation rebinding", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (let ((syntax (quasiquote (ignored (~ (replace)))))) f)`, /E_FN_RETURN_UNPROVEN/],
-    ["escaping capture", `${guard}\n  let ((get-value (fn () (hint-fn ({} (:args ([])) (:return 'Fn))) f))) (calcit.js/set! f 1) (get-value)`, /E_FN_RETURN_UNPROVEN/],
+    ["escaping capture", `${guard}\n  let ((get-value (fn () (fn-type ({} (:args ([])) (:return 'Fn))) f))) (calcit.js/set! f 1) (get-value)`, /E_FN_RETURN_UNPROVEN/],
     ["immediate mutation", `${guard}\n  ((fn () (calcit.js/set! f 1) f))`, /E_FN_RETURN_UNPROVEN/],
-    ["escaping from an immediate function", `${guard}\n  let ((get-value ((fn () (fn () (hint-fn ({} (:args ([])) (:return 'Fn))) f))))) (calcit.js/set! f 1) (get-value)`, /E_FN_RETURN_UNPROVEN/],
+    ["escaping from an immediate function", `${guard}\n  let ((get-value ((fn () (fn () (fn-type ({} (:args ([])) (:return 'Fn))) f))))) (calcit.js/set! f 1) (get-value)`, /E_FN_RETURN_UNPROVEN/],
     ["assertion lifetime", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (assert-type f 'Fn) (replace) f`, /E_FN_RETURN_UNPROVEN/],
     ["mutated local condition cannot hide a captured writer", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (let ((run? false)) (calcit.js/set! run? true) (when run? (replace))) f`, /E_FN_RETURN_UNPROVEN/],
     ["same-named user predicate", "when (not (fake/js-present? f)) (raise |expected-function)\n  , f", /E_FN_RETURN_UNPROVEN/],
@@ -317,7 +317,7 @@ try {
     ["edit", "def", "app.main/guarded", "--overwrite", "--input-format", "cirru", "--code",
       `quote $ defn guarded (f)
   ${guard}
-  let ((get-value (fn () (hint-fn ({} (:args ([])) (:return 'Fn))) f))) (clobber! f) (get-value)`],
+  let ((get-value (fn () (fn-type ({} (:args ([])) (:return 'Fn))) f))) (clobber! f) (get-value)`],
     ["edit", "schema", "app.main/guarded", "--input-format", "cirru", "--code",
       "quote $ Fn Dynamic (-> Fn) (:features :js-ffi) (:open :reflect)"],
   ]);
@@ -550,11 +550,11 @@ try {
 
 const asyncWatcher = run(["eval", `let
     accept-sync $ fn (cb)
-      hint-fn $ Fn (Fn Number Number (-> Unit)) (-> Unit)
+      fn-type $ Fn (Fn Number Number (-> Unit)) (-> Unit)
       cb 1 2
       , &unit
   accept-sync $ fn (current previous)
-    hint-fn $ {}
+    fn-type $ {}
       :args $ [] 'Number 'Number
       :return 'Unit
       :async true
@@ -573,7 +573,7 @@ try {
   const conflictingHintOps = [
     ["config", "set", "reload-fn", "app.main/main!"],
     ["edit", "def", "app.main/main!", "--overwrite", "--input-format", "cirru", "--code",
-      "quote $ defn main! () (let ((f (fn () |wrong))) (hint-fn f ({} (:args ([])) (:return 'Number))) (&+ (f) 1)) &unit"],
+      "quote $ defn main! () (let ((f (fn () |wrong))) (fn-type f ({} (:args ([])) (:return 'Number))) (&+ (f) 1)) &unit"],
     ["edit", "schema", "app.main/main!", "--input-format", "cirru", "--code",
       "quote $ Fn (-> Unit)"],
   ];
@@ -599,7 +599,7 @@ try {
   expectStatus(run([snapshot, ...selection, "--emit-path", output, "js"]), 0, "JS async scope generation");
   const generated = await import(pathToFileURL(join(output, "calcit.core.mjs")).href);
   assert.equal(generated.async_scope_replay(), 1, "JS preserves the shared async scope contract");
-  const hintDefinition = run(["crates/calcit-core/cirru/calcit-core.cirru", "query", "def", "calcit.core/hint-fn", "--format", "json"]);
+  const hintDefinition = run(["crates/calcit-core/cirru/calcit-core.cirru", "query", "def", "calcit.core/fn-type", "--format", "json"]);
   expectStatus(hintDefinition, 0, "read source-hint recheck contract");
   const hintTests = JSON.parse(hintDefinition.stdout).data.tests.filter(test => test.tags.includes("parameter-recheck"));
   assert.equal(hintTests.length, 1);
@@ -610,7 +610,7 @@ try {
     "--code", "quote $ Fn (-> Number)"]), 0,
     "declare the replay entry contract without annotating inferred loop parameters");
   const hintSelection = ["--init-fn", "calcit.core/parameter-recheck-replay", "--reload-fn", "calcit.core/parameter-recheck-replay"];
-  expectStatus(run(["crates/calcit-core/cirru/calcit-core.cirru", "test", "calcit.core/hint-fn", "--tag", "parameter-recheck", "--require-match"]), 0,
+  expectStatus(run(["crates/calcit-core/cirru/calcit-core.cirru", "test", "calcit.core/fn-type", "--tag", "parameter-recheck", "--require-match"]), 0,
     "source-hint attached test");
   expectStatus(run([snapshot, ...hintSelection]), 0, "source-hint native replay");
   const hintOutput = join(asyncFixture, "hint-recheck");
@@ -759,12 +759,12 @@ for (const [label, args] of [
   ["generic Option does not widen to nullable", "(Option :some 1) nil"],
   ["generic nil does not widen to Option", "nil (Option :some 1)"],
 ]) {
-  const result = run(["eval", `let ((check (fn (left right) (hint-fn ({} (:generics ([] 'T)) (:args ([] 'T 'T)) (:return 'Unit))) &unit))) (check ${args})`]);
+  const result = run(["eval", `let ((check (fn (left right) (fn-type ({} (:generics ([] 'T)) (:args ([] 'T 'T)) (:return 'Unit))) &unit))) (check ${args})`]);
   expectStatus(result, 1, label);
   if (!result.stderr.includes("E_FN_ARG_TYPE_MISMATCH")) {
     throw new Error(`${label} lost its type diagnostic:\n${result.stderr}`);
   }
-  const restResult = run(["eval", `let ((check (fn (left & right) (hint-fn ({} (:generics ([] 'T)) (:args ([] 'T)) (:rest 'T) (:return 'Unit))) &unit))) (check ${args})`]);
+  const restResult = run(["eval", `let ((check (fn (left & right) (fn-type ({} (:generics ([] 'T)) (:args ([] 'T)) (:rest 'T) (:return 'Unit))) &unit))) (check ${args})`]);
   expectStatus(restResult, 1, `${label} in local rest call`);
   if (!restResult.stderr.includes("E_FN_ARG_TYPE_MISMATCH")) {
     throw new Error(`${label} lost its local rest diagnostic:\n${restResult.stderr}`);
@@ -812,7 +812,7 @@ if (!invalidMapAssocArity.stderr.includes("E_ARITY")) {
 const noneBottomCheck = run(["eval", "assert-type None (Option Number)"]);
 expectStatus(noneBottomCheck, 0, "None carries Option Never and satisfies concrete Option<T> contracts");
 
-const validRaiseForms = run(["eval", "fn (flag) (hint-fn $ Fn Bool (-> Never)) (if flag (raise |boom ([] :extra 1)) (raise :tag-error))"]);
+const validRaiseForms = run(["eval", "fn (flag) (fn-type $ Fn Bool (-> Never)) (if flag (raise |boom ([] :extra 1)) (raise :tag-error))"]);
 expectStatus(validRaiseForms, 0, "raise accepts 1~2 arguments and returns Never");
 
 const invalidEmptyRaise = run(["eval", "fn () (raise)"]);

@@ -87,20 +87,20 @@
               :code $ quote $ let
                   order $ ref |
                   callback $ fn (a b)
-                    hint-fn $ Fn Number Number $ -> Number
+                    fn-type $ Fn Number Number $ -> Number
                     swap! order $ fn (text)
-                      hint-fn $ Fn String $ -> String
+                      fn-type $ Fn String $ -> String
                       str text |C
                     &+ a b
                   result $ call-value callback $ []
                     do
                       swap! order $ fn (text)
-                        hint-fn $ Fn String $ -> String
+                        fn-type $ Fn String $ -> String
                         str text |L
                       , 3
                     do
                       swap! order $ fn (text)
-                        hint-fn $ Fn String $ -> String
+                        fn-type $ Fn String $ -> String
                         str text |R
                       , 4
                 assert= 7 result
@@ -115,12 +115,12 @@
                         do (reset! order |head) 7
                         do
                           swap! order $ fn (text)
-                            hint-fn $ Fn String $ -> String
+                            fn-type $ Fn String $ -> String
                             str text |args
                           []
                       , |missing-error
                     fn (message)
-                      hint-fn $ Fn String $ -> String
+                      fn-type $ Fn String $ -> String
                       , message
                 assert= |expected-function message
                 assert= |headargs $ deref order
@@ -130,7 +130,7 @@
                   present $ Option :some &unit
                   absent $ Option :none
                   forward $ fn (value)
-                    hint-fn $ Fn (Option Unit)
+                    fn-type $ Fn (Option Unit)
                       -> $ Option Unit
                     , value
                 assert= true $ identical? present $ call-value forward ([] present)
@@ -157,7 +157,7 @@
                 message $ try
                   do (check-loop-each-iteration! 1) |missing-error
                   fn (message)
-                    hint-fn $ Fn String $ -> String
+                    fn-type $ Fn String $ -> String
                     , message
               assert= |expected-number message
             :tags $ #{} :guard-continuation :js :unit
@@ -203,7 +203,7 @@
             let
                 checked f
                 get-value $ fn ()
-                  hint-fn $ Fn $ -> AnyFn
+                  fn-type $ Fn $ -> AnyFn
                   , checked
               calcit.js/set! f 1
               get-value
@@ -230,7 +230,7 @@
             %{} 'TestEntry (:name |guard-keeps-known-signature)
               :code $ quote $ let
                   callback $ keep-signature $ fn (value)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     .inc value
                 assert= 8 $ callback 7
               :tags $ #{} :guard-continuation :unit
@@ -239,7 +239,7 @@
               :code $ quote $ let
                   mark $ ref 0
                   callback $ keep-signature $ fn (value)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     .inc value
                 assert-type callback AnyFn
                 reset! mark 1

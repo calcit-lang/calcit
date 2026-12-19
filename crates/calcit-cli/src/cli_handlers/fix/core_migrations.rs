@@ -1144,7 +1144,6 @@ pub(super) fn collect_js_ffi_namespace_rewrites<'a>(
             | "quasiquote"
             | "defmacro"
             | "fn-type"
-            | "hint-fn"
             | "assert-type"
             | "assert-traits"
             | "defstruct"

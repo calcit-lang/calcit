@@ -292,9 +292,7 @@ pub(crate) fn with_implicit_self_generic_in_method_hint(form: &Calcit) -> Calcit
     matches!(item, Calcit::Syntax(CalcitSyntax::Defn, _)) || is_named_head(item, "defn")
   }
   fn is_hint_fn_head(item: &Calcit) -> bool {
-    matches!(item, Calcit::Syntax(CalcitSyntax::HintFn, _))
-      || is_named_head(item, crate::calcit::FN_TYPE_SYNTAX_NAME)
-      || is_named_head(item, crate::calcit::LEGACY_HINT_FN_SYNTAX_NAME)
+    matches!(item, Calcit::Syntax(CalcitSyntax::HintFn, _)) || is_named_head(item, crate::calcit::FN_TYPE_SYNTAX_NAME)
   }
   let Calcit::List(list) = form else {
     return form.to_owned();

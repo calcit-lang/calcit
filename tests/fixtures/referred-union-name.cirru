@@ -12,7 +12,7 @@
       :defs $ {}
         'leaves $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn leaves (tree)
-            hint-fn $ Fn Tree $ -> String
+            fn-type $ Fn Tree $ -> String
             match tree
               (String s) s
               (List _) |list

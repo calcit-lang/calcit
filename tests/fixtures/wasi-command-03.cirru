@@ -138,7 +138,7 @@
             let
                 action main-unsupported!
                 invoke $ fn (callback)
-                  hint-fn $ Fn
+                  fn-type $ Fn
                     Fn (-> Unit) (:features :io)
                     -> Unit
                     :features :io

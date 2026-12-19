@@ -1441,7 +1441,7 @@ fn imported_callable_return_keeps_its_declaration_namespace() {
         "def",
         "fix-command.foreign/make-option-hinted",
         "--code",
-        "quote $ defn make-option-hinted () (hint-fn $ Fn (-> $ Option Number)) $ Option :some 3",
+        "quote $ defn make-option-hinted () (fn-type $ Fn (-> $ Option Number)) $ Option :some 3",
       ],
       &[
         "edit",

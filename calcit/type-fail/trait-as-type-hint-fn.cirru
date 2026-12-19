@@ -23,7 +23,7 @@
           :code $ quote $ defn f (n)
             let
                 g $ fn (x)
-                  hint-fn $ Fn lib/Labeled (-> String)
+                  fn-type $ Fn lib/Labeled (-> String)
                   .label x
               g n
           :examples $ []

@@ -39,7 +39,7 @@
         'HandlerImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Handler HandlerTrait
             .open $ fn (self callback)
-              hint-fn $ Fn app.dl.jobs/Handler
+              fn-type $ Fn app.dl.jobs/Handler
                 Fn *job-op $ -> Unit
                 -> Unit
               match self $

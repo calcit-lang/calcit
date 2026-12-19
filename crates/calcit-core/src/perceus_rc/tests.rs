@@ -641,7 +641,7 @@ fn lambda_captures_collections_traits_and_boxing_verify_cleanly() {
         'Item:Describable $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Item Describable
             .describe $ fn (self)
-              hint-fn $ Fn Item (-> String)
+              fn-type $ Fn Item (-> String)
               :label self
           :examples $ []
           :schema nil
@@ -649,7 +649,7 @@ fn lambda_captures_collections_traits_and_boxing_verify_cleanly() {
           :code $ quote $ defn make-adder-closure (prefix)
             let
                 f $ fn (s)
-                  hint-fn $ Fn String (-> String)
+                  fn-type $ Fn String (-> String)
                   &str:concat prefix s
               &+ (&str:count prefix) (&str:count (f |!))
           :examples $ []
