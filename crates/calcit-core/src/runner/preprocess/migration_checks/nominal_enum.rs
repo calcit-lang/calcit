@@ -1,4 +1,4 @@
-use super::{is_data_view_guard_local, is_user_location_in_ns, push_coded_advisory};
+use super::{is_user_location_in_ns, push_coded_advisory};
 use crate::runner::preprocess::*;
 
 const NOMINAL_ENUM_TYPE_PREDICATE_OPS: &[&str] = &[
@@ -355,11 +355,6 @@ pub(in crate::runner::preprocess) fn warn_on_nominal_enum_legacy_absence_use_at(
     .find(|location| location.def.as_ref() != GENERATED_DEF)
     .or_else(|| candidates.iter().flatten().next())
     .cloned();
-  // The `:nil` arm of a lowered `match (data-view opt)` tests the local the
-  // lowering bound itself; it is not a nil check the user (or a macro) wrote.
-  if matches!(operation, "nil?" | "non-nil?") && is_data_view_guard_local(value) {
-    return;
-  }
   // `nil?` / `non-nil?` (and `either`, which expands to `nil?`) never see
   // `None` as nil, so on an Option they are always wrong (#2653).
   if enum_name == "Option"

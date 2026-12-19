@@ -1,5 +1,5 @@
 use super::nominal_enum::nominal_enum_type_name;
-use super::{is_core_or_replay_ns, is_data_view_guard_local, project_advisory_location, push_coded_advisory};
+use super::{is_core_or_replay_ns, project_advisory_location, push_coded_advisory};
 use crate::runner::preprocess::*;
 
 const RUNTIME_TYPE_PREDICATES: &[&str] = &[
@@ -247,9 +247,6 @@ enum NilPredicateTarget {
 }
 
 fn classify_nil_predicate_target(arg: &Calcit, scope_types: &ScopeTypes) -> NilPredicateTarget {
-  if is_data_view_guard_local(arg) {
-    return NilPredicateTarget::AlreadyHandledBySpecificDiagnostic;
-  }
   let Some(raw) = resolve_type_value(arg, scope_types) else {
     return NilPredicateTarget::OpenOrNullable;
   };

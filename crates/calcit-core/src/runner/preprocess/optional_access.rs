@@ -151,12 +151,6 @@ impl Drop for OutsideGeneratedSpecialization {
 }
 
 thread_local! {
-  /// Locals bound by a lowered `match (data-view …)`. Their `:nil` guard is
-  /// compiler-generated; gensym names are unique, so the set only grows.
-  pub(super) static DATA_VIEW_GUARD_LOCALS: RefCell<HashSet<Arc<str>>> = RefCell::new(HashSet::new());
-}
-
-thread_local! {
   /// Set while a compiler-generated specialization is preprocessed. Its
   /// synthetic guards (such as `nil?` on an Option) are not user code and
   /// must not raise blocking diagnostics.

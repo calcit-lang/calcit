@@ -816,7 +816,7 @@ pub(super) fn source_argument_location(argument: &Calcit, owner: Option<&NodeLoc
 
 /// A variant payload is a concrete parameter of its constructor. Apply the
 /// shared call-argument proof so open Dynamic evidence cannot become a closed
-/// payload such as `Data :number` without decoding or narrowing first.
+/// payload such as `EdnValue :number` without decoding or narrowing first.
 pub(super) fn reject_strict_unproven_enum_payload(
   args: &CalcitList,
   scope_types: &ScopeTypes,
