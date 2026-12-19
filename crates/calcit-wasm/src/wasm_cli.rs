@@ -1165,7 +1165,7 @@ where
     LocatedWarning::print_list(&advisories);
   }
 
-  let compiled = program::clone_reachable_compiled_program_snapshot()?;
+  let compiled = program::clone_entry_compiled_program_snapshot()?;
   let retained_defs_filter = if export_all_entry_ns { None } else { Some(&visited_defs) };
   crate::validate_perceus_target_in_program(&compiled, &reachable_namespaces, retained_defs_filter, &init_ns, &init_def, is_wasi)?;
   let mut typed_program = calcit_core::typed_ir::lower_compiled_program(&compiled, Some(&reachable_namespaces))?;

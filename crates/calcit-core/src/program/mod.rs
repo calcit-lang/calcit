@@ -1,5 +1,6 @@
 mod compiled;
 mod entry_book;
+mod entry_snapshot;
 mod extract;
 pub(crate) mod impl_attach;
 mod query;
@@ -30,6 +31,7 @@ use crate::snapshot;
 
 pub use compiled::*;
 pub use entry_book::EntryBook;
+pub use entry_snapshot::clone_entry_compiled_program_snapshot;
 pub use extract::*;
 pub use query::*;
 pub use reload::*;

@@ -1,4 +1,63 @@
+use std::cell::RefCell;
+use std::sync::Weak;
+
 use super::*;
+
+type DefStructCacheEntry = (Weak<CalcitList>, Option<Arc<CalcitStructDef>>);
+type DefEnumCacheEntry = (Weak<CalcitList>, Option<Arc<CalcitEnumDef>>);
+
+thread_local! {
+  static DEFSTRUCT_PARSE_CACHE: RefCell<HashMap<usize, DefStructCacheEntry>> = RefCell::new(HashMap::new());
+  static DEFENUM_PARSE_CACHE: RefCell<HashMap<usize, DefEnumCacheEntry>> = RefCell::new(HashMap::new());
+}
+
+fn parse_defstruct_code_cached(items: &Arc<CalcitList>) -> Option<Arc<CalcitStructDef>> {
+  let key = Arc::as_ptr(items) as usize;
+  if let Some(hit) = DEFSTRUCT_PARSE_CACHE.with(|cache| {
+    let cache = cache.borrow();
+    cache
+      .get(&key)
+      .and_then(|(weak, val)| weak.upgrade().is_some().then(|| val.clone()))
+  }) {
+    return hit;
+  }
+  let parsed = parse_defstruct_code(items.as_ref()).map(Arc::new);
+  DEFSTRUCT_PARSE_CACHE.with(|cache| {
+    let mut cache = cache.borrow_mut();
+    if cache.len() >= 2048 {
+      cache.retain(|_, (weak, _)| weak.strong_count() > 0);
+      if cache.len() >= 2048 {
+        cache.clear();
+      }
+    }
+    cache.insert(key, (Arc::downgrade(items), parsed.clone()));
+  });
+  parsed
+}
+
+fn parse_defenum_code_cached(items: &Arc<CalcitList>) -> Option<Arc<CalcitEnumDef>> {
+  let key = Arc::as_ptr(items) as usize;
+  if let Some(hit) = DEFENUM_PARSE_CACHE.with(|cache| {
+    let cache = cache.borrow();
+    cache
+      .get(&key)
+      .and_then(|(weak, val)| weak.upgrade().is_some().then(|| val.clone()))
+  }) {
+    return hit;
+  }
+  let parsed = parse_defenum_code(items.as_ref()).map(Arc::new);
+  DEFENUM_PARSE_CACHE.with(|cache| {
+    let mut cache = cache.borrow_mut();
+    if cache.len() >= 2048 {
+      cache.retain(|_, (weak, _)| weak.strong_count() > 0);
+      if cache.len() >= 2048 {
+        cache.clear();
+      }
+    }
+    cache.insert(key, (Arc::downgrade(items), parsed.clone()));
+  });
+  parsed
+}
 
 pub(super) fn resolve_struct_annotation(struct_form: &Calcit, class_form: Option<&Calcit>) -> Option<CalcitStructDef> {
   let mut struct_def = resolve_struct_def(struct_form)?;
@@ -231,10 +290,10 @@ pub fn resolve_type_def_from_code(code: &Calcit) -> Option<Calcit> {
     return resolve_type_def_from_code(value);
   }
   if is_defstruct_head(head) || is_struct_new_head(head) {
-    return parse_defstruct_code(items.as_ref()).map(|struct_def| Calcit::StructDef(Arc::new(struct_def)));
+    return parse_defstruct_code_cached(items).map(Calcit::StructDef);
   }
   if is_defenum_head(head) || is_enum_new_head(head) {
-    return parse_defenum_code(items.as_ref()).map(|enum_def| Calcit::EnumDef(Arc::new(enum_def)));
+    return parse_defenum_code_cached(items).map(Calcit::EnumDef);
   }
   if is_defunion_head(head) || is_union_new_head(head) {
     return parse_defunion_code(items.as_ref()).map(|union_def| Calcit::UnionDef(Arc::new(union_def)));

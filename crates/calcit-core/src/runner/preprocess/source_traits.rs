@@ -1,4 +1,34 @@
+use std::sync::Weak;
+
 use super::*;
+
+struct CachedSourceTrait {
+  code_weak: Weak<crate::calcit::CalcitList>,
+  import_fp: u64,
+  result: Option<CalcitTrait>,
+}
+
+fn ns_import_map_fingerprint(ns: &str) -> u64 {
+  let Ok(prgm) = program::PROGRAM_CODE_DATA.read() else {
+    return 0;
+  };
+  let Some(file) = prgm.get(ns) else {
+    return 0;
+  };
+  let mut fp = file.import_map.len() as u64;
+  for rule in file.import_map.values() {
+    fp ^= (Arc::as_ptr(rule) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+  }
+  fp
+}
+
+fn code_list_arc(code: &Calcit) -> Option<&Arc<crate::calcit::CalcitList>> {
+  match code {
+    Calcit::List(items) => Some(items),
+    Calcit::Thunk(thunk) => code_list_arc(thunk.get_code()),
+    _ => None,
+  }
+}
 
 pub(super) fn resolve_trait_def_from_source_code(code: &Calcit, file_ns: &str) -> Option<CalcitTrait> {
   let (is_deftrait, items) = CalcitTrait::unwrap_source_decl(code)?;
@@ -12,18 +42,68 @@ pub(super) fn resolve_trait_def_from_source_code(code: &Calcit, file_ns: &str) -
 pub fn lookup_source_backed_trait_def(ns: &str, def: &str) -> Option<CalcitTrait> {
   thread_local! {
     static ACTIVE_SOURCE_TRAITS: RefCell<Vec<(String, String)>> = const { RefCell::new(vec![]) };
+    static SOURCE_TRAIT_CACHE: RefCell<HashMap<usize, CachedSourceTrait>> = RefCell::new(HashMap::new());
   }
   // A requires cycle is reported by the declaration check; resolution stops
   // at the repeated origin instead of recursing without bound.
   let key = (ns.to_owned(), def.to_owned());
-  if ACTIVE_SOURCE_TRAITS.with(|active| active.borrow().contains(&key)) {
-    return None;
+  let is_outer = ACTIVE_SOURCE_TRAITS.with(|active| {
+    let active = active.borrow();
+    if active.contains(&key) {
+      return None;
+    }
+    Some(active.is_empty())
+  })?;
+  let code = program::lookup_def_code(ns, def)?;
+  let cache_key = is_outer.then(|| code_list_arc(&code)).flatten();
+  if let Some(items) = cache_key {
+    let ptr = Arc::as_ptr(items) as usize;
+    let import_fp = ns_import_map_fingerprint(ns);
+    if let Some(hit) = SOURCE_TRAIT_CACHE.with(|cache| {
+      let cache = cache.borrow();
+      cache.get(&ptr).and_then(|entry| {
+        if entry.import_fp == import_fp && entry.code_weak.upgrade().is_some() {
+          Some(entry.result.clone())
+        } else {
+          None
+        }
+      })
+    }) {
+      return hit;
+    }
   }
   ACTIVE_SOURCE_TRAITS.with(|active| active.borrow_mut().push(key));
-  let resolved = program::lookup_def_code(ns, def).and_then(|code| resolve_trait_def_from_source_code(&code, ns));
+  let resolved = resolve_trait_def_from_source_code(&code, ns);
   ACTIVE_SOURCE_TRAITS.with(|active| {
     active.borrow_mut().pop();
   });
+  if let Some(items) = cache_key {
+    // Only cache leaf traits (no `requires` parents) or traits whose parents
+    // are immutable; if a trait has `requires`, skip caching so parent edits in
+    // isolated tests are always observed immediately.
+    let has_requires = resolved.as_ref().is_some_and(|t| !t.requires.is_empty());
+    if !has_requires {
+      let ptr = Arc::as_ptr(items) as usize;
+      let import_fp = ns_import_map_fingerprint(ns);
+      SOURCE_TRAIT_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 1024 {
+          cache.retain(|_, entry| entry.code_weak.strong_count() > 0);
+          if cache.len() >= 1024 {
+            cache.clear();
+          }
+        }
+        cache.insert(
+          ptr,
+          CachedSourceTrait {
+            code_weak: Arc::downgrade(items),
+            import_fp,
+            result: resolved.clone(),
+          },
+        );
+      });
+    }
+  }
   resolved
 }
 
