@@ -125,7 +125,6 @@ fn proc_policy(proc: CalcitProc) -> Option<CapabilityPolicy> {
 
 fn syntax_policy(syntax: &CalcitSyntax) -> Option<CapabilityPolicy> {
   match syntax {
-    CalcitSyntax::Eval => Some(CapabilityPolicy::Requires(MacroCapability::DynamicEval)),
     CalcitSyntax::Defref | CalcitSyntax::Reset => Some(CapabilityPolicy::Requires(MacroCapability::MutableState)),
     _ => None,
   }

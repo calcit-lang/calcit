@@ -182,7 +182,7 @@ pub(super) fn preprocess_syntax_call(
       }
       Ok(form)
     }
-    CalcitSyntax::Quote | CalcitSyntax::Eval => preprocess_quote(name, name_ns, args, ctx.scope_defs, ctx.file_ns),
+    CalcitSyntax::Quote => preprocess_quote(name, name_ns, args, ctx.scope_defs, ctx.file_ns),
     CalcitSyntax::HintFn => preprocess_hint_fn_syntax(name, name_ns, head, args, is_legacy_hint_fn_head, call_location, ctx),
     CalcitSyntax::Defref => preprocess_defref(name, name_ns, args, ctx),
     CalcitSyntax::CallSpread => {

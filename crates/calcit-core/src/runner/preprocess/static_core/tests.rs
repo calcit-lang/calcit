@@ -364,6 +364,7 @@ fn static_core_rejects_host_boundaries_reflection_and_unproven_dynamic() {
       Err(err) => err,
     };
     let expected_code = match def {
+      "bad-eval" => "E_REMOVED_SYNTAX",
       "bad-nil-lit" => crate::snapshot::NIL_LITERAL_FORBIDDEN_ERROR,
       "bad-nil-type" => crate::snapshot::NIL_TYPE_FORBIDDEN_ERROR,
       _ => STATIC_CORE_BOUNDARY_ERROR,

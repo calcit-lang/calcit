@@ -1530,3 +1530,98 @@ fn default_native_falls_back_cleanly_on_open_dynamic_without_double_side_effects
     "expected disabled trace in verbose stderr:\n{opt_out_stderr}"
   );
 }
+
+#[test]
+fn retired_runtime_eval_rejected_across_backends_while_eval_cli_works() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path();
+  let home = root.join("home");
+  fs::create_dir_all(&home).expect("create temp home");
+  let snapshot = root.join("calcit.cirru");
+  fs::write(
+    &snapshot,
+    r#"{} (:about "|retired runtime eval test") (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            eval $ quote 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write snapshot");
+
+  // 1. The `calcit eval` CLI subcommand compiles and runs normal snippets.
+  let cli_ok = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none", "eval", "&+ 20 22"])
+    .output()
+    .expect("run calcit eval CLI smoke");
+  let cli_ok_stdout = String::from_utf8_lossy(&cli_ok.stdout);
+  let cli_ok_stderr = String::from_utf8_lossy(&cli_ok.stderr);
+  assert!(
+    cli_ok.status.success(),
+    "calcit eval CLI subcommand must keep working:\nstdout:\n{cli_ok_stdout}\nstderr:\n{cli_ok_stderr}"
+  );
+  assert_eq!(parse_took_f64(&cli_ok_stdout, &cli_ok_stderr), 42.0);
+
+  // 2. Runtime `(eval ...)` inside `calcit eval` fails with E_REMOVED_SYNTAX.
+  let cli_bad = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &home)
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none", "eval", "eval (quote 1)"])
+    .output()
+    .expect("run calcit eval with runtime eval syntax");
+  let cli_bad_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&cli_bad.stdout),
+    String::from_utf8_lossy(&cli_bad.stderr)
+  );
+  assert!(
+    !cli_bad.status.success() && cli_bad_combined.contains("E_REMOVED_SYNTAX"),
+    "expected E_REMOVED_SYNTAX for runtime eval inside `calcit eval`, got:\n{cli_bad_combined}"
+  );
+
+  // 3. Native check-only, JS, WASM, and WASI all reject runtime `(eval ...)` with E_REMOVED_SYNTAX.
+  let js_out = root.join("js-out");
+  let wasm_out = root.join("app.wasm");
+  let wasi_out = root.join("app-wasi.wasm");
+  let backend_cases: &[(&str, Vec<String>)] = &[
+    ("native", vec!["--check-only".to_owned()]),
+    ("js", vec!["js".to_owned(), "--emit-path".to_owned(), js_out.display().to_string()]),
+    ("wasm", vec!["wasm".to_owned(), "-o".to_owned(), wasm_out.display().to_string()]),
+    ("wasi", vec!["wasi".to_owned(), "-o".to_owned(), wasi_out.display().to_string()]),
+  ];
+  for (label, extra_args) in backend_cases {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_calcit"));
+    cmd
+      .env("HOME", &home)
+      .env("NO_COLOR", "1")
+      .arg("--tips-level")
+      .arg("none")
+      .arg(&snapshot);
+    for arg in extra_args {
+      cmd.arg(arg);
+    }
+    let out = cmd.output().unwrap_or_else(|e| panic!("run {label} backend: {e}"));
+    let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(
+      !out.status.success() && combined.contains("E_REMOVED_SYNTAX"),
+      "{label} backend must reject runtime `(eval ...)` with E_REMOVED_SYNTAX, got:\n{combined}"
+    );
+  }
+}

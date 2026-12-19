@@ -499,10 +499,7 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
       format!("WASI host boundary declaration is not allowed in Static Core `{ns}/{def}`"),
       expr.get_location(),
     )),
-    Calcit::Syntax(
-      syn @ (CalcitSyntax::Eval | CalcitSyntax::Macroexpand | CalcitSyntax::Macroexpand1 | CalcitSyntax::MacroexpandAll),
-      _,
-    ) => Some((
+    Calcit::Syntax(syn @ (CalcitSyntax::Macroexpand | CalcitSyntax::Macroexpand1 | CalcitSyntax::MacroexpandAll), _) => Some((
       format!("runtime/macro reflection `{syn}` is not portable in Static Core `{ns}/{def}`"),
       expr.get_location(),
     )),

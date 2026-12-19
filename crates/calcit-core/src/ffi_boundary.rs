@@ -92,7 +92,6 @@ impl CalcitSyntax {
       | Self::Quote
       | Self::Quasiquote
       | Self::Gensym
-      | Self::Eval
       | Self::Macroexpand
       | Self::Macroexpand1
       | Self::MacroexpandAll

@@ -1153,8 +1153,10 @@ fn preprocess_expr_unguarded(
     } => {
       let resolved = match runner::parse_ns_def(def) {
         Some((ns_alias, def_part)) => {
-          if def_part.as_ref() == "tag-match" && ns_alias.as_ref() == calcit::CORE_NS {
-            Err(removed_tag_match_error(expr, call_stack))
+          if ns_alias.as_ref() == calcit::CORE_NS
+            && let Some(err) = removed_surface_syntax_error(def_part.as_ref(), expr, call_stack)
+          {
+            Err(err)
           } else if &*ns_alias == "js" {
             let js_loc = location
               .as_ref()
@@ -1272,8 +1274,10 @@ fn preprocess_expr_unguarded(
                 .with_code("E_UNKNOWN_SYMBOL"),
               );
             }
-            if target_ns.as_ref() == calcit::CORE_NS && def_part.as_ref() == "tag-match" {
-              return Err(removed_tag_match_error(expr, call_stack));
+            if target_ns.as_ref() == calcit::CORE_NS
+              && let Some(err) = removed_surface_syntax_error(def_part.as_ref(), expr, call_stack)
+            {
+              return Err(err);
             }
             if target_ns.as_ref() == calcit::CORE_NS && static_core::static_core_mode() && is_js_syntax_procs(&def_part) {
               let js_loc = location
@@ -1453,8 +1457,10 @@ fn preprocess_expr_unguarded(
             match program::lookup_def_target_in_import(def_ns, def) {
               // referred to another namespace/def
               Some(target_ns) => {
-                if target_ns.as_ref() == calcit::CORE_NS && def.as_ref() == "tag-match" {
-                  return Err(removed_tag_match_error(expr, call_stack));
+                if target_ns.as_ref() == calcit::CORE_NS
+                  && let Some(err) = removed_surface_syntax_error(def.as_ref(), expr, call_stack)
+                {
+                  return Err(err);
                 }
                 if warn_on_retired_core_import(&target_ns, def, expr, check_warnings) {
                   return Ok(expr.clone());
@@ -1515,8 +1521,8 @@ fn preprocess_expr_unguarded(
                   }
                   names.sort_unstable();
                   let node_location = NodeLocation::new(def_ns.to_owned(), at_def.to_owned(), location.to_owned().unwrap_or_default());
-                  if def.as_ref() == "tag-match" {
-                    return Err(removed_tag_match_error(expr, call_stack));
+                  if let Some(err) = removed_surface_syntax_error(def.as_ref(), expr, call_stack) {
+                    return Err(err);
                   } else if let Some(migration) = removed_data_api_migration(def) {
                     gen_check_warning_with_location_code(
                       format!(
@@ -1697,10 +1703,28 @@ fn current_compiling_def_name(file_ns: &str) -> Arc<str> {
   })
 }
 
+fn removed_surface_syntax_error(name: &str, expr: &Calcit, call_stack: &CallStackList) -> Option<CalcitErr> {
+  match name {
+    "tag-match" => Some(removed_tag_match_error(expr, call_stack)),
+    "eval" => Some(removed_runtime_eval_error(expr, call_stack)),
+    _ => None,
+  }
+}
+
 fn removed_tag_match_error(expr: &Calcit, call_stack: &CallStackList) -> CalcitErr {
   CalcitErr::use_msg_stack_location_with_code(
     CalcitErrKind::Syntax,
     "`tag-match` was removed from the Calcit 0.14.16 surface; use native `match`. For existing source, run Calcit 0.14.15 `calcit fix --rule tag-match-to-match-v1` before upgrading to 0.14.16 or later",
+    "E_REMOVED_SYNTAX",
+    call_stack,
+    expr.get_location(),
+  )
+}
+
+fn removed_runtime_eval_error(expr: &Calcit, call_stack: &CallStackList) -> CalcitErr {
+  CalcitErr::use_msg_stack_location_with_code(
+    CalcitErrKind::Syntax,
+    "runtime `(eval ...)` syntax was removed in 0.68.0 to align Native with compiled JS/WASM/WASI backends; move code generation to compile-time `defmacro`, or use the `calcit eval` CLI subcommand for one-off snippets",
     "E_REMOVED_SYNTAX",
     call_stack,
     expr.get_location(),
