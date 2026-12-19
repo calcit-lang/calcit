@@ -176,10 +176,7 @@ pub fn apply_code_changes(changes: &snapshot::ChangesDict) -> Result<(), String>
       clear_runtime_value(*def_id);
     }
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("open compiled program data");
-    for file in compiled.values_mut() {
-      file.defs.retain(|_, compiled_def| !affected.contains(&compiled_def.def_id));
-    }
-    compiled.retain(|_, file| !file.defs.is_empty());
+    compiled.retain_defs(|_, _, compiled_def| !affected.contains(&compiled_def.def_id));
   }
 
   Ok(())
@@ -251,10 +248,7 @@ pub fn clear_runtime_caches_for_changes(changes: &snapshot::ChangesDict, reload_
   }
 
   let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("open compiled program data");
-  for file in compiled.values_mut() {
-    file.defs.retain(|_, compiled_def| !affected_def_ids.contains(&compiled_def.def_id));
-  }
-  compiled.retain(|_, file| !file.defs.is_empty());
+  compiled.retain_defs(|_, _, compiled_def| !affected_def_ids.contains(&compiled_def.def_id));
 
   Ok(())
 }

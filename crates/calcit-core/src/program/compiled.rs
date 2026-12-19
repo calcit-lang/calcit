@@ -128,10 +128,7 @@ pub(super) fn ensure_source_backed_compiled_def_for_snapshot(ns: &str, def: &str
 
 pub fn write_compiled_def(ns: &str, def: &str, compiled: CompiledDef) {
   let mut program = PROGRAM_COMPILED_DATA_STATE.write().expect("write compiled program data");
-  let file = program
-    .entry(Arc::from(ns))
-    .or_insert_with(|| CompiledFileData { defs: HashMap::new() });
-  file.defs.insert(Arc::from(def), compiled);
+  program.insert_def(ns, def, compiled);
 }
 
 pub fn store_compiled_output(ns: &str, def: &str, payload: CompiledDefPayload) {
@@ -214,17 +211,12 @@ pub fn lookup_codegen_type_hint(ns: &str, def: &str) -> Option<Arc<CalcitTypeAnn
 #[doc(hidden)]
 pub fn remove_compiled_def(ns: &str, def: &str) {
   let mut program = PROGRAM_COMPILED_DATA_STATE.write().expect("write compiled program data");
-  if let Some(file) = program.get_mut(ns) {
-    file.defs.remove(def);
-    if file.defs.is_empty() {
-      program.remove(ns);
-    }
-  }
+  program.remove_def(ns, def);
 }
 
 pub(super) fn remove_compiled_ns(ns: &str) {
   let mut program = PROGRAM_COMPILED_DATA_STATE.write().expect("write compiled program data");
-  program.remove(ns);
+  program.remove_ns(ns);
 }
 
 pub(super) fn collect_transitive_dependent_def_ids(compiled: &ProgramCompiledData, seed_ids: &HashSet<DefId>) -> HashSet<DefId> {

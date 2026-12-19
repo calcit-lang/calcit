@@ -72,10 +72,236 @@ pub fn included_files() -> Vec<PathBuf> {
   INCLUDED_FILES.read().expect("read included files").iter().cloned().collect()
 }
 
+/// Undo log entry for `CompiledProgramCheckpoint` rollbacks.
+pub(super) enum CompiledUndoEntry {
+  Def {
+    ns: Arc<str>,
+    def: Arc<str>,
+    previous: Option<Box<CompiledDef>>,
+  },
+  Ns {
+    ns: Arc<str>,
+    previous: CompiledFileData,
+  },
+  All(ProgramCompiledData),
+}
+
+pub(super) struct CompiledUndoFrame {
+  id: u64,
+  entries: Vec<CompiledUndoEntry>,
+}
+
+/// Wrapper around `ProgramCompiledData` that enforces O(1) undo-logging on every
+/// mutation whenever one or more `CompiledProgramCheckpoint`s are active.
+#[derive(Default)]
+pub(super) struct ProgramCompiledStore {
+  data: ProgramCompiledData,
+  undo_stack: Vec<CompiledUndoFrame>,
+  next_checkpoint_id: u64,
+}
+
+impl std::ops::Deref for ProgramCompiledStore {
+  type Target = ProgramCompiledData;
+
+  fn deref(&self) -> &Self::Target {
+    &self.data
+  }
+}
+
+impl ProgramCompiledStore {
+  fn apply_undo_entry(data: &mut ProgramCompiledData, entry: CompiledUndoEntry) {
+    match entry {
+      CompiledUndoEntry::Def { ns, def, previous } => match previous {
+        Some(compiled) => {
+          data
+            .entry(ns)
+            .or_insert_with(|| CompiledFileData { defs: HashMap::new() })
+            .defs
+            .insert(def, *compiled);
+        }
+        None => {
+          if let Some(file) = data.get_mut(&ns) {
+            file.defs.remove(&def);
+            if file.defs.is_empty() {
+              data.remove(&ns);
+            }
+          }
+        }
+      },
+      CompiledUndoEntry::Ns { ns, previous } => {
+        data.insert(ns, previous);
+      }
+      CompiledUndoEntry::All(previous) => {
+        *data = previous;
+      }
+    }
+  }
+
+  pub(super) fn push_checkpoint(&mut self) -> u64 {
+    let id = self.next_checkpoint_id;
+    self.next_checkpoint_id = self.next_checkpoint_id.wrapping_add(1);
+    self.undo_stack.push(CompiledUndoFrame { id, entries: Vec::new() });
+    id
+  }
+
+  pub(super) fn commit_checkpoint(&mut self, id: u64) {
+    if let Some(frame) = self.undo_stack.pop_if(|frame| frame.id == id) {
+      if let Some(parent) = self.undo_stack.last_mut() {
+        parent.entries.extend(frame.entries);
+      }
+      return;
+    }
+    if let Some(idx) = self.undo_stack.iter().rposition(|frame| frame.id == id) {
+      let frame = self.undo_stack.remove(idx);
+      if idx > 0 {
+        self.undo_stack[idx - 1].entries.extend(frame.entries);
+      }
+    }
+  }
+
+  pub(super) fn rollback_checkpoint(&mut self, id: u64) {
+    if let Some(frame) = self.undo_stack.pop_if(|frame| frame.id == id) {
+      for entry in frame.entries.into_iter().rev() {
+        Self::apply_undo_entry(&mut self.data, entry);
+      }
+      return;
+    }
+    if let Some(idx) = self.undo_stack.iter().rposition(|frame| frame.id == id) {
+      // Non-LIFO rollback: unwind any inner frames first (leaving them empty so
+      // their later Drop/commit is a harmless no-op), then unwind this frame.
+      for inner in self.undo_stack[idx + 1..].iter_mut().rev() {
+        for entry in inner.entries.drain(..).rev() {
+          Self::apply_undo_entry(&mut self.data, entry);
+        }
+      }
+      let frame = self.undo_stack.remove(idx);
+      for entry in frame.entries.into_iter().rev() {
+        Self::apply_undo_entry(&mut self.data, entry);
+      }
+    }
+  }
+
+  pub(super) fn insert_def(&mut self, ns: &str, def: &str, compiled: CompiledDef) {
+    let def_key: Arc<str> = Arc::from(def);
+    if let Some(file) = self.data.get_mut(ns) {
+      let previous = file.defs.insert(def_key.clone(), compiled);
+      if let Some(frame) = self.undo_stack.last_mut() {
+        frame.entries.push(CompiledUndoEntry::Def {
+          ns: Arc::from(ns),
+          def: def_key,
+          previous: previous.map(Box::new),
+        });
+      }
+    } else {
+      let ns_key: Arc<str> = Arc::from(ns);
+      let mut defs = HashMap::new();
+      defs.insert(def_key.clone(), compiled);
+      self.data.insert(ns_key.clone(), CompiledFileData { defs });
+      if let Some(frame) = self.undo_stack.last_mut() {
+        frame.entries.push(CompiledUndoEntry::Def {
+          ns: ns_key,
+          def: def_key,
+          previous: None,
+        });
+      }
+    }
+  }
+
+  pub(super) fn remove_def(&mut self, ns: &str, def: &str) {
+    let Some(file) = self.data.get_mut(ns) else {
+      return;
+    };
+    let Some((def_key, previous)) = file.defs.remove_entry(def) else {
+      return;
+    };
+    let ns_key = if file.defs.is_empty() {
+      self.data.remove_entry(ns).map(|(k, _)| k)
+    } else {
+      None
+    };
+    if let Some(frame) = self.undo_stack.last_mut() {
+      frame.entries.push(CompiledUndoEntry::Def {
+        ns: ns_key.unwrap_or_else(|| Arc::from(ns)),
+        def: def_key,
+        previous: Some(Box::new(previous)),
+      });
+    }
+  }
+
+  pub(super) fn remove_ns(&mut self, ns: &str) {
+    let Some((ns_key, previous)) = self.data.remove_entry(ns) else {
+      return;
+    };
+    if let Some(frame) = self.undo_stack.last_mut() {
+      frame.entries.push(CompiledUndoEntry::Ns { ns: ns_key, previous });
+    }
+  }
+
+  pub(super) fn clear(&mut self) {
+    if self.data.is_empty() {
+      return;
+    }
+    if let Some(frame) = self.undo_stack.last_mut() {
+      let previous = std::mem::take(&mut self.data);
+      frame.entries.push(CompiledUndoEntry::All(previous));
+    } else {
+      self.data.clear();
+    }
+  }
+
+  pub(super) fn retain_defs(&mut self, mut keep: impl FnMut(&Arc<str>, &Arc<str>, &CompiledDef) -> bool) {
+    if let Some(frame) = self.undo_stack.last_mut() {
+      let mut empty_namespaces: Vec<Arc<str>> = Vec::new();
+      for (ns, file) in self.data.iter_mut() {
+        let removed_keys: Vec<Arc<str>> = file
+          .defs
+          .iter()
+          .filter(|(def, compiled_def)| !keep(ns, def, compiled_def))
+          .map(|(def, _)| def.clone())
+          .collect();
+        if removed_keys.is_empty() {
+          continue;
+        }
+        for def in removed_keys {
+          if let Some(previous) = file.defs.remove(&def) {
+            frame.entries.push(CompiledUndoEntry::Def {
+              ns: ns.clone(),
+              def,
+              previous: Some(Box::new(previous)),
+            });
+          }
+        }
+        if file.defs.is_empty() {
+          empty_namespaces.push(ns.clone());
+        }
+      }
+      for ns in empty_namespaces {
+        self.data.remove(&ns);
+      }
+    } else {
+      for (ns, file) in self.data.iter_mut() {
+        file.defs.retain(|def, compiled_def| keep(ns, def, compiled_def));
+      }
+      self.data.retain(|_, file| !file.defs.is_empty());
+    }
+  }
+
+  pub(super) fn replace_all_for_test_guard(&mut self, data: ProgramCompiledData) {
+    self.data = data;
+    self.undo_stack.clear();
+  }
+
+  #[cfg(test)]
+  pub(super) fn data_mut_for_test(&mut self) -> &mut ProgramCompiledData {
+    &mut self.data
+  }
+}
+
 /// runtime values keyed by stable DefId, used by normal runtime lookup paths
 pub(super) static PROGRAM_RUNTIME_DATA_STATE: RwLock<ProgramRuntimeData> = RwLock::new(Vec::new());
 /// preprocessed / compiled definitions for codegen and future runtime boundary split
-pub(super) static PROGRAM_COMPILED_DATA_STATE: LazyLock<RwLock<ProgramCompiledData>> = LazyLock::new(|| RwLock::new(HashMap::new()));
+pub(super) static PROGRAM_COMPILED_DATA_STATE: LazyLock<RwLock<ProgramCompiledStore>> =
+  LazyLock::new(|| RwLock::new(ProgramCompiledStore::default()));
 /// raw code information before program running
 pub static PROGRAM_CODE_DATA: LazyLock<ProgramCodeLock> = LazyLock::new(ProgramCodeLock::default);
 pub(super) type ProgramSourceCirruMap = HashMap<Arc<str>, HashMap<Arc<str>, Cirru>>;
@@ -175,7 +401,10 @@ impl Drop for ProgramTestStateGuard {
     invalidate_field_write_shapes();
     crate::runner::macro_cache::clear_entries();
     *PROGRAM_RUNTIME_DATA_STATE.write().unwrap_or_else(|error| error.into_inner()) = std::mem::take(&mut self.runtime_data);
-    *PROGRAM_COMPILED_DATA_STATE.write().unwrap_or_else(|error| error.into_inner()) = std::mem::take(&mut self.compiled_data);
+    PROGRAM_COMPILED_DATA_STATE
+      .write()
+      .unwrap_or_else(|error| error.into_inner())
+      .replace_all_for_test_guard(std::mem::take(&mut self.compiled_data));
     {
       let mut code_guard = PROGRAM_CODE_DATA.write().unwrap_or_else(|error| error.into_inner());
       *code_guard = std::mem::take(&mut self.code_data);
@@ -206,6 +435,7 @@ pub fn lock_program_test_state() -> ProgramTestStateGuard {
     compiled_data: PROGRAM_COMPILED_DATA_STATE
       .read()
       .unwrap_or_else(|error| error.into_inner())
+      .data
       .clone(),
     code_data,
     def_id_index: PROGRAM_DEF_ID_INDEX.read().unwrap_or_else(|error| error.into_inner()).clone(),
