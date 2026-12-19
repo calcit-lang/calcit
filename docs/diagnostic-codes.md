@@ -128,7 +128,7 @@ Static Core 边界、Dynamic/Open、Any、nil、unsafe-coerce、宿主/JS FFI �
 
 | 编码 | 通道 | 源文件 |
 | --- | --- | --- |
-| `E_LEGACY_SYNTAX` | `E_` | `crates/calcit-core/src/program.rs`<br>`crates/calcit-core/src/runner/preprocess/defn_lowering/params.rs`<br>`crates/calcit-core/src/runner/preprocess/migration_checks/defimpl_context.rs`<br>`crates/calcit-core/src/runner/preprocess/special_forms/type_forms.rs`<br>`crates/calcit-core/src/snapshot/diagnostics.rs` |
+| `E_LEGACY_SYNTAX` | `E_` | `crates/calcit-core/src/program/extract.rs`<br>`crates/calcit-core/src/runner/preprocess/defn_lowering/params.rs`<br>`crates/calcit-core/src/runner/preprocess/migration_checks/defimpl_context.rs`<br>`crates/calcit-core/src/runner/preprocess/special_forms/type_forms.rs`<br>`crates/calcit-core/src/snapshot/diagnostics.rs` |
 | `E_MACRO_CONTRACT` | `E_` | `crates/calcit-core/src/runner/preprocess/method_resolution/macro_contracts.rs` |
 | `E_REMOVED_CORE_FUNCTION` | `E_` | `crates/calcit-cli/src/cli_handlers/fix/mod.rs`<br>`crates/calcit-core/src/runner/preprocess/mod.rs` |
 | `E_REMOVED_DATA_API` | `E_` | `crates/calcit-cli/src/cli_handlers/fix/mod.rs`<br>`crates/calcit-core/src/runner/preprocess/mod.rs` |
