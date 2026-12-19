@@ -16,7 +16,7 @@ use super::cursor::{resolve_active_cursor_reference, resolve_cursor_path_argumen
 use super::stdout::cli_println as println;
 use super::structured_output::{StructuredOutputFormat, format_json_value_as_edn};
 use crate::cli_args::{QueryCommand, QuerySubcommand};
-use calcit_core::load_core_snapshot;
+use calcit_core::core_snapshot;
 use calcit_core::snapshot;
 use calcit_core::util::string::strip_shebang;
 use calcit_core::{program, runner};
@@ -24,6 +24,7 @@ use cirru_parser::Cirru;
 use colored::Colorize;
 use md5::{Digest, Md5};
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
@@ -31,7 +32,8 @@ use std::path::Path;
 pub(crate) use search::resolve_path_expression;
 pub(crate) use type_query::{find_preprocessed_node_at_path, infer_type_at_target};
 pub use type_query::{
-  format_cirru_expression, format_type_query_annotation, prepare_program_for_type_query, source_expression_type_at, type_at_confidence,
+  format_cirru_expression, format_type_query_annotation, prepare_program_code_data_for_query, prepare_program_for_type_query,
+  source_expression_type_at, type_at_confidence,
 };
 
 use context::{ContextDiagnostic, handle_context};
@@ -559,30 +561,68 @@ pub(super) fn load_snapshot_or_core_for_namespace(
   input_path: &str,
   namespace: &str,
   selected_entry: Option<&str>,
-) -> Result<snapshot::Snapshot, String> {
+) -> Result<Cow<'static, snapshot::Snapshot>, String> {
   let resolved_input = Path::new(input_path);
   calcit_core::validate_snapshot_path(resolved_input)?;
   if resolved_input.exists() {
-    load_snapshot_with_entry(input_path, selected_entry)
+    load_snapshot_with_entry(input_path, selected_entry).map(Cow::Owned)
   } else if is_core_namespace(namespace) {
-    load_core_snapshot()
+    core_snapshot().map(Cow::Borrowed)
   } else {
     Err(format!("{} does not exist", resolved_input.display()))
   }
 }
 
-fn load_snapshot_for_namespace(input_path: &str, namespace: &str, entry: Option<&str>) -> Result<snapshot::Snapshot, String> {
+/// Load the Snapshot needed for `query context`. When inspecting a bundled core
+/// namespace without `--deps`, skip loading dependency modules because core
+/// definitions cannot depend on project modules and non-project usages are filtered out.
+pub(super) fn load_snapshot_for_context(
+  input_path: &str,
+  namespace: &str,
+  selected_entry: Option<&str>,
+  include_deps: bool,
+) -> Result<Cow<'static, snapshot::Snapshot>, String> {
+  let resolved_input = Path::new(input_path);
+  calcit_core::validate_snapshot_path(resolved_input)?;
+  if !resolved_input.exists() {
+    if is_core_namespace(namespace) {
+      return core_snapshot().map(Cow::Borrowed);
+    }
+    return Err(format!("{} does not exist", resolved_input.display()));
+  }
+
+  let mut snapshot = load_main_snapshot(input_path)?;
+  snapshot.select_entry(selected_entry)?;
+
+  if is_core_namespace(namespace) && !include_deps && !snapshot.files.contains_key(namespace) {
+    for (ns_name, file_data) in &core_snapshot()?.files {
+      snapshot.files.entry(ns_name.clone()).or_insert_with(|| file_data.clone());
+    }
+    return Ok(Cow::Owned(snapshot));
+  }
+
+  attach_modules_and_core_to_snapshot(snapshot, input_path).map(Cow::Owned)
+}
+
+fn load_snapshot_for_namespace(
+  input_path: &str,
+  namespace: &str,
+  entry: Option<&str>,
+) -> Result<Cow<'static, snapshot::Snapshot>, String> {
   let mut main_snapshot = load_main_snapshot(input_path)?;
   if entry.is_some() {
     main_snapshot.select_entry(entry)?;
   }
   if main_snapshot.files.contains_key(namespace) {
-    return Ok(main_snapshot);
+    return Ok(Cow::Owned(main_snapshot));
   }
   if is_core_namespace(namespace) {
-    return load_core_snapshot();
+    return core_snapshot().map(Cow::Borrowed);
   }
-  load_snapshot(input_path, entry)
+  if entry.is_none() {
+    main_snapshot.select_entry(None)?;
+  }
+  attach_modules_and_core_to_snapshot(main_snapshot, input_path).map(Cow::Owned)
 }
 
 pub fn load_snapshot_for_static_analysis(input_path: &str, entry: Option<&str>) -> Result<snapshot::Snapshot, String> {
@@ -592,6 +632,10 @@ pub fn load_snapshot_for_static_analysis(input_path: &str, entry: Option<&str>) 
 fn load_snapshot_with_entry(input_path: &str, entry: Option<&str>) -> Result<snapshot::Snapshot, String> {
   let mut snapshot = load_main_snapshot(input_path)?;
   snapshot.select_entry(entry)?;
+  attach_modules_and_core_to_snapshot(snapshot, input_path)
+}
+
+fn attach_modules_and_core_to_snapshot(mut snapshot: snapshot::Snapshot, input_path: &str) -> Result<snapshot::Snapshot, String> {
   let mut modules_to_load = snapshot.active_entry()?.modules.clone();
 
   let mut seen_modules = HashSet::new();
@@ -612,10 +656,14 @@ fn load_snapshot_with_entry(input_path: &str, entry: Option<&str>) -> Result<sna
     }
   }
 
-  // Merge calcit.core definitions from built-in calcit-core.cirru
-  let core_snapshot = load_core_snapshot()?;
-  for (ns_name, file_data) in core_snapshot.files {
-    snapshot.files.entry(ns_name).or_insert(file_data);
+  // Merge calcit.core definitions from built-in calcit-core.cirru when missing.
+  if !snapshot.files.contains_key(calcit_core::calcit::CORE_NS)
+    || !snapshot.files.contains_key("calcit.internal")
+    || !snapshot.files.contains_key("calcit.$meta")
+  {
+    for (ns_name, file_data) in &core_snapshot()?.files {
+      snapshot.files.entry(ns_name.clone()).or_insert_with(|| file_data.clone());
+    }
   }
 
   Ok(snapshot)

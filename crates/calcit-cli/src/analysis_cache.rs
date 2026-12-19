@@ -616,9 +616,8 @@ pub fn load_snapshot_for_incremental_analysis(
     module_units.insert(module_path.clone(), unit);
   }
 
-  let core_snapshot = calcit_core::load_core_snapshot()?;
-  for (namespace, file_data) in core_snapshot.files {
-    snapshot.files.entry(namespace).or_insert(file_data);
+  for (namespace, file_data) in &calcit_core::core_snapshot()?.files {
+    snapshot.files.entry(namespace.clone()).or_insert_with(|| file_data.clone());
   }
   runner::preprocess::set_project_namespaces(&project_namespaces);
 

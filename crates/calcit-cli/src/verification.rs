@@ -915,7 +915,7 @@ fn run_inner(options: &VerifyCommand, output_format: StructuredOutputFormat, sna
 
   let base_dir = input_path.parent().unwrap_or_else(|| Path::new("."));
   let module_folder = calcit_core::project_module_folder(base_dir);
-  let core_snapshot = calcit_core::load_core_snapshot()?;
+  let core_snapshot = calcit_core::core_snapshot()?;
   let project_namespaces = base_snapshot.files.keys().cloned().collect::<HashSet<_>>();
   let mut module_cache = HashMap::new();
   let mut results = Vec::new();
@@ -928,7 +928,7 @@ fn run_inner(options: &VerifyCommand, output_format: StructuredOutputFormat, sna
       base_dir,
       &module_folder,
       &mut module_cache,
-      &core_snapshot,
+      core_snapshot,
     )?;
     let entry = selected.active_entry()?;
     let target = target_label(entry);

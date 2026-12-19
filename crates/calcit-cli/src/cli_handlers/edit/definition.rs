@@ -63,7 +63,7 @@ pub(crate) fn definition_head_macro_code(
     return Ok(macro_code(file, source_def));
   }
   if source_ns == calcit_core::calcit::CORE_NS {
-    let core = calcit_core::load_core_snapshot()?;
+    let core = calcit_core::core_snapshot()?;
     return Ok(macro_code(&core.files[source_ns], source_def));
   }
   // Read source only, across all configured entries; do not expand macros or

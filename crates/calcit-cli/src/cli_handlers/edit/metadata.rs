@@ -392,7 +392,7 @@ fn reject_unresolved_bare_value_schema(
     .ok()
     .and_then(|imports| imports.get(bare).cloned())
     .is_some_and(|rule| matches!(rule.as_ref(), calcit_core::program::ImportRule::NsReferDef(..)));
-  let in_core = calcit_core::load_core_snapshot()
+  let in_core = calcit_core::core_snapshot()
     .ok()
     .and_then(|core| {
       core

@@ -872,10 +872,17 @@ impl From<&FileInSnapShot> for Edn {
   }
 }
 
+impl TryFrom<&Edn> for FileInSnapShot {
+  type Error = String;
+  fn try_from(data: &Edn) -> Result<Self, String> {
+    parse_file_in_snapshot_with_context(data, "<file>")
+  }
+}
+
 impl TryFrom<Edn> for FileInSnapShot {
   type Error = String;
   fn try_from(data: Edn) -> Result<Self, String> {
-    parse_file_in_snapshot_with_context(data, "<file>")
+    parse_file_in_snapshot_with_context(&data, "<file>")
   }
 }
 
@@ -889,9 +896,42 @@ impl From<FileInSnapShot> for Edn {
   }
 }
 
-impl TryFrom<Edn> for NsEntry {
+fn parse_edn_string_field(value: &Edn, field: &str) -> Result<String, String> {
+  match value {
+    Edn::Str(text) => Ok(text.to_string()),
+    _ => from_edn(value.to_owned()).map_err(|e| format!("failed to parse {field}: {}", format_deserialize_error(&e, value))),
+  }
+}
+
+fn parse_edn_cirru_field(value: &Edn, field: &str) -> Result<Cirru, String> {
+  match value {
+    Edn::Quote(cirru) => Ok(cirru.clone()),
+    _ => from_edn(value.to_owned()).map_err(|e| format!("failed to parse {field}: {}", format_deserialize_error(&e, value))),
+  }
+}
+
+fn parse_edn_cirru_list_field(value: &Edn, field: &str) -> Result<Vec<Cirru>, String> {
+  if let Edn::List(items) = value {
+    let mut out = Vec::with_capacity(items.0.len());
+    let mut all_quotes = true;
+    for item in &items.0 {
+      if let Edn::Quote(cirru) = item {
+        out.push(cirru.clone());
+      } else {
+        all_quotes = false;
+        break;
+      }
+    }
+    if all_quotes {
+      return Ok(out);
+    }
+  }
+  from_edn(value.to_owned()).map_err(|e| format!("failed to parse {field}: {}", format_deserialize_error(&e, value)))
+}
+
+impl TryFrom<&Edn> for NsEntry {
   type Error = String;
-  fn try_from(data: Edn) -> Result<Self, String> {
+  fn try_from(data: &Edn) -> Result<Self, String> {
     let mut doc = String::new();
     let mut code: Option<Cirru> = None;
 
@@ -900,14 +940,10 @@ impl TryFrom<Edn> for NsEntry {
         for (key, value) in &struct_value.pairs {
           match key.arc_str().as_ref() {
             "doc" => {
-              doc = from_edn(value.to_owned())
-                .map_err(|e| format!("failed to parse NsEntry.doc: {}", format_deserialize_error(&e, value)))?;
+              doc = parse_edn_string_field(value, "NsEntry.doc")?;
             }
             "code" => {
-              code = Some(
-                from_edn(value.to_owned())
-                  .map_err(|e| format!("failed to parse NsEntry.code: {}", format_deserialize_error(&e, value)))?,
-              );
+              code = Some(parse_edn_cirru_field(value, "NsEntry.code")?);
             }
             _ => {}
           }
@@ -915,19 +951,16 @@ impl TryFrom<Edn> for NsEntry {
       }
       Edn::Map(map) => {
         if let Some(value) = map.get(&Edn::Tag(EdnTag::new("doc"))) {
-          doc =
-            from_edn(value.to_owned()).map_err(|e| format!("failed to parse NsEntry.doc: {}", format_deserialize_error(&e, value)))?;
+          doc = parse_edn_string_field(value, "NsEntry.doc")?;
         }
         if let Some(value) = map.get(&Edn::Tag(EdnTag::new("code"))) {
-          code = Some(
-            from_edn(value.to_owned()).map_err(|e| format!("failed to parse NsEntry.code: {}", format_deserialize_error(&e, value)))?,
-          );
+          code = Some(parse_edn_cirru_field(value, "NsEntry.code")?);
         }
       }
       other => {
         return Err(format!(
           "failed to parse NsEntry: expected struct/map, got: {}",
-          format_edn_display(&other)
+          format_edn_display(other)
         ));
       }
     }
@@ -936,6 +969,13 @@ impl TryFrom<Edn> for NsEntry {
       doc,
       code: code.ok_or_else(|| "failed to parse NsEntry: missing code field".to_owned())?,
     })
+  }
+}
+
+impl TryFrom<Edn> for NsEntry {
+  type Error = String;
+  fn try_from(data: Edn) -> Result<Self, String> {
+    Self::try_from(&data)
   }
 }
 
@@ -1485,42 +1525,24 @@ fn validate_test_entries(tests: &[TestEntry], owner: &str) -> Result<(), String>
   validate_test_names(tests.iter().map(|test| test.name.as_str()), owner)
 }
 
-impl TryFrom<Edn> for TestEntry {
+impl TryFrom<&Edn> for TestEntry {
   type Error = String;
 
-  fn try_from(data: Edn) -> Result<Self, Self::Error> {
+  fn try_from(data: &Edn) -> Result<Self, Self::Error> {
     let mut name = None;
     let mut code = None;
     let mut tags = HashSet::new();
     let mut expect_trap = None;
-    let pairs = match data {
-      Edn::Struct(value) => value.pairs,
-      Edn::Map(value) => value
-        .0
-        .into_iter()
-        .map(|(key, value)| match key {
-          Edn::Tag(key) => Ok((key, value)),
-          other => Err(format!("TestEntry field must use a tag key, got: {other}")),
-        })
-        .collect::<Result<Vec<_>, _>>()?,
-      other => return Err(format!("failed to parse TestEntry: expected struct/map, got: {other}")),
-    };
 
-    for (key, value) in pairs {
+    let mut visit_field = |key: &EdnTag, value: &Edn| -> Result<(), String> {
       match key.ref_str() {
         "name" => {
-          name = Some(
-            from_edn(value.to_owned())
-              .map_err(|error| format!("failed to parse TestEntry.name: {}", format_deserialize_error(&error, &value)))?,
-          );
+          name = Some(parse_edn_string_field(value, "TestEntry.name")?);
         }
         "code" => {
-          code = Some(
-            from_edn(value.to_owned())
-              .map_err(|error| format!("failed to parse TestEntry.code: {}", format_deserialize_error(&error, &value)))?,
-          );
+          code = Some(parse_edn_cirru_field(value, "TestEntry.code")?);
         }
-        "tags" => tags = parse_code_entry_tags_from_edn(&value)?,
+        "tags" => tags = parse_code_entry_tags_from_edn(value)?,
         "expect-trap" => match value {
           Edn::Nil | Edn::Bool(false) => expect_trap = None,
           Edn::Bool(true) => expect_trap = Some(String::new()),
@@ -1533,6 +1555,24 @@ impl TryFrom<Edn> for TestEntry {
         },
         _ => {}
       }
+      Ok(())
+    };
+
+    match data {
+      Edn::Struct(value) => {
+        for (key, value) in &value.pairs {
+          visit_field(key, value)?;
+        }
+      }
+      Edn::Map(value) => {
+        for (key, value) in &value.0 {
+          let Edn::Tag(key) = key else {
+            return Err(format!("TestEntry field must use a tag key, got: {key}"));
+          };
+          visit_field(key, value)?;
+        }
+      }
+      other => return Err(format!("failed to parse TestEntry: expected struct/map, got: {other}")),
     }
 
     let name: String = name.ok_or_else(|| "failed to parse TestEntry: missing name field".to_owned())?;
@@ -1544,6 +1584,14 @@ impl TryFrom<Edn> for TestEntry {
       tags,
       expect_trap,
     })
+  }
+}
+
+impl TryFrom<Edn> for TestEntry {
+  type Error = String;
+
+  fn try_from(data: Edn) -> Result<Self, Self::Error> {
+    Self::try_from(&data)
   }
 }
 
@@ -1658,9 +1706,9 @@ pub fn definition_revision(entry: &CodeEntry) -> Result<String, String> {
   Ok(format!("md5:{}", hex::encode(hasher.finalize())))
 }
 
-impl TryFrom<Edn> for CodeEntry {
+impl TryFrom<&Edn> for CodeEntry {
   type Error = String;
-  fn try_from(data: Edn) -> Result<Self, String> {
+  fn try_from(data: &Edn) -> Result<Self, String> {
     let mut doc = String::new();
     let mut examples: Vec<Cirru> = vec![];
     let mut tests: Vec<TestEntry> = vec![];
@@ -1674,27 +1722,22 @@ impl TryFrom<Edn> for CodeEntry {
         for (key, value) in &struct_value.pairs {
           match key.arc_str().as_ref() {
             "doc" => {
-              doc = from_edn(value.to_owned())
-                .map_err(|e| format!("failed to parse CodeEntry.doc: {}", format_deserialize_error(&e, value)))?;
+              doc = parse_edn_string_field(value, "CodeEntry.doc")?;
             }
             "examples" => {
-              examples = from_edn(value.to_owned())
-                .map_err(|e| format!("failed to parse CodeEntry.examples: {}", format_deserialize_error(&e, value)))?;
+              examples = parse_edn_cirru_list_field(value, "CodeEntry.examples")?;
             }
             "tests" => {
               let Edn::List(items) = value else {
                 return Err(format!("failed to parse CodeEntry.tests: expected list, got: {value}"));
               };
-              tests = items.0.iter().cloned().map(TestEntry::try_from).collect::<Result<Vec<_>, _>>()?;
+              tests = items.0.iter().map(TestEntry::try_from).collect::<Result<Vec<_>, _>>()?;
             }
             "tags" => {
               tags = parse_code_entry_tags_from_edn(value)?;
             }
             "code" => {
-              code = Some(
-                from_edn(value.to_owned())
-                  .map_err(|e| format!("failed to parse CodeEntry.code: {}", format_deserialize_error(&e, value)))?,
-              );
+              code = Some(parse_edn_cirru_field(value, "CodeEntry.code")?);
             }
             "schema" if !matches!(value, Edn::Nil) => {
               schema = parse_loaded_schema_annotation(value, "CodeEntry.schema")?;
@@ -1709,27 +1752,22 @@ impl TryFrom<Edn> for CodeEntry {
       }
       Edn::Map(map) => {
         if let Some(value) = map.get(&Edn::Tag(EdnTag::new("doc"))) {
-          doc = from_edn(value.to_owned())
-            .map_err(|e| format!("failed to parse CodeEntry.doc: {}", format_deserialize_error(&e, value)))?;
+          doc = parse_edn_string_field(value, "CodeEntry.doc")?;
         }
         if let Some(value) = map.get(&Edn::Tag(EdnTag::new("examples"))) {
-          examples = from_edn(value.to_owned())
-            .map_err(|e| format!("failed to parse CodeEntry.examples: {}", format_deserialize_error(&e, value)))?;
+          examples = parse_edn_cirru_list_field(value, "CodeEntry.examples")?;
         }
         if let Some(value) = map.get(&Edn::Tag(EdnTag::new("tests"))) {
           let Edn::List(items) = value else {
             return Err(format!("failed to parse CodeEntry.tests: expected list, got: {value}"));
           };
-          tests = items.0.iter().cloned().map(TestEntry::try_from).collect::<Result<Vec<_>, _>>()?;
+          tests = items.0.iter().map(TestEntry::try_from).collect::<Result<Vec<_>, _>>()?;
         }
         if let Some(value) = map.get(&Edn::Tag(EdnTag::new("tags"))) {
           tags = parse_code_entry_tags_from_edn(value)?;
         }
         if let Some(value) = map.get(&Edn::Tag(EdnTag::new("code"))) {
-          code = Some(
-            from_edn(value.to_owned())
-              .map_err(|e| format!("failed to parse CodeEntry.code: {}", format_deserialize_error(&e, value)))?,
-          );
+          code = Some(parse_edn_cirru_field(value, "CodeEntry.code")?);
         }
         if let Some(value) = map.get(&Edn::Tag(EdnTag::new("schema")))
           && !matches!(value, Edn::Nil)
@@ -1746,7 +1784,7 @@ impl TryFrom<Edn> for CodeEntry {
       other => {
         return Err(format!(
           "failed to parse CodeEntry: expected struct/map, got: {}",
-          format_edn_display(&other)
+          format_edn_display(other)
         ));
       }
     }
@@ -1765,6 +1803,13 @@ impl TryFrom<Edn> for CodeEntry {
       schema,
       ffi,
     })
+  }
+}
+
+impl TryFrom<Edn> for CodeEntry {
+  type Error = String;
+  fn try_from(data: Edn) -> Result<Self, String> {
+    Self::try_from(&data)
   }
 }
 

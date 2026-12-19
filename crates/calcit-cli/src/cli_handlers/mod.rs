@@ -49,7 +49,8 @@ pub use program_diff::handle_program_diff_command;
 pub use query::handle_query_command;
 pub use query::{
   format_cirru_expression, format_type_query_annotation, load_main_snapshot, load_module_with_sources_silent,
-  load_snapshot_for_static_analysis, prepare_program_for_type_query, source_expression_type_at, type_at_confidence,
+  load_snapshot_for_static_analysis, prepare_program_code_data_for_query, prepare_program_for_type_query, source_expression_type_at,
+  type_at_confidence,
 };
 pub use scaffold::handle_scaffold_command;
 pub use structured_output::{StructuredOutputFormat, format_json_value_as_edn};

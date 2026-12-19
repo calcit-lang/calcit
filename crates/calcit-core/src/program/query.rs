@@ -84,7 +84,7 @@ pub fn lookup_def_code(ns: &str, def: &str) -> Option<Calcit> {
 /// Compare against the actual embedded source rather than trusting its name.
 pub(crate) fn has_bundled_core_source() -> bool {
   static BUNDLED_CORE: LazyLock<(ProgramCodeData, ProgramCodeData)> = LazyLock::new(|| {
-    let snapshot = crate::load_core_snapshot().expect("embedded core snapshot");
+    let snapshot = crate::core_snapshot().expect("embedded core snapshot");
     let raw: ProgramCodeData = snapshot
       .files
       .iter()

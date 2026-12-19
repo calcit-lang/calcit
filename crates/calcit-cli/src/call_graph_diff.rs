@@ -49,16 +49,16 @@ pub fn analyze_call_graph_diff(cmd: &CallGraphDiffCommand, input_path: &str) -> 
 
   let base_dir = input_abs.parent().unwrap_or(cwd.as_path());
   let module_folder = calcit_core::project_module_folder(base_dir);
-  let core_snapshot = calcit_core::load_core_snapshot()?;
+  let core_snapshot = calcit_core::core_snapshot()?;
 
   let current_content = fs::read_to_string(&input_abs).map_err(|e| format!("Failed to read {}: {e}", input_abs.display()))?;
   let mut current_snapshot = parse_snapshot(&current_content, input_path, &snapshot_path)?;
-  attach_modules_and_core(&mut current_snapshot, base_dir, &module_folder, &core_snapshot)?;
+  attach_modules_and_core(&mut current_snapshot, base_dir, &module_folder, core_snapshot)?;
 
   let historical_content = git_show_file(&repo_root, &cmd.git_ref, &repo_rel_path)?;
   let historical_label = format!("{}:{}", cmd.git_ref, repo_rel_path.display());
   let mut historical_snapshot = parse_historical_snapshot(&historical_content, &historical_label, &snapshot_path)?;
-  attach_modules_and_core(&mut historical_snapshot, base_dir, &module_folder, &core_snapshot)?;
+  attach_modules_and_core(&mut historical_snapshot, base_dir, &module_folder, core_snapshot)?;
 
   let (entry_ns, entry_def) = resolve_entry_point(&current_snapshot, cmd.root.as_deref())?;
   let entry = format!("{entry_ns}/{entry_def}");
