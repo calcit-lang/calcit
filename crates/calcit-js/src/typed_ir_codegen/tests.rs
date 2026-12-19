@@ -257,7 +257,7 @@ fn emits_and_executes_traits_dyn_box_and_any_box_downcast() {
         'Item:Describable $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Item Describable
             .describe $ fn (self)
-              hint-fn $ Fn Item (-> String)
+              fn-type $ Fn Item (-> String)
               :label self
           :examples $ []
           :schema nil

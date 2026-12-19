@@ -27,7 +27,7 @@
             .show $ fn (self)
               println $ &struct:get self :name
             .rename $ fn (self name)
-              hint-fn $ Fn Lagopus String $ -> Dynamic
+              fn-type $ Fn Lagopus String $ -> Dynamic
               .assoc self :name name
           :examples $ []
           :schema $ quote Impl
@@ -143,7 +143,7 @@
             %{} 'TestEntry (:name |typed-callback-members)
               :code $ quote $ let
                   callback $ fn (value)
-                    hint-fn $ Fn Number $ -> Unit
+                    fn-type $ Fn Number $ -> Unit
                     , &unit
                   handlers $ {} $ :click callback
                   stored $ NullableEventStore :handlers handlers
@@ -152,7 +152,7 @@
             %{} 'TestEntry (:name |wider-callback-input)
               :code $ quote $ let
                   callback $ fn (value)
-                    hint-fn $ Fn (JsNullish Number) (-> Unit)
+                    fn-type $ Fn (JsNullish Number) (-> Unit)
                     , &unit
                   handlers $ {} $ :click callback
                   stored $ NullableEventStore :handlers handlers
@@ -161,10 +161,10 @@
             %{} 'TestEntry (:name |mixed-callback-members)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         callback $ fn (value)
-                          hint-fn $ Fn Number $ -> Unit
+                          fn-type $ Fn Number $ -> Unit
                           , &unit
                         stored $ NullableEventStore :handlers $ {} (:click callback) (:focus nil)
                       assert=
@@ -176,7 +176,7 @@
             %{} 'TestEntry (:name |reversed-callback-members)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         stored $ NullableEventStore :handlers $ {} (:focus nil) (:click NullableEvent)
                       assert=
@@ -196,7 +196,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |nested-literal-members)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  fn-type $ Fn (-> Unit) (:features :js-ffi)
                   let
                       stored $ NullableLiteralStore :items ([] 7 nil) :unique (#{} nil 7) :nested $ {}
                         :group $ [] $ {} (:present 7) (:absent nil)
@@ -226,7 +226,7 @@
             %{} 'TestEntry (:name |nil-members)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         absent $ {} $ :a nil
                         stored $ NullableNumberStore :values absent :nested $ [] absent
@@ -238,7 +238,7 @@
             %{} 'TestEntry (:name |mixed-literal-members)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         stored $ NullableNumberStore :values
                           {} (:present 7) (:absent nil)
@@ -411,12 +411,12 @@
                   source $ ref 1
                   order $ ref 0
                   target $ fn ()
-                    hint-fn $ Fn $ -> (Ref Number)
+                    fn-type $ Fn $ -> (Ref Number)
                     assert= 0 $ deref order
                     reset! order 1
                     , source
                   value $ fn ()
-                    hint-fn $ Fn $ -> Number
+                    fn-type $ Fn $ -> Number
                     assert= 1 $ deref order
                     reset! order 2
                     , 7
@@ -456,7 +456,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |literal-contract)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  fn-type $ Fn (-> Unit) (:features :js-ffi)
                   let
                       stored $ checked-literal-alias
                     assert=
@@ -620,7 +620,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  fn-type $ Fn (-> Unit) (:features :js-ffi)
                   assert= NullableEvent $ nullable-callback-choice true
                   assert= nil $ nullable-callback-choice false
                   , &unit
@@ -635,7 +635,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  fn-type $ Fn (-> Unit) (:features :js-ffi)
                   assert= 7 $ nullable-choice true 7
                   assert= nil $ nullable-choice false 7
                   , &unit
@@ -654,7 +654,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  fn-type $ Fn (-> Unit) (:features :js-ffi)
                   assert= 7 $ nullable-let-choice true 7
                   assert= nil $ nullable-let-choice false 7
                   , &unit
@@ -673,7 +673,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |literal-contract)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  fn-type $ Fn (-> Unit) (:features :js-ffi)
                   assert=
                     {} (:present 7) (:absent nil)
                     nullable-literal-return true
@@ -695,7 +695,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  fn-type $ Fn (-> Unit) (:features :js-ffi)
                   assert= 7 $ nullable-match $ Some 7
                   assert= nil $ nullable-match None
                   , &unit
@@ -719,7 +719,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  fn-type $ Fn (-> Unit) (:features :js-ffi)
                   assert= nil $ nullable-reversed-choice true 7
                   assert= 7 $ nullable-reversed-choice false 7
                   , &unit
@@ -739,7 +739,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  fn-type $ Fn (-> Unit) (:features :js-ffi)
                   assert= 7 $ nullable-shadow-choice true 7
                   assert= nil $ nullable-shadow-choice false 7
                   , &unit
@@ -754,7 +754,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |literal-contract)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  fn-type $ Fn (-> Unit) (:features :js-ffi)
                   assert= ([] 7 nil) (nullish-literal-list)
                   , &unit
               run!

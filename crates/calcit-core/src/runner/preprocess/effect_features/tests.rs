@@ -100,7 +100,7 @@ fn variadic_pass_slot_charges_first_and_subsequent_callbacks() {
         'call-first-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn call-first-io ()
             run-many 1 $ fn ()
-              hint-fn $ Fn (-> Unit) (:features :io)
+              fn-type $ Fn (-> Unit) (:features :io)
               get-args
               , &unit
           :schema $ quote $ Fn (-> Unit)
@@ -109,7 +109,7 @@ fn variadic_pass_slot_charges_first_and_subsequent_callbacks() {
             run-many 1
               fn () &unit
               fn ()
-                hint-fn $ Fn (-> Unit) (:features :state)
+                fn-type $ Fn (-> Unit) (:features :state)
                 deref *g
                 , &unit
           :schema $ quote $ Fn (-> Unit)
@@ -165,14 +165,14 @@ fn cases_overload_selects_case_pass_slots_and_case_effects() {
         'uses-pass-case-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn uses-pass-case-io ()
             poly-hof 1 $ fn ()
-              hint-fn $ Fn (-> Unit) (:features :io)
+              fn-type $ Fn (-> Unit) (:features :io)
               get-args
               , &unit
           :schema $ quote $ Fn (-> Unit)
         'uses-pass-case-state $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn uses-pass-case-state ()
             poly-hof 1 $ fn ()
-              hint-fn $ Fn (-> Unit) (:features :state)
+              fn-type $ Fn (-> Unit) (:features :state)
               deref *g
               , &unit
           :schema $ quote $ Fn (-> Unit)
@@ -246,11 +246,11 @@ fn match_callback_effects_charge_arms_and_respect_pattern_shadowing() {
               let
                   cb $ match opt
                     (:some _) $ fn ()
-                      hint-fn $ Fn (-> Unit) (:features :state)
+                      fn-type $ Fn (-> Unit) (:features :state)
                       deref *g
                       , &unit
                     (:none) $ fn ()
-                      hint-fn $ Fn (-> Unit) (:features :io)
+                      fn-type $ Fn (-> Unit) (:features :io)
                       get-args
                       , &unit
                 (cb)
@@ -259,11 +259,11 @@ fn match_callback_effects_charge_arms_and_respect_pattern_shadowing() {
           :code $ quote $ defn pass-direct-match-to-each (opt)
             each ([] 1) $ match opt
               (:some _) $ fn (n)
-                hint-fn $ Fn Number (-> Unit) (:features :state)
+                fn-type $ Fn Number (-> Unit) (:features :state)
                 deref *g
                 , &unit
               (:none) $ fn (n)
-                hint-fn $ Fn Number (-> Unit) (:features :io)
+                fn-type $ Fn Number (-> Unit) (:features :io)
                 get-args
                 , &unit
           :schema $ quote $ Fn (Option Number) (-> Unit)
@@ -271,11 +271,11 @@ fn match_callback_effects_charge_arms_and_respect_pattern_shadowing() {
           :code $ quote $ defn invoke-match-directly (opt)
             (match opt
               (:some _) $ fn ()
-                hint-fn $ Fn (-> Unit) (:features :state)
+                fn-type $ Fn (-> Unit) (:features :state)
                 deref *g
                 , &unit
               (:none) $ fn ()
-                hint-fn $ Fn (-> Unit) (:features :io)
+                fn-type $ Fn (-> Unit) (:features :io)
                 get-args
                 , &unit)
           :schema $ quote $ Fn (Option Number) (-> Unit)
@@ -283,7 +283,7 @@ fn match_callback_effects_charge_arms_and_respect_pattern_shadowing() {
           :code $ quote $ defn shadowed-pattern-stays-pure (opt)
             let
                 cb $ fn (n)
-                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  fn-type $ Fn Number (-> Unit) (:features :io)
                   get-args
                   , &unit
               each ([] 1) $ match opt
@@ -294,7 +294,7 @@ fn match_callback_effects_charge_arms_and_respect_pattern_shadowing() {
           :code $ quote $ defn unshadowed-outer-cb-charges (opt)
             let
                 cb $ fn (n)
-                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  fn-type $ Fn Number (-> Unit) (:features :io)
                   get-args
                   , &unit
               each ([] 1) $ match opt
@@ -352,11 +352,11 @@ fn let_bound_callback_effects_and_set_rebinding_track_usage_precisely() {
             let
                 cb $ if flag
                   fn ()
-                    hint-fn $ Fn (-> Unit) (:features :state)
+                    fn-type $ Fn (-> Unit) (:features :state)
                     deref *g
                     , &unit
                   fn ()
-                    hint-fn $ Fn (-> Unit) (:features :io)
+                    fn-type $ Fn (-> Unit) (:features :io)
                     get-args
                     , &unit
               (cb)
@@ -366,11 +366,11 @@ fn let_bound_callback_effects_and_set_rebinding_track_usage_precisely() {
             let
                 cb $ if flag
                   fn (n)
-                    hint-fn $ Fn Number (-> Unit) (:features :state)
+                    fn-type $ Fn Number (-> Unit) (:features :state)
                     deref *g
                     , &unit
                   fn (n)
-                    hint-fn $ Fn Number (-> Unit) (:features :io)
+                    fn-type $ Fn Number (-> Unit) (:features :io)
                     get-args
                     , &unit
               each ([] 1) cb
@@ -380,11 +380,11 @@ fn let_bound_callback_effects_and_set_rebinding_track_usage_precisely() {
             let
                 cb $ if flag
                   fn ()
-                    hint-fn $ Fn (-> Unit) (:features :io)
+                    fn-type $ Fn (-> Unit) (:features :io)
                     get-args
                     , &unit
                   fn ()
-                    hint-fn $ Fn (-> Unit) (:features :io)
+                    fn-type $ Fn (-> Unit) (:features :io)
                     get-args
                     , &unit
               , cb
@@ -393,7 +393,7 @@ fn let_bound_callback_effects_and_set_rebinding_track_usage_precisely() {
           :code $ quote $ defn self-shadowing-let (flag)
             let
                 f $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :io)
+                  fn-type $ Fn (-> Unit) (:features :io)
                   get-args
                   , &unit
               let
@@ -404,7 +404,7 @@ fn let_bound_callback_effects_and_set_rebinding_track_usage_precisely() {
           :code $ quote $ defn shadowed-pure-let ()
             let
                 f $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :io)
+                  fn-type $ Fn (-> Unit) (:features :io)
                   get-args
                   , &unit
               let
@@ -416,7 +416,7 @@ fn let_bound_callback_effects_and_set_rebinding_track_usage_precisely() {
             let
                 cb $ assert-type (fn () &unit) Dynamic
               set! cb $ fn ()
-                hint-fn $ Fn (-> Unit) (:features :io)
+                fn-type $ Fn (-> Unit) (:features :io)
                 get-args
                 , &unit
               (cb)
@@ -426,7 +426,7 @@ fn let_bound_callback_effects_and_set_rebinding_track_usage_precisely() {
             let
                 cb $ assert-type (fn () &unit) Dynamic
               set! cb $ fn ()
-                hint-fn $ Fn (-> Unit) (:features :io)
+                fn-type $ Fn (-> Unit) (:features :io)
                 get-args
                 , &unit
               , cb
@@ -490,7 +490,7 @@ fn set_in_match_arm_inner_let_and_non_tail_do_propagates_without_leaking_shadows
               match opt
                 (:some _)
                   calcit.js/set! cb $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :io)
+                    fn-type $ Fn (-> Unit) (:features :io)
                     get-args
                     , &unit
                 (:none) &unit
@@ -502,7 +502,7 @@ fn set_in_match_arm_inner_let_and_non_tail_do_propagates_without_leaking_shadows
                 cb $ assert-type (fn () &unit) Dynamic
               let ((x 1))
                 calcit.js/set! cb $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :io)
+                  fn-type $ Fn (-> Unit) (:features :io)
                   get-args
                   , &unit
               (cb)
@@ -513,7 +513,7 @@ fn set_in_match_arm_inner_let_and_non_tail_do_propagates_without_leaking_shadows
                 cb $ assert-type (fn () &unit) Dynamic
               each ([] 1) $ do
                 calcit.js/set! cb $ fn (n)
-                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  fn-type $ Fn Number (-> Unit) (:features :io)
                   get-args
                   , &unit
                 , cb
@@ -524,7 +524,7 @@ fn set_in_match_arm_inner_let_and_non_tail_do_propagates_without_leaking_shadows
                 cb $ assert-type (fn () &unit) Dynamic
               each ([] 1) $ let ((x 1))
                 calcit.js/set! cb $ fn (n)
-                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  fn-type $ Fn Number (-> Unit) (:features :io)
                   get-args
                   , &unit
                 , cb
@@ -536,7 +536,7 @@ fn set_in_match_arm_inner_let_and_non_tail_do_propagates_without_leaking_shadows
               match opt
                 (:some cb)
                   calcit.js/set! cb $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :io)
+                    fn-type $ Fn (-> Unit) (:features :io)
                     get-args
                     , &unit
                 (:none) &unit
@@ -549,7 +549,7 @@ fn set_in_match_arm_inner_let_and_non_tail_do_propagates_without_leaking_shadows
               let
                   cb $ assert-type (fn () &unit) Dynamic
                 calcit.js/set! cb $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :io)
+                  fn-type $ Fn (-> Unit) (:features :io)
                   get-args
                   , &unit
                 , &unit
@@ -607,7 +607,7 @@ fn variadic_arg_types_union_and_dynamic_pattern_shadowing_hold() {
           :code $ quote $ defn dynamic-match-shadows-outer-scope (opt)
             let
                 cb $ fn (n)
-                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  fn-type $ Fn Number (-> Unit) (:features :io)
                   get-args
                   , &unit
               each ([] 1) $ match opt
@@ -868,32 +868,32 @@ fn effect_polymorphic_collection_callbacks_propagate_and_preserve_types() {
           :code $ quote $ defn permitted-io-collections (xs)
             let
                 a $ map xs $ fn (x)
-                  hint-fn $ Fn Number (-> Number) (:features :io)
+                  fn-type $ Fn Number (-> Number) (:features :io)
                   get-args
                   + x 1
                 b $ map-indexed xs $ fn (i x)
-                  hint-fn $ Fn Number Number (-> Number) (:features :io)
+                  fn-type $ Fn Number Number (-> Number) (:features :io)
                   get-args
                   + i x
                 c $ filter xs $ fn (x)
-                  hint-fn $ Fn Number (-> Bool) (:features :io)
+                  fn-type $ Fn Number (-> Bool) (:features :io)
                   get-args
                   > x 0
                 d $ foldl xs 0 $ fn (acc x)
-                  hint-fn $ Fn Number Number (-> Number) (:features :io)
+                  fn-type $ Fn Number Number (-> Number) (:features :io)
                   get-args
                   + acc x
                 e $ my-fold xs 0 $ fn (acc x)
-                  hint-fn $ Fn Number Number (-> Number) (:features :io)
+                  fn-type $ Fn Number Number (-> Number) (:features :io)
                   get-args
                   + acc x
                 _ $ each xs $ fn (x)
-                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  fn-type $ Fn Number (-> Unit) (:features :io)
                   get-args
                   , &unit
                 nested $ map ([] xs) $ fn (row)
                   map-indexed row $ fn (i x)
-                    hint-fn $ Fn Number Number (-> Number) (:features :io)
+                    fn-type $ Fn Number Number (-> Number) (:features :io)
                     get-args
                     + i x
               + (count a) (count b) (count c) d e (count nested)
@@ -902,15 +902,15 @@ fn effect_polymorphic_collection_callbacks_propagate_and_preserve_types() {
           :code $ quote $ defn permitted-state-collections (xs)
             let
                 a $ map-indexed xs $ fn (i x)
-                  hint-fn $ Fn Number Number (-> Number) (:features :state)
+                  fn-type $ Fn Number Number (-> Number) (:features :state)
                   reset! *counter (+ (deref *counter) x)
                   + i x
                 b $ foldl xs 0 $ fn (acc x)
-                  hint-fn $ Fn Number Number (-> Number) (:features :state)
+                  fn-type $ Fn Number Number (-> Number) (:features :state)
                   reset! *counter (+ (deref *counter) 1)
                   + acc x
                 nested $ my-map-rows ([] xs) $ fn (i x)
-                  hint-fn $ Fn Number Number (-> Number) (:features :state)
+                  fn-type $ Fn Number Number (-> Number) (:features :state)
                   reset! *counter (+ (deref *counter) i)
                   + i x
               + (count a) b (count nested)
@@ -918,14 +918,14 @@ fn effect_polymorphic_collection_callbacks_propagate_and_preserve_types() {
         'pure-map-indexed-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn pure-map-indexed-io (xs)
             map-indexed xs $ fn (i x)
-              hint-fn $ Fn Number Number (-> Number) (:features :io)
+              fn-type $ Fn Number Number (-> Number) (:features :io)
               get-args
               + i x
           :schema $ quote $ Fn (List Number) (-> (List Number))
         'pure-foldl-state $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn pure-foldl-state (xs)
             foldl xs 0 $ fn (acc x)
-              hint-fn $ Fn Number Number (-> Number) (:features :state)
+              fn-type $ Fn Number Number (-> Number) (:features :state)
               reset! *counter (+ (deref *counter) x)
               + acc x
           :schema $ quote $ Fn (List Number) (-> Number)
@@ -933,21 +933,21 @@ fn effect_polymorphic_collection_callbacks_propagate_and_preserve_types() {
           :code $ quote $ defn pure-nested-hof-io (matrix)
             map matrix $ fn (row)
               map-indexed row $ fn (i x)
-                hint-fn $ Fn Number Number (-> Number) (:features :io)
+                fn-type $ Fn Number Number (-> Number) (:features :io)
                 get-args
                 + i x
           :schema $ quote $ Fn (List (List Number)) (-> (List (List Number)))
         'pure-user-wrapper-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn pure-user-wrapper-io (matrix)
             my-map-rows matrix $ fn (i x)
-              hint-fn $ Fn Number Number (-> Number) (:features :io)
+              fn-type $ Fn Number Number (-> Number) (:features :io)
               get-args
               + i x
           :schema $ quote $ Fn (List (List Number)) (-> (List (List Number)))
         'pure-try-handler-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn pure-try-handler-io ()
             try 1 $ fn (err)
-              hint-fn $ Fn String (-> Number) (:features :io)
+              fn-type $ Fn String (-> Number) (:features :io)
               get-args
               , 0
           :schema $ quote $ Fn (-> Number)

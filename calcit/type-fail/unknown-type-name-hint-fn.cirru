@@ -22,7 +22,7 @@
           :code $ quote $ defn f (n)
             let
                 g $ fn (x)
-                  hint-fn $ Fn Nubmer (-> Number)
+                  fn-type $ Fn Nubmer (-> Number)
                   , x
               g n
           :examples $ []

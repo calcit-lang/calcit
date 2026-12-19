@@ -22,7 +22,7 @@
           :code $ quote $ defn typed-rest-forward (xs)
             let
                 sink $ fn (label values)
-                  hint-fn $ Fn String (List Number) (-> Number)
+                  fn-type $ Fn String (List Number) (-> Number)
                   values .len
               sink |numbers xs
           :examples $ []
@@ -37,10 +37,10 @@
               :code $ quote $ let
                   calls $ ref 0
                   sink $ fn (label values)
-                    hint-fn $ Fn String (List Number) (-> Number)
+                    fn-type $ Fn String (List Number) (-> Number)
                     values .len
                   source $ fn ()
-                    hint-fn $ Fn $ -> (List Number)
+                    fn-type $ Fn $ -> (List Number)
                     reset! calls $ inc @calls
                     [] 30 40
                 assert= 4 $ sink |numbers $ [] 10 20 & (source)

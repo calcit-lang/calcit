@@ -269,7 +269,7 @@ fn verifies_clean_static_core_structs_enums_traits_dyn_box_and_any_without_prepr
         'Point:Describable $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Point Describable
             .describe $ fn (self)
-              hint-fn $ Fn Point (-> String)
+              fn-type $ Fn Point (-> String)
               , |point
           :examples $ []
           :schema nil

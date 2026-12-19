@@ -88,7 +88,7 @@
               reset! OverrideTrace $ [] |start
               let
                   change $ fn (data)
-                    hint-fn $ Fn OverrideItem (-> String) (:features :state)
+                    fn-type $ Fn OverrideItem (-> String) (:features :state)
                     &trait-call Override :assoc data :n $ do
                       assert= ([] |start) @OverrideTrace
                       reset! OverrideTrace $ append @OverrideTrace |callback
@@ -98,7 +98,7 @@
             :tags $ #{} :unit :update-method-contract
         'matching-body-contract $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn matching-body-contract (value)
-            hint-fn $ Fn T (-> String) (:generics T)
+            fn-type $ Fn T (-> String) (:generics T)
               :where $ T ToString
             to-string value
           :examples $ []
@@ -111,7 +111,7 @@
             :tags $ #{} :body-hint-contract :unit
         'matching-empty-body-return $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn matching-empty-body-return ()
-            hint-fn $ Fn
+            fn-type $ Fn
               -> $ List T
               :generics T
             []
@@ -124,7 +124,7 @@
             :tags $ #{} :body-hint-contract :unit
         'partial-body-rest $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn partial-body-rest (values)
-            hint-fn $ {} $ :return
+            fn-type $ {} $ :return
               quote $ List T
             , values
           :examples $ []
@@ -142,7 +142,7 @@
               :tags $ #{} :body-hint-contract :unit
         'partial-body-return $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn partial-body-return (value)
-            hint-fn $ {} $ :return 'String
+            fn-type $ {} $ :return 'String
             to-string value
           :examples $ []
           :schema $ quote $ Fn T (-> String) (:generics T)
@@ -156,7 +156,7 @@
               :tags $ #{} :body-hint-contract :unit
         'partial-empty-body-return $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn partial-empty-body-return ()
-            hint-fn $ {} $ :return
+            fn-type $ {} $ :return
               quote $ List T
             []
           :examples $ []
@@ -188,7 +188,7 @@
           :code $ quote $ defn typed-rest-forward (xs)
             let
                 sink $ fn (label values)
-                  hint-fn $ Fn String (List Number) (-> Number)
+                  fn-type $ Fn String (List Number) (-> Number)
                   checked-count values
               sink |numbers xs
           :examples $ []

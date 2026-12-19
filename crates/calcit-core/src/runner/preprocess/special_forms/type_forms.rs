@@ -40,9 +40,7 @@ pub fn preprocess_hint_fn(
     return Err(
       CalcitErr::use_msg_stack_location(
         CalcitErrKind::Syntax,
-        format!(
-          "legacy hint-fn clauses are no longer supported ({clauses}); use schema map form like `(hint-fn $ {{}} (:args ...) (:return ...))`"
-        ),
+        format!("legacy fn-type clauses are no longer supported ({clauses}); use `fn-type $ Fn …` instead"),
         ctx.call_stack,
         error_location,
       )
@@ -54,9 +52,9 @@ pub fn preprocess_hint_fn(
     let target = args.first().expect("two-argument hint has a target");
     let message = match target {
       Calcit::Symbol { sym, .. } => format!(
-        "two-argument `hint-fn {sym} schema` was removed in 0.32.0; move the type into the body of the function that defines `{sym}`, as `hint-fn $ Fn …`"
+        "two-argument `fn-type {sym} schema` was removed in 0.32.0; move the type into the body of the function that defines `{sym}`, as `fn-type $ Fn …`"
       ),
-      _ => "two-argument `hint-fn target schema` was removed in 0.32.0; write `hint-fn $ Fn …` inside the body of the function it describes, and pass that function directly".to_owned(),
+      _ => "two-argument `fn-type target schema` was removed in 0.32.0; write `fn-type $ Fn …` inside the body of the function it describes, and pass that function directly".to_owned(),
     };
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Syntax,
@@ -71,7 +69,7 @@ pub fn preprocess_hint_fn(
       CalcitErr::use_msg_stack_location(
         CalcitErrKind::Arity,
         format!(
-          "hint-fn expects one function type such as `hint-fn $ Fn Number (-> String)`; got {} arguments",
+          "fn-type expects one function type such as `fn-type $ Fn Number (-> String)`; got {} arguments",
           args.len()
         ),
         ctx.call_stack,
@@ -87,7 +85,7 @@ pub fn preprocess_hint_fn(
     warn_legacy_fn_hint_payload(a, "fn-type", head_ns, ctx);
     reject_legacy_type_forms(
       a,
-      "hint-fn",
+      "fn-type",
       ctx.file_ns,
       ctx.call_stack,
       a.get_location().or_else(|| ctx.call_location.clone()),
@@ -98,14 +96,14 @@ pub fn preprocess_hint_fn(
   // The hint is metadata injected into a function body and has no target to refine.
   let lexical_generics = ctx.scope_types.generic_names();
   let hint_form = Calcit::from(ys.clone());
-  let resolved_fn_hint = crate::calcit::with_type_annotation_warning_context(format!("{}/hint-fn", ctx.file_ns), || {
+  let resolved_fn_hint = crate::calcit::with_type_annotation_warning_context(format!("{}/fn-type", ctx.file_ns), || {
     CalcitTypeAnnotation::extract_fn_annotation_from_hint_form_in_scope(&hint_form, &lexical_generics)
   });
   if resolved_fn_hint.is_none() {
     return Err(
       CalcitErr::use_msg_stack_location(
         CalcitErrKind::Syntax,
-        "hint-fn expects a function type: use `hint-fn $ Fn Number (-> String)` (or `hint-fn Async`) in a function body; do not use hint-fn as a callback wrapper",
+        "fn-type expects a function type: use `fn-type $ Fn Number (-> String)` (or `fn-type Async`) in a function body; do not use fn-type as a callback wrapper",
         ctx.call_stack,
         args.get(args.len() - 1).and_then(Calcit::get_location),
       )

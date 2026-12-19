@@ -18,45 +18,45 @@
         'h1-user-fn $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn h1-user-fn (t)
             apply-task t $ fn (x)
-              hint-fn $ Fn Task (-> String)
+              fn-type $ Fn Task (-> String)
               :title x
           :schema $ quote $ Fn Task (-> String)
         'h2-filter $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn h2-filter (ts)
             .filter ts $ fn (x)
-              hint-fn $ Fn Task (-> Bool)
+              fn-type $ Fn Task (-> Bool)
               :done x
           :schema $ quote $ Fn (List Task) (-> (List Task))
         'h3-map $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn h3-map (ts)
             .map ts $ fn (x)
-              hint-fn $ Fn Task (-> String)
+              fn-type $ Fn Task (-> String)
               :title x
           :schema $ quote $ Fn (List Task) (-> (List String))
         'h4-narrower $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn h4-narrower (xs)
             .map xs $ fn (x)
-              hint-fn $ Fn Dynamic (-> Number)
+              fn-type $ Fn Dynamic (-> Number)
               , 1
           :schema $ quote $ Fn (List Number) (-> (List Number))
         'h5-tail $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn h5-tail ()
             fn (x)
-              hint-fn $ Fn Task (-> String)
+              fn-type $ Fn Task (-> String)
               :title x
           :schema $ quote $ Fn (-> (Fn Task (-> String)))
         'h6-bound-once $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn h6-bound-once (ts)
             let
                 label $ fn (x)
-                  hint-fn $ Fn Task (-> String)
+                  fn-type $ Fn Task (-> String)
                   :title x
               .map ts label
           :schema $ quote $ Fn (List Task) (-> (List String))
         'h7-each $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn h7-each (ts)
             each ts $ fn (x)
-              hint-fn $ Fn Task (-> Unit)
+              fn-type $ Fn Task (-> Unit)
               println $ :title x
           :schema $ quote $ Fn (List Task) (-> Unit) (:features :io)
         'Patch $ %{} 'CodeEntry (:doc |)
@@ -65,7 +65,7 @@
         'h8-enum-payload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn h8-enum-payload ()
             Patch :mount $ fn (x)
-              hint-fn $ Fn Task (-> String)
+              fn-type $ Fn Task (-> String)
               :title x
           :schema $ quote $ Fn (-> Patch)
         'main! $ %{} 'CodeEntry (:doc |)

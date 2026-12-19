@@ -54,10 +54,10 @@
           :tests $ [] $ %{} 'TestEntry (:name |hint-fn-expands-deftype-fn-alias)
             :code $ quote $ let
                 label-num $ fn (n)
-                  hint-fn $ Labeler Number
+                  fn-type $ Labeler Number
                   str |# n
                 label-qualified $ fn (s)
-                  hint-fn $ test-types.main/Labeler String
+                  fn-type $ test-types.main/Labeler String
                   str |> s
               assert= |#7 $ label-num 7
               assert= |>ok $ label-qualified |ok
@@ -77,12 +77,12 @@
             :code $ quote $ let
                 expected-value $ Person :name |Ada :age 42
                 invoke $ fn (callback)
-                  hint-fn $ Fn
+                  fn-type $ Fn
                     Fn *callback $ -> Unit
                     -> Unit
                   callback expected-value
               invoke $ fn (value)
-                hint-fn $ Fn *callback $ -> Unit
+                fn-type $ Fn *callback $ -> Unit
                 assert= expected-value value
                 , &unit
             :tags $ #{} :type-slot :unit
@@ -133,7 +133,7 @@
             let
                 first-sum $ add-numbers base extra
               assert-type first-sum Number
-              hint-fn $ {} $ :return 'Number
+              fn-type $ {} $ :return 'Number
               add-numbers first-sum 5
           :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)

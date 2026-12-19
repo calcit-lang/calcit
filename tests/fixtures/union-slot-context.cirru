@@ -32,7 +32,7 @@
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             deliver $ fn (value)
-              hint-fn $ Fn Ui $ -> Unit
+              fn-type $ Fn Ui $ -> Unit
               match value
                 (Local event)
                   match event $

@@ -14,25 +14,25 @@
           :schema $ quote StructDef
         'check-all $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn check-all (previous next)
-            hint-fn $ Fn (List app.main/Res) (List app.main/Res) (-> Unit)
+            fn-type $ Fn (List app.main/Res) (List app.main/Res) (-> Unit)
             .each (concat previous next)
               fn (r)
-                hint-fn $ Fn app.main/Res (-> Unit)
+                fn-type $ Fn app.main/Res (-> Unit)
                 assert |kind $ = (:kind r) :font
           :examples $ []
           :schema $ quote $ Fn (List app.main/Res) (List app.main/Res) (-> Unit)
         'check-tags $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn check-tags ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             .each ([] :code :delay)
               fn (t)
-                hint-fn $ Fn Tag (-> Unit)
+                fn-type $ Fn Tag (-> Unit)
                 assert |tag $ or (= t :code) (= t :delay)
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             check-all ([] (Res :kind :font :id |a)) ([])
             check-tags
           :examples $ []

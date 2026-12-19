@@ -86,7 +86,7 @@
           :doc "|Build a local Promise-based JS transport object simulating the WASI backend."
           :code $ quote $ defn make-local-transport ()
             js-object $ :postJson $ fn (_endpoint body-json)
-              hint-fn $ Fn String String (-> JsObject) (:open :decode)
+              fn-type $ Fn String String (-> JsObject) (:open :decode)
               let
                   reply-json $ match (json:parse body-json)
                     (:err reason)

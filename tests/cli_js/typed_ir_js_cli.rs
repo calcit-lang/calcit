@@ -662,7 +662,7 @@ fn typed_ir_js_cli_native_vs_node_parity_for_defref_watches_lifecycle_collection
                 has-pair $ if (.includes? pair-set target-pair) 1 0
                 list-entries $ .to-list m3
                 mapped-scores $ .map-list m3 $ fn (pair)
-                  hint-fn $ Fn (Tuple Coord Number) (-> Number)
+                  fn-type $ Fn (Tuple Coord Number) (-> Number)
                   + (:x (nth pair 0)) (nth pair 1)
                 mapped-sum $ reduce mapped-scores 0 +
                 tuple-map $ &{} (make-tag-pair :alpha 1) |one (make-tag-pair :beta 2) |two
@@ -1353,22 +1353,22 @@ fn typed_ir_js_cli_single_eval_order_and_quoted_cirru_edn_leaves_parity() {
             let
                 o1 $ .or-else (mark-opt! :or-lhs (Some 10))
                   fn ()
-                    hint-fn $ Fn (-> (Option Number)) (:features :state)
+                    fn-type $ Fn (-> (Option Number)) (:features :state)
                     mark-opt! :or-rhs (Some 20)
                 r1 $ .ok-or (mark-opt! :ok-lhs (Some 30)) (mark! :ok-rhs 40)
                 f1 $ .fold (mark-opt! :fold-opt (Some 5))
                   fn ()
-                    hint-fn $ Fn (-> Number) (:features :state)
+                    fn-type $ Fn (-> Number) (:features :state)
                     mark! :fold-none 99
                   fn (x)
-                    hint-fn $ Fn Number (-> Number) (:features :state)
+                    fn-type $ Fn Number (-> Number) (:features :state)
                     mark! :fold-some (+ x 1)
                 f2 $ .fold (mark-opt! :fold-opt-none None)
                   fn ()
-                    hint-fn $ Fn (-> Number) (:features :state)
+                    fn-type $ Fn (-> Number) (:features :state)
                     mark! :fold-none-hit 77
                   fn (x)
-                    hint-fn $ Fn Number (-> Number) (:features :state)
+                    fn-type $ Fn Number (-> Number) (:features :state)
                     mark! :fold-some-miss (+ x 1)
                 ro $ .ok (mark-res! :res-ok (Result :ok 7))
                 re $ .err (mark-res! :res-err (Result :err 8))
@@ -1380,17 +1380,17 @@ fn typed_ir_js_cli_single_eval_order_and_quoted_cirru_edn_leaves_parity() {
                       _ $ swap! *trace append :apply-fs
                     []
                       fn (n)
-                        hint-fn $ Fn Number (-> Number)
+                        fn-type $ Fn Number (-> Number)
                         + n 10
                       fn (n)
-                        hint-fn $ Fn Number (-> Number)
+                        fn-type $ Fn Number (-> Number)
                         * n 2
                 ap $ reduce ap-list 0 +
                 quoted-str $ parse-cirru-edn-as "|do \"|hello world\"" String
                 quoted-tags $ parse-cirru-edn-as "|[] \":my tag\" :plain" (List Tag)
                 trace-strs $ map (deref *trace)
                   fn (t)
-                    hint-fn $ Fn Tag (-> String)
+                    fn-type $ Fn Tag (-> String)
                     str t
                 trace-str $ .join-string trace-strs |,
               println (str |PARITY:trace= trace-str)
@@ -1528,7 +1528,7 @@ fn typed_ir_js_or_else_and_edn_symbol_parity() {
           :schema $ quote $ Fn (Map Tag (Map Tag Number)) Tag Tag (-> Number)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit) (:features :io)
+            fn-type $ Fn (-> Unit) (:features :io)
             let
                 tree $ &{} :a (&{} :b 10)
                 hit-val $ lookup2 tree :a :b
@@ -1536,16 +1536,16 @@ fn typed_ir_js_or_else_and_edn_symbol_parity() {
                 r-ok $ result:or-else
                   assert-type (Result :ok 7) (Result Number String)
                   fn ()
-                    hint-fn $ Fn (-> (Result Number String))
+                    fn-type $ Fn (-> (Result Number String))
                     Result :ok 0
                 r-fallback $ result:or-else
                   assert-type (Result :err |bad) (Result Number String)
                   fn ()
-                    hint-fn $ Fn (-> (Result Number String))
+                    fn-type $ Fn (-> (Result Number String))
                     Result :ok 42
                 sym-as-str-rejected $ .err? $ try-parse-cirru-edn-as "|'hello" String
                 assert_bool $ fn (assert_bool)
-                  hint-fn $ Fn Bool (-> Bool)
+                  fn-type $ Fn Bool (-> Bool)
                   if assert_bool true false
               println $ str |PARITY:
                 , (to-string hit-val)
@@ -1632,7 +1632,7 @@ fn typed_ir_js_enum_eq_and_hash_preserve_nominal_anonymous_parity() {
       :defs $ {}
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit) (:features :io) (:open :decode)
+            fn-type $ Fn (-> Unit) (:features :io) (:open :decode)
             let
                 nom $ Option :some 42
                 other $ Some 42
@@ -2757,7 +2757,7 @@ fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
                 tup-pair $ assert-type ([] 7 8) (Tuple Number Number)
                 tup-res $ &trait-call RestBoxOps :sum bv |tup ([] 7 8)
                 ord-ref $ ref 0
-                mk-ord-tup $ fn () (hint-fn $ Fn (-> (List Number))) ([] (deref ord-ref) 9)
+                mk-ord-tup $ fn () (fn-type $ Fn (-> (List Number))) ([] (deref ord-ref) 9)
                 ord-tup-res $ &trait-call RestBoxOps :sum (do (reset! ord-ref 1) bv) |ord (mk-ord-tup)
                 str-method-res $ &trait-call RestBoxOps |pair-tag bv 8 9 & ([])
                 nums $ [] 1 2 3
@@ -2766,7 +2766,7 @@ fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
                 proto-m $ &trait-call AltBoxOps :__proto__ bv
                 dyn-reader $ dyn:box (CustomReader :payload |ok) WireCustom
                 custom-wire $ read-custom-wire dyn-reader
-                iife-tup $ (fn (d) (hint-fn $ Fn Dynamic (-> (Tuple Number Number))) ([] 1 2)) 99
+                iife-tup $ (fn (d) (fn-type $ Fn Dynamic (-> (Tuple Number Number))) ([] 1 2)) 99
                 cap-res $ let ((x 1))
                   let ((f (fn (n) ([] x n))))
                     let ((x 10))
@@ -2787,8 +2787,8 @@ fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
                     [] (:__def inst) (:__def updated) (= (struct-definition inst) (struct-definition updated))
                 probe-imp $ &impl::new :Probe ([] :name inc)
                 mk-clos $ fn (k)
-                  hint-fn $ Fn Number (-> Impl)
-                  &impl::new :Clos ([] :run (fn (x) (hint-fn $ Fn Number (-> Number)) (+ x k)))
+                  fn-type $ Fn Number (-> Impl)
+                  &impl::new :Clos ([] :run (fn (x) (fn-type $ Fn Number (-> Number)) (+ x k)))
                 imp-c1 $ mk-clos 1
                 imp-c2 $ mk-clos 1
                 sd-d1 SdD1
@@ -3638,31 +3638,31 @@ fn typed_ir_js_cli_hint_fn_expands_deftype_fn_aliases_and_rejects_non_fn_aliases
           :schema nil
         'run-local $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn run-local (n)
-            hint-fn LocalHandler
+            fn-type LocalHandler
             &+ n 1
           :examples $ []
           :schema nil
         'run-qualified $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn run-qualified (s)
-            hint-fn demo.schema/EventHandler
+            fn-type demo.schema/EventHandler
             count s
           :examples $ []
           :schema nil
         'run-as-alias $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn run-as-alias (s)
-            hint-fn schema/EventHandler
+            fn-type schema/EventHandler
             &+ (count s) 10
           :examples $ []
           :schema nil
         'run-referred $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn run-referred (n)
-            hint-fn ReferredHandler
+            fn-type ReferredHandler
             &* n 2
           :examples $ []
           :schema nil
         'run-parameterized $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn run-parameterized (n)
-            hint-fn $ schema/Mapper Number
+            fn-type $ schema/Mapper Number
             &+ n 5
           :examples $ []
           :schema nil
@@ -3670,7 +3670,7 @@ fn typed_ir_js_cli_hint_fn_expands_deftype_fn_aliases_and_rejects_non_fn_aliases
           :code $ quote $ defn run-lambda ()
             let
                 f $ fn (s)
-                  hint-fn demo.schema/EventHandler
+                  fn-type demo.schema/EventHandler
                   count s
               f |hello
           :examples $ []
@@ -3721,8 +3721,8 @@ assert.equal(main_$x_(), 38);
   );
 
   // Non-function deftype alias inside a lambda must still fail with E_SYNTAX.
-  let invalid = snapshot.replacen("hint-fn demo.schema/EventHandler", "hint-fn demo.schema/NonFnAlias", 2);
-  let invalid = invalid.replacen("hint-fn demo.schema/NonFnAlias", "hint-fn demo.schema/EventHandler", 1);
+  let invalid = snapshot.replacen("fn-type demo.schema/EventHandler", "fn-type demo.schema/NonFnAlias", 2);
+  let invalid = invalid.replacen("fn-type demo.schema/NonFnAlias", "fn-type demo.schema/EventHandler", 1);
   assert_ne!(invalid, snapshot);
   fs::write(&snapshot_path, invalid).expect("write invalid snapshot");
   let invalid_output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("js-out-invalid"));
@@ -3731,7 +3731,7 @@ assert.equal(main_$x_(), 38);
     String::from_utf8_lossy(&invalid_output.stdout),
     String::from_utf8_lossy(&invalid_output.stderr)
   );
-  assert!(!invalid_output.status.success(), "non-fn deftype alias in hint-fn must fail");
+  assert!(!invalid_output.status.success(), "non-fn deftype alias in fn-type must fail");
   assert!(
     text.contains("E_SYNTAX"),
     "expected E_SYNTAX for non-fn deftype alias, got:\n{text}"
@@ -3900,13 +3900,13 @@ fn typed_ir_js_cli_preserves_recursive_edn_value_payloads_when_used_in_defunion(
           :schema $ quote UnionDef
         'count-map $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn count-map (m)
-            hint-fn $ Fn (Map EdnValue EdnValue) (-> Number)
+            fn-type $ Fn (Map EdnValue EdnValue) (-> Number)
             count m
           :examples $ []
           :schema $ quote $ Fn (Map EdnValue EdnValue) (-> Number)
         'use-union $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn use-union (x)
-            hint-fn $ Fn ScheduleInput (-> Number)
+            fn-type $ Fn ScheduleInput (-> Number)
             match x
               (Schedule s) (count (:name s))
               (EdnValue e)
@@ -3919,7 +3919,7 @@ fn typed_ir_js_cli_preserves_recursive_edn_value_payloads_when_used_in_defunion(
           :schema $ quote $ Fn ScheduleInput (-> Number)
         'z-inspect-edn $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn z-inspect-edn (v)
-            hint-fn $ Fn EdnValue (-> Number)
+            fn-type $ Fn EdnValue (-> Number)
             match v
               (:map m) (count-map m)
               (:list xs)
@@ -3935,7 +3935,7 @@ fn typed_ir_js_cli_preserves_recursive_edn_value_payloads_when_used_in_defunion(
           :schema $ quote $ Fn EdnValue (-> Number)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Number)
+            fn-type $ Fn (-> Number)
             let
                 r1 $ use-union (Schedule :name |demo)
                 r2 $ match (edn:parse "|{} (:a 1)")
@@ -4021,7 +4021,7 @@ fn typed_ir_js_cli_propagates_expected_map_value_type_into_struct_and_enum_const
           :schema nil
         'make-store $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn make-store ()
-            hint-fn $ Fn (-> Store)
+            fn-type $ Fn (-> Store)
             Store :data
               {}
                 :k1 (Some |hello)
@@ -4033,7 +4033,7 @@ fn typed_ir_js_cli_propagates_expected_map_value_type_into_struct_and_enum_const
           :schema $ quote $ Fn (-> Store)
         'update-store $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn update-store (s)
-            hint-fn $ Fn Store (-> Store)
+            fn-type $ Fn Store (-> Store)
             &struct:assoc s :data
               {}
                 :k1 (Some ([] |updated))
@@ -4042,7 +4042,7 @@ fn typed_ir_js_cli_propagates_expected_map_value_type_into_struct_and_enum_const
           :schema $ quote $ Fn Store (-> Store)
         'make-wrapper $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn make-wrapper ()
-            hint-fn $ Fn (-> Wrapper)
+            fn-type $ Fn (-> Wrapper)
             Wrapper :wrap
               {}
                 :a (Some |)
@@ -4051,7 +4051,7 @@ fn typed_ir_js_cli_propagates_expected_map_value_type_into_struct_and_enum_const
           :schema $ quote $ Fn (-> Wrapper)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Number)
+            fn-type $ Fn (-> Number)
             let
                 s1 $ make-store
                 s2 $ update-store s1

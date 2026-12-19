@@ -12,13 +12,13 @@
       :defs $ {}
         'imported-element $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn imported-element ()
-            hint-fn $ Fn $ -> Element
+            fn-type $ Fn $ -> Element
             Element :name |probe
           :examples $ []
           :schema $ quote $ Fn (-> Element)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            fn-type $ Fn (-> Unit) (:features :js-ffi)
             let
                 _ $ imported-element
                 _ $ resolve-ctor
@@ -27,13 +27,13 @@
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! ()
-            hint-fn $ Fn $ -> Unit
+            fn-type $ Fn $ -> Unit
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'resolve-ctor $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn resolve-ctor ()
-            hint-fn $ Fn
+            fn-type $ Fn
               -> $ Option JsObject
               :features :js-ffi
             js-nullish->option $ if (calcit.js/exists? js/Element) js/Element js/Error

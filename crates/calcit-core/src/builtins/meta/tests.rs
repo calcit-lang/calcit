@@ -63,7 +63,7 @@ fn implicit_self_generic_is_added_to_trait_fn_schemas() {
       Calcit::from(vec![generics_key, Calcit::from(vec![sym("[]"), sym("'T")])]),
     ]);
     let rewritten = with_implicit_self_generic(&schema_map);
-    let parsed = CalcitTypeAnnotation::extract_fn_annotation_from_hint_form(&Calcit::from(vec![sym("hint-fn"), rewritten]))
+    let parsed = CalcitTypeAnnotation::extract_fn_annotation_from_hint_form(&Calcit::from(vec![sym("fn-type"), rewritten]))
       .expect("rewritten schema map should parse");
     let CalcitTypeAnnotation::Fn(signature) = parsed.as_ref() else {
       panic!("expected Fn annotation, got {parsed:?}");
@@ -75,7 +75,7 @@ fn implicit_self_generic_is_added_to_trait_fn_schemas() {
     let method = Calcit::from(vec![
       sym(head),
       Calcit::from(vec![sym("self")]),
-      Calcit::from(vec![sym("hint-fn"), compact.clone()]),
+      Calcit::from(vec![sym("fn-type"), compact.clone()]),
       sym("self"),
     ]);
     assert!(
@@ -88,7 +88,7 @@ fn implicit_self_generic_is_added_to_trait_fn_schemas() {
   let unrelated = Calcit::from(vec![
     sym("other/fn"),
     Calcit::from(vec![sym("self")]),
-    Calcit::from(vec![sym("hint-fn"), compact]),
+    Calcit::from(vec![sym("fn-type"), compact]),
     sym("self"),
   ]);
   assert_eq!(

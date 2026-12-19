@@ -21,14 +21,14 @@
           :schema $ quote AnyStruct
         'forward $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn forward (f value)
-            hint-fn $ Fn
+            fn-type $ Fn
               Fn *dispatch-op $ -> Unit
               , demo.main/RemoteOp $ -> Unit
             f value
           :examples $ []
         'invoke $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn invoke (f)
-            hint-fn $ Fn
+            fn-type $ Fn
               Fn *dispatch-op $ -> Unit
               -> Unit
             f $ RemoteOp :send |hello

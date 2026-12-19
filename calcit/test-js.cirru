@@ -74,7 +74,7 @@
           :schema $ quote $ Macro (Expr String)
             -> $ Expr Dynamic
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () (hint-fn Async) (log-title "|Testing js") (test-js) (test-let-example) (test-collection) (test-async)
+          :code $ quote $ defn main! () (fn-type Async) (log-title "|Testing js") (test-js) (test-let-example) (test-collection) (test-async)
             calcit.js/js-await $ test-async-in-data
             test-data-gen
             test-regexp
@@ -118,12 +118,12 @@
         'test-async $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn ()
             let
-                f1 $ fn () (hint-fn Async)
+                f1 $ fn () (fn-type Async)
                   calcit.js/new js/Promise $ fn (resolve reject)
                     js/setTimeout
                       fn () (println "|async code finished after 200ms") (resolve true)
                       , 200
-                f2 $ fn () (hint-fn Async)
+                f2 $ fn () (fn-type Async)
                   calcit.js/js-await $ f1
                   assert= true $ if true $ calcit.js/js-await (f1)
                   let
@@ -134,13 +134,13 @@
           :schema $ quote $ Fn (-> Dynamic) (:features :io :js-ffi)
         'test-async-in-data $ %{} 'CodeEntry
           :doc "|async fn inside data. if wrong, it will be a syntax error from await outside async"
-          :code $ quote $ fn () (hint-fn Async)
+          :code $ quote $ fn () (fn-type Async)
             let
                 timeout $ fn (ms)
                   calcit.js/new js/Promise $ fn (resolve reject) (js/setTimeout resolve ms)
                 f 0
                 f $ let
-                    b $ fn () (hint-fn Async)
+                    b $ fn () (fn-type Async)
                       let
                           a 1
                           a $ calcit.js/js-await $ timeout 200
@@ -150,7 +150,7 @@
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic) (:features :js-ffi)
         'test-case-async $ %{} 'CodeEntry (:doc "|case async")
-          :code $ quote $ fn () (hint-fn Async)
+          :code $ quote $ fn () (fn-type Async)
             let
                 a $ {} $ :a 1
                 b $ .unwrap $ get a :a
@@ -214,7 +214,7 @@
           :schema $ quote $ Fn (-> Unit)
         'test-for-await $ %{} 'CodeEntry (:doc "|for await")
           :code $ quote $ fn ()
-            hint-fn $ Async $ :features :js-ffi
+            fn-type $ Async $ :features :js-ffi
             let
                 gen $ calcit.js/&raw-code "|async function* genDemo() { yield 1; yield 2; yield 3; } "
                 ret $ calcit.js/js-await $ calcit.js/js-for-await (gen)
@@ -392,7 +392,7 @@
             let
                 a $ unsafe-coerce (calcit.js/js-array 1 2) test-js.main/TestArray
                 f $ fn (t)
-                  hint-fn $ Fn Bool $ -> Dynamic
+                  fn-type $ Fn Bool $ -> Dynamic
                   if t (.-0 a) (calcit.js/&raw-code |a[1])
               assert= (f true) 1
               assert= (f false) 2

@@ -852,8 +852,8 @@ fn redundant_hint_fn_rule_reports_and_removes_only_hints_the_context_repeats() {
     "apply redundant hint removal",
   );
   let after = fs::read_to_string(&snapshot).unwrap();
-  assert_eq!(after.matches("hint-fn").count(), 1, "only the narrower hint remains:\n{after}");
-  assert!(after.contains("hint-fn $ Fn Dynamic $ -> Number"), "{after}");
+  assert_eq!(after.matches("fn-type").count(), 1, "only the narrower hint remains:\n{after}");
+  assert!(after.contains("fn-type $ Fn Dynamic $ -> Number"), "{after}");
 
   let recheck = run_calcit(&snapshot, &["--check-only"]);
   assert_success(&recheck, "inferred callbacks still check");

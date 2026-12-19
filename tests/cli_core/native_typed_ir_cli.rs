@@ -528,7 +528,7 @@ fn ref_safe_is_scoped_to_static_core_and_perceus_while_default_allows_typed_refs
       "ref-fn-schema",
       "E_SCHEMA_DEF_MISMATCH",
       r#"'*cb $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defref *cb (fn (x) (hint-fn $ Fn Number (-> Number)) x)
+          :code $ quote $ defref *cb (fn (x) (fn-type $ Fn Number (-> Number)) x)
           :examples $ []
           :schema $ quote $ Ref (Fn Number (-> Number))"#,
     ),
@@ -546,7 +546,7 @@ fn ref_safe_is_scoped_to_static_core_and_perceus_while_default_allows_typed_refs
       r#"'mk $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn mk ()
             let
-                f $ fn (x) (hint-fn $ Fn Number (-> Number)) x
+                f $ fn (x) (fn-type $ Fn Number (-> Number)) x
                 r $ ref f
               , 0
           :examples $ []
@@ -652,7 +652,7 @@ fn preprocess_rejects_function_valued_map_keys_and_set_elements() {
       r#"'bad $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn bad ()
             let
-                f $ fn (x) (hint-fn $ Fn Number (-> Number)) x
+                f $ fn (x) (fn-type $ Fn Number (-> Number)) x
                 m $ {} (f 1)
               , 0
           :examples $ []
@@ -663,7 +663,7 @@ fn preprocess_rejects_function_valued_map_keys_and_set_elements() {
       r#"'bad $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn bad ()
             let
-                f $ fn (x) (hint-fn $ Fn Number (-> Number)) x
+                f $ fn (x) (fn-type $ Fn Number (-> Number)) x
                 m $ &map:assoc ({}) f 1
               , 0
           :examples $ []
@@ -674,7 +674,7 @@ fn preprocess_rejects_function_valued_map_keys_and_set_elements() {
       r#"'bad $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn bad ()
             let
-                f $ fn (x) (hint-fn $ Fn Number (-> Number)) x
+                f $ fn (x) (fn-type $ Fn Number (-> Number)) x
                 s $ #{} f
               , 0
           :examples $ []
@@ -685,7 +685,7 @@ fn preprocess_rejects_function_valued_map_keys_and_set_elements() {
       r#"'bad $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn bad ()
             let
-                f $ fn (x) (hint-fn $ Fn Number (-> Number)) x
+                f $ fn (x) (fn-type $ Fn Number (-> Number)) x
                 s $ &include (#{}) f
               , 0
           :examples $ []
@@ -925,7 +925,7 @@ fn removed_watch_and_map_tag_access_emit_clear_migration_errors() {
         'use-watch! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn use-watch! (r)
             add-watch! r :k $ fn (curr prev)
-              hint-fn $ Fn Number Number (-> Unit)
+              fn-type $ Fn Number Number (-> Unit)
               , &unit
             remove-watch! r :k
           :examples $ []

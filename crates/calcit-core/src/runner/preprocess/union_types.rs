@@ -693,21 +693,21 @@ ns tests.union_ffi_runtime
 defunion PatternHandle String FfiResource
 
 defn handle-kind (p)
-  hint-fn $ Fn PatternHandle (-> String)
+  fn-type $ Fn PatternHandle (-> String)
   match p
     (FfiResource _h) |ffi
     (String s) (str |str: s)
 
 defn decode-it (raw)
-  hint-fn $ Fn Dynamic (-> (Result PatternHandle String))
+  fn-type $ Fn Dynamic (-> (Result PatternHandle String))
   try-decode-map-as raw PatternHandle
 
 defn pass-string ()
-  hint-fn $ Fn (-> String)
+  fn-type $ Fn (-> String)
   handle-kind |abc
 
 defn main! ()
-  hint-fn $ Fn (-> String)
+  fn-type $ Fn (-> String)
   pass-string
 "#;
         let mut snap = crate::load_core_snapshot().expect("embedded core");

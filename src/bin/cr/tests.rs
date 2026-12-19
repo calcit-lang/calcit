@@ -562,7 +562,7 @@ fn analyze_weak_types_distinguishes_tag_names_from_legacy_type_aliases() {
     ),
     (
       "function schema types, not feature names",
-      "defn demo (value)\n  hint-fn $ {} (:args $ [] :dynamic) (:return $ :: :list :dynamic) (:features $ #{} :any)\n  , value",
+      "defn demo (value)\n  fn-type $ {} (:args $ [] :dynamic) (:return $ :: :list :dynamic) (:features $ #{} :any)\n  , value",
       vec!["code@3.1.1.1.1", "code@3.1.2.1.2"],
     ),
   ];

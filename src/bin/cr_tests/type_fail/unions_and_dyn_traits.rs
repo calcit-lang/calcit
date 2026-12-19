@@ -15,7 +15,7 @@ fn union_slot_enum_literal_requires_a_unique_variant() {
     ] {
       builtins::effects::init_effects_states();
       let code = format!(
-        "def slot $ deftype-slot :op\n\ndefenum Local $ :states (List String) Bool\n\ndefenum Remote {remote}\n\ndef Ui $ defunion Ui Local Remote\n\ndefn source () true\n\ndef Handler $ fn (d!) &unit\n\ndefstruct Props $ :on-click $ quote (JsNullish app.main/Handler)\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , slot\n    Props :on-click $ fn (d!)\n      d! $ {constructor} :states ([] |a) {payload}\n    , &unit"
+        "def slot $ deftype-slot :op\n\ndefenum Local $ :states (List String) Bool\n\ndefenum Remote {remote}\n\ndef Ui $ defunion Ui Local Remote\n\ndefn source () true\n\ndef Handler $ fn (d!) &unit\n\ndefstruct Props $ :on-click $ quote (JsNullish app.main/Handler)\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , slot\n    Props :on-click $ fn (d!)\n      d! $ {constructor} :states ([] |a) {payload}\n    , &unit"
       );
       let mut file = snapshot::create_file_from_snippet(&code).expect("fixture should parse");
       file.defs.get_mut("Handler").unwrap().schema = parse_schema_str("Fn\n  Fn *op $ -> Unit\n  -> Unit");
@@ -50,7 +50,7 @@ fn union_argument_literal_checks_payload_for_named_functions() {
     ] {
       builtins::effects::init_effects_states();
       let code = format!(
-        "defenum Local (:states Bool)\n\ndefenum Remote (:other String)\n\ndef Ui $ defunion Ui Local Remote\n\ndefn source () true\n\ndefn accept (value) &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  accept $ {constructor} :states {payload}\n  , &unit"
+        "defenum Local (:states Bool)\n\ndefenum Remote (:other String)\n\ndef Ui $ defunion Ui Local Remote\n\ndefn source () true\n\ndefn accept (value) &unit\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  accept $ {constructor} :states {payload}\n  , &unit"
       );
       let mut file = snapshot::create_file_from_snippet(&code).expect("fixture should parse");
       file.defs.get_mut("accept").unwrap().schema = parse_schema_str("Fn Ui (-> Unit)");
@@ -91,29 +91,29 @@ ns app.main
 defunion UploadFile String js-ffi.browser/BlobHost
 
 defn describe-upload (file)
-  hint-fn $ Fn UploadFile (-> String) (:features :js-ffi)
+  fn-type $ Fn UploadFile (-> String) (:features :js-ffi)
   match file
     (String path) path
     (BlobHost blob) (blob :type)
 
 defn describe-qualified (file)
-  hint-fn $ Fn UploadFile (-> String) (:features :js-ffi)
+  fn-type $ Fn UploadFile (-> String) (:features :js-ffi)
   match file
     (String path) path
     (js-ffi.browser/BlobHost blob) (blob :type)
 
 defn accept-upload (file)
-  hint-fn $ Fn UploadFile (-> String)
+  fn-type $ Fn UploadFile (-> String)
   match file
     (String path) path
     (BlobHost _blob) |blob
 
 defn pass-file-host (f)
-  hint-fn $ Fn FileHost (-> String)
+  fn-type $ Fn FileHost (-> String)
   accept-upload f
 
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   describe-upload |local.txt
   describe-qualified |local.txt
   accept-upload |local.txt
@@ -151,17 +151,17 @@ ns app.main
 defunion UploadFile String js-ffi.browser/BlobHost
 
 defn accept-upload (file)
-  hint-fn $ Fn UploadFile (-> String)
+  fn-type $ Fn UploadFile (-> String)
   match file
     (String path) path
     (BlobHost _blob) |blob
 
 defn pass-file-host (f)
-  hint-fn $ Fn FileHost (-> String)
+  fn-type $ Fn FileHost (-> String)
   accept-upload f
 
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   accept-upload |local.txt
   , &unit
 "#;
@@ -235,65 +235,65 @@ deftrait OrdinaryTrait
     // 1. Ordinary non-external trait stays rejected.
     check_case(
       "ordinary trait in defunion",
-      "ns app.main\n  :require\n    js-ffi.browser :refer $ OrdinaryTrait\n\ndefunion Bad String OrdinaryTrait\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , Bad\n  , &unit",
+      "ns app.main\n  :require\n    js-ffi.browser :refer $ OrdinaryTrait\n\ndefunion Bad String OrdinaryTrait\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , Bad\n  , &unit",
       "E_UNION_CONTRACT",
     );
 
     // 2. Two distinct external-object traits share runtime kind :js-object -> rejected.
     check_case(
       "two external-object traits",
-      "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost OtherHost\n\ndefunion TwoHosts BlobHost OtherHost\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , TwoHosts\n  , &unit",
+      "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost OtherHost\n\ndefunion TwoHosts BlobHost OtherHost\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , TwoHosts\n  , &unit",
       "E_UNION_CONTRACT",
     );
 
     // 3. Parent + child external-object traits overlap -> rejected.
     check_case(
       "parent and child external-object traits",
-      "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost FileHost\n\ndefunion SubHosts BlobHost FileHost\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , SubHosts\n  , &unit",
+      "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost FileHost\n\ndefunion SubHosts BlobHost FileHost\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , SubHosts\n  , &unit",
       "E_UNION_CONTRACT",
     );
 
     // 4. Nested union with another external-object trait -> rejected after flattening.
     check_case(
       "nested union overlapping external-object trait",
-      "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost OtherHost\n\ndefunion UploadFile String BlobHost\n\ndefunion Extended UploadFile OtherHost\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , Extended\n  , &unit",
+      "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost OtherHost\n\ndefunion UploadFile String BlobHost\n\ndefunion Extended UploadFile OtherHost\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , Extended\n  , &unit",
       "E_UNION_CONTRACT",
     );
 
     // 5. Unrelated external-object trait cannot flow into UploadFile.
     check_case(
       "unrelated external-object trait rejected",
-      "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost OtherHost\n\ndefunion UploadFile String BlobHost\n\ndefn take-upload (u)\n  hint-fn $ Fn UploadFile (-> Unit)\n  , &unit\n\ndefn bad (other)\n  hint-fn $ Fn OtherHost (-> Unit)\n  take-upload other\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+      "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost OtherHost\n\ndefunion UploadFile String BlobHost\n\ndefn take-upload (u)\n  fn-type $ Fn UploadFile (-> Unit)\n  , &unit\n\ndefn bad (other)\n  fn-type $ Fn OtherHost (-> Unit)\n  take-upload other\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       "E_FN_ARG_TYPE_MISMATCH",
     );
 
     // 6. Bare JsObject cannot flow into UploadFile without js-cast.
     check_case(
       "bare JsObject rejected",
-      "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost\n\ndefunion UploadFile String BlobHost\n\ndefn take-upload (u)\n  hint-fn $ Fn UploadFile (-> Unit)\n  , &unit\n\ndefn bad (raw)\n  hint-fn $ Fn JsObject (-> Unit)\n  take-upload raw\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+      "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost\n\ndefunion UploadFile String BlobHost\n\ndefn take-upload (u)\n  fn-type $ Fn UploadFile (-> Unit)\n  , &unit\n\ndefn bad (raw)\n  fn-type $ Fn JsObject (-> Unit)\n  take-upload raw\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       "E_FN_ARG_TYPE_MISMATCH",
     );
 
     // 7. Value equality on UploadFile is rejected as host value equality.
     check_case(
       "value equality on host union rejected",
-      "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost\n\ndefunion UploadFile String BlobHost\n\ndefn same? (a b)\n  hint-fn $ Fn UploadFile UploadFile (-> Bool)\n  = a b\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , same?\n  , &unit",
+      "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost\n\ndefunion UploadFile String BlobHost\n\ndefn same? (a b)\n  fn-type $ Fn UploadFile UploadFile (-> Bool)\n  = a b\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , same?\n  , &unit",
       "E_FN_ARG_TYPE_MISMATCH",
     );
 
     // 8. `&union-def:new` still validates quoted members when its name is a binding (#2762).
     check_case(
       "dynamic-name &union-def:new overlapping number kinds",
-      "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote Number) (quote Int8)\n  , &unit",
+      "ns app.main\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote Number) (quote Int8)\n  , &unit",
       "E_UNION_CONTRACT",
     );
     check_case(
       "dynamic-name &union-def:new retired :any member",
-      "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote :any) (quote Number)\n  , &unit",
+      "ns app.main\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote :any) (quote Number)\n  , &unit",
       "E_LEGACY_SYNTAX",
     );
     let local_union_entries = load_snippet_entries(
-      "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote String) (quote Number)\n  , &unit",
+      "ns app.main\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote String) (quote Number)\n  , &unit",
     );
     let err = run_check_only(&local_union_entries).expect_err("local &union-def:new must fail with E_STATIC_CORE_BOUNDARY");
     assert!(err.contains("E_STATIC_CORE_BOUNDARY"), "expected E_STATIC_CORE_BOUNDARY: {err}");
@@ -310,15 +310,15 @@ fn union_def_new_validates_literal_and_partial_dynamic_members() {
     for (label, snippet) in [
       (
         "static literal member alongside Int8",
-        "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  &union-def:new :Bad (quote Number) (quote Int8) 1\n  , &unit",
+        "ns app.main\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  &union-def:new :Bad (quote Number) (quote Int8) 1\n  , &unit",
       ),
       (
         "dynamic member parameter alongside Number and Int8",
-        "ns app.main\n\ndefn make-bad (member)\n  hint-fn $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Bad member (quote Number) (quote Int8)\n  , &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  make-bad (quote String)\n  , &unit",
+        "ns app.main\n\ndefn make-bad (member)\n  fn-type $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Bad member (quote Number) (quote Int8)\n  , &unit\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  make-bad (quote String)\n  , &unit",
       ),
       (
         "dynamic member parameter with duplicate static Number members",
-        "ns app.main\n\ndefn make-dup (member)\n  hint-fn $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Bad member (quote Number) (quote Number)\n  , &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  make-dup (quote String)\n  , &unit",
+        "ns app.main\n\ndefn make-dup (member)\n  fn-type $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Bad member (quote Number) (quote Number)\n  , &unit\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  make-dup (quote String)\n  , &unit",
       ),
     ] {
       let entries = load_snippet_entries(snippet);
@@ -328,7 +328,7 @@ fn union_def_new_validates_literal_and_partial_dynamic_members() {
 
     // Local `&union-def:new` inside a function body is rejected with `E_STATIC_CORE_BOUNDARY`.
     let local_entries = load_snippet_entries(
-      "ns app.main\n\ndefn make-ok (member)\n  hint-fn $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Ok member (quote String)\n  , &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  make-ok (quote Number)\n  , &unit",
+      "ns app.main\n\ndefn make-ok (member)\n  fn-type $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Ok member (quote String)\n  , &unit\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  make-ok (quote Number)\n  , &unit",
     );
     let err = run_check_only(&local_entries).expect_err("local &union-def:new must fail with E_STATIC_CORE_BOUNDARY");
     assert!(err.contains("E_STATIC_CORE_BOUNDARY"), "expected E_STATIC_CORE_BOUNDARY: {err}");
@@ -358,13 +358,13 @@ ns app.main
 defunion PatternHandle String FfiResource
 
 defn handle-kind (p)
-  hint-fn $ Fn PatternHandle (-> String)
+  fn-type $ Fn PatternHandle (-> String)
   match p
     (FfiResource _h) |ffi
     (String s) (str |str: s)
 
 defn main! ()
-  hint-fn $ Fn (-> String)
+  fn-type $ Fn (-> String)
   handle-kind |abc
 "#;
     let entries = prepare_app(app_code);
@@ -379,8 +379,8 @@ defn main! ()
 
     // Duplicate FfiResource member (direct & nested) is rejected with E_UNION_CONTRACT.
     for dup_code in [
-      "ns app.main\ndefunion BadDup FfiResource FfiResource\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , BadDup\n  , &unit",
-      "ns app.main\ndefunion Inner String FfiResource\ndefunion Outer Inner FfiResource\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , Outer\n  , &unit",
+      "ns app.main\ndefunion BadDup FfiResource FfiResource\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , BadDup\n  , &unit",
+      "ns app.main\ndefunion Inner String FfiResource\ndefunion Outer Inner FfiResource\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , Outer\n  , &unit",
     ] {
       let entries = prepare_app(dup_code);
       let err = run_check_only(&entries).expect_err("duplicate FfiResource union member must fail check-only");
@@ -391,22 +391,22 @@ defn main! ()
     for (label, eq_code, expected) in [
       (
         "= rejects PatternHandle",
-        "ns app.main\ndefunion PatternHandle String FfiResource\ndefn same? (a b)\n  hint-fn $ Fn PatternHandle PatternHandle (-> Bool)\n  = a b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , same?\n  , &unit",
+        "ns app.main\ndefunion PatternHandle String FfiResource\ndefn same? (a b)\n  fn-type $ Fn PatternHandle PatternHandle (-> Bool)\n  = a b\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , same?\n  , &unit",
         "E_FN_ARG_TYPE_MISMATCH",
       ),
       (
         "&= rejects PatternHandle",
-        "ns app.main\ndefunion PatternHandle String FfiResource\ndefn same? (a b)\n  hint-fn $ Fn PatternHandle PatternHandle (-> Bool)\n  &= a b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , same?\n  , &unit",
+        "ns app.main\ndefunion PatternHandle String FfiResource\ndefn same? (a b)\n  fn-type $ Fn PatternHandle PatternHandle (-> Bool)\n  &= a b\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , same?\n  , &unit",
         "E_FN_ARG_TYPE_MISMATCH",
       ),
       (
         "Set rejects PatternHandle",
-        "ns app.main\ndefunion PatternHandle String FfiResource\ndefn mk (a)\n  hint-fn $ Fn PatternHandle (-> (Set PatternHandle))\n  #{} a\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , mk\n  , &unit",
+        "ns app.main\ndefunion PatternHandle String FfiResource\ndefn mk (a)\n  fn-type $ Fn PatternHandle (-> (Set PatternHandle))\n  #{} a\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , mk\n  , &unit",
         "E_FN_ARG_TYPE_MISMATCH",
       ),
       (
         "any:box rejects PatternHandle",
-        "ns app.main\ndefunion PatternHandle String FfiResource\ndefn box-it (a)\n  hint-fn $ Fn PatternHandle (-> Any)\n  any:box a\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , box-it\n  , &unit",
+        "ns app.main\ndefunion PatternHandle String FfiResource\ndefn box-it (a)\n  fn-type $ Fn PatternHandle (-> Any)\n  any:box a\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , box-it\n  , &unit",
         "E_CANNOT_BOX_ANY",
       ),
     ] {
@@ -448,13 +448,13 @@ ns app.main
 defunion UploadFile String BlobHost
 
 defn describe-upload (file)
-  hint-fn $ Fn UploadFile (-> String)
+  fn-type $ Fn UploadFile (-> String)
   match file
     (String path) path
     (BlobHost _blob) |blob
 
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   describe-upload |local.txt
   , &unit
 "#;
@@ -521,11 +521,11 @@ deftype OrderedAlias OrderedScalar
 deftype MixedAlias MixedDebug
 
 defn debug-generic (x)
-  hint-fn $ Fn T (-> String) (:generics T) (:where $ T Debug)
+  fn-type $ Fn T (-> String) (:generics T) (:where $ T Debug)
   x .debug
 
 defn check-tree (t)
-  hint-fn $ Fn Tree (-> Number)
+  fn-type $ Fn Tree (-> Number)
   let
       d $ debug-generic t
       xs $ distinct ([] t)
@@ -534,7 +534,7 @@ defn check-tree (t)
     hash t
 
 defn check-cirru (node)
-  hint-fn $ Fn CirruNode (-> Number)
+  fn-type $ Fn CirruNode (-> Number)
   let
       _d $ debug-generic node
       _xs $ distinct ([] node)
@@ -544,7 +544,7 @@ defn check-cirru (node)
     hash node
 
 defn check-ordered (a b)
-  hint-fn $ Fn OrderedScalar OrderedScalar (-> (List OrderedScalar))
+  fn-type $ Fn OrderedScalar OrderedScalar (-> (List OrderedScalar))
   let
       _d $ debug-generic a
       _xs $ distinct ([] a b)
@@ -552,11 +552,11 @@ defn check-ordered (a b)
     sort ([] a b) (fn (_x _y) 0)
 
 defn check-mixed-debug (m)
-  hint-fn $ Fn MixedDebug (-> String)
+  fn-type $ Fn MixedDebug (-> String)
   debug-generic m
 
 defn check-ordered-alias (a b)
-  hint-fn $ Fn OrderedAlias OrderedAlias (-> (List OrderedAlias))
+  fn-type $ Fn OrderedAlias OrderedAlias (-> (List OrderedAlias))
   let
       _d $ debug-generic a
       _xs $ distinct ([] a b)
@@ -564,11 +564,11 @@ defn check-ordered-alias (a b)
     sort ([] a b) (fn (_x _y) 0)
 
 defn check-mixed-alias (m)
-  hint-fn $ Fn MixedAlias (-> String)
+  fn-type $ Fn MixedAlias (-> String)
   debug-generic m
 
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   , check-tree check-cirru check-ordered check-mixed-debug check-ordered-alias check-mixed-alias
   , &unit
 "#;
@@ -582,43 +582,43 @@ defn main! ()
     for (label, bad_code) in [
       (
         "CirruNode rejected by sort Compare",
-        "ns app.main\ndefn bad (n)\n  hint-fn $ Fn CirruNode (-> (List CirruNode))\n  sort ([] n)\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefn bad (n)\n  fn-type $ Fn CirruNode (-> (List CirruNode))\n  sort ([] n)\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "OrderedScalar rejected by compare Compare",
-        "ns app.main\ndefunion OrderedScalar Number String Tag Bool Symbol\ndefn bad (a b)\n  hint-fn $ Fn OrderedScalar OrderedScalar (-> Number)\n  compare a b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefunion OrderedScalar Number String Tag Bool Symbol\ndefn bad (a b)\n  fn-type $ Fn OrderedScalar OrderedScalar (-> Number)\n  compare a b\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "OrderedAlias rejected by compare Compare",
-        "ns app.main\ndefunion OrderedScalar Number String Tag Bool Symbol\ndeftype OrderedAlias OrderedScalar\ndefn bad (a b)\n  hint-fn $ Fn OrderedAlias OrderedAlias (-> Number)\n  compare a b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefunion OrderedScalar Number String Tag Bool Symbol\ndeftype OrderedAlias OrderedScalar\ndefn bad (a b)\n  fn-type $ Fn OrderedAlias OrderedAlias (-> Number)\n  compare a b\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "OrderedScalar rejected by 1-arg sort Compare",
-        "ns app.main\ndefunion OrderedScalar Number String Tag Bool Symbol\ndefn bad (xs)\n  hint-fn $ Fn (List OrderedScalar) (-> (List OrderedScalar))\n  sort xs\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefunion OrderedScalar Number String Tag Bool Symbol\ndefn bad (xs)\n  fn-type $ Fn (List OrderedScalar) (-> (List OrderedScalar))\n  sort xs\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "Tree rejected by compare Compare",
-        "ns app.main\ndefunion Tree Number (List Tree)\ndefn bad (a b)\n  hint-fn $ Fn Tree Tree (-> Number)\n  compare a b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefunion Tree Number (List Tree)\ndefn bad (a b)\n  fn-type $ Fn Tree Tree (-> Number)\n  compare a b\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "MixedDebug rejected by hash Hash",
-        "ns app.main\ndefunion MixedDebug String (Ref Number)\ndefn bad (m)\n  hint-fn $ Fn MixedDebug (-> Number)\n  hash m\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefunion MixedDebug String (Ref Number)\ndefn bad (m)\n  fn-type $ Fn MixedDebug (-> Number)\n  hash m\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "MixedAlias rejected by index-of Eq",
-        "ns app.main\ndefunion MixedDebug String (Ref Number)\ndeftype MixedAlias MixedDebug\ndefn bad (m)\n  hint-fn $ Fn MixedAlias (-> (Option Number))\n  index-of ([] m) m\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefunion MixedDebug String (Ref Number)\ndeftype MixedAlias MixedDebug\ndefn bad (m)\n  fn-type $ Fn MixedAlias (-> (Option Number))\n  index-of ([] m) m\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "MixedAlias rejected by hash Hash",
-        "ns app.main\ndefunion MixedDebug String (Ref Number)\ndeftype MixedAlias MixedDebug\ndefn bad (m)\n  hint-fn $ Fn MixedAlias (-> Number)\n  hash m\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefunion MixedDebug String (Ref Number)\ndeftype MixedAlias MixedDebug\ndefn bad (m)\n  fn-type $ Fn MixedAlias (-> Number)\n  hash m\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "MixedDebug rejected by distinct Eq Hash",
-        "ns app.main\ndefunion MixedDebug String (Ref Number)\ndefn bad (m)\n  hint-fn $ Fn MixedDebug (-> (List MixedDebug))\n  distinct ([] m)\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefunion MixedDebug String (Ref Number)\ndefn bad (m)\n  fn-type $ Fn MixedDebug (-> (List MixedDebug))\n  distinct ([] m)\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "User-defined binary Eq rejected on union",
-        "ns app.main\ndeftrait Eq (.eq? $ Fn Self Self (-> Bool))\ndefunion OrderedScalar Number String\ndefn need-user-eq (x)\n  hint-fn $ Fn T (-> Bool) (:generics T) (:where $ T Eq)\n  , true\ndefn bad (v)\n  hint-fn $ Fn OrderedScalar (-> Bool)\n  need-user-eq v\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndeftrait Eq (.eq? $ Fn Self Self (-> Bool))\ndefunion OrderedScalar Number String\ndefn need-user-eq (x)\n  fn-type $ Fn T (-> Bool) (:generics T) (:where $ T Eq)\n  , true\ndefn bad (v)\n  fn-type $ Fn OrderedScalar (-> Bool)\n  need-user-eq v\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
     ] {
       let (_res, warnings, _entries) = run_app(bad_code);
@@ -652,62 +652,62 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
     // Object-safety rejections on built-in and user traits across annotation positions.
     expect_error(
       "Dyn Eq rejected",
-      "defn bad (x)\n  hint-fn $ Fn (Dyn Eq) (-> Bool)\n  false\ndefn main! () (do bad &unit)",
+      "defn bad (x)\n  fn-type $ Fn (Dyn Eq) (-> Bool)\n  false\ndefn main! () (do bad &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn Compare rejected",
-      "defn bad (x)\n  hint-fn $ Fn (Dyn Compare) (-> Number)\n  0\ndefn main! () (do bad &unit)",
+      "defn bad (x)\n  fn-type $ Fn (Dyn Compare) (-> Number)\n  0\ndefn main! () (do bad &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn Add rejected",
-      "defn bad (x)\n  hint-fn $ Fn (Dyn Add) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
+      "defn bad (x)\n  fn-type $ Fn (Dyn Add) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn Mappable rejected",
-      "defn bad (x)\n  hint-fn $ Fn (Dyn Mappable) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
+      "defn bad (x)\n  fn-type $ Fn (Dyn Mappable) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn Deserialize rejected",
-      "defn bad (x)\n  hint-fn $ Fn (Dyn Deserialize) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
+      "defn bad (x)\n  fn-type $ Fn (Dyn Deserialize) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn Self return rejected",
-      "def Cloner $ deftrait Cloner $ .dup $ Fn Self (-> Self)\ndefn bad (x)\n  hint-fn $ Fn (Dyn Cloner) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
+      "def Cloner $ deftrait Cloner $ .dup $ Fn Self (-> Self)\ndefn bad (x)\n  fn-type $ Fn (Dyn Cloner) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn :rest method rejected",
-      "def VariadicT $ deftrait VariadicT $ .log $ Fn Self (& Number) (-> Unit)\ndefn bad (x)\n  hint-fn $ Fn (Dyn VariadicT) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
+      "def VariadicT $ deftrait VariadicT $ .log $ Fn Self (& Number) (-> Unit)\ndefn bad (x)\n  fn-type $ Fn (Dyn VariadicT) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn DynFn method rejected",
-      "def OpenFnT $ deftrait OpenFnT $ .run AnyFn\ndefn bad (x)\n  hint-fn $ Fn (Dyn OpenFnT) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
+      "def OpenFnT $ deftrait OpenFnT $ .run AnyFn\ndefn bad (x)\n  fn-type $ Fn (Dyn OpenFnT) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn non-Self arg0 rejected",
-      "def ListSelfT $ deftrait ListSelfT $ .items $ Fn (List Self) (-> Number)\ndefn bad (x)\n  hint-fn $ Fn (Dyn ListSelfT) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
+      "def ListSelfT $ deftrait ListSelfT $ .items $ Fn (List Self) (-> Number)\ndefn bad (x)\n  fn-type $ Fn (Dyn ListSelfT) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn method with extra generic rejected",
-      "def GenericMethodT $ deftrait GenericMethodT $ .tag-it $ Fn Self U (-> Number) (:generics U)\ndefn bad (x)\n  hint-fn $ Fn (Dyn GenericMethodT) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
+      "def GenericMethodT $ deftrait GenericMethodT $ .tag-it $ Fn Self U (-> Number) (:generics U)\ndefn bad (x)\n  fn-type $ Fn (Dyn GenericMethodT) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn external-object :ffi trait rejected",
-      "defexternal HostObj\n  :label String\ndefn bad (x)\n  hint-fn $ Fn (Dyn HostObj) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
+      "defexternal HostObj\n  :label String\ndefn bad (x)\n  fn-type $ Fn (Dyn HostObj) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
       "Dyn non-trait type rejected",
-      "defn bad (x)\n  hint-fn $ Fn (Dyn Number) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
+      "defn bad (x)\n  fn-type $ Fn (Dyn Number) (-> Unit)\n  &unit\ndefn main! () (do bad &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
@@ -751,11 +751,11 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
     }
     expect_error(
       "Dyn in function guard target rejected",
-      "defn check-dyn (x)\n  hint-fn $ Fn Dynamic (-> Bool) (:guard (Dyn Eq))\n  false\ndefn main! () (do check-dyn &unit)",
+      "defn check-dyn (x)\n  fn-type $ Fn Dynamic (-> Bool) (:guard (Dyn Eq))\n  false\ndefn main! () (do check-dyn &unit)",
       "E_DYN_BOX_TYPE",
     );
     {
-      let entries = load_snippet_entries("defn bad-zero (x)\n  hint-fn $ Fn Dyn (-> String)\n  |ok\ndefn main! () (do bad-zero &unit)");
+      let entries = load_snippet_entries("defn bad-zero (x)\n  fn-type $ Fn Dyn (-> String)\n  |ok\ndefn main! () (do bad-zero &unit)");
       let err = run_check_only(&entries).expect_err("bare Dyn without trait arg should fail E_DYN_BOX_TYPE");
       assert!(
         err.contains("E_DYN_BOX_TYPE") && err.contains("expected 1 trait argument, got 0"),
@@ -764,13 +764,13 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
     }
     {
       let entries = load_snippet_entries(
-        "defn check-local ()\n  let\n      LocalToString ToString\n      render $ fn (x) (hint-fn $ Fn (Dyn LocalToString) (-> String)) (.to-string x)\n    render (dyn:box 42 LocalToString)\ndefn main! () (do (check-local) &unit)",
+        "defn check-local ()\n  let\n      LocalToString ToString\n      render $ fn (x) (fn-type $ Fn (Dyn LocalToString) (-> String)) (.to-string x)\n    render (dyn:box 42 LocalToString)\ndefn main! () (do (check-local) &unit)",
       );
       run_check_only(&entries).expect("lexical let-bound trait descriptor should resolve in (Dyn LocalToString)");
     }
     expect_error(
       "deftype alias to non-object-safe Dyn rejected in Fn signature",
-      "deftype BadAlias (Dyn Eq)\ndefn use-alias (x)\n  hint-fn $ Fn BadAlias (-> Unit)\n  &unit\ndefn main! () (do use-alias &unit)",
+      "deftype BadAlias (Dyn Eq)\ndefn use-alias (x)\n  fn-type $ Fn BadAlias (-> Unit)\n  &unit\ndefn main! () (do use-alias &unit)",
       "E_DYN_BOX_TYPE",
     );
     expect_error(
@@ -781,7 +781,7 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
 
     // E_INVALID_TRAIT_SCHEMA hint mentions both :where and (Dyn ...).
     {
-      let entries = load_snippet_entries("defn bad (x)\n  hint-fn $ Fn Show (-> String)\n  x .show\ndefn main! () (do bad &unit)");
+      let entries = load_snippet_entries("defn bad (x)\n  fn-type $ Fn Show (-> String)\n  x .show\ndefn main! () (do bad &unit)");
       let err = run_check_only(&entries).expect_err("bare Show should fail E_INVALID_TRAIT_SCHEMA");
       assert!(err.contains("E_INVALID_TRAIT_SCHEMA"), "{err}");
       assert!(
@@ -793,7 +793,7 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
     // E_DYN_BOX_TYPE rejections.
     {
       let entries =
-        load_snippet_entries("defn bad (x)\n  hint-fn $ Fn Dynamic (-> (Dyn Show))\n  dyn:box x Show\ndefn main! () (do bad &unit)");
+        load_snippet_entries("defn bad (x)\n  fn-type $ Fn Dynamic (-> (Dyn Show))\n  dyn:box x Show\ndefn main! () (do bad &unit)");
       let err = run_check_only(&entries).expect_err("dyn:box Dynamic should fail E_DYN_BOX_TYPE");
       assert!(
         err.contains("E_DYN_BOX_TYPE") && err.contains("open") && err.contains("Dynamic"),
@@ -811,7 +811,7 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
     }
     {
       let entries = load_snippet_entries(
-        "defn bad (x)\n  hint-fn $ Fn (Option Dynamic) (-> (Dyn Countable))\n  dyn:box x Countable\ndefn main! () (do bad &unit)",
+        "defn bad (x)\n  fn-type $ Fn (Option Dynamic) (-> (Dyn Countable))\n  dyn:box x Countable\ndefn main! () (do bad &unit)",
       );
       let err = run_check_only(&entries).expect_err("dyn:box Option Dynamic should fail E_DYN_BOX_TYPE");
       assert!(
@@ -842,31 +842,31 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
       ),
       (
         "dyn:box polymorphic Fn",
-        "defn bad ()\n  let ((f (fn (x) (hint-fn $ Fn T (-> T) (:generics T)) x)))\n    dyn:box f Debug\ndefn main! () (do bad &unit)",
+        "defn bad ()\n  let ((f (fn (x) (fn-type $ Fn T (-> T) (:generics T)) x)))\n    dyn:box f Debug\ndefn main! () (do bad &unit)",
       ),
       (
         "dyn:box Fn with Dynamic arg",
-        "defn bad ()\n  let ((f (fn (x) (hint-fn $ Fn Dynamic (-> Number)) 1)))\n    dyn:box f Debug\ndefn main! () (do bad &unit)",
+        "defn bad ()\n  let ((f (fn (x) (fn-type $ Fn Dynamic (-> Number)) 1)))\n    dyn:box f Debug\ndefn main! () (do bad &unit)",
       ),
       (
         "dyn:box Fn with Dynamic return",
-        "defn bad ()\n  let ((f (fn (x) (hint-fn $ Fn Number (-> Dynamic)) x)))\n    dyn:box f Debug\ndefn main! () (do bad &unit)",
+        "defn bad ()\n  let ((f (fn (x) (fn-type $ Fn Number (-> Dynamic)) x)))\n    dyn:box f Debug\ndefn main! () (do bad &unit)",
       ),
       (
         "dyn:box Fn with Dynamic rest",
-        "defn bad ()\n  let ((f (fn (x & ys) (hint-fn $ Fn Number (& Dynamic) (-> Number)) x)))\n    dyn:box f Debug\ndefn main! () (do bad &unit)",
+        "defn bad ()\n  let ((f (fn (x & ys) (fn-type $ Fn Number (& Dynamic) (-> Number)) x)))\n    dyn:box f Debug\ndefn main! () (do bad &unit)",
       ),
       (
         "dyn:box open family AnyFn",
-        "defn bad (x)\n  hint-fn $ Fn AnyFn (-> (Dyn Debug))\n  dyn:box x Debug\ndefn main! () (do bad &unit)",
+        "defn bad (x)\n  fn-type $ Fn AnyFn (-> (Dyn Debug))\n  dyn:box x Debug\ndefn main! () (do bad &unit)",
       ),
       (
         "dyn:box open family AnyStruct",
-        "defn bad (x)\n  hint-fn $ Fn AnyStruct (-> (Dyn Debug))\n  dyn:box x Debug\ndefn main! () (do bad &unit)",
+        "defn bad (x)\n  fn-type $ Fn AnyStruct (-> (Dyn Debug))\n  dyn:box x Debug\ndefn main! () (do bad &unit)",
       ),
       (
         "dyn:box Fn with deftype alias to Dynamic",
-        "deftype Open Dynamic\ndefn bad ()\n  let ((f (fn (x) (hint-fn $ Fn Open (-> Number)) 1)))\n    dyn:box f Debug\ndefn main! () (do bad &unit)",
+        "deftype Open Dynamic\ndefn bad ()\n  let ((f (fn (x) (fn-type $ Fn Open (-> Number)) 1)))\n    dyn:box f Debug\ndefn main! () (do bad &unit)",
       ),
     ] {
       expect_error(label, code, "E_DYN_BOX_TYPE");
@@ -875,7 +875,7 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
     // Bound TypeSlot inside nested Fn in `dyn:box` resolves to concrete bound type,
     // while cyclic/unbound TypeSlot is rejected.
     {
-      let bound_code = "defstruct BoxedInput (:n Number)\ndef *op $ deftype-slot :op\ndefn f (x)\n  hint-fn $ Fn *op (-> Number)\n  , 1\ndefn main! ()\n  let ((_b (dyn:box f Debug)))\n    , &unit";
+      let bound_code = "defstruct BoxedInput (:n Number)\ndef *op $ deftype-slot :op\ndefn f (x)\n  fn-type $ Fn *op (-> Number)\n  , 1\ndefn main! ()\n  let ((_b (dyn:box f Debug)))\n    , &unit";
       builtins::effects::init_effects_states();
       let mut snap = snapshot::Snapshot::default();
       snap.files.insert(
@@ -930,7 +930,7 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
     // `any:downcast` inherits enclosing generic names (Bug 7) and rejects unresolved qualified Dyn (Bug 6).
     {
       let entries = load_snippet_entries(
-        "defn bad-downcast (b)\n  hint-fn $ Fn Any (-> T) (:generics T)\n  any:downcast b T\ndefn main! () (do bad-downcast &unit)",
+        "defn bad-downcast (b)\n  fn-type $ Fn Any (-> T) (:generics T)\n  any:downcast b T\ndefn main! () (do bad-downcast &unit)",
       );
       let err = run_check_only(&entries).expect_err("generic T in any:downcast must fail E_ANY_OPEN_TYPE");
       assert!(
@@ -940,7 +940,7 @@ fn dyn_trait_object_safety_and_boxing_rejections() {
     }
     {
       let entries = load_snippet_entries(
-        "defn bad-dyn-downcast (b)\n  hint-fn $ Fn Any (-> Any)\n  any:downcast b (Dyn missing.ns/Missing)\ndefn main! () (do bad-dyn-downcast &unit)",
+        "defn bad-dyn-downcast (b)\n  fn-type $ Fn Any (-> Any)\n  any:downcast b (Dyn missing.ns/Missing)\ndefn main! () (do bad-dyn-downcast &unit)",
       );
       let err = run_check_only(&entries).expect_err("unresolved qualified Dyn in any:downcast must fail");
       assert!(
@@ -984,15 +984,15 @@ ns app.main
 defstruct Person (:name String)
 
 defn constrained-sort (xs)
-  hint-fn $ Fn (List T) (-> (List T)) (:generics T) (:where $ T Compare)
+  fn-type $ Fn (List T) (-> (List T)) (:generics T) (:where $ T Compare)
   sort xs
 
 defn take-numbers (ys)
-  hint-fn $ Fn (List Number) (-> Number)
+  fn-type $ Fn (List Number) (-> Number)
   count ys
 
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   let
       f1 $ fn (x) (+ x 1)
       f2 $ fn (x) (+ x 2)
@@ -1005,7 +1005,7 @@ defn main! ()
       _gb $ group-by ([]) (fn (x) x)
       _so $ sort ([])
       _sb $ &list:sort-by ([]) (fn (x) x)
-      _sb-method $ .sort-by ([] 3 1 2) (fn (x) (hint-fn $ Fn Number (-> Number)) x)
+      _sb-method $ .sort-by ([] 3 1 2) (fn (x) (fn-type $ Fn Number (-> Number)) x)
       _sb-method-id $ .sort-by ([] 3 1 2) identity
       _sb-method-tag $ .sort-by ([] (Person :name |b) (Person :name |a)) :name
       _chained-sort $ let ((xs $ distinct ([]))) (sort xs)
@@ -1037,91 +1037,91 @@ defn main! ()
     for (label, bad_code) in [
       (
         "distinct rejects Fn",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (distinct ([] (fn (x) x)))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (distinct ([] (fn (x) x)))))\n    , &unit",
       ),
       (
         "&list:distinct rejects Fn",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (&list:distinct ([] (fn (x) x)))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (&list:distinct ([] (fn (x) x)))))\n    , &unit",
       ),
       (
         "&list:to-set rejects Ref",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (&list:to-set ([] (ref 1)))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (&list:to-set ([] (ref 1)))))\n    , &unit",
       ),
       (
         "distinct-values rejects Fn map values",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (distinct-values ({} (:a (fn (x) x))))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (distinct-values ({} (:a (fn (x) x))))))\n    , &unit",
       ),
       (
         "frequencies rejects BufList",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (frequencies ([] (&buf-list:new)))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (frequencies ([] (&buf-list:new)))))\n    , &unit",
       ),
       (
         "group-by rejects Fn keys",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (group-by ([] 1 2) (fn (x) (fn () x)))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (group-by ([] 1 2) (fn (x) (fn () x)))))\n    , &unit",
       ),
       (
         "index-of rejects Fn elements",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (index-of ([] (fn (x) x)) (fn (y) y))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (index-of ([] (fn (x) x)) (fn (y) y))))\n    , &unit",
       ),
       (
         "index-of empty list then Fn element rejects Fn",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (index-of ([]) (fn (x) x))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (index-of ([]) (fn (x) x))))\n    , &unit",
       ),
       (
         "&list:index-of-from rejects Ref",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (&list:index-of-from ([] (ref 1)) (ref 2) 0)))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (&list:index-of-from ([] (ref 1)) (ref 2) 0)))\n    , &unit",
       ),
       (
         "&list:last-index-of rejects BufList",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (&list:last-index-of ([] (&buf-list:new)) (&buf-list:new))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (&list:last-index-of ([] (&buf-list:new)) (&buf-list:new))))\n    , &unit",
       ),
       (
         "1-arg sort rejects Fn",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (sort ([] (fn (x) x)))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (sort ([] (fn (x) x)))))\n    , &unit",
       ),
       (
         "&list:sort-by key-fn rejects Fn keys",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (&list:sort-by ([] 1 2) (fn (x) (fn () x)))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (&list:sort-by ([] 1 2) (fn (x) (fn () x)))))\n    , &unit",
       ),
       (
         ".sort-by method key-fn rejects Fn keys",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (.sort-by ([] 1 2) (fn (x) (hint-fn $ Fn Number (-> (Fn Number (-> Number)))) (fn (y) y)))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (.sort-by ([] 1 2) (fn (x) (fn-type $ Fn Number (-> (Fn Number (-> Number)))) (fn (y) y)))))\n    , &unit",
       ),
       (
         "hash rejects Ref",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (hash (ref 1))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (hash (ref 1))))\n    , &unit",
       ),
       (
         "compare rejects Buffer",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (compare (&buffer 1) (&buffer 2))))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (compare (&buffer 1) (&buffer 2))))\n    , &unit",
       ),
       (
         "unconstrained generic caller distinct rejected",
-        "ns app.main\ndefn bad (xs)\n  hint-fn $ Fn (List T) (-> (List T)) (:generics T)\n  distinct xs\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefn bad (xs)\n  fn-type $ Fn (List T) (-> (List T)) (:generics T)\n  distinct xs\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "unconstrained generic caller sort rejected",
-        "ns app.main\ndefn bad (xs)\n  hint-fn $ Fn (List T) (-> (List T)) (:generics T)\n  sort xs\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefn bad (xs)\n  fn-type $ Fn (List T) (-> (List T)) (:generics T)\n  sort xs\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "unconstrained generic caller group-by rejected",
-        "ns app.main\ndefn bad (xs)\n  hint-fn $ Fn (List T) (-> Dynamic) (:generics T)\n  group-by xs (fn (x) x)\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefn bad (xs)\n  fn-type $ Fn (List T) (-> Dynamic) (:generics T)\n  group-by xs (fn (x) x)\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "unconstrained generic capture in empty group-by rejected",
-        "ns app.main\ndefn bad (y)\n  hint-fn $ Fn T (-> Dynamic) (:generics T)\n  group-by ([]) (fn (_x) y)\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
+        "ns app.main\ndefn bad (y)\n  fn-type $ Fn T (-> Dynamic) (:generics T)\n  group-by ([]) (fn (_x) y)\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
       (
         "distinct rejects List Dynamic even under open reflect",
-        "ns app.main\ndefn repro-distinct (xs)\n  hint-fn $ Fn (List Dynamic) (-> (List Dynamic)) (:open :reflect)\n  distinct xs\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , repro-distinct\n  , &unit",
+        "ns app.main\ndefn repro-distinct (xs)\n  fn-type $ Fn (List Dynamic) (-> (List Dynamic)) (:open :reflect)\n  distinct xs\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , repro-distinct\n  , &unit",
       ),
       (
         "distinct-values rejects Map String Dynamic even under open reflect",
-        "ns app.main\ndefn repro-distinct-values (m)\n  hint-fn $ Fn (Map String Dynamic) (-> (Set Dynamic)) (:open :reflect)\n  distinct-values m\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , repro-distinct-values\n  , &unit",
+        "ns app.main\ndefn repro-distinct-values (m)\n  fn-type $ Fn (Map String Dynamic) (-> (Set Dynamic)) (:open :reflect)\n  distinct-values m\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , repro-distinct-values\n  , &unit",
       ),
       (
         "1-arg sort rejects List Dynamic even under open reflect",
-        "ns app.main\ndefn repro-sort (xs)\n  hint-fn $ Fn (List Dynamic) (-> (List Dynamic)) (:open :reflect)\n  sort xs\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , repro-sort\n  , &unit",
+        "ns app.main\ndefn repro-sort (xs)\n  fn-type $ Fn (List Dynamic) (-> (List Dynamic)) (:open :reflect)\n  sort xs\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , repro-sort\n  , &unit",
       ),
     ] {
       let (_res, warnings, _entries) = run_app(bad_code);
@@ -1138,7 +1138,7 @@ defn main! ()
     }
 
     let (trait_err, _trait_warnings, _entries) = run_app(
-      "ns app.main\ndeftrait CustomMarker\n  .cmark $ Fn Self (-> Number)\ndefstruct MyBox (:x Number) (:impls CustomMarker)\ndefimpl MyBox CustomMarker\n  .cmark $ fn (self) 9\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (&trait-call CustomMarker :cmark MyBox)))\n    , &unit",
+      "ns app.main\ndeftrait CustomMarker\n  .cmark $ Fn Self (-> Number)\ndefstruct MyBox (:x Number) (:impls CustomMarker)\ndefimpl MyBox CustomMarker\n  .cmark $ fn (self) 9\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (&trait-call CustomMarker :cmark MyBox)))\n    , &unit",
     );
     let trait_err = trait_err.expect_err("StructDef must fail static &trait-call for instance-only trait");
     assert_eq!(trait_err.code(), Some("E_MISSING_TRAIT_IMPL"), "unexpected: {trait_err:?}");
@@ -1151,10 +1151,10 @@ deftrait HashProbe
 defenum Holder (:val Number) (:impls HashProbe)
 defimpl Holder HashProbe
   .probe $ fn (self item)
-    hint-fn $ Fn Holder U (-> Number) (:generics U) (:where $ U Hash)
+    fn-type $ Fn Holder U (-> Number) (:generics U) (:where $ U Hash)
     hash item
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   let
       h $ Holder :val 1
       _a $ h .probe 42
@@ -1170,11 +1170,11 @@ defn main! ()
     for (label, bad_code) in [
       (
         "enum method .probe rejects non-Hash fn argument",
-        "ns app.main\ndeftrait HashProbe\n  .probe $ Fn Self U (-> Number) (:generics U) (:where $ U Hash)\ndefenum Holder (:val Number) (:impls HashProbe)\ndefimpl Holder HashProbe\n  .probe $ fn (self item)\n    hint-fn $ Fn Holder U (-> Number) (:generics U) (:where $ U Hash)\n    hash item\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((h (Holder :val 1)) (_a (h .probe (fn (x) x))))\n    , &unit",
+        "ns app.main\ndeftrait HashProbe\n  .probe $ Fn Self U (-> Number) (:generics U) (:where $ U Hash)\ndefenum Holder (:val Number) (:impls HashProbe)\ndefimpl Holder HashProbe\n  .probe $ fn (self item)\n    fn-type $ Fn Holder U (-> Number) (:generics U) (:where $ U Hash)\n    hash item\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((h (Holder :val 1)) (_a (h .probe (fn (x) x))))\n    , &unit",
       ),
       (
         "&trait-call :probe rejects non-Hash fn argument",
-        "ns app.main\ndeftrait HashProbe\n  .probe $ Fn Self U (-> Number) (:generics U) (:where $ U Hash)\ndefenum Holder (:val Number) (:impls HashProbe)\ndefimpl Holder HashProbe\n  .probe $ fn (self item)\n    hint-fn $ Fn Holder U (-> Number) (:generics U) (:where $ U Hash)\n    hash item\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((h (Holder :val 1)) (_b (&trait-call HashProbe :probe h (fn (x) x))))\n    , &unit",
+        "ns app.main\ndeftrait HashProbe\n  .probe $ Fn Self U (-> Number) (:generics U) (:where $ U Hash)\ndefenum Holder (:val Number) (:impls HashProbe)\ndefimpl Holder HashProbe\n  .probe $ fn (self item)\n    fn-type $ Fn Holder U (-> Number) (:generics U) (:where $ U Hash)\n    hash item\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((h (Holder :val 1)) (_b (&trait-call HashProbe :probe h (fn (x) x))))\n    , &unit",
       ),
     ] {
       let (_res, warnings, _entries) = run_app(bad_code);
@@ -1196,7 +1196,7 @@ defstruct Rank (:v Number) (:impls Compare)
 defimpl Rank Compare
   .compare $ fn (a b) (&compare (:v b) (:v a))
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   let
       r1 $ Rank :v 1
       r2 $ Rank :v 2
@@ -1228,23 +1228,23 @@ deftrait Plugin (requires BaseNamed)
   .run $ Fn Self Number (-> String)
 
 defstruct Alpha (:id Number) (:impls BaseNamed Plugin)
-defimpl Alpha BaseNamed $ .base-name $ fn (self) (hint-fn $ Fn Alpha (-> String)) |alpha
-defimpl Alpha Plugin $ .run $ fn (self n) (hint-fn $ Fn Alpha Number (-> String)) (str |alpha: n)
+defimpl Alpha BaseNamed $ .base-name $ fn (self) (fn-type $ Fn Alpha (-> String)) |alpha
+defimpl Alpha Plugin $ .run $ fn (self n) (fn-type $ Fn Alpha Number (-> String)) (str |alpha: n)
 
 defstruct Beta (:label String) (:impls BaseNamed Plugin)
-defimpl Beta BaseNamed $ .base-name $ fn (self) (hint-fn $ Fn Beta (-> String)) (:label self)
-defimpl Beta Plugin $ .run $ fn (self n) (hint-fn $ Fn Beta Number (-> String)) (str (:label self) |: n)
+defimpl Beta BaseNamed $ .base-name $ fn (self) (fn-type $ Fn Beta (-> String)) (:label self)
+defimpl Beta Plugin $ .run $ fn (self n) (fn-type $ Fn Beta Number (-> String)) (str (:label self) |: n)
 
 defn via-where (x)
-  hint-fn $ Fn T (-> String) (:generics T) (:where $ T BaseNamed)
+  fn-type $ Fn T (-> String) (:generics T) (:where $ T BaseNamed)
   x .base-name
 
 defn render-all (items)
-  hint-fn $ Fn (List (Dyn Plugin)) (-> (List String))
+  fn-type $ Fn (List (Dyn Plugin)) (-> (List String))
   map items $ fn (item) (str (via-where item) |= (item .run 7))
 
 defn main! ()
-  hint-fn $ Fn (-> Unit) (:features :io)
+  fn-type $ Fn (-> Unit) (:features :io)
   let
       items $ [] (dyn:box (Alpha :id 1) Plugin) (dyn:box (Beta :label |beta) Plugin)
       out $ render-all items
@@ -1268,26 +1268,26 @@ deftrait Plugin
   .emit-code $ Fn Self Number (-> Number)
 
 defstruct P1 (:k Number) (:impls Plugin)
-defimpl P1 Plugin $ .emit-code $ fn (self n) (hint-fn $ Fn P1 Number (-> Number)) (&+ (:k self) n)
+defimpl P1 Plugin $ .emit-code $ fn (self n) (fn-type $ Fn P1 Number (-> Number)) (&+ (:k self) n)
 
 defstruct P2 (:k Number) (:impls Plugin)
-defimpl P2 Plugin $ .emit-code $ fn (self n) (hint-fn $ Fn P2 Number (-> Number)) (&* (:k self) n)
+defimpl P2 Plugin $ .emit-code $ fn (self n) (fn-type $ Fn P2 Number (-> Number)) (&* (:k self) n)
 
 defn sum-plugins (items)
-  hint-fn $ Fn (List (Dyn Plugin)) (-> Number)
+  fn-type $ Fn (List (Dyn Plugin)) (-> Number)
   foldl items 0 $ fn (acc item) (&+ acc (item .emit-code 3))
 
 defn run-dyn-test ()
-  hint-fn $ Fn (-> Number)
+  fn-type $ Fn (-> Number)
   let
       items $ [] (dyn:box (P1 :k 10) Plugin) (dyn:box (P2 :k 5) Plugin)
     sum-plugins items
 
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   let ((_total (run-dyn-test))) &unit
 "#;
-    let core_code = format!("{valid_code}\ndefwasm-export run-core-dyn-test ()\n  hint-fn $ Fn (-> Number)\n  run-dyn-test\n");
+    let core_code = format!("{valid_code}\ndefwasm-export run-core-dyn-test ()\n  fn-type $ Fn (-> Number)\n  run-dyn-test\n");
     let core_entries = load_snippet_entries(&core_code);
     run_check_only(&core_entries).expect("valid Core WASM dyn trait snippet should preprocess");
 
@@ -1332,16 +1332,16 @@ deftrait TaskPlugin
 
 defstruct GoodWorker (:n Number) (:impls TaskPlugin)
 defimpl GoodWorker TaskPlugin $ .step $ fn (self)
-  hint-fn $ Fn GoodWorker (-> Number)
+  fn-type $ Fn GoodWorker (-> Number)
   :n self
 
 defstruct BadWorker (:n Number) (:impls TaskPlugin)
 defimpl BadWorker TaskPlugin $ .step $ fn (self)
-  hint-fn $ Fn BadWorker (-> Number)
+  fn-type $ Fn BadWorker (-> Number)
   do (wait-ms 1) (:n self)
 
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   let
       w $ dyn:box (BadWorker :n 7) TaskPlugin
       _n $ w .step
@@ -1402,8 +1402,8 @@ defn main! ()
     );
 
     let bad_component_wasi = bad_wasi_code.replace(
-      "hint-fn $ Fn BadWorker (-> Number)\n  do (wait-ms 1)",
-      "hint-fn $ Fn BadWorker (-> Number) (:open :decode)\n  do (try-struct->map (fs:path |a))",
+      "fn-type $ Fn BadWorker (-> Number)\n  do (wait-ms 1)",
+      "fn-type $ Fn BadWorker (-> Number) (:open :decode)\n  do (try-struct->map (fs:path |a))",
     );
     let bad_component_entries = load_wasi_entries(&bad_component_wasi);
     run_check_only(&bad_component_entries).expect("bad component snippet preprocesses");
@@ -1521,21 +1521,21 @@ deftrait Plugin
   .emit-code $ Fn Self Number (-> Number)
 
 defstruct ItemA (:v Number) (:impls Plugin)
-defimpl ItemA Plugin $ .emit-code $ fn (self n) (hint-fn $ Fn ItemA Number (-> Number)) (&+ (:v self) n)
+defimpl ItemA Plugin $ .emit-code $ fn (self n) (fn-type $ Fn ItemA Number (-> Number)) (&+ (:v self) n)
 
 defn box-closed (x)
-  hint-fn $ Fn T (-> (Dyn Plugin)) (:generics T)
+  fn-type $ Fn T (-> (Dyn Plugin)) (:generics T)
   dyn:box (ItemA :v 10) Plugin
 
 defn run-closed-spread ()
-  hint-fn $ Fn (-> Number)
+  fn-type $ Fn (-> Number)
   let
       a $ box-closed true
       b $ box-closed & ([] false)
     &+ (.emit-code a 3) (.emit-code b 3)
 
 defwasm-export check-all-dyn-edge-cases ()
-  hint-fn $ Fn (-> Number)
+  fn-type $ Fn (-> Number)
   let
       spread-res $ run-closed-spread
       nan-val $ &/ 0.0 0.0
@@ -1546,7 +1546,7 @@ defwasm-export check-all-dyn-edge-cases ()
     if (and (&= spread-res 26) nan-eq num-hash-ok disjoint-scalars refined-hash-eq) 1 0
 
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   let ((_ok (check-all-dyn-edge-cases))) , &unit
 "#;
     let entries = load_entries(code);
@@ -1591,17 +1591,17 @@ defstruct Rect (:w Number) (:h Number)
 defunion Shape Circle Rect String
 
 defn pick-shape (k)
-  hint-fn $ Fn Number (-> Shape)
+  fn-type $ Fn Number (-> Shape)
   if (&= k 0)
     Circle :r 3
     if (&= k 1) (Rect :w 4 :h 5) |hello
 
 defn hash-any (x)
-  hint-fn $ Fn T (-> Number) (:generics T) (:where (T Hash))
+  fn-type $ Fn T (-> Number) (:generics T) (:where (T Hash))
   .hash x
 
 defwasm-export check-closed-union-dispatch ()
-  hint-fn $ Fn (-> Number)
+  fn-type $ Fn (-> Number)
   let
       s0 $ pick-shape 0
       s1 $ pick-shape 1
@@ -1613,7 +1613,7 @@ defwasm-export check-closed-union-dispatch ()
     if (and h0-ok h1-ok h2-ok) 1 0
 
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   let ((_ok (check-closed-union-dispatch))) , &unit
 "#;
     let entries = load_entries(code);
@@ -1632,19 +1632,19 @@ defn main! ()
 defunion ScalarMix Bool Number
 
 defn pick-mix (flag)
-  hint-fn $ Fn Bool (-> ScalarMix)
+  fn-type $ Fn Bool (-> ScalarMix)
   if flag true 42
 
 defn hash-any (x)
-  hint-fn $ Fn T (-> Number) (:generics T) (:where (T Hash))
+  fn-type $ Fn T (-> Number) (:generics T) (:where (T Hash))
   .hash x
 
 defwasm-export check-colliding-scalars ()
-  hint-fn $ Fn (-> Number)
+  fn-type $ Fn (-> Number)
   if (and (&= (hash-any (pick-mix true)) (&hash true)) (&= (hash-any (pick-mix false)) (&hash 42))) 1 0
 
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   let ((_ok (check-colliding-scalars))) , &unit
 "#;
     let colliding_entries = load_entries(colliding_code);
@@ -1694,7 +1694,7 @@ fn eq_where_bounds_reject_non_eq_types_and_accept_method() {
     let positive = r#"
 ns app.main
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   let
       m1 .list?
       m2 .leaf?
@@ -1720,51 +1720,51 @@ defn main! ()
     for (label, bad_code) in [
       (
         "= rejects Fn",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (= inc dec)))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (= inc dec)))\n    , &unit",
       ),
       (
         "= rejects Ref",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((a (ref 1)) (b (ref 1)) (_x (= a b)))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((a (ref 1)) (b (ref 1)) (_x (= a b)))\n    , &unit",
       ),
       (
         "= rejects JsObject",
-        "ns app.main\ndefn check-js (a b)\n  hint-fn $ Fn JsObject JsObject (-> Bool)\n  = a b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , check-js\n  , &unit",
+        "ns app.main\ndefn check-js (a b)\n  fn-type $ Fn JsObject JsObject (-> Bool)\n  = a b\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , check-js\n  , &unit",
       ),
       (
         "= rejects FfiResource",
-        "ns app.main\ndefn check-res (a b)\n  hint-fn $ Fn FfiResource FfiResource (-> Bool)\n  = a b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , check-res\n  , &unit",
+        "ns app.main\ndefn check-res (a b)\n  fn-type $ Fn FfiResource FfiResource (-> Bool)\n  = a b\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , check-res\n  , &unit",
       ),
       (
         "= rejects Any",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((a (any:box 1)) (b (any:box 1)) (_x (= a b)))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((a (any:box 1)) (b (any:box 1)) (_x (= a b)))\n    , &unit",
       ),
       (
         "= rejects DynTrait",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((a (dyn:box 1 ToString)) (b (dyn:box 1 ToString)) (_x (= a b)))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((a (dyn:box 1 ToString)) (b (dyn:box 1 ToString)) (_x (= a b)))\n    , &unit",
       ),
       (
         "= rejects unproven Dynamic",
-        "ns app.main\ndefn check-dyn (a b)\n  hint-fn $ Fn Dynamic Dynamic (-> Bool)\n  = a b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , check-dyn\n  , &unit",
+        "ns app.main\ndefn check-dyn (a b)\n  fn-type $ Fn Dynamic Dynamic (-> Bool)\n  = a b\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , check-dyn\n  , &unit",
       ),
       (
         "not= rejects Fn",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (not= inc dec)))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (not= inc dec)))\n    , &unit",
       ),
       (
         "/= rejects Ref",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((a (ref 1)) (b (ref 1)) (_x (/= a b)))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((a (ref 1)) (b (ref 1)) (_x (/= a b)))\n    , &unit",
       ),
       (
         "&list:includes? rejects Fn",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (&list:includes? ([] inc dec) inc)))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (&list:includes? ([] inc dec) inc)))\n    , &unit",
       ),
       (
         "&list:includes? rejects Dynamic",
-        "ns app.main\ndefn check-list (xs item)\n  hint-fn $ Fn (List Dynamic) Dynamic (-> Bool)\n  &list:includes? xs item\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , check-list\n  , &unit",
+        "ns app.main\ndefn check-list (xs item)\n  fn-type $ Fn (List Dynamic) Dynamic (-> Bool)\n  &list:includes? xs item\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , check-list\n  , &unit",
       ),
       (
         "includes? on List rejects Fn",
-        "ns app.main\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x (includes? ([] inc dec) inc)))\n    , &unit",
+        "ns app.main\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_x (includes? ([] inc dec) inc)))\n    , &unit",
       ),
     ] {
       let (_res, warnings, _entries) = run_app(bad_code);
@@ -1798,16 +1798,16 @@ defmacro wrap-comp (body)
       if (list? res) (&list:first res)
         if (map? res) (&map:contains? res :a) false
 defn check-map ()
-  hint-fn $ Fn (-> Dynamic) (:open :reflect)
+  fn-type $ Fn (-> Dynamic) (:open :reflect)
   wrap-comp $ {} (:a 1)
 defn check-list ()
-  hint-fn $ Fn (-> Dynamic) (:open :reflect)
+  fn-type $ Fn (-> Dynamic) (:open :reflect)
   wrap-comp $ [] 1 2
 defn check-struct ()
-  hint-fn $ Fn (-> Dynamic) (:open :reflect)
+  fn-type $ Fn (-> Dynamic) (:open :reflect)
   wrap-comp $ Shape :name |ok
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   , check-map
   , check-list
   , check-struct
@@ -1822,7 +1822,7 @@ defn main! ()
 ns app.main
 defstruct Shape (:name String)
 defn main! ()
-  hint-fn $ Fn (-> Unit) (:open :reflect)
+  fn-type $ Fn (-> Unit) (:open :reflect)
   let
       m $ {} (:a 1)
     if (&struct? m) (&struct:matches? m Shape) (&map:contains? m :a)
@@ -1836,10 +1836,10 @@ defn main! ()
     let failing_cond_app = r#"
 ns app.main
 defn open-map ()
-  hint-fn $ Fn (-> Dynamic)
+  fn-type $ Fn (-> Dynamic)
   {} (:a 1)
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   if (let ((_ (&list:nth (open-map) 0))) true) :reached :never
   , &unit
 "#;
@@ -1852,7 +1852,7 @@ defn main! ()
     let reachable_error_app = r#"
 ns app.main
 defn main! ()
-  hint-fn $ Fn (-> Unit) (:open :reflect)
+  fn-type $ Fn (-> Unit) (:open :reflect)
   let
       res $ {} (:a 1)
     if (map? res) (&list:first res) false
@@ -2019,7 +2019,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     // Diagnostic rechecks of a polymorphic let-bound lambda (`f` called with both `nil` and `1`)
     // must keep body-level W_RUNTIME_TYPE_PREDICATE without publishing E_LEGACY_NIL_USAGE.
     let poly_lambda_entries = load_snippet_entries(
-      "defn main! ()\n  hint-fn $ Fn (-> Dynamic) (:open :reflect)\n  let ((f (fn (x) (non-nil? x))))\n    [] (f (assert-type 1 Dynamic)) (f 1)",
+      "defn main! ()\n  fn-type $ Fn (-> Dynamic) (:open :reflect)\n  let ((f (fn (x) (non-nil? x))))\n    [] (f (assert-type 1 Dynamic)) (f 1)",
     );
     run_check_only(&poly_lambda_entries).expect("polymorphic let lambda with non-nil? must pass check-only");
     let poly_advisories = runner::preprocess::take_advisories();
@@ -2035,7 +2035,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     assert!(err.contains("Found 2 legacy nil usage(s)"), "{err}");
 
     let runtime_spread_entries = load_snippet_entries(
-      "defn main! ()\n  hint-fn $ Fn (-> Dynamic) (:open :reflect)\n  let ((xs (assert-type ([] 1) (List Number))))\n    non-nil? & xs",
+      "defn main! ()\n  fn-type $ Fn (-> Dynamic) (:open :reflect)\n  let ((xs (assert-type ([] 1) (List Number))))\n    non-nil? & xs",
     );
     run_check_only(&runtime_spread_entries).expect("runtime spread of unknown length keeps non-blocking advisory");
 
@@ -2044,7 +2044,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
     let capture_replay_entries = {
       let mut snapshot = snapshot::Snapshot::default();
       let file = snapshot::create_file_from_snippet(
-        "defn main! ()\n  hint-fn $ Fn (-> Unit) (:features :js-ffi) (:open :reflect)\n  let ((x (assert-type 1 Dynamic)))\n    if (number? x)\n      let\n          step $ fn (n)\n            non-nil? x\n            if (> n 0)\n              do (calcit.js/set! x nil) (recur (- n 1))\n              , &unit\n        step 1\n      , &unit",
+        "defn main! ()\n  fn-type $ Fn (-> Unit) (:features :js-ffi) (:open :reflect)\n  let ((x (assert-type 1 Dynamic)))\n    if (number? x)\n      let\n          step $ fn (n)\n            non-nil? x\n            if (> n 0)\n              do (calcit.js/set! x nil) (recur (- n 1))\n              , &unit\n        step 1\n      , &unit",
       )
       .expect("capture replay snippet should parse");
       snapshot.files.insert("app.main".to_owned(), file);
@@ -2103,7 +2103,7 @@ fn cases_body_verification_suppresses_branch_only_migration_advisories_and_prese
     //    and must not duplicate W_RUNTIME_TYPE_PREDICATE across every case specialization.
     let mut snapshot = snapshot::Snapshot::default();
     let mut file = snapshot::create_file_from_snippet(
-      "defn measure (x)\n  cond\n    (nil? x) 0\n    (tag? x) 7\n    true 1\ndefn main! ()\n  hint-fn $ Fn (-> Number) (:open :host)\n  &+ (measure nil) (measure :ok)",
+      "defn measure (x)\n  cond\n    (nil? x) 0\n    (tag? x) 7\n    true 1\ndefn main! ()\n  fn-type $ Fn (-> Number) (:open :host)\n  &+ (measure nil) (measure :ok)",
     )
     .expect("snippet parses");
     annotate_snippet_macros(&mut file);

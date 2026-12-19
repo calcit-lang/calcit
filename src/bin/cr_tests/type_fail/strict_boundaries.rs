@@ -219,13 +219,13 @@ fn strict_type_fail_trait_coherence_duplicate_and_local_requires() {
     for (name, snippet, code, detail) in [
       (
         "duplicate-top-level-struct-defimpl",
-        "def ShowT $ deftrait ShowT $ .show $ Fn Self (-> String)\ndefstruct Box (:n Number) (:impls ShowT)\ndefimpl Box ShowT $ .show $ fn (x) |a\ndefimpl Box ShowT $ .show $ fn (x) |b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_b (Box :n 1))) &unit",
+        "def ShowT $ deftrait ShowT $ .show $ Fn Self (-> String)\ndefstruct Box (:n Number) (:impls ShowT)\ndefimpl Box ShowT $ .show $ fn (x) |a\ndefimpl Box ShowT $ .show $ fn (x) |b\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_b (Box :n 1))) &unit",
         "E_DUPLICATE_TRAIT_IMPL",
         "implements app.main/ShowT twice",
       ),
       (
         "duplicate-top-level-enum-defimpl",
-        "def ShowT $ deftrait ShowT $ .show $ Fn Self (-> String)\ndefenum Choice (:n Number) (:impls ShowT)\ndefimpl Choice ShowT $ .show $ fn (x) |a\ndefimpl Choice ShowT $ .show $ fn (x) |b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_c (Choice :n 1))) &unit",
+        "def ShowT $ deftrait ShowT $ .show $ Fn Self (-> String)\ndefenum Choice (:n Number) (:impls ShowT)\ndefimpl Choice ShowT $ .show $ fn (x) |a\ndefimpl Choice ShowT $ .show $ fn (x) |b\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_c (Choice :n 1))) &unit",
         "E_DUPLICATE_TRAIT_IMPL",
         "implements app.main/ShowT twice",
       ),
@@ -250,7 +250,7 @@ fn strict_type_fail_trait_coherence_duplicate_and_local_requires() {
       ),
       (
         "local-deftrait-member-conflict",
-        "defn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      LocalParent $ deftrait LocalParent $ .label $ Fn Self (-> String)\n      LocalChild $ deftrait LocalChild (requires LocalParent) $ .label $ Fn Self (-> String)\n    , &unit",
+        "defn main! ()\n  fn-type $ Fn (-> Unit)\n  let\n      LocalParent $ deftrait LocalParent $ .label $ Fn Self (-> String)\n      LocalChild $ deftrait LocalChild (requires LocalParent) $ .label $ Fn Self (-> String)\n    , &unit",
         "E_INVALID_TRAIT_SCHEMA",
         "member `label` is declared by both",
       ),
@@ -268,7 +268,7 @@ fn strict_type_check_allows_trait_parent_alias_on_top_level_nominal() {
   run_with_large_stack(|| {
     injection::inject_platform_apis();
     let _strict = StrictTypesReset::enabled();
-    let snippet = "def ParentT $ deftrait ParentT $ .label $ Fn Self (-> String)\ndef ParentAlias ParentT\ndef ChildT $ deftrait ChildT (requires ParentAlias) $ .greet $ Fn Self (-> String)\ndefstruct Widget (:n Number) (:impls ParentT ChildT)\ndefimpl Widget ParentT $ .label $ fn (x) |ok\ndefimpl Widget ChildT $ .greet $ fn (x) |hi\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_w (Widget :n 1))) &unit";
+    let snippet = "def ParentT $ deftrait ParentT $ .label $ Fn Self (-> String)\ndef ParentAlias ParentT\ndef ChildT $ deftrait ChildT (requires ParentAlias) $ .greet $ Fn Self (-> String)\ndefstruct Widget (:n Number) (:impls ParentT ChildT)\ndefimpl Widget ParentT $ .label $ fn (x) |ok\ndefimpl Widget ChildT $ .greet $ fn (x) |hi\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_w (Widget :n 1))) &unit";
     let entries = load_snippet_entries(snippet);
     run_check_only(&entries).unwrap_or_else(|err| panic!("parent-alias-satisfied must pass strict check-only: {err}"));
   });
@@ -282,73 +282,73 @@ fn strict_type_fail_pass_callback_cannot_escape_non_pass_slot() {
     for (name, snippet, target_def, expected_code) in [
       (
         "store-pass-into-pure-field",
-        "defstruct Handler (:on-click $ Fn Number (-> Unit))\ndefn keep (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Handler)\n  Handler :on-click cb\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((h (keep (fn (n) &unit)))) &unit",
+        "defstruct Handler (:on-click $ Fn Number (-> Unit))\ndefn keep (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Handler)\n  Handler :on-click cb\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((h (keep (fn (n) &unit)))) &unit",
         "keep",
         "E_FN_ARG_TYPE_MISMATCH",
       ),
       (
         "store-pass-into-io-field",
-        "defstruct Handler (:on-click $ Fn Number (-> Unit) (:features :io))\ndefn keep (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Handler)\n  Handler :on-click cb\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((h (keep (fn (n) &unit)))) &unit",
+        "defstruct Handler (:on-click $ Fn Number (-> Unit) (:features :io))\ndefn keep (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Handler)\n  Handler :on-click cb\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((h (keep (fn (n) &unit)))) &unit",
         "keep",
         "E_FN_ARG_TYPE_MISMATCH",
       ),
       (
         "return-pass-as-pure-fn",
-        "defn escape-ret (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> (Fn Number (-> Unit)))\n  , cb\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((f (escape-ret (fn (n) &unit)))) &unit",
+        "defn escape-ret (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> (Fn Number (-> Unit)))\n  , cb\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((f (escape-ret (fn (n) &unit)))) &unit",
         "escape-ret",
         "E_FN_RETURN_TYPE_MISMATCH",
       ),
       (
         "return-pass-as-anyfn",
-        "defn escape-anyfn-ret (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> AnyFn)\n  , cb\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((f (escape-anyfn-ret (fn (n) &unit)))) &unit",
+        "defn escape-anyfn-ret (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> AnyFn)\n  , cb\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((f (escape-anyfn-ret (fn (n) &unit)))) &unit",
         "escape-anyfn-ret",
         "E_FN_RETURN_TYPE_MISMATCH",
       ),
       (
         "pass-into-pure-hof-param",
-        "defn consume-pure (cb)\n  hint-fn $ Fn (Fn Number (-> Unit)) (-> Unit)\n  cb 1\ndefn forward-bad (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Unit)\n  consume-pure cb\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  forward-bad (fn (n) &unit)",
+        "defn consume-pure (cb)\n  fn-type $ Fn (Fn Number (-> Unit)) (-> Unit)\n  cb 1\ndefn forward-bad (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Unit)\n  consume-pure cb\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  forward-bad (fn (n) &unit)",
         "forward-bad",
         "E_FN_ARG_TYPE_MISMATCH",
       ),
       (
         "escape-pass-via-captured-closure-fn",
-        "defn retain (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> (Fn Number (-> Unit)))\n  fn (x) (cb x)\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_f (retain (fn (n) &unit)))) &unit",
+        "defn retain (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> (Fn Number (-> Unit)))\n  fn (x) (cb x)\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_f (retain (fn (n) &unit)))) &unit",
         "retain",
         "E_FN_RETURN_TYPE_MISMATCH",
       ),
       (
         "escape-pass-via-captured-closure-dyn",
-        "defn retain (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> AnyFn)\n  fn (x) (cb x)\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_f (retain (fn (n) &unit)))) &unit",
+        "defn retain (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> AnyFn)\n  fn (x) (cb x)\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_f (retain (fn (n) &unit)))) &unit",
         "retain",
         "E_FN_RETURN_TYPE_MISMATCH",
       ),
       (
         "escape-pass-via-let-wrapped-closure",
-        "defn retain (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> (Fn Number (-> Unit)))\n  let ((wrapped (fn (x) (cb x))))\n    , wrapped\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_f (retain (fn (n) &unit)))) &unit",
+        "defn retain (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> (Fn Number (-> Unit)))\n  let ((wrapped (fn (x) (cb x))))\n    , wrapped\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_f (retain (fn (n) &unit)))) &unit",
         "retain",
         "E_FN_RETURN_TYPE_MISMATCH",
       ),
       (
         "escape-pass-via-hinted-captured-closure",
-        "defn retain (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> (Fn Number (-> Unit)))\n  fn (x)\n    hint-fn $ Fn Number (-> Unit)\n    cb x\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_f (retain (fn (n) &unit)))) &unit",
+        "defn retain (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> (Fn Number (-> Unit)))\n  fn (x)\n    fn-type $ Fn Number (-> Unit)\n    cb x\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_f (retain (fn (n) &unit)))) &unit",
         "retain",
         "E_FN_RETURN_TYPE_MISMATCH",
       ),
       (
         "escape-pass-via-captured-closure-in-struct-fn",
-        "defstruct Holder (:f (Fn Number (-> Unit)))\ndefn stash (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Holder)\n  Holder :f (fn (x) (cb x))\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_h (stash (fn (n) &unit)))) &unit",
+        "defstruct Holder (:f (Fn Number (-> Unit)))\ndefn stash (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Holder)\n  Holder :f (fn (x) (cb x))\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_h (stash (fn (n) &unit)))) &unit",
         "stash",
         "E_FN_ARG_TYPE_MISMATCH",
       ),
       (
         "escape-pass-via-captured-closure-in-struct-anyfn",
-        "defstruct Holder (:f AnyFn)\ndefn stash (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Holder)\n  Holder :f (fn (x) (cb x))\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let ((_h (stash (fn (n) &unit)))) &unit",
+        "defstruct Holder (:f AnyFn)\ndefn stash (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Holder)\n  Holder :f (fn (x) (cb x))\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let ((_h (stash (fn (n) &unit)))) &unit",
         "stash",
         "E_FN_ARG_TYPE_MISMATCH",
       ),
       (
         "escape-pass-via-captured-closure-non-pass-arg",
-        "defn register (f)\n  hint-fn $ Fn (Fn Number (-> Unit)) (-> Unit)\n  , &unit\ndefn relay (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Unit)\n  register (fn (x) (cb x))\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  relay (fn (n) &unit)",
+        "defn register (f)\n  fn-type $ Fn (Fn Number (-> Unit)) (-> Unit)\n  , &unit\ndefn relay (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Unit)\n  register (fn (x) (cb x))\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  relay (fn (n) &unit)",
         "relay",
         "E_FN_ARG_TYPE_MISMATCH",
       ),
@@ -361,7 +361,7 @@ fn strict_type_fail_pass_callback_cannot_escape_non_pass_slot() {
       run_check_only(&entries).expect_err(&format!("{name} must fail strict check-only"));
     }
 
-    let ok_snippet = "defn run-now (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Unit)\n  cb 1\ndefn forward-ok (xs cb)\n  hint-fn $ Fn (List Number) (Fn Number (-> Unit) (:features :pass)) (-> Unit)\n  run-now cb\n  run-now (fn (x) (cb (+ x 1)))\n  each xs (fn (x) (cb (+ x 1)))\n  let ((wrapped (fn (x) (hint-fn $ Fn Number (-> Unit)) (cb x))))\n    wrapped 1\n  , &unit\ndefn shadow-ok (cb)\n  hint-fn $ Fn (Fn Number (-> Unit) (:features :pass)) (-> (Fn Number (-> Number)))\n  fn (cb) (+ cb 1)\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  forward-ok ([] 1 2) (fn (n) &unit)\n  let ((_s (shadow-ok (fn (n) &unit)))) &unit";
+    let ok_snippet = "defn run-now (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> Unit)\n  cb 1\ndefn forward-ok (xs cb)\n  fn-type $ Fn (List Number) (Fn Number (-> Unit) (:features :pass)) (-> Unit)\n  run-now cb\n  run-now (fn (x) (cb (+ x 1)))\n  each xs (fn (x) (cb (+ x 1)))\n  let ((wrapped (fn (x) (fn-type $ Fn Number (-> Unit)) (cb x))))\n    wrapped 1\n  , &unit\ndefn shadow-ok (cb)\n  fn-type $ Fn (Fn Number (-> Unit) (:features :pass)) (-> (Fn Number (-> Number)))\n  fn (cb) (+ cb 1)\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  forward-ok ([] 1 2) (fn (n) &unit)\n  let ((_s (shadow-ok (fn (n) &unit)))) &unit";
     let entries = load_snippet_entries(ok_snippet);
     run_check_only(&entries).unwrap_or_else(|err| panic!("forwarding :pass callback to :pass slots must pass: {err}"));
   });
@@ -523,7 +523,7 @@ fn assert_type_expands_qualified_function_alias_at_runtime() {
     let mut main =
       snapshot::create_file_from_snippet("ns app.main\n  :require\n    app.lib :as lib\n\ndo (assert-type handler lib/Identity) &unit")
         .expect("main fixture should parse");
-    let handler = snapshot::create_file_from_snippet("defn handler (x)\n  hint-fn $ Fn String (-> String)\n  , x")
+    let handler = snapshot::create_file_from_snippet("defn handler (x)\n  fn-type $ Fn String (-> String)\n  , x")
       .expect("handler fixture should parse");
     main.defs.extend(handler.defs.into_iter().filter(|(name, _)| name == "handler"));
     snapshot.files.insert("app.main".to_owned(), main);
@@ -956,10 +956,10 @@ deftrait Render
   .render $ Fn Self (-> String)
 defstruct Card (:title String)
 defn show-card (c)
-  hint-fn $ Fn Card (-> String)
+  fn-type $ Fn Card (-> String)
   &trait-call Render :render c
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   let ((_s (show-card (Card :title |hi))))
     , &unit
 "#,
@@ -972,7 +972,7 @@ deftrait Render
   .render $ Fn Self (-> String)
 defstruct Card (:title String)
 defn main! ()
-  hint-fn $ Fn (-> String)
+  fn-type $ Fn (-> String)
   let ((c (Card :title |hi)))
     &trait-call Render :render c
 "#,
@@ -985,10 +985,10 @@ deftrait Render
   .render $ Fn Self (-> String)
 defenum Status (:ok) (:err String)
 defn show-status (s)
-  hint-fn $ Fn Status (-> String)
+  fn-type $ Fn Status (-> String)
   &trait-call Render :render s
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   let ((_s (show-status (Status :ok))))
     , &unit
 "#,
@@ -1002,10 +1002,10 @@ deftrait TraitA
 deftrait TraitB
   .b $ Fn Self (-> String)
 defn call-b (d)
-  hint-fn $ Fn (Dyn TraitA) (-> String)
+  fn-type $ Fn (Dyn TraitA) (-> String)
   &trait-call TraitB :b d
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   , call-b
   , &unit
 "#,
@@ -1019,10 +1019,10 @@ deftrait TraitA
 deftrait TraitB
   .b $ Fn Self (-> String)
 defn call-b (x)
-  hint-fn $ Fn T (-> String) (:generics T) (:where $ T TraitA)
+  fn-type $ Fn T (-> String) (:generics T) (:where $ T TraitA)
   &trait-call TraitB :b x
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   , call-b
   , &unit
 "#,
@@ -1033,10 +1033,10 @@ defn main! ()
         r#"ns app.main
 defunion TextOrNum String Number
 defn count-it (v)
-  hint-fn $ Fn TextOrNum (-> Number)
+  fn-type $ Fn TextOrNum (-> Number)
   &trait-call calcit.core/Countable :count v
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  fn-type $ Fn (-> Unit)
   let ((_n (count-it |hi)))
     , &unit
 "#,
@@ -1077,7 +1077,7 @@ fn strict_specialized_map_contracts_reject_concrete_callbacks_for_open_payload()
     let main_schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Dynamic));
     let _strict = StrictTypesReset::enabled();
     let entries = load_snippet_entries_with_main_schema(
-      "let\n    consume $ fn (xs)\n      hint-fn $ Fn (List Dynamic) (-> Dynamic)\n      map xs $ fn (value)\n        hint-fn $ Fn Number (-> Number)\n        + value 1\n  consume $ [] 1",
+      "let\n    consume $ fn (xs)\n      fn-type $ Fn (List Dynamic) (-> Dynamic)\n      map xs $ fn (value)\n        fn-type $ Fn Number (-> Number)\n        + value 1\n  consume $ [] 1",
       Some(main_schema.clone()),
     );
     assert_check_err_contains(
@@ -1094,7 +1094,7 @@ fn strict_specialized_map_contracts_reject_concrete_callbacks_for_open_payload()
     );
 
     let option_entries = load_snippet_entries_with_main_schema(
-      "let\n    consume $ fn (value)\n      hint-fn $ Fn (Option Dynamic) (-> Dynamic)\n      value .map $ fn (item)\n        hint-fn $ Fn Number (-> Number)\n        + item 1\n  consume $ Option :some 1",
+      "let\n    consume $ fn (value)\n      fn-type $ Fn (Option Dynamic) (-> Dynamic)\n      value .map $ fn (item)\n        fn-type $ Fn Number (-> Number)\n        + item 1\n  consume $ Option :some 1",
       Some(main_schema),
     );
     assert_check_err_contains(
@@ -1123,11 +1123,11 @@ fn type_fail_typed_rest_spread_checks_the_list_element_contract() {
           };
           let snippet = if named {
             format!(
-              "defn accept ({parameters})\n  hint-fn $ Fn {fixed_types} & String (-> Unit)\n  , &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      items $ [] 1\n    {call}"
+              "defn accept ({parameters})\n  fn-type $ Fn {fixed_types} & String (-> Unit)\n  , &unit\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  let\n      items $ [] 1\n    {call}"
             )
           } else {
             format!(
-              "let\n    accept $ fn ({parameters})\n      hint-fn $ Fn {fixed_types} & String (-> Unit)\n      , &unit\n    items $ [] 1\n  {call}"
+              "let\n    accept $ fn ({parameters})\n      fn-type $ Fn {fixed_types} & String (-> Unit)\n      , &unit\n    items $ [] 1\n  {call}"
             )
           };
           let entries = load_snippet_entries(&snippet);

@@ -108,7 +108,7 @@ fn struct_callback_unbound_slot_reports_the_binding_and_field_location() {
         builtins::effects::init_effects_states();
         let mut snapshot = snapshot::Snapshot::default();
         let mut file = snapshot::create_file_from_snippet(
-          "def slot $ deftype-slot :op\n\ndef Handler $ fn (d!) &unit\n\ndefenum Op $ :inc\n\ndefstruct Props $ :on-click $ quote (JsNullish app.main/Handler)\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , slot\n    Props :on-click $ fn (d!)\n      d! $ Op :inc\n    , &unit",
+          "def slot $ deftype-slot :op\n\ndef Handler $ fn (d!) &unit\n\ndefenum Op $ :inc\n\ndefstruct Props $ :on-click $ quote (JsNullish app.main/Handler)\n\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , slot\n    Props :on-click $ fn (d!)\n      d! $ Op :inc\n    , &unit",
         )
         .expect("callback fixture should parse");
         // A named callback alias gets its contract from CodeEntry metadata,
@@ -162,19 +162,19 @@ fn struct_callback_unbound_slot_location_respects_macro_source_origins() {
       builtins::effects::init_effects_states();
       let (macro_code, body, expected_coord) = if generated {
         (
-          "defmacro into-props () $ quasiquote $ let\n    handler $ fn (d!)\n      hint-fn $ Fn\n        Fn *op $ -> Unit\n        -> Unit\n      , &unit\n  Props :on-click handler",
+          "defmacro into-props () $ quasiquote $ let\n    handler $ fn (d!)\n      fn-type $ Fn\n        Fn *op $ -> Unit\n        -> Unit\n      , &unit\n  Props :on-click handler",
           "  into-props",
           vec![5, 0],
         )
       } else {
         (
           "defmacro into-props (handler)\n  quasiquote $ Props :on-click ~handler",
-          "  let\n      handler $ fn (d!)\n        hint-fn $ Fn (Fn *op (-> Unit)) (-> Unit)\n        , &unit\n    into-props handler",
+          "  let\n      handler $ fn (d!)\n        fn-type $ Fn (Fn *op (-> Unit)) (-> Unit)\n        , &unit\n    into-props handler",
           vec![5, 2, 1],
         )
       };
       let snippet = format!(
-        "def slot $ deftype-slot :op\ndefstruct Props\n  :on-click $ quote $ Fn (Fn *op (-> Unit)) (-> Unit)\n{macro_code}\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , slot\n{body}\n  , &unit"
+        "def slot $ deftype-slot :op\ndefstruct Props\n  :on-click $ quote $ Fn (Fn *op (-> Unit)) (-> Unit)\n{macro_code}\ndefn main! ()\n  fn-type $ Fn (-> Unit)\n  , slot\n{body}\n  , &unit"
       );
       let mut file = snapshot::create_file_from_snippet(&snippet).expect("macro callback fixture should parse");
       annotate_snippet_macros(&mut file);
@@ -202,7 +202,7 @@ fn struct_callback_unbound_slot_location_respects_macro_source_origins() {
 fn calling_a_dynamic_value_requires_fn_narrowing() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "let\n    call-open $ fn (x)\n      hint-fn $ Fn Dynamic (-> Dynamic)\n      x 1\n    call-narrowed $ fn (x)\n      hint-fn $ Fn Dynamic (-> Dynamic)\n      if (fn? x) (x 1) nil\n    call-typed $ fn (g)\n      hint-fn $ Fn\n        Fn Number $ -> Number\n        -> Number\n      g 1\n    call-computed $ fn (x)\n      hint-fn $ Fn Dynamic (-> Dynamic)\n      (identity x) 1\n    call-threaded $ fn (x)\n      hint-fn $ Fn Dynamic (-> Dynamic)\n      -> 1 x\n  [] call-open call-narrowed call-typed call-computed call-threaded",
+      "let\n    call-open $ fn (x)\n      fn-type $ Fn Dynamic (-> Dynamic)\n      x 1\n    call-narrowed $ fn (x)\n      fn-type $ Fn Dynamic (-> Dynamic)\n      if (fn? x) (x 1) nil\n    call-typed $ fn (g)\n      fn-type $ Fn\n        Fn Number $ -> Number\n        -> Number\n      g 1\n    call-computed $ fn (x)\n      fn-type $ Fn Dynamic (-> Dynamic)\n      (identity x) 1\n    call-threaded $ fn (x)\n      fn-type $ Fn Dynamic (-> Dynamic)\n      -> 1 x\n  [] call-open call-narrowed call-typed call-computed call-threaded",
     );
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
 
@@ -228,7 +228,7 @@ fn calling_a_dynamic_value_requires_fn_narrowing() {
 fn literal_equality_narrows_only_the_true_branch() {
   run_with_large_stack(|| {
     let probe = |params: &str, schema: &str, body: &str| {
-      format!("let\n    probe $ fn ({params})\n      hint-fn $ {schema}\n      {body}\n  , probe")
+      format!("let\n    probe $ fn ({params})\n      fn-type $ {schema}\n      {body}\n  , probe")
     };
     for (label, snippet, passes) in [
       ("tag", probe("x", "Fn Dynamic (-> Tag)", "if (&= x :a) x :b"), true),
@@ -262,7 +262,7 @@ fn literal_equality_narrows_only_the_true_branch() {
 #[test]
 fn value_position_nil_branch_is_a_strict_error() {
   run_with_large_stack(|| {
-    let number_fn = |body: &str, ret: &str| format!("fn (x) (hint-fn $ Fn Number (-> {ret})) {body}");
+    let number_fn = |body: &str, ret: &str| format!("fn (x) (fn-type $ Fn Number (-> {ret})) {body}");
     let compile = |function: String| {
       let entries = load_snippet_entries(&format!("let\n    probe $ {function}\n  probe 1"));
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -370,7 +370,7 @@ fn library_macro_wrapping_caller_form_reports_implicit_nil_at_the_caller() {
     let library = "defmacro maybe (c x)\n  quasiquote $ if ~c ~x\n\ndefmacro maybe-nil (c x)\n  quasiquote $ if ~c ~x nil\n\ndefmacro quiet ()\n  quasiquote $ if (> 1 0) |a";
     let compile = |body: &str| {
       let snippet = format!(
-        "ns app.main $ :require $ lib.core :refer (maybe maybe-nil quiet)\n\nlet\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> String)\n      , {body}\n  probe true"
+        "ns app.main $ :require $ lib.core :refer (maybe maybe-nil quiet)\n\nlet\n    probe $ fn (flag)\n      fn-type $ Fn Bool (-> String)\n      , {body}\n  probe true"
       );
       let entries = load_snippet_entries_with_library("lib.core", library, &snippet);
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -402,7 +402,7 @@ fn library_macro_wrapping_caller_form_reports_implicit_nil_at_the_caller() {
 #[test]
 fn nil_branch_live_payload_still_checks_against_the_contract() {
   run_with_large_stack(|| {
-    let nullable_return = |body: &str| format!("fn (flag) (hint-fn $ Fn Bool (-> $ JsNullish Number)) {body}");
+    let nullable_return = |body: &str| format!("fn (flag) (fn-type $ Fn Bool (-> $ JsNullish Number)) {body}");
     let cases = [
       ("wrong-live-payload", false, nullable_return("(if flag |bad nil)"), Some("E_FN_RETURN_TYPE_MISMATCH")),
       ("wrong-reversed-payload", false, nullable_return("(if flag nil |bad)"), Some("E_FN_RETURN_TYPE_MISMATCH")),
@@ -412,7 +412,7 @@ fn nil_branch_live_payload_still_checks_against_the_contract() {
       (
         "wrong-argument-payload",
         false,
-        "fn (flag) (hint-fn $ Fn Bool (-> Unit)) $ let ((take $ fn (v) (hint-fn $ Fn (JsNullish Number) (-> Unit)) &unit)) $ take $ if flag |bad nil".to_owned(),
+        "fn (flag) (fn-type $ Fn Bool (-> Unit)) $ let ((take $ fn (v) (fn-type $ Fn (JsNullish Number) (-> Unit)) &unit)) $ take $ if flag |bad nil".to_owned(),
         Some("E_FN_ARG_TYPE_MISMATCH"),
       ),
     ];
@@ -574,7 +574,7 @@ fn dynamic_returns_and_top_level_defs_reject_two_arg_if_while_allowing_unit_and_
     for (label, snippet, target_def) in [
       (
         "dynamic-return-missing-else",
-        "defn probe (flag)\n  hint-fn $ Fn Bool (-> Dynamic)\n  if flag 1\n\ndefn main! () (probe true)",
+        "defn probe (flag)\n  fn-type $ Fn Bool (-> Dynamic)\n  if flag 1\n\ndefn main! () (probe true)",
         "probe",
       ),
       (
@@ -593,12 +593,12 @@ fn dynamic_returns_and_top_level_defs_reject_two_arg_if_while_allowing_unit_and_
     for (label, snippet, target_def) in [
       (
         "dynamic-return-explicit-nil-join",
-        "defn probe (flag)\n  hint-fn $ Fn Bool (-> Dynamic) (:open :host)\n  if flag 1 nil\n\ndefn main! () (probe true)",
+        "defn probe (flag)\n  fn-type $ Fn Bool (-> Dynamic) (:open :host)\n  if flag 1 nil\n\ndefn main! () (probe true)",
         "probe",
       ),
       (
         "dynamic-return-unit-only-if",
-        "defn probe (flag)\n  hint-fn $ Fn Bool (-> Dynamic)\n  if flag $ println |ok\n\ndefn main! () (probe true)",
+        "defn probe (flag)\n  fn-type $ Fn Bool (-> Dynamic)\n  if flag $ println |ok\n\ndefn main! () (probe true)",
         "probe",
       ),
       (
@@ -655,35 +655,35 @@ fn unit_return_rejects_value_if_branches_even_without_proof_audit() {
     for (label, snippet) in [
       (
         "dynamic-missing-else",
-        "let\n    probe-dyn $ fn (flag x)\n      hint-fn $ Fn Bool Dynamic (-> Unit)\n      if flag x\n  probe-dyn true 42",
+        "let\n    probe-dyn $ fn (flag x)\n      fn-type $ Fn Bool Dynamic (-> Unit)\n      if flag x\n  probe-dyn true 42",
       ),
       (
         "generic-missing-else",
-        "let\n    probe-generic $ fn (flag x)\n      hint-fn $ Fn Bool T (-> Unit) (:generics T)\n      if flag x\n  probe-generic true 42",
+        "let\n    probe-generic $ fn (flag x)\n      fn-type $ Fn Bool T (-> Unit) (:generics T)\n      if flag x\n  probe-generic true 42",
       ),
       (
         "let-bound-dynamic-missing-else",
-        "let\n    probe-let $ fn (flag x)\n      hint-fn $ Fn Bool Dynamic (-> Unit)\n      let ((y x)) (if flag y)\n  probe-let true 42",
+        "let\n    probe-let $ fn (flag x)\n      fn-type $ Fn Bool Dynamic (-> Unit)\n      let ((y x)) (if flag y)\n  probe-let true 42",
       ),
       (
         "do-tail-missing-else",
-        "let\n    probe-do $ fn (flag x)\n      hint-fn $ Fn Bool Dynamic (-> Unit)\n      do (echo |ok) (if flag x)\n  probe-do true 42",
+        "let\n    probe-do $ fn (flag x)\n      fn-type $ Fn Bool Dynamic (-> Unit)\n      do (echo |ok) (if flag x)\n  probe-do true 42",
       ),
       (
         "match-branch-missing-else",
-        "let\n    probe-match $ fn (opt x)\n      hint-fn $ Fn (Option Number) Dynamic (-> Unit)\n      match opt\n        (:some v) (if (> v 0) x)\n        (:none) &unit\n  probe-match (Some 1) 42",
+        "let\n    probe-match $ fn (opt x)\n      fn-type $ Fn (Option Number) Dynamic (-> Unit)\n      match opt\n        (:some v) (if (> v 0) x)\n        (:none) &unit\n  probe-match (Some 1) 42",
       ),
       (
         "try-body-missing-else",
-        "let\n    probe-try $ fn (flag x)\n      hint-fn $ Fn Bool Dynamic (-> Unit)\n      try (if flag x) (fn (_e) &unit)\n  probe-try true 42",
+        "let\n    probe-try $ fn (flag x)\n      fn-type $ Fn Bool Dynamic (-> Unit)\n      try (if flag x) (fn (_e) &unit)\n  probe-try true 42",
       ),
       (
         "nil-missing-else-unit-return",
-        "let\n    probe-nil $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      if flag nil\n  probe-nil true",
+        "let\n    probe-nil $ fn (flag)\n      fn-type $ Fn Bool (-> Unit)\n      if flag nil\n  probe-nil true",
       ),
       (
         "unresolved-branch-missing-else-unit-return",
-        "let\n    probe-unresolved $ fn (outer inner)\n      hint-fn $ Fn Bool Bool (-> Unit)\n      if outer (if inner 1 :other)\n  probe-unresolved true true",
+        "let\n    probe-unresolved $ fn (outer inner)\n      fn-type $ Fn Bool Bool (-> Unit)\n      if outer (if inner 1 :other)\n  probe-unresolved true true",
       ),
     ] {
       let err = preprocess_snippet(snippet)
@@ -695,31 +695,31 @@ fn unit_return_rejects_value_if_branches_even_without_proof_audit() {
     for (label, snippet) in [
       (
         "if-unit-call",
-        "let\n    emit! $ fn (m) (hint-fn $ Fn String (-> Unit)) &unit\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      if flag (emit! |ok)\n  probe false",
+        "let\n    emit! $ fn (m) (fn-type $ Fn String (-> Unit)) &unit\n    probe $ fn (flag)\n      fn-type $ Fn Bool (-> Unit)\n      if flag (emit! |ok)\n  probe false",
       ),
       (
         "when-unit-call",
-        "let\n    emit! $ fn (m) (hint-fn $ Fn String (-> Unit)) &unit\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      when flag (emit! |ok)\n  probe false",
+        "let\n    emit! $ fn (m) (fn-type $ Fn String (-> Unit)) &unit\n    probe $ fn (flag)\n      fn-type $ Fn Bool (-> Unit)\n      when flag (emit! |ok)\n  probe false",
       ),
       (
         "when-not-unit-call",
-        "let\n    emit! $ fn (m) (hint-fn $ Fn String (-> Unit)) &unit\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      when-not flag (emit! |ok)\n  probe true",
+        "let\n    emit! $ fn (m) (fn-type $ Fn String (-> Unit)) &unit\n    probe $ fn (flag)\n      fn-type $ Fn Bool (-> Unit)\n      when-not flag (emit! |ok)\n  probe true",
       ),
       (
         "if-not-unit-call",
-        "let\n    emit! $ fn (m) (hint-fn $ Fn String (-> Unit)) &unit\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      if-not flag (emit! |ok)\n  probe true",
+        "let\n    emit! $ fn (m) (fn-type $ Fn String (-> Unit)) &unit\n    probe $ fn (flag)\n      fn-type $ Fn Bool (-> Unit)\n      if-not flag (emit! |ok)\n  probe true",
       ),
       (
         "if-diverge",
-        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      if flag (raise |boom)\n  probe false",
+        "let\n    probe $ fn (flag)\n      fn-type $ Fn Bool (-> Unit)\n      if flag (raise |boom)\n  probe false",
       ),
       (
         "statement-before-unit",
-        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      do (if flag 42) &unit\n  probe true",
+        "let\n    probe $ fn (flag)\n      fn-type $ Fn Bool (-> Unit)\n      do (if flag 42) &unit\n  probe true",
       ),
       (
         "tail-recur-unit",
-        "let\n    emit! $ fn (n) (hint-fn $ Fn Number (-> Unit)) &unit\n    loop! $ fn (i)\n      hint-fn $ Fn Number (-> Unit)\n      if (< i 3) $ do (emit! i) (recur (+ i 1))\n  loop! 0",
+        "let\n    emit! $ fn (n) (fn-type $ Fn Number (-> Unit)) &unit\n    loop! $ fn (i)\n      fn-type $ Fn Number (-> Unit)\n      if (< i 3) $ do (emit! i) (recur (+ i 1))\n  loop! 0",
       ),
     ] {
       let (res, warnings) = preprocess_snippet(snippet);
@@ -733,7 +733,7 @@ fn unit_return_rejects_value_if_branches_even_without_proof_audit() {
 fn unwrap_or_nil_on_an_open_option_reports_the_erasure() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "let\n    erase-method $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic)\n      .unwrap-or (get m :a) nil\n    erase-postfix $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic)\n      let\n          a $ get m :a\n        a .unwrap-or nil\n    erase-call $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic)\n      option:unwrap-or (get m :a) nil\n    erase-match $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic)\n      match (get m :a)\n        (:some v) v\n        (:none) nil\n    keep-match $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic)\n      match (get m :a)\n        (:some v) v\n        (:none) 0\n    to-host $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic)\n        -> $ JsNullish Dynamic\n      .unwrap-or (get m :a) nil\n    keep-option $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic)\n      get m :a\n    with-default $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic)\n      .unwrap-or (get m :a) 0\n  [] erase-method erase-postfix erase-call erase-match keep-match to-host keep-option with-default",
+      "let\n    erase-method $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> Dynamic)\n      .unwrap-or (get m :a) nil\n    erase-postfix $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> Dynamic)\n      let\n          a $ get m :a\n        a .unwrap-or nil\n    erase-call $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> Dynamic)\n      option:unwrap-or (get m :a) nil\n    erase-match $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> Dynamic)\n      match (get m :a)\n        (:some v) v\n        (:none) nil\n    keep-match $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> Dynamic)\n      match (get m :a)\n        (:some v) v\n        (:none) 0\n    to-host $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic)\n        -> $ JsNullish Dynamic\n      .unwrap-or (get m :a) nil\n    keep-option $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> Dynamic)\n      get m :a\n    with-default $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> Dynamic)\n      .unwrap-or (get m :a) 0\n  [] erase-method erase-postfix erase-call erase-match keep-match to-host keep-option with-default",
     );
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
     let _ = runner::preprocess::take_advisories();
@@ -957,7 +957,7 @@ fn option_erased_to_nil_is_exempt_only_as_a_direct_host_argument() {
 fn option_erased_to_nil_suggests_rewrites_that_keep_results() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "let\n    with-or $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic)\n      or (.unwrap-or (get m :a) nil) 1\n    with-if $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> String)\n      if (.unwrap-or (get m :a) nil) |yes |no\n    with-nil $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> Bool)\n      nil? $ (get m :a) .unwrap-or nil\n    with-match $ fn (m d)\n      hint-fn $ Fn (Map Tag Dynamic) String (-> Dynamic)\n      or\n        match (get m :a)\n          (:some x) (str x)\n          (:none) nil\n        , d\n    with-capture $ fn (m v)\n      hint-fn $ Fn (Map Tag Dynamic) Dynamic (-> Dynamic)\n      or (.unwrap-or (get m :a) nil) v |z\n    shadowed $ fn (m x)\n      hint-fn $ Fn (Map Tag Dynamic) String (-> Dynamic)\n      or\n        match (get m :a)\n          (:some x) (str x)\n          (:none) nil\n        , x\n    with-str $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> String)\n      str $ .unwrap-or (get m :a) nil\n  [] with-or with-if with-nil with-match with-capture shadowed with-str",
+      "let\n    with-or $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> Dynamic)\n      or (.unwrap-or (get m :a) nil) 1\n    with-if $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> String)\n      if (.unwrap-or (get m :a) nil) |yes |no\n    with-nil $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> Bool)\n      nil? $ (get m :a) .unwrap-or nil\n    with-match $ fn (m d)\n      fn-type $ Fn (Map Tag Dynamic) String (-> Dynamic)\n      or\n        match (get m :a)\n          (:some x) (str x)\n          (:none) nil\n        , d\n    with-capture $ fn (m v)\n      fn-type $ Fn (Map Tag Dynamic) Dynamic (-> Dynamic)\n      or (.unwrap-or (get m :a) nil) v |z\n    shadowed $ fn (m x)\n      fn-type $ Fn (Map Tag Dynamic) String (-> Dynamic)\n      or\n        match (get m :a)\n          (:some x) (str x)\n          (:none) nil\n        , x\n    with-str $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> String)\n      str $ .unwrap-or (get m :a) nil\n  [] with-or with-if with-nil with-match with-capture shadowed with-str",
     );
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
     let _ = runner::preprocess::take_advisories();
@@ -997,7 +997,7 @@ fn option_erased_to_nil_suggests_rewrites_that_keep_results() {
 fn option_erased_to_nil_rewrites_only_core_consumers() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "let\n    or $ fn (a b)\n      hint-fn $ Fn Dynamic Dynamic (-> Dynamic)\n      , b\n    local-or $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic)\n      or (.unwrap-or (get m :a) nil) 1\n    bare-if $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic) (-> Dynamic)\n      if (.unwrap-or (get m :a) nil) |yes\n  [] local-or bare-if",
+      "let\n    or $ fn (a b)\n      fn-type $ Fn Dynamic Dynamic (-> Dynamic)\n      , b\n    local-or $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> Dynamic)\n      or (.unwrap-or (get m :a) nil) 1\n    bare-if $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic) (-> Dynamic)\n      if (.unwrap-or (get m :a) nil) |yes\n  [] local-or bare-if",
     );
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
     let _ = runner::preprocess::take_advisories();
@@ -1019,7 +1019,7 @@ fn option_erased_to_nil_rewrites_only_core_consumers() {
 fn option_erased_in_a_js_nullish_function_initializer_is_not_exempt() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "let\n    to-host-let $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic)\n        -> $ JsNullish Dynamic\n      let\n          x 1\n        .unwrap-or (get m :a) nil\n    to-host-do $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic)\n        -> $ JsNullish Dynamic\n      do 1 $ .unwrap-or (get m :a) nil\n    to-host-match $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic)\n        -> $ JsNullish Dynamic\n      match (get m :a)\n        (:some v) v\n        (:none) nil\n    business-in-nullish $ fn (m)\n      hint-fn $ Fn (Map Tag Dynamic)\n        -> $ JsNullish Dynamic\n      let\n          ignored $ .unwrap-or (get m :a) nil\n        , nil\n  [] to-host-let to-host-do to-host-match business-in-nullish",
+      "let\n    to-host-let $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic)\n        -> $ JsNullish Dynamic\n      let\n          x 1\n        .unwrap-or (get m :a) nil\n    to-host-do $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic)\n        -> $ JsNullish Dynamic\n      do 1 $ .unwrap-or (get m :a) nil\n    to-host-match $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic)\n        -> $ JsNullish Dynamic\n      match (get m :a)\n        (:some v) v\n        (:none) nil\n    business-in-nullish $ fn (m)\n      fn-type $ Fn (Map Tag Dynamic)\n        -> $ JsNullish Dynamic\n      let\n          ignored $ .unwrap-or (get m :a) nil\n        , nil\n  [] to-host-let to-host-do to-host-match business-in-nullish",
     );
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
     let _ = runner::preprocess::take_advisories();
@@ -1048,7 +1048,7 @@ fn option_erased_in_a_js_nullish_function_initializer_is_not_exempt() {
 /// #2233: legacy `Optional<T>` was removed in 0.33.0. Loading a Snapshot that
 /// still spells it fails once with `E_LEGACY_SYNTAX`, listing every
 /// position (struct fields, enum payloads, a `def` value schema, a local
-/// `hint-fn`, `assert-type` and a decoder target) while the `Option<T>` forms
+/// `fn-type`, `assert-type` and a decoder target) while the `Option<T>` forms
 /// stay unlisted.
 #[test]
 fn legacy_optional_is_rejected_when_loading() {
@@ -1112,7 +1112,7 @@ fn generic_return_kind_guard_cannot_forge_payload_type() {
     let _strict = StrictTypesReset::enabled();
     let forge = |branch: &str| {
       format!(
-        "let\n    forge $ fn (x)\n      hint-fn $ Fn T (-> T) (:generics T)\n      if (list? x) {branch} $ raise |expected-list\n  , &unit"
+        "let\n    forge $ fn (x)\n      fn-type $ Fn T (-> T) (:generics T)\n      if (list? x) {branch} $ raise |expected-list\n  , &unit"
       )
     };
     // A kind guard on `x: T` says nothing about the members `T` was bound to.
@@ -1242,7 +1242,7 @@ fn type_fail_tuple_reads_and_list_operations_report_tuple_diagnostics() {
 }
 
 /// A type name that resolves to nothing fails the check in a schema, a
-/// `hint-fn` and an `assert-type`, and the error names the nearest real
+/// `fn-type` and an `assert-type`, and the error names the nearest real
 /// type (#2691). `Self` outside a `deftrait` / `defimpl` is also rejected (#2727).
 #[test]
 fn strict_type_fail_unknown_type_name_suggests_candidates() {
@@ -1401,7 +1401,7 @@ fn broad_type_notes_name_the_type_checked_calls_pass() {
       .filter(|advisory| advisory.code() == Some("E_BROAD_TYPE"))
       .map(|advisory| (advisory.location().def.to_string(), advisory.hint().map(str::to_owned)))
       .collect::<Vec<_>>();
-    // A `hint-fn` inside a body adds its own note without a slot; the
+    // A `fn-type` inside a body adds its own note without a slot; the
     // schema's note is the one that can carry a candidate.
     let hint = |def: &str| {
       let mut own = notes.iter().filter(|(name, _)| name == def).peekable();
@@ -1448,7 +1448,7 @@ fn strict_nil_compression_0_64_rejects_nil_types_literals_and_nil_to_option() {
     for (label, snippet) in [
       ("assert-type Nil", "defn main! () (assert-type &unit Nil)"),
       ("assert-type :nil", "defn main! () (assert-type &unit :nil)"),
-      ("hint-fn Nil return", "defn main! ()\n  hint-fn $ Fn (-> Nil)\n  , &unit"),
+      ("fn-type Nil return", "defn main! ()\n  fn-type $ Fn (-> Nil)\n  , &unit"),
       ("defstruct field Nil", "defstruct Box (:v Nil)\ndefn main! () (Box :v &unit)"),
       ("defenum payload Nil", "defenum E (:a Nil)\ndefn main! () (E :a &unit)"),
     ] {
@@ -1474,7 +1474,7 @@ fn strict_nil_compression_0_64_rejects_nil_types_literals_and_nil_to_option() {
 
     // `:nil` as a data Tag literal or defenum variant name remains allowed.
     let valid_tag_and_variant =
-      "defenum RecList (:nil) (:cons Number)\ndefn main! ()\n  hint-fn $ Fn (-> Tag)\n  let ((_r (RecList :nil))) :nil";
+      "defenum RecList (:nil) (:cons Number)\ndefn main! ()\n  fn-type $ Fn (-> Tag)\n  let ((_r (RecList :nil))) :nil";
     let entries = load_snippet_entries(valid_tag_and_variant);
     run_check_only(&entries).expect(":nil tag and defenum variant name must remain valid");
 
@@ -1497,11 +1497,11 @@ fn strict_nil_compression_0_64_rejects_nil_types_literals_and_nil_to_option() {
     for (label, snippet) in [
       (
         "js-ffi boundary",
-        "defn make-nullish (flag)\n  hint-fn $ Fn Bool (-> (JsNullish Number)) (:features :js-ffi)\n  if flag 1 nil\ndefn main! ()\n  hint-fn $ Fn (-> Unit) (:features :js-ffi)\n  let ((_v (make-nullish false))) &unit",
+        "defn make-nullish (flag)\n  fn-type $ Fn Bool (-> (JsNullish Number)) (:features :js-ffi)\n  if flag 1 nil\ndefn main! ()\n  fn-type $ Fn (-> Unit) (:features :js-ffi)\n  let ((_v (make-nullish false))) &unit",
       ),
       (
         "open host boundary",
-        "defn main! ()\n  hint-fn $ Fn (-> Dynamic) (:open :host)\n  if true 1 nil",
+        "defn main! ()\n  fn-type $ Fn (-> Dynamic) (:open :host)\n  if true 1 nil",
       ),
     ] {
       let entries = load_snippet_entries(snippet);
@@ -1511,14 +1511,14 @@ fn strict_nil_compression_0_64_rejects_nil_types_literals_and_nil_to_option() {
     // 3. `nil->option` was removed from `calcit.core` in 0.65.0 and must fail with
     //    E_REMOVED_CORE_FUNCTION everywhere (direct call, first-class ref, and `(:open :host)`).
     for (label, snippet) in [
-      ("ordinary", "defn main! ()\n  hint-fn $ Fn (-> (Option Number))\n  nil->option 1"),
+      ("ordinary", "defn main! ()\n  fn-type $ Fn (-> (Option Number))\n  nil->option 1"),
       (
         "aliased",
-        "defn main! ()\n  hint-fn $ Fn (-> (Option Number))\n  let ((f nil->option))\n    f 1",
+        "defn main! ()\n  fn-type $ Fn (-> (Option Number))\n  let ((f nil->option))\n    f 1",
       ),
       (
         "host-open",
-        "defn main! ()\n  hint-fn $ Fn (-> (Option Number)) (:open :host)\n  nil->option (if true 1 nil)",
+        "defn main! ()\n  fn-type $ Fn (-> (Option Number)) (:open :host)\n  nil->option (if true 1 nil)",
       ),
     ] {
       let entries = load_snippet_entries(snippet);

@@ -684,7 +684,7 @@ fn legacy_optional_is_found_in_type_positions_only() {
       "defenum Choice (:maybe $ quote $ calcit.core/Optional String)",
       Some("calcit.core/Optional String"),
     ),
-    ("fn (x) (hint-fn $ Fn (Optional Bool) (-> String)) x", Some("Optional Bool")),
+    ("fn (x) (fn-type $ Fn (Optional Bool) (-> String)) x", Some("Optional Bool")),
     ("assert-type x $ quote $ Optional Number", Some("Optional Number")),
     ("decode-map-as m $ :: 'Optional 'String", Some(":: 'Optional 'String")),
     ("assert-type x $ :optional :number", Some(":optional :number")),
@@ -1159,7 +1159,7 @@ fn fn_rest_spelling_hits_find_bare_rest_markers_in_schemas_only() {
         :schema $ quote $ Fn (Fn & String (-> Unit)) (-> Unit)
       'grouped $ %{} 'CodeEntry (:doc |) (:examples $ [])
         :code $ quote $ defn grouped (& xs)
-          hint-fn $ Fn & Number (-> Number)
+          fn-type $ Fn & Number (-> Number)
           , xs
         :schema $ quote $ Fn (& Number) (-> Number)
     :ns $ %{} 'NsEntry (:doc |)
@@ -1418,7 +1418,7 @@ fn format_shortens_fully_qualified_schema_type_names() {
           :examples $ []
           :schema $ quote $ Fn app.main/Local app.lib/Pt app.lib/Box app.main/Number (-> Number)
         |h $ %{} :CodeEntry (:doc |)
-          :code $ quote (defn h (a) (assert-type a 'app.main/Local) (assert-type a 'app.lib/Pt) (assert-type a 'app.lib/Box) (assert-type a 'app.main/Result) (fn (x) (hint-fn $ Fn app.lib/Pt (-> Number)) 1) a)
+          :code $ quote (defn h (a) (assert-type a 'app.main/Local) (assert-type a 'app.lib/Pt) (assert-type a 'app.lib/Box) (assert-type a 'app.main/Result) (fn (x) (fn-type $ Fn app.lib/Pt (-> Number)) 1) a)
           :examples $ []
           :schema nil
         |k $ %{} :CodeEntry (:doc |)
@@ -1461,7 +1461,7 @@ fn format_shortens_fully_qualified_schema_type_names() {
     "assert-type a Pt",
     "assert-type a l2/Box",
     "assert-type a 'app.main/Result",
-    "hint-fn $ Fn Pt",
+    "fn-type $ Fn Pt",
   ] {
     assert!(h.contains(expected), "{expected}: {h}");
   }
@@ -1509,7 +1509,7 @@ fn format_keeps_long_option_forms_where_shorthand_would_change_meaning() {
 #[test]
 fn format_canonicalizes_legacy_type_tags_only_in_type_positions() {
   let typed = parse_one(
-    "defn example (value) :string\n  hint-fn $ {} (:args $ [] :number) (:return $ :: :list :string)\n  assert-type value :string\n  unsafe-coerce value $ :: :ref :bool",
+    "defn example (value) :string\n  fn-type $ {} (:args $ [] :number) (:return $ :: :list :string)\n  assert-type value :string\n  unsafe-coerce value $ :: :ref :bool",
   );
   let enum_decl = parse_one("defenum Result (:ok :string) (:err :tag)");
   let ordinary_data = parse_one("def config $ {} (:kind :string)");
@@ -1624,15 +1624,15 @@ fn format_migrates_canonical_type_positions_to_bare_types() {
   let cases = [
     ("assert-type xs $ :: 'List 'Number", "assert-type xs $ List Number"),
     (
-      "hint-fn $ {} (:args $ [] 'T) (:return 'T) (:generics $ [] 'T)",
-      "hint-fn $ Fn T (-> T) (:generics T)",
+      "fn-type $ {} (:args $ [] 'T) (:return 'T) (:generics $ [] 'T)",
+      "fn-type $ Fn T (-> T) (:generics T)",
     ),
-    ("hint-fn $ {} (:async true)", "hint-fn Async"),
-    ("hint-fn $ quote $ Fn T (-> T) (:generics T)", "hint-fn $ Fn T (-> T) (:generics T)"),
-    ("hint-fn f $ quote $ Fn Number (-> Number)", "hint-fn f $ Fn Number (-> Number)"),
+    ("fn-type $ {} (:async true)", "fn-type Async"),
+    ("fn-type $ quote $ Fn T (-> T) (:generics T)", "fn-type $ Fn T (-> T) (:generics T)"),
+    ("fn-type f $ quote $ Fn Number (-> Number)", "fn-type f $ Fn Number (-> Number)"),
     (
-      "hint-fn f $ {} (:args $ [] 'Number) (:return 'Number)",
-      "hint-fn f $ Fn Number (-> Number)",
+      "fn-type f $ {} (:args $ [] 'Number) (:return 'Number)",
+      "fn-type f $ Fn Number (-> Number)",
     ),
     ("defstruct Box (:items $ :: 'List 'Number)", "defstruct Box $ :items $ List Number"),
     (
@@ -1669,8 +1669,8 @@ fn format_migrates_canonical_type_positions_to_bare_types() {
     "decode-map-as raw $ Map Tag Number",
     "quote $ defunion U String (List Number)",
     "assert-type xs $ :: 'List Person",
-    "hint-fn $ {} $ :args ([] 'A)",
-    "hint-fn $ {} (:async false)",
+    "fn-type $ {} $ :args ([] 'A)",
+    "fn-type $ {} (:async false)",
     "quote $ assert-type xs $ :: 'List 'Number",
   ] {
     let node = parse_one(source);
@@ -1811,7 +1811,7 @@ fn broad_types_are_reported_with_their_place() {
     // The head of `Fn Fn (-> Unit)` takes arguments; its first argument is bare.
     (
       "nil",
-      "(defn main! (f) (hint-fn $ Fn Fn (-> Unit)) (f))",
+      "(defn main! (f) (fn-type $ Fn Fn (-> Unit)) (f))",
       vec![("", vec![3, 1, 1], "Fn", None)],
     ),
     (
@@ -1842,13 +1842,13 @@ fn broad_types_are_reported_with_their_place() {
   }
   // Concrete and signed types, quoted data and struct default values are not bare.
   for code in [
-    "(defn main! (x) (assert-type x $ List Number) (hint-fn $ Fn Number (-> String)) x)",
+    "(defn main! (x) (assert-type x $ List Number) (fn-type $ Fn Number (-> String)) x)",
     "(defn main! () (quote $ assert-type x 'Enum))",
     "(defstruct main! (:kind Tag :enum) (:on-change $ :: Fn String (-> Unit)))",
     "(defn main! (raw) (decode-map-as raw $ List mini/Item))",
     // `AnyFn` and `AnyStruct` are open on purpose (#2594).
     "(defstruct main! (:callback AnyFn) (:item AnyStruct))",
-    "(defn main! (f x) (hint-fn $ Fn AnyFn AnyStruct (-> AnyStruct)) (f x))",
+    "(defn main! (f x) (fn-type $ Fn AnyFn AnyStruct (-> AnyStruct)) (f x))",
   ] {
     assert_eq!(hits_for("nil", code), vec![], "{code}");
   }
@@ -1953,7 +1953,7 @@ fn strict_load_rejects_retired_type_syntax_and_points_to_format() {
       "$ quote $ Fn Dynamic (-> Dynamic)",
       "(defn main! (xs) (assert-type xs $ :: 'List Person))",
     ),
-    ("nil", "(defn main! (x) (hint-fn $ {} (:async false)) x)"),
+    ("nil", "(defn main! (x) (fn-type $ {} (:async false)) x)"),
   ] {
     load_snapshot_data(&mini_snapshot_with_def(schema, code), "mini.cirru").unwrap_or_else(|err| panic!("{schema} {code}: {err}"));
   }

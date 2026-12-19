@@ -53,7 +53,7 @@ try {
   // #2351: replay the previously erased unsupported call too. Exclusion
   // is not evidence of rejection, so inspect actual outcomes on every backend.
   const boundaryCases = [
-    ["calcit.core/hint-fn#typed-callable-to-open-storage", ["native", "js", "wasm", "wasi"],
+    ["calcit.core/fn-type#typed-callable-to-open-storage", ["native", "js", "wasm", "wasi"],
       null, null],
   ];
   const boundaryBackends = process.env.WASMTIME_CLI ? ["native", "js", "wasm", "wasi"] : ["native", "js", "wasm"];
@@ -108,7 +108,7 @@ try {
   // #2351: a known Bool result cannot erase the producer's failure. Keep
   // the shared Calcit assertion on its definition; this probes host traps.
   run(snapshot, "edit", "def", "calcit.nil-predicate/fail-predicate", "--input-format", "cirru", "--code",
-    "quote $ defwasm-export fail-predicate () $ let\n    produce $ fn ()\n      hint-fn $ Fn (-> Bool)\n      raise |predicate-must-run\n  bool? $ produce");
+    "quote $ defwasm-export fail-predicate () $ let\n    produce $ fn ()\n      fn-type $ Fn (-> Bool)\n      raise |predicate-must-run\n  bool? $ produce");
   run(snapshot, "edit", "schema", "calcit.nil-predicate/fail-predicate", "--input-format", "cirru", "--code",
     "quote $ Fn (-> Bool) (:open :reflect)");
   const entry = [snapshot, "--init-fn", "calcit.nil-predicate/run-tests", "--reload-fn", "calcit.nil-predicate/run-tests"];
@@ -209,7 +209,7 @@ try {
     JSON.stringify(["defwasm-export", "shadow-value", ["x"], ["let", [
       // Keep this predicate polymorphic so WASM must specialize the shadowed
       // parameter. An inferred Number would make the nil check statically dead.
-      ["f", ["fn", ["x"], ["hint-fn", ["Fn", "T", ["->", "Bool"], [":generics", "T"], [":open", ":reflect"]]], ["non-nil?", "x"]]],
+      ["f", ["fn", ["x"], ["fn-type", ["Fn", "T", ["->", "Bool"], [":generics", "T"], [":open", ":reflect"]]], ["non-nil?", "x"]]],
     ], ["f", ["dynamic-number"]]]]));
   run(shadowSnapshot, "edit", "schema", "calcit.nil-predicate/shadow-value", "--input-format", "cirru", "--code",
     "quote $ Fn String (-> Bool) (:open :reflect)");

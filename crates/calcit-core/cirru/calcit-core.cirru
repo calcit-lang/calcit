@@ -9826,7 +9826,7 @@
                   .label $ quote $ Fn (-> String)
             :tags $ #{} :core :unit
         'deftype $ %{} 'CodeEntry
-          :doc "|定义类型别名：(deftype Name Type) 或带泛型的 (deftype Name (:generics A B) Type)，Type 按类型语法读取，如 `Tuple Number Number Number`。在 schema、hint-fn、assert-type 里写 Name 或 (Name Arg ...) 时展开成 Type；泛型参数个数必须一致。运行时值是 quote 后的类型表达式，只用于查看。"
+          :doc "|定义类型别名：(deftype Name Type) 或带泛型的 (deftype Name (:generics A B) Type)，Type 按类型语法读取，如 `Tuple Number Number Number`。在 schema、fn-type、assert-type 里写 Name 或 (Name Arg ...) 时展开成 Type；泛型参数个数必须一致。运行时值是 quote 后的类型表达式，只用于查看。"
           :code $ quote $ defmacro deftype (name & clauses)
             assert "|deftype expects the alias name as a symbol" $ symbol? name
             &let
@@ -11683,7 +11683,7 @@
                 , &unit
             :tags $ #{} :core :unit
         'fn-type $ %{} 'CodeEntry
-          :doc "|优先在拥有源码的 fn/defn 函数体内使用 (fn-type schema)，由编译器检查函数实现的参数和返回合同。类型直接写在 fn-type 后面，不需要 quote：`fn-type $ Fn 参数… (-> 返回)`，可带 :generics、:where、:async、:features 子句；只标记异步时写 `fn-type Async`。旧的 `hint-fn` 命名以及 Map/quote 写法仍短期兼容，`calcit edit format` 会自动改写为 `fn-type`。\n表达式本身返回 &unit（Unit），不创建、包装或返回函数；需要传递回调时直接传递函数值，并将 fn-type 写在该函数体中。\n限制：错误 wrapper、参数数量或旧子句写法会在预处理时拒绝；声明合同不替代动态值的可调用性证明。"
+          :doc "|优先在拥有源码的 fn/defn 函数体内使用 (fn-type schema)，由编译器检查函数实现的参数和返回合同。类型直接写在 fn-type 后面，不需要 quote：`fn-type $ Fn 参数… (-> 返回)`，可带 :generics、:where、:async、:features 子句；只标记异步时写 `fn-type Async`。旧名 `hint-fn` 已于 0.69.0 退役（报 `E_REMOVED_SYNTAX`），可用 `calcit edit format` 自动改写为 `fn-type`。\n表达式本身返回 &unit（Unit），不创建、包装或返回函数；需要传递回调时直接传递函数值，并将 fn-type 写在该函数体中。\n限制：错误 wrapper、参数数量或旧子句写法会在预处理时拒绝；声明合同不替代动态值的可调用性证明。"
           :code $ quote &runtime-implementation
           :examples $ []
             quote $ let
@@ -11707,14 +11707,64 @@
                     fn-type $ Fn Number $ -> Number
                     , x
                   keep $ fn (callback)
-                    fn-type $ Fn
-                      Fn Number $ -> Number
-                      -> $ Fn Number $ -> Number
+                    fn-type $ Fn AnyFn $ -> AnyFn
                     , callback
                 assert= 3 $
                   keep pass-number
                   , 3
               :tags $ #{} :return-boundary
+            %{} 'TestEntry (:name |dynamic-storage-return-contract)
+              :code $ quote $ let
+                  keep $ fn (value)
+                    fn-type $ Fn Dynamic $ -> Dynamic
+                    , value
+                assert= |hello $ keep |hello
+                assert= ([] 1 2)
+                  keep $ [] 1 2
+              :tags $ #{} :return-boundary
+            %{} 'TestEntry (:name |explicit-unit-return-contract)
+              :code $ quote $ let
+                  finish $ fn (callback)
+                    fn-type $ Fn AnyFn $ -> Unit
+                    , &unit
+                assert= &unit $ finish $ fn (x) x
+              :tags $ #{} :return-boundary
+            %{} 'TestEntry (:name |fixed-callback-call-contract)
+              :code $ quote $ let
+                  apply-one $ fn (callback value)
+                    fn-type $ Fn
+                      Fn Number $ -> Number
+                      , Number $ -> Number
+                    callback value
+                assert= 4 $ apply-one
+                  fn (x) (+ x 1)
+                  , 3
+              :tags $ #{} :call-boundary
+            %{} 'TestEntry (:name |named-callback-call-contract)
+              :code $ quote $ let
+                  apply-one $ fn (callback value)
+                    fn-type $ Fn
+                      Fn Number $ -> Number
+                      , Number $ -> Number
+                    callback value
+                assert= 8 $ apply-one inc 7
+              :tags $ #{} :call-boundary
+            %{} 'TestEntry (:name |empty-list-call-contract)
+              :code $ quote $ let
+                  count-values $ fn (xs)
+                    fn-type $ Fn (List Number) (-> Number)
+                    .len xs
+                assert= 0 $ count-values $ []
+              :tags $ #{} :call-boundary
+            %{} 'TestEntry (:name |dynamic-storage-call-contract)
+              :code $ quote $ let
+                  keep $ fn (value)
+                    fn-type $ Fn Dynamic $ -> Dynamic
+                    , value
+                assert= |hello $ keep |hello
+                assert= ([] 1 2)
+                  keep $ [] 1 2
+              :tags $ #{} :call-boundary
             %{} 'TestEntry (:name |generic-callback-call-contract)
               :code $ quote $ let
                   apply-generic $ fn (callback value)
@@ -11743,7 +11793,7 @@
                   metadata $ fn-type $ Fn Number (-> Number)
                 assert-type metadata Unit
                 assert= &unit metadata
-              :tags $ #{} :hint-syntax :unit
+              :tags $ #{} :hint-value-boundary
             %{} 'TestEntry (:name |hinted-body-is-callable)
               :code $ quote $ let
                   invoke $ fn (callback)
@@ -11754,12 +11804,222 @@
                 assert= 4 $ invoke $ fn (x)
                   fn-type $ Fn Number $ -> Number
                   + x 1
-              :tags $ #{} :hint-syntax :unit
+              :tags $ #{} :hint-value-boundary
             %{} 'TestEntry (:name |trailing-body-metadata)
               :code $ quote $ let
                   f $ fn () 3 $ fn-type
                     Fn $ -> Number
                 assert= 3 $ f
+              :tags $ #{} :hint-value-boundary
+            %{} 'TestEntry (:name |typed-callable-to-open-storage)
+              :code $ quote $ let
+                  keep $ fn (callback)
+                    fn-type $ Fn AnyFn $ -> AnyFn
+                    , callback
+                  identity-number $ fn (x)
+                    fn-type $ Fn Number $ -> Number
+                    , x
+                assert= true $ fn? $ keep identity-number
+              :tags $ #{} :call-boundary :concrete-call-proof
+            %{} 'TestEntry (:name |checked-number-to-concrete-call)
+              :code $ quote $ let
+                  increment $ fn (n)
+                    fn-type $ Fn Number $ -> Number
+                    &+ n 1
+                  decode-and-increment $ fn (value)
+                    fn-type $ Fn Dynamic $ -> Number
+                    match (try-decode-map-as value 'Number)
+                      (:ok n) (increment n)
+                      (:err reason) (raise reason)
+                assert= 4 $ decode-and-increment 3
+              :tags $ #{} :call-boundary :concrete-call-proof
+            %{} 'TestEntry (:name |concrete-call-after-cond-expansion)
+              :code $ quote $ let
+                  choose $ fn (flag)
+                    fn-type $ Fn Bool $ -> Number
+                    cond (flag 1) (true 2)
+                assert= 1 $ choose true
+                assert= 2 $ choose false
+              :tags $ #{} :call-boundary :concrete-call-proof
+            %{} 'TestEntry (:name |literal-spread-call-contract)
+              :code $ quote $ let
+                  sink $ fn (n)
+                    fn-type $ Fn Number $ -> Number
+                    , n
+                assert= 3 $ sink & $ [] 3
+                assert= 4 $ &+ 1 & $ [] 3
+                assert= 3 $ &+ & ([] 1) 2
+                assert= 5 $ &+ & ([] 2) & $ [] 3
+                assert= 6 $ sink & ([]) 6
+              :tags $ #{} :call-boundary :concrete-call-proof
+            %{} 'TestEntry (:name |literal-spread-into-rest-local)
+              :code $ quote $ let
+                  collect $ fn (a & xs) (&list:count xs)
+                assert= 1 $ collect & $ [] 0 9
+                assert= 2 $ collect 0 & $ [] 8 9
+              :tags $ #{} :call-boundary
+            %{} 'TestEntry (:name |plain-call-into-rest-local)
+              :code $ quote $ let
+                  collect $ fn (a & xs) (&list:count xs)
+                assert= 1 $ collect 0 9
+                assert= 0 $ collect 0
+                assert= 3 $ collect 0 7 8 9
+              :tags $ #{} :call-boundary
+            %{} 'TestEntry (:name |iife-with-rest-param)
+              :code $ quote $ do
+                assert= 2 $
+                  fn (a & xs) (&list:count xs)
+                  , 1 2 3
+                assert= 0 $
+                  fn (a & xs) (&list:count xs)
+                  , 1
+                assert= 2 $
+                  fn (a & xs) (&list:count xs)
+                  , 1 2 3
+              :tags $ #{} :call-boundary
+            %{} 'TestEntry (:name |iife-rest-param-recur)
+              :code $ quote $ do
+                assert= 2 $
+                  fn (n & xs)
+                    if (&> n 0)
+                      recur (&- n 1) n n
+                      &list:count xs
+                  , 2
+              :tags $ #{} :call-boundary
+            %{} 'TestEntry (:name |rest-callee-in-hof)
+              :code $ quote $ do
+                assert= 6 $ foldl ([] 1 2 3) 0 +
+                assert= ([] 1 2)
+                  map ([] 1 2) +
+                assert= ([] 1 2)
+                  foldl ([] 1 2) ([]) conj
+                assert= ([] 1 2)
+                  foldl
+                    [] ([] 1) ([] 2)
+                    []
+                    , concat
+                assert= ([] |a |b)
+                  map ([] |a |b) str
+                assert= ([] 1 1)
+                  map ([] 1 2)
+                    fn (& xs) (&list:count xs)
+                assert= 2 $ foldl ([] 3 4) 0 $ fn (acc & xs)
+                  &+ acc $ &list:count xs
+              :tags $ #{} :call-boundary
+            %{} 'TestEntry (:name |plain-call-rest-fn-value)
+              :code $ quote $ let
+                  f +
+                  g inc
+                assert= 3 $ f 1 2
+                assert= 6 $ f 1 2 3
+                assert= 4 $ f 4
+                assert= 2 $ g 1
+                assert= ([] 1 2)
+                  map ([] 1 2) f
+              :tags $ #{} :call-boundary
+            %{} 'TestEntry (:name |plain-call-many-args-fn-value)
+              :code $ quote $ let
+                  f +
+                  g $ fn
+                    a b c d e f2 g2 h i
+                    &+ a $ &+ b $ &+ c
+                      &+ d $ &+ e $ &+ f2
+                        &+ g2 $ &+ h i
+                assert= 36 $ f 1 2 3 4 5 6 7 8
+                assert= 55 $ f 1 2 3 4 5 6 7 8 9 10
+                assert= 45 $ g 1 2 3 4 5 6 7 8 9
+              :tags $ #{} :call-boundary
+            %{} 'TestEntry (:name |nested-generic-call-scope)
+              :code $ quote $ let
+                  identity-list $ fn (xs)
+                    fn-type $ Fn (List T)
+                      -> $ List T
+                      :generics T
+                    , xs
+                  forward $ fn (xs)
+                    fn-type $ Fn
+                      List $ List T
+                      -> $ List $ List T
+                      :generics T
+                    identity-list xs
+                assert=
+                  [] ([] 1) ([] 2)
+                  forward $ [] ([] 1) ([] 2)
+                assert= ([])
+                  forward $ []
+              :tags $ #{} :generic-call-proof :unit
+            %{} 'TestEntry (:name |raise-only-return-contract)
+              :code $ quote $ let
+                  fail $ fn (flag)
+                    fn-type $ Fn Bool $ -> Number
+                    if flag
+                      let
+                          value 1
+                        raise |left
+                      raise |right
+                assert= true $ try (fail true)
+                  fn (message) (= message |left)
+                assert= true $ try (fail false)
+                  fn (message) (= message |right)
+              :tags $ #{} :checked-exit-proof :unit
+            %{} 'TestEntry (:name |source-hint-survives-loop-parameter-recheck)
+              :code $ quote $ assert= 8
+                loop
+                    n 0
+                    value None
+                  let
+                      echo-number $ fn (input) input $ fn-type
+                        Fn Number $ -> Number
+                    if (&< n 1)
+                      recur 1 $ Some 7
+                      &+ (echo-number 7) 1
+              :tags $ #{} :parameter-recheck :unit
+            %{} 'TestEntry (:name |open-element-narrowed-before-concrete-call)
+              :code $ quote $ let
+                  number-only $ fn (value)
+                    fn-type $ Fn Number $ -> Number
+                    &+ value 1
+                  from-open $ fn (items)
+                    fn-type $ Fn (List Dynamic) (-> Number)
+                    &let
+                      v $ &list:nth items 0
+                      if (number? v) (number-only v) 0
+                assert= 3 $ from-open $ [] 2 |x
+                assert= 0 $ from-open $ [] |wrong
+              :tags $ #{} :call-boundary :open-element-proof
+            %{} 'TestEntry (:name |open-element-classified-before-payload)
+              :code $ quote $ let
+                  classify $ fn (items)
+                    fn-type $ Fn (List Dynamic) (-> EdnValue)
+                    &let
+                      v $ &list:nth items 0
+                      if (number? v) (EdnValue :number v)
+                        if (string? v) (EdnValue :string v) (EdnValue :nil)
+                assert= (EdnValue :number 2)
+                  classify $ [] 2
+                assert= (EdnValue :string |x)
+                  classify $ [] |x
+              :tags $ #{} :call-boundary :open-element-proof
+            %{} 'TestEntry (:name |open-element-generic-propagation)
+              :code $ quote $ let
+                  same $ fn (value)
+                    fn-type $ Fn T (-> T) (:generics T)
+                    , value
+                  first-open $ fn (items)
+                    fn-type $ Fn (List Dynamic) (-> Dynamic)
+                    same $ &list:nth items 0
+                assert= |wrong $ first-open $ [] |wrong
+              :tags $ #{} :call-boundary :open-element-proof
+            %{} 'TestEntry (:name |local-generic-hint-preserves-option-values)
+              :code $ quote $ let
+                  same $ fn (value)
+                    fn-type $ Fn T (-> T) (:generics T)
+                    , value
+                assert= 7 $ same 7
+                assert= |text $ same |text
+                assert= None $ same None
+                assert= (Some nil)
+                  same $ Some nil
               :tags $ #{} :hint-syntax :unit
         'fn? $ %{} 'CodeEntry (:doc "|Check if a value is a function")
           :code $ quote &runtime-implementation
@@ -12538,345 +12798,6 @@
               assert= (wrap-hash p) (.hash p)
               assert= (wrap-hash o) (.hash o)
             :tags $ #{} :core :unit
-        'hint-fn $ %{} 'CodeEntry
-          :doc "|`fn-type` 的短期兼容别名，等价于 `fn-type`。写出时编译器会给出非阻塞提示 `[W_LEGACY_SYNTAX]`；运行 `calcit edit format` 可自动将源码中的 `hint-fn` 改写为 `fn-type`。\n限制：新代码与示例应直接使用 `fn-type`；仅在过渡期兼容既有源码。"
-          :code $ quote &runtime-implementation
-          :examples $ []
-            quote $ let
-                increment $ fn (n)
-                  fn-type $ Fn Number $ -> Number
-                  &+ n 1
-              assert= 4 $ increment 3
-            quote $ let
-                same $ fn (value)
-                  fn-type $ Fn T (-> T) (:generics T)
-                  , value
-              assert= |text $ same |text
-              assert= (Some 42)
-                same $ Some 42
-          :schema $ quote $ Fn Syntax (-> Unit)
-          :tags $ #{} :async :builtin :internal :macro :syntax
-          :tests $ []
-            %{} 'TestEntry (:name |callable-return-contract)
-              :code $ quote $ let
-                  pass-number $ fn (x)
-                    fn-type $ Fn Number $ -> Number
-                    , x
-                  keep $ fn (callback)
-                    fn-type $ Fn AnyFn $ -> AnyFn
-                    , callback
-                assert= 3 $
-                  keep pass-number
-                  , 3
-              :tags $ #{} :return-boundary
-            %{} 'TestEntry (:name |dynamic-storage-return-contract)
-              :code $ quote $ let
-                  keep $ fn (value)
-                    fn-type $ Fn Dynamic $ -> Dynamic
-                    , value
-                assert= |hello $ keep |hello
-                assert= ([] 1 2)
-                  keep $ [] 1 2
-              :tags $ #{} :return-boundary
-            %{} 'TestEntry (:name |explicit-unit-return-contract)
-              :code $ quote $ let
-                  finish $ fn (callback)
-                    fn-type $ Fn AnyFn $ -> Unit
-                    , &unit
-                assert= &unit $ finish $ fn (x) x
-              :tags $ #{} :return-boundary
-            %{} 'TestEntry (:name |fixed-callback-call-contract)
-              :code $ quote $ let
-                  apply-one $ fn (callback value)
-                    fn-type $ Fn
-                      Fn Number $ -> Number
-                      , Number $ -> Number
-                    callback value
-                assert= 4 $ apply-one
-                  fn (x) (+ x 1)
-                  , 3
-              :tags $ #{} :call-boundary
-            %{} 'TestEntry (:name |named-callback-call-contract)
-              :code $ quote $ let
-                  apply-one $ fn (callback value)
-                    fn-type $ Fn
-                      Fn Number $ -> Number
-                      , Number $ -> Number
-                    callback value
-                assert= 8 $ apply-one inc 7
-              :tags $ #{} :call-boundary
-            %{} 'TestEntry (:name |empty-list-call-contract)
-              :code $ quote $ let
-                  count-values $ fn (xs)
-                    fn-type $ Fn (List Number) (-> Number)
-                    .len xs
-                assert= 0 $ count-values $ []
-              :tags $ #{} :call-boundary
-            %{} 'TestEntry (:name |dynamic-storage-call-contract)
-              :code $ quote $ let
-                  keep $ fn (value)
-                    fn-type $ Fn Dynamic $ -> Dynamic
-                    , value
-                assert= |hello $ keep |hello
-                assert= ([] 1 2)
-                  keep $ [] 1 2
-              :tags $ #{} :call-boundary
-            %{} 'TestEntry (:name |generic-callback-call-contract)
-              :code $ quote $ let
-                  apply-generic $ fn (callback value)
-                    fn-type $ Fn
-                      Fn T $ -> T
-                      , T (-> T) (:generics T)
-                    callback value
-                  identity-number $ fn (x)
-                    fn-type $ Fn Number $ -> Number
-                    , x
-                assert= 3 $ apply-generic identity-number 3
-              :tags $ #{} :call-boundary
-            %{} 'TestEntry (:name |async-tail-return-contract)
-              :code $ quote $ let
-                  load $ fn (x)
-                    fn-type $ Fn Number (-> Number) (:async)
-                    , x
-                  forward $ fn (x)
-                    fn-type $ Fn Number (-> Number) (:async)
-                    load x
-                assert= true $ fn? forward
-                , forward
-              :tags $ #{} :async-return-boundary
-            %{} 'TestEntry (:name |metadata-is-unit)
-              :code $ quote $ let
-                  metadata $ fn-type $ Fn Number (-> Number)
-                assert-type metadata Unit
-                assert= &unit metadata
-              :tags $ #{} :hint-value-boundary
-            %{} 'TestEntry (:name |hinted-body-is-callable)
-              :code $ quote $ let
-                  invoke $ fn (callback)
-                    fn-type $ Fn
-                      Fn Number $ -> Number
-                      -> Number
-                    callback 3
-                assert= 4 $ invoke $ fn (x)
-                  fn-type $ Fn Number $ -> Number
-                  + x 1
-              :tags $ #{} :hint-value-boundary
-            %{} 'TestEntry (:name |trailing-body-metadata)
-              :code $ quote $ let
-                  f $ fn () 3 $ fn-type
-                    Fn $ -> Number
-                assert= 3 $ f
-              :tags $ #{} :hint-value-boundary
-            %{} 'TestEntry (:name |typed-callable-to-open-storage)
-              :code $ quote $ let
-                  keep $ fn (callback)
-                    fn-type $ Fn AnyFn $ -> AnyFn
-                    , callback
-                  identity-number $ fn (x)
-                    fn-type $ Fn Number $ -> Number
-                    , x
-                assert= true $ fn? $ keep identity-number
-              :tags $ #{} :call-boundary :concrete-call-proof
-            %{} 'TestEntry (:name |checked-number-to-concrete-call)
-              :code $ quote $ let
-                  increment $ fn (n)
-                    fn-type $ Fn Number $ -> Number
-                    &+ n 1
-                  decode-and-increment $ fn (value)
-                    fn-type $ Fn Dynamic $ -> Number
-                    match (try-decode-map-as value 'Number)
-                      (:ok n) (increment n)
-                      (:err reason) (raise reason)
-                assert= 4 $ decode-and-increment 3
-              :tags $ #{} :call-boundary :concrete-call-proof
-            %{} 'TestEntry (:name |concrete-call-after-cond-expansion)
-              :code $ quote $ let
-                  choose $ fn (flag)
-                    fn-type $ Fn Bool $ -> Number
-                    cond (flag 1) (true 2)
-                assert= 1 $ choose true
-                assert= 2 $ choose false
-              :tags $ #{} :call-boundary :concrete-call-proof
-            %{} 'TestEntry (:name |literal-spread-call-contract)
-              :code $ quote $ let
-                  sink $ fn (n)
-                    fn-type $ Fn Number $ -> Number
-                    , n
-                assert= 3 $ sink & $ [] 3
-                assert= 4 $ &+ 1 & $ [] 3
-                assert= 3 $ &+ & ([] 1) 2
-                assert= 5 $ &+ & ([] 2) & $ [] 3
-                assert= 6 $ sink & ([]) 6
-              :tags $ #{} :call-boundary :concrete-call-proof
-            %{} 'TestEntry (:name |literal-spread-into-rest-local)
-              :code $ quote $ let
-                  collect $ fn (a & xs) (&list:count xs)
-                assert= 1 $ collect & $ [] 0 9
-                assert= 2 $ collect 0 & $ [] 8 9
-              :tags $ #{} :call-boundary
-            %{} 'TestEntry (:name |plain-call-into-rest-local)
-              :code $ quote $ let
-                  collect $ fn (a & xs) (&list:count xs)
-                assert= 1 $ collect 0 9
-                assert= 0 $ collect 0
-                assert= 3 $ collect 0 7 8 9
-              :tags $ #{} :call-boundary
-            %{} 'TestEntry (:name |iife-with-rest-param)
-              :code $ quote $ do
-                assert= 2 $
-                  fn (a & xs) (&list:count xs)
-                  , 1 2 3
-                assert= 0 $
-                  fn (a & xs) (&list:count xs)
-                  , 1
-                assert= 2 $
-                  fn (a & xs) (&list:count xs)
-                  , 1 2 3
-              :tags $ #{} :call-boundary
-            %{} 'TestEntry (:name |iife-rest-param-recur)
-              :code $ quote $ do
-                assert= 2 $
-                  fn (n & xs)
-                    if (&> n 0)
-                      recur (&- n 1) n n
-                      &list:count xs
-                  , 2
-              :tags $ #{} :call-boundary
-            %{} 'TestEntry (:name |rest-callee-in-hof)
-              :code $ quote $ do
-                assert= 6 $ foldl ([] 1 2 3) 0 +
-                assert= ([] 1 2)
-                  map ([] 1 2) +
-                assert= ([] 1 2)
-                  foldl ([] 1 2) ([]) conj
-                assert= ([] 1 2)
-                  foldl
-                    [] ([] 1) ([] 2)
-                    []
-                    , concat
-                assert= ([] |a |b)
-                  map ([] |a |b) str
-                assert= ([] 1 1)
-                  map ([] 1 2)
-                    fn (& xs) (&list:count xs)
-                assert= 2 $ foldl ([] 3 4) 0 $ fn (acc & xs)
-                  &+ acc $ &list:count xs
-              :tags $ #{} :call-boundary
-            %{} 'TestEntry (:name |plain-call-rest-fn-value)
-              :code $ quote $ let
-                  f +
-                  g inc
-                assert= 3 $ f 1 2
-                assert= 6 $ f 1 2 3
-                assert= 4 $ f 4
-                assert= 2 $ g 1
-                assert= ([] 1 2)
-                  map ([] 1 2) f
-              :tags $ #{} :call-boundary
-            %{} 'TestEntry (:name |plain-call-many-args-fn-value)
-              :code $ quote $ let
-                  f +
-                  g $ fn
-                    a b c d e f2 g2 h i
-                    &+ a $ &+ b $ &+ c
-                      &+ d $ &+ e $ &+ f2
-                        &+ g2 $ &+ h i
-                assert= 36 $ f 1 2 3 4 5 6 7 8
-                assert= 55 $ f 1 2 3 4 5 6 7 8 9 10
-                assert= 45 $ g 1 2 3 4 5 6 7 8 9
-              :tags $ #{} :call-boundary
-            %{} 'TestEntry (:name |nested-generic-call-scope)
-              :code $ quote $ let
-                  identity-list $ fn (xs)
-                    fn-type $ Fn (List T)
-                      -> $ List T
-                      :generics T
-                    , xs
-                  forward $ fn (xs)
-                    fn-type $ Fn
-                      List $ List T
-                      -> $ List $ List T
-                      :generics T
-                    identity-list xs
-                assert=
-                  [] ([] 1) ([] 2)
-                  forward $ [] ([] 1) ([] 2)
-                assert= ([])
-                  forward $ []
-              :tags $ #{} :generic-call-proof :unit
-            %{} 'TestEntry (:name |raise-only-return-contract)
-              :code $ quote $ let
-                  fail $ fn (flag)
-                    fn-type $ Fn Bool $ -> Number
-                    if flag
-                      let
-                          value 1
-                        raise |left
-                      raise |right
-                assert= true $ try (fail true)
-                  fn (message) (= message |left)
-                assert= true $ try (fail false)
-                  fn (message) (= message |right)
-              :tags $ #{} :checked-exit-proof :unit
-            %{} 'TestEntry (:name |source-hint-survives-loop-parameter-recheck)
-              :code $ quote $ assert= 8
-                loop
-                    n 0
-                    value None
-                  let
-                      echo-number $ fn (input) input $ fn-type
-                        Fn Number $ -> Number
-                    if (&< n 1)
-                      recur 1 $ Some 7
-                      &+ (echo-number 7) 1
-              :tags $ #{} :parameter-recheck :unit
-            %{} 'TestEntry (:name |open-element-narrowed-before-concrete-call)
-              :code $ quote $ let
-                  number-only $ fn (value)
-                    fn-type $ Fn Number $ -> Number
-                    &+ value 1
-                  from-open $ fn (items)
-                    fn-type $ Fn (List Dynamic) (-> Number)
-                    &let
-                      v $ &list:nth items 0
-                      if (number? v) (number-only v) 0
-                assert= 3 $ from-open $ [] 2 |x
-                assert= 0 $ from-open $ [] |wrong
-              :tags $ #{} :call-boundary :open-element-proof
-            %{} 'TestEntry (:name |open-element-classified-before-payload)
-              :code $ quote $ let
-                  classify $ fn (items)
-                    fn-type $ Fn (List Dynamic) (-> EdnValue)
-                    &let
-                      v $ &list:nth items 0
-                      if (number? v) (EdnValue :number v)
-                        if (string? v) (EdnValue :string v) (EdnValue :nil)
-                assert= (EdnValue :number 2)
-                  classify $ [] 2
-                assert= (EdnValue :string |x)
-                  classify $ [] |x
-              :tags $ #{} :call-boundary :open-element-proof
-            %{} 'TestEntry (:name |open-element-generic-propagation)
-              :code $ quote $ let
-                  same $ fn (value)
-                    fn-type $ Fn T (-> T) (:generics T)
-                    , value
-                  first-open $ fn (items)
-                    fn-type $ Fn (List Dynamic) (-> Dynamic)
-                    same $ &list:nth items 0
-                assert= |wrong $ first-open $ [] |wrong
-              :tags $ #{} :call-boundary :open-element-proof
-            %{} 'TestEntry (:name |local-generic-hint-preserves-option-values)
-              :code $ quote $ let
-                  same $ fn (value)
-                    fn-type $ Fn T (-> T) (:generics T)
-                    , value
-                assert= 7 $ same 7
-                assert= |text $ same |text
-                assert= None $ same None
-                assert= (Some nil)
-                  same $ Some nil
-              :tags $ #{} :hint-syntax :unit
         'identical? $ %{} 'CodeEntry
           :doc "|internal function for identity comparison\nSyntax: (identical? a b)\nParams: a (any), b (any)\nReturns: boolean\nReturns true if two values are identical (same reference), not just equal. Nil, booleans, numbers, strings and tags compare by value (NaN is not identical to itself); lists, maps, sets, structs, enum values (including Option) and refs compare by reference, so separately constructed equal values are not identical"
           :code $ quote &runtime-implementation

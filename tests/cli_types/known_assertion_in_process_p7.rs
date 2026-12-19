@@ -240,12 +240,12 @@ fn p7_part7_calcit_core_attached_tests() {
     10
   );
   for (target, tag, expected) in [
-    ("hint-fn", "return-boundary", 3),
-    ("hint-fn", "call-boundary", 19),
-    ("hint-fn", "generic-call-proof", 1),
-    ("hint-fn", "hint-value-boundary", 3),
-    ("hint-fn", "async-return-boundary", 1),
-    ("hint-fn", "checked-exit-proof", 1),
+    ("fn-type", "return-boundary", 3),
+    ("fn-type", "call-boundary", 19),
+    ("fn-type", "generic-call-proof", 1),
+    ("fn-type", "hint-value-boundary", 3),
+    ("fn-type", "async-return-boundary", 1),
+    ("fn-type", "checked-exit-proof", 1),
     ("quote", "quote-return-boundary", 3),
     ("try-decode-map-as", "ref-alias-boundary", 2),
     ("foldl-compare", "tail-return-proof", 3),
@@ -277,11 +277,11 @@ fn p7_part7_calcit_core_attached_tests() {
     &[],
     &[
       TestSelector::by_tag("assert-boundary"),
-      TestSelector::by_target("calcit.core", "hint-fn").with_tags(&["return-boundary"]),
-      TestSelector::by_target("calcit.core", "hint-fn").with_tags(&["call-boundary"]),
-      TestSelector::by_target("calcit.core", "hint-fn").with_tags(&["generic-call-proof"]),
-      TestSelector::by_target("calcit.core", "hint-fn").with_tags(&["hint-value-boundary"]),
-      TestSelector::by_target("calcit.core", "hint-fn").with_tags(&["async-return-boundary"]),
+      TestSelector::by_target("calcit.core", "fn-type").with_tags(&["return-boundary"]),
+      TestSelector::by_target("calcit.core", "fn-type").with_tags(&["call-boundary"]),
+      TestSelector::by_target("calcit.core", "fn-type").with_tags(&["generic-call-proof"]),
+      TestSelector::by_target("calcit.core", "fn-type").with_tags(&["hint-value-boundary"]),
+      TestSelector::by_target("calcit.core", "fn-type").with_tags(&["async-return-boundary"]),
       TestSelector::by_target("calcit.core", "quote").with_tags(&["quote-return-boundary"]),
       TestSelector::by_target("calcit.core", "try-decode-map-as").with_tags(&["ref-alias-boundary"]),
       TestSelector::by_target("calcit.core", "foldl-compare").with_tags(&["tail-return-proof"]),
@@ -418,7 +418,7 @@ fn p7_part7_proof_audits_native_evals_and_codegen_rejections() {
   );
 
   // Block C: ev-concrete, ev-callable, ev-open-bound
-  let concrete_codes = get_codes("hint-fn", "concrete-call-proof");
+  let concrete_codes = get_codes("fn-type", "concrete-call-proof");
   assert_eq!(concrete_codes.len(), 4);
   let concrete_doc = make_evidence_doc(concrete_codes);
   assert_targets_clean(
@@ -430,7 +430,7 @@ fn p7_part7_proof_audits_native_evals_and_codegen_rejections() {
 
   let callable_codes: Vec<Cirru> = extract_matching_test_codes_edn_doc(
     &core_doc,
-    &[TestSelector::by_target("calcit.core", "hint-fn")
+    &[TestSelector::by_target("calcit.core", "fn-type")
       .with_tags(&["call-boundary"])
       .with_names(&["fixed-callback-call-contract", "typed-callable-to-open-storage"])],
   )
@@ -455,7 +455,7 @@ fn p7_part7_proof_audits_native_evals_and_codegen_rejections() {
   ];
   let user_call_codes: Vec<Cirru> = extract_matching_test_codes_edn_doc(
     &core_doc,
-    &[TestSelector::by_target("calcit.core", "hint-fn").with_tags(&["call-boundary"])],
+    &[TestSelector::by_target("calcit.core", "fn-type").with_tags(&["call-boundary"])],
   )
   .into_iter()
   .filter(|(name, _)| !core_only_variadic.contains(&name.as_str()))
@@ -467,10 +467,10 @@ fn p7_part7_proof_audits_native_evals_and_codegen_rejections() {
       .into_iter()
       .map(|(_, c)| c),
   );
-  open_bound_codes.extend(get_codes("hint-fn", "return-boundary"));
+  open_bound_codes.extend(get_codes("fn-type", "return-boundary"));
   open_bound_codes.extend(user_call_codes);
-  open_bound_codes.extend(get_codes("hint-fn", "hint-value-boundary"));
-  open_bound_codes.extend(get_codes("hint-fn", "async-return-boundary"));
+  open_bound_codes.extend(get_codes("fn-type", "hint-value-boundary"));
+  open_bound_codes.extend(get_codes("fn-type", "async-return-boundary"));
   open_bound_codes.extend(get_codes("quote", "quote-return-boundary"));
 
   let open_bound_doc = make_evidence_doc(open_bound_codes);

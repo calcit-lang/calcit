@@ -544,7 +544,7 @@ fn parity_typed_collections_list_map_set() {
                 has-2 $ if (&list:contains? xs 2) 1 0
                 has-9 $ if (&list:contains? xs 9) 1 0
                 inc-40 $ if (&list:includes? xs3 40) 1 0
-                sum-xs3 $ foldl xs3 0 (fn (acc x) (hint-fn $ Fn Number Number (-> Number)) (&+ acc x))
+                sum-xs3 $ foldl xs3 0 (fn (acc x) (fn-type $ Fn Number Number (-> Number)) (&+ acc x))
               &+ c1 (&+ c3 (&+ n-orig (&+ n-upd (&+ has-2 (&+ has-9 (&+ inc-40 sum-xs3))))))
           :examples $ []
           :schema $ quote $ Fn (-> Number)
@@ -631,7 +631,7 @@ fn parity_traits_dyn_dispatch_and_any_box_downcast() {
         'Card:Scoreable $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Card Scoreable
             .score $ fn (self)
-              hint-fn $ Fn Card (-> Number)
+              fn-type $ Fn Card (-> Number)
               &+ (:rank self) (:bonus self)
           :examples $ []
           :schema nil
@@ -642,7 +642,7 @@ fn parity_traits_dyn_dispatch_and_any_box_downcast() {
         'Token:Scoreable $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Token Scoreable
             .score $ fn (self)
-              hint-fn $ Fn Token (-> Number)
+              fn-type $ Fn Token (-> Number)
               &* (:weight self) 3
           :examples $ []
           :schema nil
@@ -723,7 +723,7 @@ fn parity_cross_module_traits_and_structural_collection_ops() {
         'KeyPair:Measure $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl KeyPair Measure
             .measure $ fn (self)
-              hint-fn $ Fn KeyPair (-> Number)
+              fn-type $ Fn KeyPair (-> Number)
               &+ (:k self) (:v self)
           :examples $ []
           :schema nil
@@ -829,7 +829,7 @@ fn parity_enum_traits_recursive_match_recur_and_floats() {
         'Expr:Eval $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Expr Eval
             .eval $ fn (self)
-              hint-fn $ Fn Expr (-> Number)
+              fn-type $ Fn Expr (-> Number)
               match self
                 (:lit n) n
                 (:add a b) (&+ a b)

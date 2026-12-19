@@ -85,7 +85,7 @@ fn shared_preprocessor_rejects_known_assertion_return_and_call_contracts() {
     ("assert-type |hello Number", &[]),
     ("assert-type 3 String", &[]),
     ("assert-type (+ 1 2) String", &[]),
-    ("assert-type (hint-fn (Fn Number (-> Number))) AnyFn", &[]),
+    ("assert-type (fn-type (Fn Number (-> Number))) AnyFn", &[]),
     ("assert-type ([] 1 2) (List String)", &[]),
     ("assert-type (Option :some 3) (Option String)", &[]),
     ("assert-type (Option :some 3) (Result Number String)", &[]),
@@ -118,56 +118,56 @@ fn shared_preprocessor_rejects_known_assertion_return_and_call_contracts() {
     ),
   ];
 
-  let number_only = "(number-only (fn (value) (hint-fn (Fn Number (-> Number))) (&+ value 1)))";
+  let number_only = "(number-only (fn (value) (fn-type (Fn Number (-> Number))) (&+ value 1)))";
   let open_calls: Vec<(String, &str)> = vec![
     (
       format!(
-        "let ({number_only} (from-open (fn (items) (hint-fn (Fn (List Dynamic) (-> Number))) (number-only (&list:nth items 0))))) (from-open ([] |wrong))"
+        "let ({number_only} (from-open (fn (items) (fn-type (Fn (List Dynamic) (-> Number))) (number-only (&list:nth items 0))))) (from-open ([] |wrong))"
       ),
       "@3.1.1.1.3.1",
     ),
     (
-      format!("let ({number_only} (from-open (fn (value) (hint-fn (Fn Dynamic (-> Number))) (number-only value)))) (from-open |wrong)"),
+      format!("let ({number_only} (from-open (fn (value) (fn-type (Fn Dynamic (-> Number))) (number-only value)))) (from-open |wrong)"),
       "@3.1.1.1.3.1",
     ),
     (
-      "let ((classify (fn (items) (hint-fn (Fn (List Dynamic) (-> EdnValue))) (EdnValue :number (&list:nth items 0))))) (classify ([] |wrong))"
+      "let ((classify (fn (items) (fn-type (Fn (List Dynamic) (-> EdnValue))) (EdnValue :number (&list:nth items 0))))) (classify ([] |wrong))"
         .to_string(),
       "@3.1.0.1.3.2",
     ),
     (
       format!(
-        "let ({number_only} (from-open (fn (items) (hint-fn (Fn (List Dynamic) (-> Number))) (&let (v (&list:nth items 0)) (number-only v))))) (from-open ([] |wrong))"
+        "let ({number_only} (from-open (fn (items) (fn-type (Fn (List Dynamic) (-> Number))) (&let (v (&list:nth items 0)) (number-only v))))) (from-open ([] |wrong))"
       ),
       "@3.1.1.1.3.2.1",
     ),
   ];
 
   let bad_returns: &[&str] = &[
-    "let ((empty (fn () (hint-fn (Fn (-> Number)))))) (empty)",
-    "let ((facade (fn (callback) (hint-fn (Fn AnyFn (-> Number))) callback))) facade (fn (x) x)",
-    "let ((facade (fn (callback) (hint-fn (Fn AnyFn (-> String))) callback))) facade (fn (x) x)",
-    "let ((facade (fn (callback) (hint-fn (Fn AnyFn (-> Unit))) callback))) facade (fn (x) x)",
-    "let ((facade (fn (callback) (hint-fn (Fn AnyFn (-> (List Number)))) callback))) facade (fn (x) x)",
-    "let ((facade (fn (callback) (hint-fn (Fn AnyFn (-> (Option Number)))) callback))) facade (fn (x) x)",
-    "let ((facade (fn (value) (hint-fn (Fn String (-> Number))) value))) facade |hello",
-    "let ((facade (fn (value) (hint-fn (Fn (List Number) (-> (List String)))) value))) facade ([] 1 2)",
-    "let ((load (fn (x) (hint-fn (Fn Number (-> Number) (:async))) x)) (forward (fn (x) (hint-fn (Fn Number (-> Number))) (load x)))) (forward 1)",
-    "let ((load (fn (x) (hint-fn (Fn String (-> String) (:async))) x)) (forward (fn (x) (hint-fn (Fn String (-> Number) (:async))) (load x)))) (forward |a)",
+    "let ((empty (fn () (fn-type (Fn (-> Number)))))) (empty)",
+    "let ((facade (fn (callback) (fn-type (Fn AnyFn (-> Number))) callback))) facade (fn (x) x)",
+    "let ((facade (fn (callback) (fn-type (Fn AnyFn (-> String))) callback))) facade (fn (x) x)",
+    "let ((facade (fn (callback) (fn-type (Fn AnyFn (-> Unit))) callback))) facade (fn (x) x)",
+    "let ((facade (fn (callback) (fn-type (Fn AnyFn (-> (List Number)))) callback))) facade (fn (x) x)",
+    "let ((facade (fn (callback) (fn-type (Fn AnyFn (-> (Option Number)))) callback))) facade (fn (x) x)",
+    "let ((facade (fn (value) (fn-type (Fn String (-> Number))) value))) facade |hello",
+    "let ((facade (fn (value) (fn-type (Fn (List Number) (-> (List String)))) value))) facade ([] 1 2)",
+    "let ((load (fn (x) (fn-type (Fn Number (-> Number) (:async))) x)) (forward (fn (x) (fn-type (Fn Number (-> Number))) (load x)))) (forward 1)",
+    "let ((load (fn (x) (fn-type (Fn String (-> String) (:async))) x)) (forward (fn (x) (fn-type (Fn String (-> Number) (:async))) (load x)))) (forward |a)",
   ];
 
   let bad_calls: &[&str] = &[
-    "let ((consume (fn (value) (hint-fn (Fn Number (-> Unit))) &unit))) (consume |hello)",
-    "let ((consume (fn (value) (hint-fn (Fn String (-> Unit))) &unit))) (consume 3)",
-    "let ((consume (fn (values) (hint-fn (Fn (List Number) (-> Unit))) &unit))) (consume ([] |hello))",
-    "let ((consume (fn (value) (hint-fn (Fn (Option Number) (-> Unit))) &unit))) (consume (Option :some |hello))",
-    "let ((consume (fn (callback) (hint-fn (Fn (Fn Number (-> Number)) (-> Unit))) &unit)) (wrong (fn (x) (hint-fn (Fn String (-> String))) x))) (consume wrong)",
-    "let ((consume (fn (value) (hint-fn (Fn Number (-> Unit))) &unit)) (forward (fn (callback) (hint-fn (Fn AnyFn (-> Unit))) (consume callback)))) (forward (fn (x) x))",
+    "let ((consume (fn (value) (fn-type (Fn Number (-> Unit))) &unit))) (consume |hello)",
+    "let ((consume (fn (value) (fn-type (Fn String (-> Unit))) &unit))) (consume 3)",
+    "let ((consume (fn (values) (fn-type (Fn (List Number) (-> Unit))) &unit))) (consume ([] |hello))",
+    "let ((consume (fn (value) (fn-type (Fn (Option Number) (-> Unit))) &unit))) (consume (Option :some |hello))",
+    "let ((consume (fn (callback) (fn-type (Fn (Fn Number (-> Number)) (-> Unit))) &unit)) (wrong (fn (x) (fn-type (Fn String (-> String))) x))) (consume wrong)",
+    "let ((consume (fn (value) (fn-type (Fn Number (-> Unit))) &unit)) (forward (fn (callback) (fn-type (Fn AnyFn (-> Unit))) (consume callback)))) (forward (fn (x) x))",
     // Annotation expressions are Nil, including through bindings and helpers.
-    "let ((consume (fn (callback) (hint-fn (Fn (Fn Number (-> Number)) (-> Number))) (callback 1)))) (consume (hint-fn (Fn Number (-> Number))))",
-    "let ((consume (fn (callback) (hint-fn (Fn AnyFn (-> Unit))) &unit)) (callback (hint-fn (Fn Number (-> Number))))) (consume callback)",
-    "let ((consume (fn (callback) (hint-fn (Fn AnyFn (-> Unit))) &unit)) (make-metadata (fn () (hint-fn (Fn (-> Unit))) &unit))) (consume (make-metadata))",
-    "config/consume-callback (hint-fn (Fn Number (-> Number)))",
+    "let ((consume (fn (callback) (fn-type (Fn (Fn Number (-> Number)) (-> Number))) (callback 1)))) (consume (fn-type (Fn Number (-> Number))))",
+    "let ((consume (fn (callback) (fn-type (Fn AnyFn (-> Unit))) &unit)) (callback (fn-type (Fn Number (-> Number))))) (consume callback)",
+    "let ((consume (fn (callback) (fn-type (Fn AnyFn (-> Unit))) &unit)) (make-metadata (fn () (fn-type (Fn (-> Unit))) &unit))) (consume (make-metadata))",
+    "config/consume-callback (fn-type (Fn Number (-> Number)))",
   ];
 
   let run_case = |doc: &mut Edn, expression: &str, expected_code: &str, required_fragments: &[&str]| {
@@ -227,7 +227,7 @@ fn shared_preprocessor_rejects_known_assertion_return_and_call_contracts() {
   }
   run_case(
     &mut doc,
-    "let ((empty (fn () (hint-fn (Fn (-> Unit)))))) (empty)",
+    "let ((empty (fn () (fn-type (Fn (-> Unit)))))) (empty)",
     "E_NIL_LITERAL_FORBIDDEN",
     &["declares Unit but returns nil"],
   );
@@ -328,7 +328,7 @@ fn recursive_nominal_loop_macro_and_raw_shape_rejections() {
     ),
     (
       "string-option-recur",
-      "defmacro string-option-recur (value replacement pending?) (let ((flag? (fn (v) (hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)) (and (bool? v) v)))) (if (flag? pending?) (recur replacement replacement false) (quasiquote 42)))",
+      "defmacro string-option-recur (value replacement pending?) (let ((flag? (fn (v) (fn-type $ Fn Dynamic (-> Bool) (:open :reflect)) (and (bool? v) v)))) (if (flag? pending?) (recur replacement replacement false) (quasiquote 42)))",
       "Macro (Expr (Option String)) Syntax Syntax (-> $ Expr Number)",
     ),
     (
@@ -524,15 +524,15 @@ fn recursive_nominal_loop_macro_and_raw_shape_rejections() {
     ),
     (
       "invariant-loop-ref",
-      "let ((fixed (assert-type (ref (Option :some 7)) (Ref (Option Number))))) (loop ((n 0) (cell (ref (assert-type (Option :none) (Option Dynamic))))) (hint-fn (Fn Number (Ref (Option Dynamic)) (-> Number))) (if (&< n 1) (recur 1 fixed) 42))",
+      "let ((fixed (assert-type (ref (Option :some 7)) (Ref (Option Number))))) (loop ((n 0) (cell (ref (assert-type (Option :none) (Option Dynamic))))) (fn-type (Fn Number (Ref (Option Dynamic)) (-> Number))) (if (&< n 1) (recur 1 fixed) 42))",
     ),
     (
       "explicit-loop-contract",
-      "loop ((n 0) (value (Option :none))) (hint-fn (Fn Number (Option Number) (-> Number))) (if (&< n 1) (recur 1 (Option :some |wrong)) (option:unwrap-or value 0))",
+      "loop ((n 0) (value (Option :none))) (fn-type (Fn Number (Option Number) (-> Number))) (if (&< n 1) (recur 1 (Option :some |wrong)) (option:unwrap-or value 0))",
     ),
     (
       "explicit-loop-unknown-update",
-      "(fn (flag) (loop ((n 0) (value (Option :none))) (hint-fn (Fn Number (Option Number) (-> Number))) (if (&< n 1) (recur 1 (Option :some (if flag 7 |wrong))) (option:unwrap-or value 0)))) true",
+      "(fn (flag) (loop ((n 0) (value (Option :none))) (fn-type (Fn Number (Option Number) (-> Number))) (if (&< n 1) (recur 1 (Option :some (if flag 7 |wrong))) (option:unwrap-or value 0)))) true",
     ),
     (
       "wrong-empty-family",
@@ -1698,19 +1698,19 @@ fn part8_test_struct_nominal_collection_contextual_nullish_rejections() {
       "mixed-wrong-callback-input",
       "",
       "",
-      "NullableEventStore :handlers ({} (:click (fn (value) (hint-fn $ Fn String (-> Unit)) &unit)) (:focus nil))",
+      "NullableEventStore :handlers ({} (:click (fn (value) (fn-type $ Fn String (-> Unit)) &unit)) (:focus nil))",
     ),
     (
       "mixed-wrong-callback-return",
       "",
       "",
-      "NullableEventStore :handlers ({} (:click (fn (value) (hint-fn $ Fn Number (-> Number)) 1)) (:focus nil))",
+      "NullableEventStore :handlers ({} (:click (fn (value) (fn-type $ Fn Number (-> Number)) 1)) (:focus nil))",
     ),
     (
       "mixed-wrong-callback-arity",
       "",
       "",
-      "NullableEventStore :handlers ({} (:click (fn (left right) (hint-fn $ Fn Number Number (-> Unit)) &unit)) (:focus nil))",
+      "NullableEventStore :handlers ({} (:click (fn (left right) (fn-type $ Fn Number Number (-> Unit)) &unit)) (:focus nil))",
     ),
     (
       "mixed-open-callback",
@@ -1892,7 +1892,7 @@ fn part8_test_struct_nominal_collection_contextual_nullish_rejections() {
       &mut doc,
       "test-struct.main",
       "collection-rejected",
-      "quote $ defn collection-rejected () (hint-fn $ Fn (-> $ List Number) (:async)) $ let ((load $ fn (x) (hint-fn $ Fn Number (-> Number) (:async)) x)) $ [] $ load 1",
+      "quote $ defn collection-rejected () (fn-type $ Fn (-> $ List Number) (:async)) $ let ((load $ fn (x) (fn-type $ Fn Number (-> Number) (:async)) x)) $ [] $ load 1",
       true,
     );
     set_edn_schema(
@@ -1955,7 +1955,7 @@ fn part8_test_struct_nominal_collection_contextual_nullish_rejections() {
       "wrong-callback-input",
       "",
       "",
-      "if flag (fn (value) (hint-fn $ Fn String (-> Unit)) &unit) nil",
+      "if flag (fn (value) (fn-type $ Fn String (-> Unit)) &unit) nil",
       nullable_cb,
       true,
       ":host",
@@ -1964,7 +1964,7 @@ fn part8_test_struct_nominal_collection_contextual_nullish_rejections() {
       "wrong-callback-return",
       "",
       "",
-      "if flag (fn (value) (hint-fn $ Fn Number (-> Number)) 1) nil",
+      "if flag (fn (value) (fn-type $ Fn Number (-> Number)) 1) nil",
       nullable_cb,
       true,
       ":host",
@@ -1973,7 +1973,7 @@ fn part8_test_struct_nominal_collection_contextual_nullish_rejections() {
       "wrong-callback-arity",
       "",
       "",
-      "if flag (fn (left right) (hint-fn $ Fn Number Number (-> Unit)) &unit) nil",
+      "if flag (fn (left right) (fn-type $ Fn Number Number (-> Unit)) &unit) nil",
       nullable_cb,
       true,
       ":host",
@@ -2069,19 +2069,19 @@ fn part8_test_struct_nominal_collection_contextual_nullish_rejections() {
     (
       "wrong-callback-input",
       "",
-      "NullableEventStore :handlers $ {} $ :click $ fn (value) (hint-fn $ Fn String (-> Unit)) &unit",
+      "NullableEventStore :handlers $ {} $ :click $ fn (value) (fn-type $ Fn String (-> Unit)) &unit",
       "Fn (-> Dynamic) (:open :host)",
     ),
     (
       "wrong-callback-return",
       "",
-      "NullableEventStore :handlers $ {} $ :click $ fn (value) (hint-fn $ Fn Number (-> Number)) 1",
+      "NullableEventStore :handlers $ {} $ :click $ fn (value) (fn-type $ Fn Number (-> Number)) 1",
       "Fn (-> Dynamic) (:open :host)",
     ),
     (
       "wrong-callback-arity",
       "",
-      "NullableEventStore :handlers $ {} $ :click $ fn (left right) (hint-fn $ Fn Number Number (-> Unit)) &unit",
+      "NullableEventStore :handlers $ {} $ :click $ fn (left right) (fn-type $ Fn Number Number (-> Unit)) &unit",
       "Fn (-> Dynamic) (:open :host)",
     ),
     (
@@ -2156,49 +2156,49 @@ fn part12_def_value_body_hint_and_trait_rejections() {
   for (name, body, schema, call) in [
     (
       "conflicting-input",
-      "quote $ defn rejected-body-hint (value) (hint-fn $ Fn String (-> String)) $ .slice value 0 $ Option :some 1",
+      "quote $ defn rejected-body-hint (value) (fn-type $ Fn String (-> String)) $ .slice value 0 $ Option :some 1",
       "quote $ Fn Number (-> String)",
       "rejected-body-hint 1",
     ),
     (
       "introduced-bound",
-      "quote $ defn rejected-body-hint (value) (hint-fn $ Fn T (-> String) (:generics T) (:where $ T ToString)) $ to-string value",
+      "quote $ defn rejected-body-hint (value) (fn-type $ Fn T (-> String) (:generics T) (:where $ T ToString)) $ to-string value",
       "quote $ Fn T (-> String) (:generics T)",
       "rejected-body-hint (Unrendered :n 1)",
     ),
     (
       "return-only-concrete",
-      "quote $ defn rejected-body-hint () (hint-fn $ {} (:return (:: 'List 'Number))) ([] 1)",
+      "quote $ defn rejected-body-hint () (fn-type $ {} (:return (:: 'List 'Number))) ([] 1)",
       "quote $ Fn (-> $ List T) (:generics T)",
       "rejected-body-hint",
     ),
     (
       "return-only-introduced-bound",
-      "quote $ defn rejected-body-hint () (hint-fn $ {} (:where ({} ('T 'ToString)))) ([])",
+      "quote $ defn rejected-body-hint () (fn-type $ {} (:where ({} ('T 'ToString)))) ([])",
       "quote $ Fn (-> $ List T) (:generics T)",
       "rejected-body-hint",
     ),
     (
       "mismatched-rest-shape",
-      "quote $ defn rejected-body-hint (value tail) (hint-fn $ Fn Number & String (-> String)) $ &list:nth tail 0",
+      "quote $ defn rejected-body-hint (value tail) (fn-type $ Fn Number & String (-> String)) $ &list:nth tail 0",
       "quote $ Fn Number String (-> String)",
       "rejected-body-hint 1 |Ada",
     ),
     (
       "duplicate-conflicting",
-      "quote $ defn rejected-body-hint (value) (hint-fn $ Fn Number (-> String)) (hint-fn $ Fn String (-> String)) $ to-string value",
+      "quote $ defn rejected-body-hint (value) (fn-type $ Fn Number (-> String)) (fn-type $ Fn String (-> String)) $ to-string value",
       "quote $ Fn Number (-> String)",
       "rejected-body-hint 1",
     ),
     (
       "duplicate-matching",
-      "quote $ defn rejected-body-hint (value) (hint-fn $ Fn Number (-> String)) (hint-fn $ Fn Number (-> String)) $ to-string value",
+      "quote $ defn rejected-body-hint (value) (fn-type $ Fn Number (-> String)) (fn-type $ Fn Number (-> String)) $ to-string value",
       "quote $ Fn Number (-> String)",
       "rejected-body-hint 1",
     ),
     (
       "duplicate-local",
-      "quote $ defn rejected-body-hint (value) (hint-fn $ Fn Number (-> String)) $ let ((render $ fn (item) (hint-fn $ Fn Number (-> String)) (hint-fn $ Fn String (-> String)) $ to-string item)) $ render value",
+      "quote $ defn rejected-body-hint (value) (fn-type $ Fn Number (-> String)) $ let ((render $ fn (item) (fn-type $ Fn Number (-> String)) (fn-type $ Fn String (-> String)) $ to-string item)) $ render value",
       "quote $ Fn Number (-> String)",
       "rejected-body-hint 1",
     ),
@@ -2231,8 +2231,8 @@ fn part12_def_value_body_hint_and_trait_rejections() {
     );
     if name.starts_with("duplicate-") {
       assert!(
-        diagnostics.contains("only one body hint-fn Map"),
-        "body-hint/{name}: missing duplicate hint-fn message:\n{diagnostics}"
+        diagnostics.contains("only one body fn-type"),
+        "body-hint/{name}: missing duplicate fn-type message:\n{diagnostics}"
       );
       if name != "duplicate-local" {
         assert!(
@@ -2446,21 +2446,21 @@ fn part12_count_map_assignment_and_predicate_rejections() {
     (
       "wrong-key",
       "(Map Number Number)",
-      "map-list-kv xs $ fn (key value) (hint-fn $ Fn String Number (-> Number)) value",
+      "map-list-kv xs $ fn (key value) (fn-type $ Fn String Number (-> Number)) value",
       "(List Number)",
       "",
     ),
     (
       "wrong-value",
       "(Map String Number)",
-      "map-list-kv xs $ fn (key value) (hint-fn $ Fn String String (-> String)) value",
+      "map-list-kv xs $ fn (key value) (fn-type $ Fn String String (-> String)) value",
       "(List String)",
       "",
     ),
     (
       "open-value",
       "(Map String Dynamic)",
-      "map-list-kv xs $ fn (key value) (hint-fn $ Fn String Number (-> Number)) value",
+      "map-list-kv xs $ fn (key value) (fn-type $ Fn String Number (-> Number)) value",
       "(List Number)",
       "(:open :reflect)",
     ),
@@ -2481,14 +2481,14 @@ fn part12_count_map_assignment_and_predicate_rejections() {
     (
       "pair-open-value-is-not-number",
       "(Map String (Map Tag Dynamic))",
-      "let ((consume (fn (numbers) (hint-fn $ Fn (List Number) (-> Number)) (count numbers)))) (consume (&list:map-pair (&map:to-list xs) (fn (key value) value)))",
+      "let ((consume (fn (numbers) (fn-type $ Fn (List Number) (-> Number)) (count numbers)))) (consume (&list:map-pair (&map:to-list xs) (fn (key value) value)))",
       "Number",
       "(:open :reflect)",
     ),
     (
       "pair-input-is-not-proven",
       "(Map String (Map Tag Dynamic))",
-      "&list:map-pair (&map:to-list xs) $ fn (key value) (hint-fn $ Fn String Number (-> Number)) value",
+      "&list:map-pair (&map:to-list xs) $ fn (key value) (fn-type $ Fn String Number (-> Number)) value",
       "(List Number)",
       "(:open :reflect)",
     ),
@@ -2544,7 +2544,7 @@ fn part12_count_map_assignment_and_predicate_rejections() {
     (
       "rigid-key",
       "(Map K V)",
-      "map-list-kv xs $ fn (key value) (hint-fn $ Fn String V (-> V)) value",
+      "map-list-kv xs $ fn (key value) (fn-type $ Fn String V (-> V)) value",
       "(List V)",
       "(:generics K V)",
     ),
@@ -2618,7 +2618,7 @@ fn part12_count_map_assignment_and_predicate_rejections() {
     (
       "explicit-open-inline",
       "",
-      "(fn (value) (hint-fn $ Fn Dynamic (-> Number) (:open :reflect)) (count value)) ([] 1 2)",
+      "(fn (value) (fn-type $ Fn Dynamic (-> Number) (:open :reflect)) (count value)) ([] 1 2)",
       "quote $ Fn (-> Number)",
       "",
     ),
@@ -3216,7 +3216,7 @@ fn part2_factory_nominal_shadow_and_sliceable_rejections() {
       "app.main",
       "main!",
       &format!(
-        "quote $ defn main! ()\n  let\n      Payload declared/Payload\n      read $ fn (Payload)\n        hint-fn $ Fn String (-> Unit)\n        let\n            record $ app.main/Payload :value 7\n          assert-type record {type_name}\n          , &unit\n    read |caller"
+        "quote $ defn main! ()\n  let\n      Payload declared/Payload\n      read $ fn (Payload)\n        fn-type $ Fn String (-> Unit)\n        let\n            record $ app.main/Payload :value 7\n          assert-type record {type_name}\n          , &unit\n    read |caller"
       ),
       true,
     );
@@ -3236,7 +3236,7 @@ fn part2_factory_nominal_shadow_and_sliceable_rejections() {
       &mut doc,
       "app.main",
       "main!",
-      "quote $ defn main! () $ let\n    Payload $ defstruct LocalPayload $ :value Number\n    Other $ defstruct LocalPayload $ :value Number\n    read $ fn (record)\n      hint-fn $ Fn Payload (-> Number)\n      :value record\n  read $ Other :value 7",
+      "quote $ defn main! () $ let\n    Payload $ defstruct LocalPayload $ :value Number\n    Other $ defstruct LocalPayload $ :value Number\n    read $ fn (record)\n      fn-type $ Fn Payload (-> Number)\n      :value record\n  read $ Other :value 7",
       true,
     );
     set_edn_schema(&mut doc, "app.main", "main!", "quote $ Fn (-> Number)");
@@ -3327,7 +3327,7 @@ fn part3_lexical_binder_bounded_and_trait_descriptor_rejections() {
         "app.main",
         "make-callback",
         &format!(
-          "quote $ defmacro make-callback (captured)\n  quasiquote $ fn (other)\n    hint-fn $ Fn {inner} (-> {inner}) (:generics {inner})\n    , ~captured"
+          "quote $ defmacro make-callback (captured)\n  quasiquote $ fn (other)\n    fn-type $ Fn {inner} (-> {inner}) (:generics {inner})\n    , ~captured"
         ),
         false,
       );
@@ -3335,7 +3335,7 @@ fn part3_lexical_binder_bounded_and_trait_descriptor_rejections() {
     let contract = "Fn T (-> Number) (:generics T)";
     let returned = if *nested_capture {
       format!(
-        "        let\n            capture $ fn ()\n              hint-fn $ Fn (-> {inner})\n              , value\n          capture"
+        "        let\n            capture $ fn ()\n              fn-type $ Fn (-> {inner})\n              , value\n          capture"
       )
     } else {
       "        , value".to_owned()
@@ -3343,10 +3343,10 @@ fn part3_lexical_binder_bounded_and_trait_descriptor_rejections() {
     let callback = if *via_macro {
       "make-callback value".to_owned()
     } else {
-      format!("fn (other)\n        hint-fn $ Fn {inner} (-> {inner}) (:generics {inner})\n{returned}")
+      format!("fn (other)\n        fn-type $ Fn {inner} (-> {inner}) (:generics {inner})\n{returned}")
     };
     let hint_line = if *body_hint {
-      format!("  hint-fn $ {contract}\n")
+      format!("  fn-type $ {contract}\n")
     } else {
       String::new()
     };
@@ -3433,11 +3433,11 @@ fn part3_lexical_binder_bounded_and_trait_descriptor_rejections() {
   .map(|(label, inner, nested, returned, return_type, extra, declared_args, expected_codes)| {
     let contract = if declared_args {
       format!(
-        "hint-fn $ Fn {inner}{} (-> {return_type}) (:generics {inner})",
+        "fn-type $ Fn {inner}{} (-> {return_type}) (:generics {inner})",
         if extra { " Dynamic" } else { "" }
       )
     } else {
-      format!("hint-fn $ {{}} (:return '{return_type}) (:generics $ [] '{inner})")
+      format!("fn-type $ {{}} (:return '{return_type}) (:generics $ [] '{inner})")
     };
     let source = if nested {
       format!(
@@ -3478,43 +3478,43 @@ fn part3_lexical_binder_bounded_and_trait_descriptor_rejections() {
     },
     ReturnBoundCase {
       label: "bound-missing-impl",
-      source: "defn producer (input)\n  let\n      transform $ fn (value)\n        hint-fn $ Fn T (-> T) (:generics T) (:where $ T Sliceable)\n        , value\n    transform 1\n    , &unit".to_owned(),
+      source: "defn producer (input)\n  let\n      transform $ fn (value)\n        fn-type $ Fn T (-> T) (:generics T) (:where $ T Sliceable)\n        , value\n    transform 1\n    , &unit".to_owned(),
       schema: Some(plain_unit),
       expected_codes: &["E_GENERIC_WHERE_BOUND_MISMATCH"],
     },
     ReturnBoundCase {
       label: "bound-captured-T",
-      source: "defn producer (value)\n  let\n      transform $ fn (other)\n        hint-fn $ Fn T (-> T) (:generics T) (:where $ T Sliceable)\n        , value\n    transform |other\n    , &unit".to_owned(),
+      source: "defn producer (value)\n  let\n      transform $ fn (other)\n        fn-type $ Fn T (-> T) (:generics T) (:where $ T Sliceable)\n        , value\n    transform |other\n    , &unit".to_owned(),
       schema: Some(sliceable_unit),
       expected_codes: &["E_ERASED_GENERIC_RELATION"],
     },
     ReturnBoundCase {
       label: "bound-captured-U",
-      source: "defn producer (value)\n  let\n      transform $ fn (other)\n        hint-fn $ Fn U (-> U) (:generics U) (:where $ U Sliceable)\n        , value\n    transform |other\n    , &unit".to_owned(),
+      source: "defn producer (value)\n  let\n      transform $ fn (other)\n        fn-type $ Fn U (-> U) (:generics U) (:where $ U Sliceable)\n        , value\n    transform |other\n    , &unit".to_owned(),
       schema: Some(sliceable_unit),
       expected_codes: &["E_ERASED_GENERIC_RELATION"],
     },
     ReturnBoundCase {
       label: "bound-sibling-same-trait",
-      source: "defn producer (value)\n  let\n      pick $ fn (a b)\n        hint-fn $ Fn A B (-> A) (:generics A B) (:where (A ToString) (B ToString))\n        , b\n    pick value 1\n    , &unit".to_owned(),
+      source: "defn producer (value)\n  let\n      pick $ fn (a b)\n        fn-type $ Fn A B (-> A) (:generics A B) (:where (A ToString) (B ToString))\n        , b\n    pick value 1\n    , &unit".to_owned(),
       schema: Some(plain_unit),
       expected_codes: &["E_ERASED_GENERIC_RELATION"],
     },
     ReturnBoundCase {
       label: "bound-shadow-not-inherited",
-      source: "defn producer (value)\n  let\n      transform $ fn (other)\n        hint-fn $ Fn T (-> T) (:generics T)\n        .slice other 0 (Option :some 1)\n    transform value\n    , &unit".to_owned(),
+      source: "defn producer (value)\n  let\n      transform $ fn (other)\n        fn-type $ Fn T (-> T) (:generics T)\n        .slice other 0 (Option :some 1)\n    transform value\n    , &unit".to_owned(),
       schema: Some(sliceable_unit),
       expected_codes: &["E_DYNAMIC_METHOD_DISPATCH"],
     },
     ReturnBoundCase {
       label: "bound-hof-missing-caller-capability",
-      source: "defn producer (value)\n  map ([] value) $ fn (item)\n    hint-fn $ Fn T (-> T) (:generics T) (:where $ T Sliceable)\n    , item\n  , &unit".to_owned(),
+      source: "defn producer (value)\n  map ([] value) $ fn (item)\n    fn-type $ Fn T (-> T) (:generics T) (:where $ T Sliceable)\n    , item\n  , &unit".to_owned(),
       schema: Some("quote $ Fn C (-> Unit) (:generics C)"),
       expected_codes: &["E_FN_ARG_TYPE_MISMATCH"],
     },
     ReturnBoundCase {
       label: "bound-missing-second-capability",
-      source: "defn producer (value)\n  let\n      transform $ fn (other)\n        hint-fn $ Fn U (-> U) (:generics U) (:where $ U Sliceable Debug)\n        , other\n    transform value\n    , &unit".to_owned(),
+      source: "defn producer (value)\n  let\n      transform $ fn (other)\n        fn-type $ Fn U (-> U) (:generics U) (:where $ U Sliceable Debug)\n        , other\n    transform value\n    , &unit".to_owned(),
       schema: Some("quote $ Fn T (-> Unit) (:generics T) (:where $ T Debug)"),
       expected_codes: &["E_GENERIC_WHERE_BOUND_MISMATCH"],
     },
@@ -3544,7 +3544,7 @@ fn part3_lexical_binder_bounded_and_trait_descriptor_rejections() {
     },
     ReturnBoundCase {
       label: "kind-guard-captured-outer-binder",
-      source: "defn producer (value)\n  let\n      callback $ fn ()\n        hint-fn $ Fn (-> T) (:generics T)\n        if (list? value) value $ raise |no\n    callback\n    , &unit".to_owned(),
+      source: "defn producer (value)\n  let\n      callback $ fn ()\n        fn-type $ Fn (-> T) (:generics T)\n        if (list? value) value $ raise |no\n    callback\n    , &unit".to_owned(),
       schema: Some("quote $ Fn T (-> Unit) (:generics T)"),
       expected_codes: &["E_ERASED_GENERIC_RELATION"],
     },
@@ -3556,7 +3556,7 @@ fn part3_lexical_binder_bounded_and_trait_descriptor_rejections() {
     },
     ReturnBoundCase {
       label: "bound-capture-cannot-invent-capability",
-      source: "defn producer (value)\n  let\n      transform $ fn ()\n        hint-fn $ {} (:args $ []) (:return 'T) (:where $ {} ('T Sliceable))\n        .slice value 0 (Option :some 1)\n    transform\n    , &unit".to_owned(),
+      source: "defn producer (value)\n  let\n      transform $ fn ()\n        fn-type $ {} (:args $ []) (:return 'T) (:where $ {} ('T Sliceable))\n        .slice value 0 (Option :some 1)\n    transform\n    , &unit".to_owned(),
       schema: Some("quote $ Fn T (-> Unit) (:generics T)"),
       expected_codes: &["E_DYNAMIC_METHOD_DISPATCH"],
     },
@@ -3730,7 +3730,7 @@ fn part3_lexical_binder_bounded_and_trait_descriptor_rejections() {
       &mut doc,
       "app.main",
       "public-return",
-      "quote $ defn public-return (value)\n  hint-fn $ Fn Number (-> String)\n  str value",
+      "quote $ defn public-return (value)\n  fn-type $ Fn Number (-> String)\n  str value",
       false,
     );
     set_edn_schema(&mut doc, "app.main", "public-return", "quote $ Fn Number (-> Number)");
@@ -3869,7 +3869,7 @@ fn part4_directory_spread_and_open_ref_rejections() {
       "wrong-callback",
       "values",
       "(List Number)",
-      "calcit.js/js-array & $ map values $ fn (n) (hint-fn $ Fn Number (-> JsObject)) n",
+      "calcit.js/js-array & $ map values $ fn (n) (fn-type $ Fn Number (-> JsObject)) n",
       "JsObject",
       true,
     ),
@@ -3921,7 +3921,7 @@ fn part4_directory_spread_and_open_ref_rejections() {
     ("open-ref-ignores-input", "fn (current previous) &unit", false),
     (
       "open-ref-narrow-input",
-      "fn (current previous) (hint-fn $ Fn Number Number (-> Unit)) &unit",
+      "fn (current previous) (fn-type $ Fn Number Number (-> Unit)) &unit",
       true,
     ),
     ("open-ref-unchecked-input", "fn (current previous) (inc current) &unit", true),
@@ -4067,7 +4067,7 @@ fn part5_def_value_sort_selector_and_callback_shape_rejections() {
       &mut doc,
       "app.update-in-proof",
       "consume",
-      "quote $ defn consume (data callback) (hint-fn $ Fn Dynamic (Fn (Option Dynamic) (-> Number)) (-> Number)) $ callback $ Option :some data",
+      "quote $ defn consume (data callback) (fn-type $ Fn Dynamic (Fn (Option Dynamic) (-> Number)) (-> Number)) $ callback $ Option :some data",
       false,
     );
     set_edn_schema(&mut doc, "app.update-in-proof", "consume", "quote Dynamic");
@@ -4111,7 +4111,7 @@ fn part5_def_value_sort_selector_and_callback_shape_rejections() {
     (
       "narrowed-selector",
       "(List (Map Tag Dynamic))",
-      "fn (row) (hint-fn $ Fn (Map Tag Number) (-> Number)) (option:unwrap $ &map:get row :n)",
+      "fn (row) (fn-type $ Fn (Map Tag Number) (-> Number)) (option:unwrap $ &map:get row :n)",
       "",
     ),
     (
@@ -4293,7 +4293,7 @@ fn part5_def_value_sort_selector_and_callback_shape_rejections() {
     (
       "narrow-callback-member",
       "(List (Map Tag Dynamic))",
-      "map rows $ fn (row) (hint-fn $ Fn (Map Tag Number) (-> Number)) (option:unwrap $ &map:get row :title)",
+      "map rows $ fn (row) (fn-type $ Fn (Map Tag Number) (-> Number)) (option:unwrap $ &map:get row :title)",
       "(List Number)",
       "",
     ),
@@ -4307,14 +4307,14 @@ fn part5_def_value_sort_selector_and_callback_shape_rejections() {
     (
       "ref-remains-invariant",
       "(List (Ref Dynamic))",
-      "map rows $ fn (row) (hint-fn $ Fn (Ref Number) (-> Number)) (deref row)",
+      "map rows $ fn (row) (fn-type $ Fn (Ref Number) (-> Number)) (deref row)",
       "(List Number)",
       "",
     ),
     (
       "callback-remains-contravariant",
       "(List (Fn Number (-> Dynamic)))",
-      "map rows $ fn (row) (hint-fn $ Fn (Fn Dynamic (-> Dynamic)) (-> Dynamic)) (row |wrong)",
+      "map rows $ fn (row) (fn-type $ Fn (Fn Dynamic (-> Dynamic)) (-> Dynamic)) (row |wrong)",
       "(List Dynamic)",
       "",
     ),
@@ -4402,8 +4402,8 @@ fn part6_short_circuit_optional_callable_and_non_tail_recur_rejections() {
   // 1. Optional callable arity/type rejections (3 cases)
   for snippet in [
     "map-indexed ([] |one |two) trim",
-    "map ([] 1 2) $ fn (value extra) (hint-fn $ Fn Number Bool (-> Number)) value",
-    "map ([] 1 2) $ fn (value extra & tail) (hint-fn $ Fn Number (Option Number) (& Number) (-> Number)) value",
+    "map ([] 1 2) $ fn (value extra) (fn-type $ Fn Number Bool (-> Number)) value",
+    "map ([] 1 2) $ fn (value extra & tail) (fn-type $ Fn Number (Option Number) (& Number) (-> Number)) value",
   ] {
     let outcome = check_snippet(snippet);
     assert!(!outcome.is_ok(), "optional-callable `{snippet}`: expected rejection");
@@ -4575,14 +4575,14 @@ fn part13_known_callback_arity_rejections() {
       "capture",
       one_type,
       "onearg",
-      "(let ((captured (fn () (hint-fn $ Fn (-> Number)) (callback 7 8)))) (captured))",
+      "(let ((captured (fn () (fn-type $ Fn (-> Number)) (callback 7 8)))) (captured))",
       "expects 1 args, got 2",
     ),
     (
       "computed",
       one_type,
       "onearg",
-      "(let ((getter (fn () (hint-fn $ Fn (-> (Fn Number (-> Number)))) callback))) ((getter) 7 8))",
+      "(let ((getter (fn () (fn-type $ Fn (-> (Fn Number (-> Number)))) callback))) ((getter) 7 8))",
       "expects 1 args, got 2",
     ),
     ("zero-extra", zero_type, "zeroarg", "(callback 7)", "expects 0 args, got 1"),

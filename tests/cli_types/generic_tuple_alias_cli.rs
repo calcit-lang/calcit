@@ -81,22 +81,13 @@ fn value_style_alias_is_rejected_with_e_value_type_alias() {
     ),
     (
       "          :code $ quote $ defn v-count (a) (count a)",
-      "          :code $ quote $ defn v-count (a) (hint-fn $ Fn demo.main/Vec3 (-> Number)) (count a)",
+      "          :code $ quote $ defn v-count (a) (fn-type $ Fn demo.main/Vec3 (-> Number)) (count a)",
     ),
   ] {
     assert!(hint_fn_legacy.contains(from), "missing fixture target: {from}");
     hint_fn_legacy = hint_fn_legacy.replace(from, to);
   }
-  let hint_fn_legacy = hint_fn_legacy.replace(":init-fn 'demo.main/main!", ":init-fn 'demo.main/v-count");
-  let (ok, text) = check(&hint_fn_legacy, "hint-fn-value-alias");
-  assert!(!ok, "{text}");
-  assert!(text.contains("E_UNKNOWN_TYPE_NAME"), "{text}");
-  assert!(
-    text.contains("v-count") && (text.contains("hint-fn") || text.contains("fn-type")),
-    "{text}"
-  );
-
-  let fn_type_source = hint_fn_legacy.replace("hint-fn", "fn-type");
+  let fn_type_source = hint_fn_legacy.replace(":init-fn 'demo.main/main!", ":init-fn 'demo.main/v-count");
   let (ok, text) = check(&fn_type_source, "fn-type-value-alias");
   assert!(!ok, "{text}");
   assert!(text.contains("E_UNKNOWN_TYPE_NAME"), "{text}");

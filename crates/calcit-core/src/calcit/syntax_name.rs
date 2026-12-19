@@ -60,8 +60,8 @@ pub enum CalcitSyntax {
   /// `reset!` value to atom
   #[strum(serialize = "reset!")]
   Reset,
-  /// Function type / effect / async specification inside a function body (`fn-type`; short-term compatibility alias `hint-fn`).
-  #[strum(to_string = "fn-type", serialize = "hint-fn")]
+  /// Function type / effect / async specification inside a function body (`fn-type`).
+  #[strum(serialize = "fn-type")]
   HintFn,
   /// special call for handling `&` spreading
   #[strum(serialize = "&call-spread")]
@@ -134,9 +134,9 @@ impl CalcitSyntax {
     s.parse::<CalcitSyntax>().is_ok()
   }
 
-  /// True when `s` names the `fn-type` syntax form (or its short-term legacy alias `hint-fn`).
+  /// True when `s` names the `fn-type` syntax form.
   pub fn is_fn_type_head(s: &str) -> bool {
-    matches!(s, FN_TYPE_SYNTAX_NAME | LEGACY_HINT_FN_SYNTAX_NAME)
+    s == FN_TYPE_SYNTAX_NAME
   }
 
   pub fn get_type_signature(self) -> Option<SyntaxTypeSignature> {
@@ -335,15 +335,15 @@ mod tests {
   }
 
   #[test]
-  fn fn_type_parses_both_canonical_and_legacy_names_and_displays_fn_type() {
+  fn fn_type_parses_canonical_name_and_rejects_retired_hint_fn_alias() {
     assert_eq!(CalcitSyntax::HintFn.to_string(), "fn-type");
     assert_eq!(CalcitSyntax::HintFn.as_ref(), "fn-type");
     assert_eq!("fn-type".parse::<CalcitSyntax>(), Ok(CalcitSyntax::HintFn));
-    assert_eq!("hint-fn".parse::<CalcitSyntax>(), Ok(CalcitSyntax::HintFn));
+    assert!("hint-fn".parse::<CalcitSyntax>().is_err());
     assert!(CalcitSyntax::is_valid("fn-type"));
-    assert!(CalcitSyntax::is_valid("hint-fn"));
+    assert!(!CalcitSyntax::is_valid("hint-fn"));
     assert!(CalcitSyntax::is_fn_type_head("fn-type"));
-    assert!(CalcitSyntax::is_fn_type_head("hint-fn"));
+    assert!(!CalcitSyntax::is_fn_type_head("hint-fn"));
     assert!(!CalcitSyntax::is_fn_type_head("assert-type"));
   }
 

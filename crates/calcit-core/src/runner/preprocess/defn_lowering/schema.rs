@@ -84,7 +84,7 @@ pub(super) fn extract_and_validate_body_fn_hint(
   if let Some((source, _)) = body_fn_hints.next() {
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
-      "a function may declare only one body hint-fn Map; combine its fields into one declaration",
+      "a function may declare only one body fn-type; combine its fields into one declaration",
       "E_SCHEMA_DEF_MISMATCH",
       ctx.call_stack,
       hint_location(Some(&source)),

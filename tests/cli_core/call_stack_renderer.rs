@@ -39,10 +39,10 @@ fn non_edn_stack_argument_preserves_the_original_failure_artifact() {
 
 #[test]
 fn stack_code_without_cirru_form_preserves_the_original_failure_artifact() {
-  // A preprocessed hint-fn keeps its schema as a Map value, which has no Cirru form (#1751).
+  // A preprocessed fn-type keeps its schema as a Map value, which has no Cirru form (#1751).
   let mut schema = rpds::HashTrieMap::new_sync();
   schema.insert_mut(Calcit::tag("kind"), Calcit::tag("fn"));
-  let code = Calcit::from(vec![Calcit::Str("hint-fn".into()), Calcit::Map(schema)]);
+  let code = Calcit::from(vec![Calcit::Str("fn-type".into()), Calcit::Map(schema)]);
   let stack = CallStackList::default().extend_owned("app.test", "main!", StackKind::Fn, code, vec![]);
   let content = render_error_artifact(
     "[E_TEST] schema-hinted closure failure",
@@ -50,7 +50,7 @@ fn stack_code_without_cirru_form_preserves_the_original_failure_artifact() {
     "stack code without a Cirru form must not mask the original failure",
   );
   assert!(content.contains("[E_TEST] schema-hinted closure failure"));
-  assert!(content.contains("hint-fn"));
+  assert!(content.contains("fn-type"));
 }
 
 fn query_error(directory: &Path, snapshot: &str) -> Output {

@@ -46,13 +46,13 @@
           :code $ quote $ defn test-fn-generics ()
             let
                 id $ fn (x)
-                  hint-fn $ {} $ :generics ([] 'T)
+                  fn-type $ {} $ :generics ([] 'T)
                   do x
                 id2 $ fn (x)
-                  hint-fn $ Fn T (-> T) (:generics T)
+                  fn-type $ Fn T (-> T) (:generics T)
                   do x
                 debug-id $ fn (x)
-                  hint-fn $ Fn T (-> String) (:generics T)
+                  fn-type $ Fn T (-> String) (:generics T)
                     :where $ T Debug
                   x .debug
                 n $ id2 1

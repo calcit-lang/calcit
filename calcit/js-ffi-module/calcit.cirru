@@ -63,7 +63,7 @@
             %{} 'TestEntry (:name |mapped-field)
               :code $ quote $ let
                   check-host! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         host $ checked-counter-host $ make-counter-host 3
                       assert= 3 $ host :total
@@ -73,7 +73,7 @@
             %{} 'TestEntry (:name |method-receiver)
               :code $ quote $ let
                   check-host! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         host $ checked-counter-host $ make-counter-host 3
                       assert= 7 $ host .add! 4
@@ -83,7 +83,7 @@
             %{} 'TestEntry (:name |single-evaluation)
               :code $ quote $ let
                   check-host! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         calls $ ref 0
                         host $ js-cast
@@ -104,7 +104,7 @@
             %{} 'TestEntry (:name |inherited-members)
               :code $ quote $ let
                   check-host! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         tally $ js-cast (make-counter-host 3) 'TallyHost
                       assert= 3 $ counter-total tally
@@ -116,7 +116,7 @@
             %{} 'TestEntry (:name |callable-host)
               :code $ quote $ let
                   check-host! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         host $ checked-counter-host $ make-callable-counter-host 3
                       assert= 3 $ host :total
@@ -156,7 +156,7 @@
             %{} 'TestEntry (:name |inherited-receiver-and-prefix-result)
               :code $ quote $ let
                   check-host! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         tally $ js-cast (make-counter-host 3) 'TallyHost
                       assert= 8 $ counter-add tally 5
@@ -226,7 +226,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |narrows-primitives-nullish-and-hosts)
             :code $ quote $ let
                 check! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  fn-type $ Fn (-> Unit) (:features :js-ffi)
                   assert= |s:hi $ narrow-js-value $ js-value:from |hi
                   assert= |n:12 $ narrow-js-value $ js-value:from 12
                   assert= |b:true $ narrow-js-value $ js-value:from true
@@ -262,7 +262,7 @@
             %{} 'TestEntry (:name |no-rest)
               :code $ quote $ let
                   check-host! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         host $ checked-rest-host $ make-rest-host
                       assert= | $ .emit host
@@ -272,7 +272,7 @@
             %{} 'TestEntry (:name |direct-rest)
               :code $ quote $ let
                   check-host! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         host $ checked-rest-host $ make-rest-host
                       assert= |one:two $ .emit host |one |two
@@ -292,7 +292,7 @@
             %{} 'TestEntry (:name |explicit-before-list)
               :code $ quote $ let
                   check-host! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         host $ checked-rest-host $ make-rest-host
                         items $ [] |two
@@ -303,7 +303,7 @@
             %{} 'TestEntry (:name |required-prefix)
               :code $ quote $ let
                   check-host! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         host $ checked-rest-host $ make-rest-host
                         items $ [] |one |two
@@ -314,7 +314,7 @@
             %{} 'TestEntry (:name |prefix-no-rest)
               :code $ quote $ let
                   check-host! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         host $ checked-rest-host $ make-rest-host
                       assert= |prefix $ .prefix host |prefix
@@ -324,12 +324,12 @@
             %{} 'TestEntry (:name |single-evaluation)
               :code $ quote $ let
                   check-host! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         calls $ ref 0
                         host $ checked-rest-host $ make-rest-host
                         supply $ fn ()
-                          hint-fn $ Fn $ -> (List String)
+                          fn-type $ Fn $ -> (List String)
                           swap! calls inc
                           [] |one
                       assert= |one $ .emit host & $ supply

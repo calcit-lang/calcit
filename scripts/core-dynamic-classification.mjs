@@ -45,7 +45,6 @@ const compilerForms = new Set([
   "defn",
   "fn-type",
   "gensym",
-  "hint-fn",
   "if",
   "macroexpand",
   "macroexpand-1",

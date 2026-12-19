@@ -33,7 +33,7 @@
           :code $ quote $ defn choose (method)
             match method
               |POST $ fn (send!)
-                hint-fn $ Fn
+                fn-type $ Fn
                   Fn (Map Tag app.main/ResponseField) (-> Unit)
                   -> Unit
                 send! $ {} (:code 200) (:body |ok)

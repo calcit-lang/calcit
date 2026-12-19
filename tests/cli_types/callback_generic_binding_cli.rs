@@ -53,12 +53,12 @@ fn callbacks_take_generics_from_later_arguments() {
 fn callback_parameters_keep_their_callable_signature() {
   let snippet = r#"let
     take-executor $ fn (executor)
-      hint-fn $ Fn (Fn (Fn Number (-> Unit)) (-> Unit)) (-> Unit)
+      fn-type $ Fn (Fn (Fn Number (-> Unit)) (-> Unit)) (-> Unit)
       executor $ fn (value)
         assert= 42 value
         , &unit
   take-executor $ fn (deliver)
-    hint-fn $ Fn CALLBACK_TYPE (-> Unit)
+    fn-type $ Fn CALLBACK_TYPE (-> Unit)
     CALLBACK_BODY
     , &unit
 "#;

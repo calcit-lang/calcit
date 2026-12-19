@@ -105,7 +105,7 @@ fn union_external_object_trait_runs_in_js_and_is_rejected_on_wasm() {
           :schema $ quote UnionDef
         'describe-upload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn describe-upload (file)
-            hint-fn $ Fn UploadFile (-> String) (:features :js-ffi)
+            fn-type $ Fn UploadFile (-> String) (:features :js-ffi)
             match file
               (String path) (str |path: path)
               (BlobHost blob) (str |blob: (blob :type) |: (blob :size))
@@ -113,13 +113,13 @@ fn union_external_object_trait_runs_in_js_and_is_rejected_on_wasm() {
           :schema $ quote $ Fn UploadFile (-> String) (:features :js-ffi)
         'make-blob-upload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn make-blob-upload ()
-            hint-fn $ Fn (-> UploadFile) (:features :js-ffi)
+            fn-type $ Fn (-> UploadFile) (:features :js-ffi)
             js-cast (calcit.js/new js/Blob (calcit.js/js-array |hello) (js-object (:type |text/plain))) BlobHost
           :examples $ []
           :schema $ quote $ Fn (-> UploadFile) (:features :js-ffi)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            fn-type $ Fn (-> Unit) (:features :js-ffi)
             assert= |path:report.txt (describe-upload |report.txt)
             assert= |blob:text/plain:5 (describe-upload (make-blob-upload))
             , &unit
@@ -127,7 +127,7 @@ fn union_external_object_trait_runs_in_js_and_is_rejected_on_wasm() {
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
         'describe-node-upload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn describe-node-upload (file)
-            hint-fn $ Fn UploadFile (-> String)
+            fn-type $ Fn UploadFile (-> String)
             match file
               (String path) (str |path: path)
               (BlobHost _blob) |blob
@@ -135,14 +135,14 @@ fn union_external_object_trait_runs_in_js_and_is_rejected_on_wasm() {
           :schema $ quote $ Fn UploadFile (-> String)
         'node-main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn node-main! ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             assert= |path:report.txt (describe-node-upload |report.txt)
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'wasm-main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn wasm-main! ()
-            hint-fn $ Fn (-> Unit)
+            fn-type $ Fn (-> Unit)
             describe-node-upload |report.txt
             , &unit
           :examples $ []
@@ -270,7 +270,7 @@ fn node_buffer_utf8_boundary_rejects_js_cast_and_decodes_without_unsafe_coerce()
           :schema $ quote Trait
         'decode-base64-utf8 $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-base64-utf8 (content)
-            hint-fn $ Fn String (-> (Result String String)) (:features :js-ffi)
+            fn-type $ Fn String (-> (Result String String)) (:features :js-ffi)
             .and-then
               try-decode-map-as (js/Buffer.from content |base64) Buffer
               fn (buf) (.to-utf8 buf)
@@ -278,7 +278,7 @@ fn node_buffer_utf8_boundary_rejects_js_cast_and_decodes_without_unsafe_coerce()
           :schema $ quote $ Fn String (-> (Result String String)) (:features :js-ffi)
         'decode-host-buffer-checked $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-host-buffer-checked (raw)
-            hint-fn $ Fn JsObject (-> (Result String String)) (:features :js-ffi)
+            fn-type $ Fn JsObject (-> (Result String String)) (:features :js-ffi)
             .and-then
               try-decode-map-as raw Buffer
               fn (buf) (.to-utf8 buf)
@@ -286,13 +286,13 @@ fn node_buffer_utf8_boundary_rejects_js_cast_and_decodes_without_unsafe_coerce()
           :schema $ quote $ Fn JsObject (-> (Result String String)) (:features :js-ffi)
         'decode-host-buffer-raw $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-host-buffer-raw (raw)
-            hint-fn $ Fn JsObject (-> (Result Buffer String)) (:features :js-ffi)
+            fn-type $ Fn JsObject (-> (Result Buffer String)) (:features :js-ffi)
             try-decode-map-as raw Buffer
           :examples $ []
           :schema $ quote $ Fn JsObject (-> (Result Buffer String)) (:features :js-ffi)
         'decode-guarded-buffer $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-guarded-buffer (raw)
-            hint-fn $ Fn Dynamic (-> (Result String String)) (:features :js-ffi) (:open :decode)
+            fn-type $ Fn Dynamic (-> (Result String String)) (:features :js-ffi) (:open :decode)
             if (buffer? raw)
               .to-utf8 raw
               Result :err |expected-buffer
@@ -300,13 +300,13 @@ fn node_buffer_utf8_boundary_rejects_js_cast_and_decodes_without_unsafe_coerce()
           :schema $ quote $ Fn Dynamic (-> (Result String String)) (:features :js-ffi) (:open :decode)
         'try-cast-buffer-host $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn try-cast-buffer-host (raw)
-            hint-fn $ Fn JsObject (-> app.main/BufferHost) (:features :js-ffi)
+            fn-type $ Fn JsObject (-> app.main/BufferHost) (:features :js-ffi)
             js-cast raw 'BufferHost
           :examples $ []
           :schema $ quote $ Fn JsObject (-> app.main/BufferHost) (:features :js-ffi)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            fn-type $ Fn (-> Unit) (:features :js-ffi)
             assert= (Result :ok |Cirru) (decode-base64-utf8 |Q2lycnU=)
             assert= (Result :ok |你好) (decode-base64-utf8 |5L2g5aW9)
             assert= (Result :ok |) (decode-base64-utf8 |)
@@ -363,7 +363,7 @@ fn node_buffer_utf8_boundary_rejects_js_cast_and_decodes_without_unsafe_coerce()
       :defs $ {}
         'decode-base64-utf8 $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-base64-utf8 (content)
-            hint-fn $ Fn String (-> (Result String String)) (:features :js-ffi)
+            fn-type $ Fn String (-> (Result String String)) (:features :js-ffi)
             .and-then
               try-decode-map-as (js/Buffer.from content |base64) Buffer
               fn (buf) (.to-utf8 buf)
@@ -371,7 +371,7 @@ fn node_buffer_utf8_boundary_rejects_js_cast_and_decodes_without_unsafe_coerce()
           :schema $ quote $ Fn String (-> (Result String String)) (:features :js-ffi)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            fn-type $ Fn (-> Unit) (:features :js-ffi)
             assert= (Result :ok |你好) (decode-base64-utf8 |5L2g5aW9)
             , &unit
           :examples $ []
@@ -510,62 +510,62 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
           :schema $ quote Trait
         'replace-first-js $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn replace-first-js (text pattern replacement)
-            hint-fn $ Fn String String String (-> String) (:features :js-ffi)
+            fn-type $ Fn String String String (-> String) (:features :js-ffi)
             .replace (js-string text) pattern replacement
           :examples $ []
           :schema $ quote $ Fn String String String (-> String) (:features :js-ffi)
         'replace-regex-js $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn replace-regex-js (text regex callback)
-            hint-fn $ Fn String JsObject (Fn String (-> String)) (-> String) (:features :js-ffi)
+            fn-type $ Fn String JsObject (Fn String (-> String)) (-> String) (:features :js-ffi)
             .replace-regex (js-string text) regex callback
           :examples $ []
           :schema $ quote $ Fn String JsObject (Fn String (-> String)) (-> String) (:features :js-ffi)
         'camel-case-kebab $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn camel-case-kebab (text)
-            hint-fn $ Fn String (-> String) (:features :js-ffi)
+            fn-type $ Fn String (-> String) (:features :js-ffi)
             .replace-regex (js-string text) (calcit.js/new js/RegExp |-[a-z] |g) $ fn (matched)
               .to-upper-case $ js-string (&str:rest matched)
           :examples $ []
           :schema $ quote $ Fn String (-> String) (:features :js-ffi)
         'to-upper-js $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn to-upper-js (text)
-            hint-fn $ Fn String (-> String) (:features :js-ffi)
+            fn-type $ Fn String (-> String) (:features :js-ffi)
             .to-upper-case (js-string text)
           :examples $ []
           :schema $ quote $ Fn String (-> String) (:features :js-ffi)
         'to-lower-js $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn to-lower-js (text)
-            hint-fn $ Fn String (-> String) (:features :js-ffi)
+            fn-type $ Fn String (-> String) (:features :js-ffi)
             .to-lower-case (js-string text)
           :examples $ []
           :schema $ quote $ Fn String (-> String) (:features :js-ffi)
         'char-code-at-js $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn char-code-at-js (text idx)
-            hint-fn $ Fn String Number (-> (Option Number)) (:features :js-ffi)
+            fn-type $ Fn String Number (-> (Option Number)) (:features :js-ffi)
             .char-code-at (js-string text) idx
           :examples $ []
           :schema $ quote $ Fn String Number (-> (Option Number)) (:features :js-ffi)
         'keyboard-code-js $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn keyboard-code-js (text)
-            hint-fn $ Fn String (-> (Option Number)) (:features :js-ffi)
+            fn-type $ Fn String (-> (Option Number)) (:features :js-ffi)
             .char-code-at (js-string (.to-upper-case (js-string text))) 0
           :examples $ []
           :schema $ quote $ Fn String (-> (Option Number)) (:features :js-ffi)
         'format-pure-caller $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn format-pure-caller (text)
-            hint-fn $ Fn String (-> String)
+            fn-type $ Fn String (-> String)
             to-upper-js $ replace-first-js text |a |x
           :examples $ []
           :schema $ quote $ Fn String (-> String)
         'try-cast-string-host $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn try-cast-string-host (raw)
-            hint-fn $ Fn JsObject (-> app.main/StringHost) (:features :js-ffi)
+            fn-type $ Fn JsObject (-> app.main/StringHost) (:features :js-ffi)
             js-cast raw 'StringHost
           :examples $ []
           :schema $ quote $ Fn JsObject (-> app.main/StringHost) (:features :js-ffi)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            fn-type $ Fn (-> Unit) (:features :js-ffi)
             assert= |xa $ replace-first-js |aa |a |x
             assert= |xx $ &str:replace |aa |a |x
             assert= |fooBarBaz $ camel-case-kebab |foo-bar-baz
@@ -628,7 +628,7 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
       :defs $ {}
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> String)
+            fn-type $ Fn (-> String)
             .to-upper-case (js-string |aa)
           :examples $ []
           :schema $ quote $ Fn (-> String)
@@ -657,7 +657,7 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
       :defs $ {}
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> String) (:features :js-ffi)
+            fn-type $ Fn (-> String) (:features :js-ffi)
             .to-upper-case (js-string 123)
           :examples $ []
           :schema $ quote $ Fn (-> String) (:features :js-ffi)
@@ -688,7 +688,7 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
       :defs $ {}
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> String) (:features :js-ffi)
+            fn-type $ Fn (-> String) (:features :js-ffi)
             .to-upper-case (js-string |aa)
           :examples $ []
           :schema $ quote $ Fn (-> String) (:features :js-ffi)
@@ -720,7 +720,7 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
       :defs $ {}
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> String) (:features :js-ffi)
+            fn-type $ Fn (-> String) (:features :js-ffi)
             let
                 to-js js-string
               .to-upper-case (to-js |aa)
@@ -753,7 +753,7 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
       :defs $ {}
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> String)
+            fn-type $ Fn (-> String)
             let
                 to-js js-string
               .to-upper-case (to-js |aa)
@@ -785,7 +785,7 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
       :defs $ {}
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            fn-type $ Fn (-> Unit) (:features :js-ffi)
             assert= |AA $ .to-upper-case (js-string |aa)
             , &unit
           :examples $ []
@@ -1383,13 +1383,13 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
           :schema $ quote Trait
         'try-as-element $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn try-as-element (raw)
-            hint-fn $ Fn JsObject (-> (Option DomElementHost)) (:features :js-ffi)
+            fn-type $ Fn JsObject (-> (Option DomElementHost)) (:features :js-ffi)
             try-js-cast raw DomElementHost
           :examples $ []
           :schema $ quote $ Fn JsObject (-> (Option DomElementHost)) (:features :js-ffi)
         'canvas-summary $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn canvas-summary (el)
-            hint-fn $ Fn DomElementHost (-> (Option String)) (:features :js-ffi)
+            fn-type $ Fn DomElementHost (-> (Option String)) (:features :js-ffi)
             match (try-js-cast el DomCanvasElementHost)
               (:some canvas)
                 Some $ str (canvas :tag-name) |: (canvas :width) |: (canvas .get-context-kind |2d) |: (canvas .get-attr |id)
@@ -1398,7 +1398,7 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
           :schema $ quote $ Fn DomElementHost (-> (Option String)) (:features :js-ffi)
         'describe-raw-host $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn describe-raw-host (raw)
-            hint-fn $ Fn JsObject (-> String) (:features :js-ffi)
+            fn-type $ Fn JsObject (-> String) (:features :js-ffi)
             match (try-as-element raw)
               (:some el)
                 match (canvas-summary el)
@@ -1409,7 +1409,7 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
           :schema $ quote $ Fn JsObject (-> String) (:features :js-ffi)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            fn-type $ Fn (-> Unit) (:features :js-ffi)
             assert= |not-element (describe-raw-host (js-object (:plain 1)))
             , &unit
           :examples $ []

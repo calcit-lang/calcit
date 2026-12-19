@@ -46,7 +46,7 @@
             %{} 'TestEntry (:name |keeps-absence)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
+                    fn-type $ Fn (-> Unit) (:open :host)
                     assert= nil
                       match-value $ Option :none
                     , &unit
@@ -55,7 +55,7 @@
             %{} 'TestEntry (:name |keeps-present-nil)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
+                    fn-type $ Fn (-> Unit) (:open :host)
                     assert= nil
                       match-value $ Option :some nil
                     , &unit
@@ -106,7 +106,7 @@
             %{} 'TestEntry (:name |nil-fallback)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
+                    fn-type $ Fn (-> Unit) (:open :host)
                     assert= |fallback
                       read-field $ {} $ :name nil
                     , &unit
@@ -131,7 +131,7 @@
             %{} 'TestEntry (:name |reader-absence)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
+                    fn-type $ Fn (-> Unit) (:open :host)
                     assert= nil
                       reader-value $ ref $ Option :none
                     , &unit
@@ -140,7 +140,7 @@
             %{} 'TestEntry (:name |reader-present-nil)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
+                    fn-type $ Fn (-> Unit) (:open :host)
                     assert= nil
                       reader-value $ ref $ Option :some nil
                     , &unit
@@ -154,7 +154,7 @@
             %{} 'TestEntry (:name |keeps-absence)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
+                    fn-type $ Fn (-> Unit) (:open :host)
                     assert= nil
                       threaded-value $ Option :none
                     , &unit
@@ -163,7 +163,7 @@
             %{} 'TestEntry (:name |keeps-present-nil)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
+                    fn-type $ Fn (-> Unit) (:open :host)
                     assert= nil
                       threaded-value $ Option :some nil
                     , &unit
@@ -193,7 +193,7 @@
             %{} 'TestEntry (:name |keeps-absence)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
+                    fn-type $ Fn (-> Unit) (:open :host)
                     assert= nil
                       unwrap-value $ Option :none
                     , &unit
@@ -202,7 +202,7 @@
             %{} 'TestEntry (:name |keeps-present-nil)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
+                    fn-type $ Fn (-> Unit) (:open :host)
                     assert= nil
                       unwrap-value $ Option :some nil
                     , &unit

@@ -178,7 +178,7 @@ fn fixture_reports_declared_effects_and_unknown_targets() {
   assert_eq!(effects["collection-helper"], vec![]);
   // Only `(:async true)` in a `hint-fn` schema declares async.
   assert_eq!(effects["sync-hint-helper"], vec![]);
-  assert_eq!(effects["async-hint-helper"], pair("async", "hint-fn"));
+  assert_eq!(effects["async-hint-helper"], pair("async", "fn-type"));
   // Parameter lists, binding pairs and `case` clauses that start with a parameter are not calls.
   assert_eq!(effects["binding-helper"], vec![]);
   // An async callback type in `:args` does not make the enclosing function async.

@@ -74,35 +74,35 @@ fn classifies_all_explicit_architectural_layers() {
   let snap = build_test_snapshot(
     app_ns,
     &[
-      ("pure-add", "defn pure-add (a b)\n  hint-fn $ Fn Number Number (-> Number)\n  + a b"),
+      ("pure-add", "defn pure-add (a b)\n  fn-type $ Fn Number Number (-> Number)\n  + a b"),
       (
         "pure-string-literal",
-        "defn pure-string-literal ()\n  hint-fn $ Fn (-> String)\n  , |hello.!",
+        "defn pure-string-literal ()\n  fn-type $ Fn (-> String)\n  , |hello.!",
       ),
       ("double-expr", "defmacro double-expr (x)\n  quasiquote $ + ~x ~x"),
-      ("use-js", "defn use-js (x)\n  hint-fn $ Fn JsObject (-> Unit)\n  .!log js/console x"),
+      ("use-js", "defn use-js (x)\n  fn-type $ Fn JsObject (-> Unit)\n  .!log js/console x"),
       (
         "use-wasi",
-        "defn use-wasi (x)\n  hint-fn $ Fn ReadableByteStream (-> ReadableByteStream)\n  , x",
+        "defn use-wasi (x)\n  fn-type $ Fn ReadableByteStream (-> ReadableByteStream)\n  , x",
       ),
       (
         "use-native",
-        "defn use-native (x)\n  hint-fn $ Fn FfiResource (-> FfiResource)\n  , x",
+        "defn use-native (x)\n  fn-type $ Fn FfiResource (-> FfiResource)\n  , x",
       ),
-      ("use-dyn", "defn use-dyn (x)\n  hint-fn $ Fn Dynamic (-> String)\n  , |dyn"),
+      ("use-dyn", "defn use-dyn (x)\n  fn-type $ Fn Dynamic (-> String)\n  , |dyn"),
       (
         "use-open-decode",
-        "defn use-open-decode (x)\n  hint-fn $ Fn Dynamic (-> String) (:open :decode)\n  , |ok",
+        "defn use-open-decode (x)\n  fn-type $ Fn Dynamic (-> String) (:open :decode)\n  , |ok",
       ),
       (
         "use-coerce",
-        "defn use-coerce (x)\n  hint-fn $ Fn Number (-> String)\n  unsafe-coerce x String",
+        "defn use-coerce (x)\n  fn-type $ Fn Number (-> String)\n  unsafe-coerce x String",
       ),
       ("use-anon-enum", "defn use-anon-enum ()\n  :: :ok 1"),
-      ("use-any-box", "defn use-any-box (x)\n  hint-fn $ Fn Number (-> Any)\n  any:box x"),
+      ("use-any-box", "defn use-any-box (x)\n  fn-type $ Fn Number (-> Any)\n  any:box x"),
       (
         "use-js-with-dyn",
-        "defn use-js-with-dyn (obj)\n  hint-fn $ Fn JsObject (-> Dynamic) (:features :js-ffi)\n  , obj",
+        "defn use-js-with-dyn (obj)\n  fn-type $ Fn JsObject (-> Dynamic) (:features :js-ffi)\n  , obj",
       ),
     ],
   );
@@ -188,15 +188,15 @@ fn classifies_unannotated_defref_as_dynamic_boundary() {
     &[
       (
         "aliased-list?",
-        "defn aliased-list? (xs)\n  hint-fn $ Fn (List Number) (-> Bool)\n  c/list? xs",
+        "defn aliased-list? (xs)\n  fn-type $ Fn (List Number) (-> Bool)\n  c/list? xs",
       ),
       (
         "qualified-list?",
-        "defn qualified-list? (xs)\n  hint-fn $ Fn (List Number) (-> Bool)\n  calcit.core/list? xs",
+        "defn qualified-list? (xs)\n  fn-type $ Fn (List Number) (-> Bool)\n  calcit.core/list? xs",
       ),
       (
         "aliased-map",
-        "defn aliased-map (xs)\n  hint-fn $ Fn (List Number) (-> (List Number))\n  c/map xs inc",
+        "defn aliased-map (xs)\n  fn-type $ Fn (List Number) (-> (List Number))\n  c/map xs inc",
       ),
       ("*unannotated", "defref *unannotated $ {}"),
       ("*closed", "defref *closed 0"),
@@ -250,17 +250,17 @@ fn static_core_accepts_closed_nominal_types_unions_traits_and_macros() {
       ("Renderable", "deftrait Renderable (.render $ Fn Self (-> String))"),
       (
         "Point-Renderable",
-        "defimpl Point Renderable\n  .render $ fn (s)\n    hint-fn $ Fn Point (-> String)\n    to-string (:x s)",
+        "defimpl Point Renderable\n  .render $ fn (s)\n    fn-type $ Fn Point (-> String)\n    to-string (:x s)",
       ),
       ("twice-inc", "defmacro twice-inc (x)\n  quasiquote $ + ~x ~x"),
-      ("id-alias", "defn id-alias (v)\n  hint-fn $ Fn NumAlias (-> Number)\n  twice-inc v"),
+      ("id-alias", "defn id-alias (v)\n  fn-type $ Fn NumAlias (-> Number)\n  twice-inc v"),
       (
         "render-point",
-        "defn render-point (p)\n  hint-fn $ Fn Point (-> String)\n  .render p",
+        "defn render-point (p)\n  fn-type $ Fn Point (-> String)\n  .render p",
       ),
       (
         "render-value",
-        "defn render-value (v)\n  hint-fn $ Fn Value (-> String)\n  match v\n    (Number n) (to-string n)\n    (String s) s\n    (Point p) (.render p)",
+        "defn render-value (v)\n  fn-type $ Fn Value (-> String)\n  match v\n    (Number n) (to-string n)\n    (String s) s\n    (Point p) (.render p)",
       ),
     ],
   );
@@ -273,87 +273,87 @@ fn static_core_rejects_host_boundaries_reflection_and_unproven_dynamic() {
     (
       "js global and method",
       "bad-js",
-      "defn bad-js (x)\n  hint-fn $ Fn String (-> Unit)\n  .!log js/console x",
+      "defn bad-js (x)\n  fn-type $ Fn String (-> Unit)\n  .!log js/console x",
     ),
     (
       "js-cast",
       "bad-cast",
-      "defn bad-cast (x)\n  hint-fn $ Fn String (-> JsObject)\n  js-cast x JsObject",
+      "defn bad-cast (x)\n  fn-type $ Fn String (-> JsObject)\n  js-cast x JsObject",
     ),
     (
       "try-js-cast",
       "bad-try-cast",
-      "defn bad-try-cast (x)\n  hint-fn $ Fn String (-> (Option JsObject))\n  try-js-cast x JsObject",
+      "defn bad-try-cast (x)\n  fn-type $ Fn String (-> (Option JsObject))\n  try-js-cast x JsObject",
     ),
     (
       "js-ffi feature tag",
       "bad-feature",
-      "defn bad-feature (x)\n  hint-fn $ Fn String (-> String) (:features :js-ffi)\n  , x",
+      "defn bad-feature (x)\n  fn-type $ Fn String (-> String) (:features :js-ffi)\n  , x",
     ),
     (
       "to-js-data core boundary helper",
       "bad-to-js",
-      "defn bad-to-js (x)\n  hint-fn $ Fn String (-> Dynamic)\n  to-js-data x",
+      "defn bad-to-js (x)\n  fn-type $ Fn String (-> Dynamic)\n  to-js-data x",
     ),
     (
       "wasi FsPath boundary",
       "bad-wasi",
-      "defn bad-wasi ()\n  hint-fn $ Fn (-> String)\n  let ((p $ FsPath :value |foo.txt))\n    match (.read-text p)\n      (:ok s) s\n      (:err e) e",
+      "defn bad-wasi ()\n  fn-type $ Fn (-> String)\n  let ((p $ FsPath :value |foo.txt))\n    match (.read-text p)\n      (:ok s) s\n      (:err e) e",
     ),
     (
       "native FfiResource type",
       "bad-native",
-      "defn bad-native (x)\n  hint-fn $ Fn FfiResource (-> FfiResource)\n  , x",
+      "defn bad-native (x)\n  fn-type $ Fn FfiResource (-> FfiResource)\n  , x",
     ),
     (
       "unproven Dynamic schema",
       "bad-dynamic",
-      "defn bad-dynamic (x)\n  hint-fn $ Fn Dynamic (-> String)\n  , |nope",
+      "defn bad-dynamic (x)\n  fn-type $ Fn Dynamic (-> String)\n  , |nope",
     ),
     (
       "runtime reflection even with (:open :reflect)",
       "bad-reflect",
-      "defn bad-reflect (x)\n  hint-fn $ Fn (List Number) (-> Bool) (:open :reflect)\n  list? x",
+      "defn bad-reflect (x)\n  fn-type $ Fn (List Number) (-> Bool) (:open :reflect)\n  list? x",
     ),
     (
       "unsafe-coerce",
       "bad-coerce",
-      "defn bad-coerce (x)\n  hint-fn $ Fn Number (-> String)\n  unsafe-coerce x String",
+      "defn bad-coerce (x)\n  fn-type $ Fn Number (-> String)\n  unsafe-coerce x String",
     ),
     (
       "try exception handling",
       "bad-try",
-      "defn bad-try ()\n  hint-fn $ Fn (-> Number)\n  try\n    + 1 2\n    fn (_e) 0",
+      "defn bad-try ()\n  fn-type $ Fn (-> Number)\n  try\n    + 1 2\n    fn (_e) 0",
     ),
     (
       "runtime eval",
       "bad-eval",
-      "defn bad-eval ()\n  hint-fn $ Fn (-> Number)\n  eval $ quote 1",
+      "defn bad-eval ()\n  fn-type $ Fn (-> Number)\n  eval $ quote 1",
     ),
     (
       "bare nil literal",
       "bad-nil-lit",
-      "defn bad-nil-lit ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x nil))\n    , &unit",
+      "defn bad-nil-lit ()\n  fn-type $ Fn (-> Unit)\n  let ((_x nil))\n    , &unit",
     ),
     (
       "legacy Nil type annotation",
       "bad-nil-type",
-      "defn bad-nil-type (x)\n  hint-fn $ Fn Nil (-> Unit)\n  , &unit",
+      "defn bad-nil-type (x)\n  fn-type $ Fn Nil (-> Unit)\n  , &unit",
     ),
     (
       "anonymous untyped enum constructor ::",
       "bad-anon-enum",
-      "defn bad-anon-enum ()\n  hint-fn $ Fn (-> Number)\n  let ((e $ :: :ok 1))\n    , 1",
+      "defn bad-anon-enum ()\n  fn-type $ Fn (-> Number)\n  let ((e $ :: :ok 1))\n    , 1",
     ),
     (
       "&turn-tag runtime interning",
       "bad-turn-tag",
-      "defn bad-turn-tag (s)\n  hint-fn $ Fn String (-> Tag)\n  &turn-tag s",
+      "defn bad-turn-tag (s)\n  fn-type $ Fn String (-> Tag)\n  &turn-tag s",
     ),
     (
       "&try-parse-cirru open parser",
       "bad-parse-cirru",
-      "defn bad-parse-cirru ()\n  hint-fn $ Fn (-> String)\n  &try-parse-cirru Result \"|a b\"\n  , |done",
+      "defn bad-parse-cirru ()\n  fn-type $ Fn (-> String)\n  &try-parse-cirru Result \"|a b\"\n  , |done",
     ),
     ("unannotated defref", "*bad-unannotated-ref", "defref *bad-unannotated-ref $ {}"),
   ];
@@ -381,7 +381,7 @@ fn static_core_rejects_host_boundaries_reflection_and_unproven_dynamic() {
     &["bad-nil-lit"],
     &[(
       "bad-nil-lit",
-      "defn bad-nil-lit ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x nil))\n    , &unit",
+      "defn bad-nil-lit ()\n  fn-type $ Fn (-> Unit)\n  let ((_x nil))\n    , &unit",
     )],
   )
   .expect_err("bare nil literal must fail");
@@ -393,7 +393,7 @@ fn static_core_rejects_host_boundaries_reflection_and_unproven_dynamic() {
     &["ok-unit-let"],
     &[(
       "ok-unit-let",
-      "defn ok-unit-let ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x &unit))\n    , &unit",
+      "defn ok-unit-let ()\n  fn-type $ Fn (-> Unit)\n  let ((_x &unit))\n    , &unit",
     )],
   );
   assert!(unit_ok.is_ok(), "&unit binding must pass Static Core: {unit_ok:?}");
@@ -409,15 +409,15 @@ fn static_core_allows_defunion_match_on_buffer_ref_and_cirru_quote_but_rejects_u
       ("QuoteOrNum", "defunion QuoteOrNum Number CirruQuote"),
       (
         "read-buf",
-        "defn read-buf (v)\n  hint-fn $ Fn BufOrNum (-> Number)\n  match v\n    (Number n) n\n    (Buffer b) 0",
+        "defn read-buf (v)\n  fn-type $ Fn BufOrNum (-> Number)\n  match v\n    (Number n) n\n    (Buffer b) 0",
       ),
       (
         "read-ref",
-        "defn read-ref (v)\n  hint-fn $ Fn RefOrNum (-> Number)\n  match v\n    (Number n) n\n    (Ref r) @r",
+        "defn read-ref (v)\n  fn-type $ Fn RefOrNum (-> Number)\n  match v\n    (Number n) n\n    (Ref r) @r",
       ),
       (
         "read-quote",
-        "defn read-quote (v)\n  hint-fn $ Fn QuoteOrNum (-> Number)\n  match v\n    (Number n) n\n    (CirruQuote _q) 1",
+        "defn read-quote (v)\n  fn-type $ Fn QuoteOrNum (-> Number)\n  match v\n    (Number n) n\n    (CirruQuote _q) 1",
       ),
     ],
   );
@@ -427,17 +427,17 @@ fn static_core_allows_defunion_match_on_buffer_ref_and_cirru_quote_but_rejects_u
     (
       "explicit buffer? call",
       "bad-buf-pred",
-      "defn bad-buf-pred (x)\n  hint-fn $ Fn Buffer (-> Bool)\n  buffer? x",
+      "defn bad-buf-pred (x)\n  fn-type $ Fn Buffer (-> Bool)\n  buffer? x",
     ),
     (
       "explicit qualified ref? call",
       "bad-ref-pred",
-      "defn bad-ref-pred (x)\n  hint-fn $ Fn (Ref Number) (-> Bool)\n  calcit.core/ref? x",
+      "defn bad-ref-pred (x)\n  fn-type $ Fn (Ref Number) (-> Bool)\n  calcit.core/ref? x",
     ),
     (
       "explicit cirru-quote? call",
       "bad-quote-pred",
-      "defn bad-quote-pred (x)\n  hint-fn $ Fn CirruQuote (-> Bool)\n  cirru-quote? x",
+      "defn bad-quote-pred (x)\n  fn-type $ Fn CirruQuote (-> Bool)\n  cirru-quote? x",
     ),
   ] {
     let err = load_test_app_and_check(&[def], &[(def, code)]).expect_err(label);
@@ -450,7 +450,7 @@ fn static_core_allows_defunion_match_on_buffer_ref_and_cirru_quote_but_rejects_u
       ("RefOrNum", "defunion RefOrNum Number (Ref Number)"),
       (
         "bad-match-arm-pred",
-        "defn bad-match-arm-pred (v)\n  hint-fn $ Fn RefOrNum (-> Bool)\n  match v\n    (Number _n) false\n    (Ref r) (ref? r)",
+        "defn bad-match-arm-pred (v)\n  fn-type $ Fn RefOrNum (-> Bool)\n  match v\n    (Number _n) false\n    (Ref r) (ref? r)",
       ),
     ],
   )
@@ -464,71 +464,71 @@ fn static_core_rejects_nested_hint_fn_calcit_fn_contracts_unix_time_qualified_pr
     &["nested-good"],
     &[(
       "nested-good",
-      "defn nested-good ()\n  hint-fn $ Fn (-> Number)\n  let ((f $ fn (x)\n      hint-fn $ Fn Number (-> Number)\n      + x 1))\n    f 2",
+      "defn nested-good ()\n  fn-type $ Fn (-> Number)\n  let ((f $ fn (x)\n      fn-type $ Fn Number (-> Number)\n      + x 1))\n    f 2",
     )],
   );
   assert!(nested_ok.is_ok(), "valid closed nested fn failed: {nested_ok:?}");
 
   let bad_cases = [
     (
-      "nested fn hint-fn with Dynamic",
+      "nested fn fn-type with Dynamic",
       "ns app.static_core_test",
       "bad-nested-dyn",
-      "defn bad-nested-dyn ()\n  hint-fn $ Fn (-> Unit)\n  let ((f $ fn (x)\n      hint-fn $ Fn Dynamic (-> String)\n      , |ok))\n    , &unit",
+      "defn bad-nested-dyn ()\n  fn-type $ Fn (-> Unit)\n  let ((f $ fn (x)\n      fn-type $ Fn Dynamic (-> String)\n      , |ok))\n    , &unit",
     ),
     (
-      "nested fn hint-fn with :features :js-ffi",
+      "nested fn fn-type with :features :js-ffi",
       "ns app.static_core_test",
       "bad-nested-js-ffi",
-      "defn bad-nested-js-ffi ()\n  hint-fn $ Fn (-> Unit)\n  let ((f $ fn (x)\n      hint-fn $ Fn String (-> String) (:features :js-ffi)\n      , x))\n    , &unit",
+      "defn bad-nested-js-ffi ()\n  fn-type $ Fn (-> Unit)\n  let ((f $ fn (x)\n      fn-type $ Fn String (-> String) (:features :js-ffi)\n      , x))\n    , &unit",
     ),
     (
       "unix-time-ms proc",
       "ns app.static_core_test",
       "bad-unix-time",
-      "defn bad-unix-time ()\n  hint-fn $ Fn (-> Number)\n  unix-time-ms",
+      "defn bad-unix-time ()\n  fn-type $ Fn (-> Number)\n  unix-time-ms",
     ),
     (
       "qualified calcit.core/list? proc",
       "ns app.static_core_test",
       "bad-qualified-listq",
-      "defn bad-qualified-listq (xs)\n  hint-fn $ Fn (List Number) (-> Bool)\n  calcit.core/list? xs",
+      "defn bad-qualified-listq (xs)\n  fn-type $ Fn (List Number) (-> Bool)\n  calcit.core/list? xs",
     ),
     (
       "aliased calcit.core :as c list? proc",
       "ns app.static_core_test\n  :require\n    calcit.core :as c",
       "bad-aliased-listq",
-      "defn bad-aliased-listq (xs)\n  hint-fn $ Fn (List Number) (-> Bool)\n  c/list? xs",
+      "defn bad-aliased-listq (xs)\n  fn-type $ Fn (List Number) (-> Bool)\n  c/list? xs",
     ),
     (
       "plain JS module import call (|fs :as fs)",
       "ns app.static_core_test\n  :require\n    |fs :as fs",
       "bad-js-module-as",
-      "defn bad-js-module-as (p)\n  hint-fn $ Fn String (-> Bool)\n  fs/existsSync p",
+      "defn bad-js-module-as (p)\n  fn-type $ Fn String (-> Bool)\n  fs/existsSync p",
     ),
     (
       "plain JS module import call (|node:fs :as fs)",
       "ns app.static_core_test\n  :require\n    |node:fs :as fs",
       "bad-js-module-node-as",
-      "defn bad-js-module-node-as (p)\n  hint-fn $ Fn String (-> Bool)\n  fs/existsSync p",
+      "defn bad-js-module-node-as (p)\n  fn-type $ Fn String (-> Bool)\n  fs/existsSync p",
     ),
     (
       "plain JS module import call (\"\\\"fs\" :as fs)",
       "ns app.static_core_test\n  :require\n    \"\\\"fs\" :as fs",
       "bad-js-module-quoted",
-      "defn bad-js-module-quoted (p)\n  hint-fn $ Fn String (-> Bool)\n  fs/existsSync p",
+      "defn bad-js-module-quoted (p)\n  fn-type $ Fn String (-> Bool)\n  fs/existsSync p",
     ),
     (
       "plain JS module refer import (|fs :refer (existsSync))",
       "ns app.static_core_test\n  :require\n    |fs :refer $ existsSync",
       "bad-js-module-refer",
-      "defn bad-js-module-refer (p)\n  hint-fn $ Fn String (-> Bool)\n  existsSync p",
+      "defn bad-js-module-refer (p)\n  fn-type $ Fn String (-> Bool)\n  existsSync p",
     ),
     (
       "plain JS module default import (|fs :default fs)",
       "ns app.static_core_test\n  :require\n    |fs :default fs",
       "bad-js-module-default",
-      "defn bad-js-module-default (p)\n  hint-fn $ Fn String (-> Bool)\n  fs p",
+      "defn bad-js-module-default (p)\n  fn-type $ Fn String (-> Bool)\n  fs p",
     ),
   ];
 
@@ -605,47 +605,47 @@ fn classifies_wasi_native_trait_methods_and_shadowed_bindings_accurately() {
     &[
       (
         "use-fspath",
-        "defn use-fspath ()\n  hint-fn $ Fn (-> String)\n  let ((p $ FsPath :value |a.txt))\n    , |a.txt",
+        "defn use-fspath ()\n  fn-type $ Fn (-> String)\n  let ((p $ FsPath :value |a.txt))\n    , |a.txt",
       ),
       (
         "use-fspath-ctor",
-        "defn use-fspath-ctor ()\n  hint-fn $ Fn (-> String)\n  .to-string (fs:path |a.txt)",
+        "defn use-fspath-ctor ()\n  fn-type $ Fn (-> String)\n  .to-string (fs:path |a.txt)",
       ),
       (
         "use-fspath-fn",
-        "defn use-fspath-fn (p)\n  hint-fn $ Fn String (-> String)\n  fs-path:to-string (calcit.core/fs:path p)",
+        "defn use-fspath-fn (p)\n  fn-type $ Fn String (-> String)\n  fs-path:to-string (calcit.core/fs:path p)",
       ),
-      ("use-stdin", "defn use-stdin ()\n  hint-fn $ Fn (-> Dynamic)\n  read-stdin-text"),
+      ("use-stdin", "defn use-stdin ()\n  fn-type $ Fn (-> Dynamic)\n  read-stdin-text"),
       (
         "use-args",
-        "defn use-args ()\n  hint-fn $ Fn (-> (List String))\n  calcit.core/get-args",
+        "defn use-args ()\n  fn-type $ Fn (-> (List String))\n  calcit.core/get-args",
       ),
       (
         "use-env",
-        "defn use-env (k)\n  hint-fn $ Fn String (-> (Option String))\n  get-env k",
+        "defn use-env (k)\n  fn-type $ Fn String (-> (Option String))\n  get-env k",
       ),
-      ("use-wait", "defn use-wait ()\n  hint-fn $ Fn (-> Unit)\n  wait-ms 10"),
-      ("use-rand", "defn use-rand ()\n  hint-fn $ Fn (-> Dynamic)\n  secure-random-bytes 4"),
-      ("use-mono", "defn use-mono ()\n  hint-fn $ Fn (-> Number)\n  &monotonic-time-ms"),
+      ("use-wait", "defn use-wait ()\n  fn-type $ Fn (-> Unit)\n  wait-ms 10"),
+      ("use-rand", "defn use-rand ()\n  fn-type $ Fn (-> Dynamic)\n  secure-random-bytes 4"),
+      ("use-mono", "defn use-mono ()\n  fn-type $ Fn (-> Number)\n  &monotonic-time-ms"),
       (
         "use-ffi-task",
-        "defn use-ffi-task (t)\n  hint-fn $ Fn String (-> Unit)\n  ffi-task:cancel t",
+        "defn use-ffi-task (t)\n  fn-type $ Fn String (-> Unit)\n  ffi-task:cancel t",
       ),
       (
         "use-ffi-resp",
-        "defn use-ffi-resp (r)\n  hint-fn $ Fn String (-> Unit)\n  calcit.core/ffi-response:resolve r |ok",
+        "defn use-ffi-resp (r)\n  fn-type $ Fn String (-> Unit)\n  calcit.core/ffi-response:resolve r |ok",
       ),
       (
         "shadowed-exists",
-        "defn shadowed-exists (exists?)\n  hint-fn $ Fn Bool (-> Bool)\n  , exists?",
+        "defn shadowed-exists (exists?)\n  fn-type $ Fn Bool (-> Bool)\n  , exists?",
       ),
       (
         "local-let-exists",
-        "defn local-let-exists ()\n  hint-fn $ Fn Bool\n  let ((exists? true))\n    , exists?",
+        "defn local-let-exists ()\n  fn-type $ Fn Bool\n  let ((exists? true))\n    , exists?",
       ),
       (
         "real-js-exists",
-        "defn real-js-exists ()\n  hint-fn $ Fn (-> Bool)\n  exists? js/window",
+        "defn real-js-exists ()\n  fn-type $ Fn (-> Bool)\n  exists? js/window",
       ),
       ("JsTrait", "deftrait JsTrait (.log $ Fn Self JsObject (-> Unit))"),
     ],

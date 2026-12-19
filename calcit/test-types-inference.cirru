@@ -48,7 +48,7 @@
         'EmptyMarkerImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl EmptyMarker Emptyable
             .empty $ fn (value)
-              hint-fn $ Fn EmptyMarker $ -> EmptyMarker
+              fn-type $ Fn EmptyMarker $ -> EmptyMarker
               , value
           :examples $ []
           :schema $ quote Impl
@@ -92,7 +92,7 @@
         'SliceReceiverImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl SliceReceiver Sliceable
             .slice $ fn (self start end)
-              hint-fn $ Fn SliceReceiver Number (Option Number) (-> SliceReceiver)
+              fn-type $ Fn SliceReceiver Number (Option Number) (-> SliceReceiver)
               struct-with self
                 :n $ + (:n self) start
                 :end end
@@ -136,7 +136,7 @@
           :code $ quote $ defn bounded-local-map (value)
             let
                 shorten $ fn (item)
-                  hint-fn $ Fn T (-> T) (:generics T)
+                  fn-type $ Fn T (-> T) (:generics T)
                     :where $ T Sliceable
                   .slice item 0 $ Some 1
               shorten value
@@ -155,7 +155,7 @@
           :code $ quote $ defn bounded-map (value)
             map ([] value)
               fn (item)
-                hint-fn $ Fn T (-> T) (:generics T)
+                fn-type $ Fn T (-> T) (:generics T)
                   :where $ T Sliceable
                 , item
           :examples $ []
@@ -187,7 +187,7 @@
           :code $ quote $ defn bounded-shadow-capture (value)
             let
                 describe $ fn (other)
-                  hint-fn $ Fn T (-> String) (:generics T)
+                  fn-type $ Fn T (-> String) (:generics T)
                   .debug value
               assert-type (describe 1) String
               , value
@@ -234,7 +234,7 @@
             :code $ quote $ assert= 8
               call-callback-envelope
                 fn (n)
-                  hint-fn $ Fn Number $ -> Number
+                  fn-type $ Fn Number $ -> Number
                   &+ n 1
                 CallbackEnvelope :holder $ CallbackHolder :callback $ fn (dispatch!) (dispatch! 7)
             :tags $ #{} :nominal-callback-context :unit
@@ -251,7 +251,7 @@
             :code $ quote $ assert= 8
               call-callback-holder
                 fn (n)
-                  hint-fn $ Fn Number $ -> Number
+                  fn-type $ Fn Number $ -> Number
                   &+ n 1
                 CallbackHolder :callback $ fn (dispatch!) (dispatch! 7)
             :tags $ #{} :nominal-callback-context :unit
@@ -276,10 +276,10 @@
           :schema $ quote $ Fn (EmptyFieldBox Number String) (-> Unit)
         'crossed-binder-first $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn crossed-binder-first (head-value other-value)
-            hint-fn $ Fn D C (-> D) (:generics C D)
+            fn-type $ Fn D C (-> D) (:generics C D)
             let
                 pass-value $ fn (item)
-                  hint-fn $ Fn D $ -> D
+                  fn-type $ Fn D $ -> D
                   , item
               pass-value head-value
           :examples $ []
@@ -442,7 +442,7 @@
               :code $ quote $ let
                   calls $ ref 0
                   supply $ fn ()
-                    hint-fn $ Fn $ -> (List String)
+                    fn-type $ Fn $ -> (List String)
                     swap! calls inc
                     [] |one
                 assert= (Some |one)
@@ -648,7 +648,7 @@
             :tags $ #{} :unit
         'inherited-rest-binders $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn inherited-rest-binders (head-value others)
-            hint-fn $ {}
+            fn-type $ {}
               :args $ [] 'T $ :: 'List 'U
               :generics $ [] 'T 'U
             , others
@@ -699,7 +699,7 @@
           :doc "|Generates a callback capturing the caller's T without redeclaring it."
           :code $ quote $ defmacro lexical-capture-callback (captured)
             quasiquote $ fn ()
-              hint-fn $ Fn $ -> T
+              fn-type $ Fn $ -> T
               , ~captured
           :examples $ []
           :schema $ quote $ Macro Syntax
@@ -717,7 +717,7 @@
           :code $ quote $ defn lexical-generic-capture (value)
             let
                 callback $ fn ()
-                  hint-fn $ Fn $ -> T
+                  fn-type $ Fn $ -> T
                   , value
               callback
           :examples $ []
@@ -737,18 +737,18 @@
           :code $ quote $ defn lexical-generic-empty-collections (value)
             let
                 empty-list $ fn (item)
-                  hint-fn $ Fn T
+                  fn-type $ Fn T
                     -> $ List T
                     :generics T
                   []
                 empty-map $ fn (item)
-                  hint-fn $ Fn T
+                  fn-type $ Fn T
                     -> $ Map Tag T
                     :generics T
                     :where $ T Eq
                   if (= item item) ({}) ({})
                 empty-set $ fn (item)
-                  hint-fn $ Fn T
+                  fn-type $ Fn T
                     -> $ Set T
                     :generics T
                   #{}
@@ -801,7 +801,7 @@
           :code $ quote $ defn lexical-generic-identity (value)
             let
                 callback $ fn (other)
-                  hint-fn $ Fn T (-> T) (:generics T)
+                  fn-type $ Fn T (-> T) (:generics T)
                   , other
               &+ (callback 1) 1
           :examples $ []
@@ -818,7 +818,7 @@
           :code $ quote $ defn lexical-generic-identity-renamed (value)
             let
                 callback $ fn (other)
-                  hint-fn $ Fn U (-> U) (:generics U)
+                  fn-type $ Fn U (-> U) (:generics U)
                   , other
               &+ (callback 1) 1
           :examples $ []
@@ -830,7 +830,7 @@
           :code $ quote $ defn lexical-generic-open-identity (value)
             let
                 callback $ fn (item)
-                  hint-fn $ Fn T (-> T) (:generics T)
+                  fn-type $ Fn T (-> T) (:generics T)
                   , item
               callback value
           :examples $ []
@@ -848,17 +848,17 @@
               :tags $ #{} :generic :lexical-binder :unit
         'lexical-generic-shadow-capture $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn lexical-generic-shadow-capture (outer)
-            hint-fn $ Fn T $ -> T
+            fn-type $ Fn T $ -> T
             let
                 inner $ fn (value)
-                  hint-fn $ Fn T (-> T) (:generics T)
+                  fn-type $ Fn T (-> T) (:generics T)
                   let
                       capture $ fn ()
-                        hint-fn $ Fn $ -> T
+                        fn-type $ Fn $ -> T
                         , value
                     capture
                 outer-capture $ fn ()
-                  hint-fn $ Fn $ -> T
+                  fn-type $ Fn $ -> T
                   , outer
               assert= 1 $ inner 1
               outer-capture
@@ -876,7 +876,7 @@
           :doc "|Generates a callback that owns its quantifier and returns its own argument."
           :code $ quote $ defmacro lexical-identity-callback ()
             quasiquote $ fn (other)
-              hint-fn $ Fn T (-> T) (:generics T)
+              fn-type $ Fn T (-> T) (:generics T)
               , other
           :examples $ []
           :schema $ quote $ Macro
@@ -1004,7 +1004,7 @@
             %{} 'TestEntry (:name |transports-explicit-open-results)
               :code $ quote $ let
                   open-number $ fn (value)
-                    hint-fn $ Fn Number $ -> Dynamic
+                    fn-type $ Fn Number $ -> Dynamic
                     , value
                   result $ map-through-callback ([] 1 2) open-number
                   method-result $ map-through-method ([] 1 2) open-number
@@ -1060,28 +1060,28 @@
               :code $ quote $ do
                 assert= 7 $
                   fn (end)
-                    hint-fn $ Fn (Option Number) (-> Number)
+                    fn-type $ Fn (Option Number) (-> Number)
                     end.unwrap-or 7
                 assert= 11 $
                   fn (end)
-                    hint-fn $ Fn (Option Number) (-> Number)
+                    fn-type $ Fn (Option Number) (-> Number)
                     end.unwrap-or 7
                   Some 11
                 assert= 7 $
                   fn (end)
-                    hint-fn $ Fn (Option Number) (-> Number)
+                    fn-type $ Fn (Option Number) (-> Number)
                     end.unwrap-or 7
                   , None
                 assert= 6 $
                   fn (n acc)
-                    hint-fn $ Fn Number (Option Number) (-> Number)
+                    fn-type $ Fn Number (Option Number) (-> Number)
                     if (&<= n 0) (acc.unwrap-or 0)
                       recur (dec n)
                         Some $ &+ (acc.unwrap-or 0) n
                   , 3
                 assert= 16 $
                   fn (n acc)
-                    hint-fn $ Fn Number (Option Number) (-> Number)
+                    fn-type $ Fn Number (Option Number) (-> Number)
                     if (&<= n 0) (acc.unwrap-or 0)
                       recur (dec n)
                         Some $ &+ (acc.unwrap-or 0) n
@@ -1122,12 +1122,12 @@
           :schema $ quote $ Fn (-> Unit)
         'renamed-captured-option-payload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn renamed-captured-option-payload (value)
-            hint-fn $ {}
+            fn-type $ {}
               :args $ [] 'T
               :generics $ [] 'T
             let
                 wrap-value $ fn (other)
-                  hint-fn $ Fn T $ -> (Option T)
+                  fn-type $ Fn T $ -> (Option T)
                   Some other
               wrap-value value
           :examples $ []
@@ -1151,7 +1151,7 @@
               :tags $ #{} :function-contract :generic :lexical-binder :unit
         'renamed-inherited-count $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn renamed-inherited-count (value)
-            hint-fn $ {}
+            fn-type $ {}
               :args $ [] 'T
               :generics $ [] 'T
             .count value
@@ -1172,7 +1172,7 @@
               :tags $ #{} :function-contract :generic :lexical-binder :unit
         'renamed-inherited-empty $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn renamed-inherited-empty (value)
-            hint-fn $ {}
+            fn-type $ {}
               :args $ [] 'T
               :generics $ [] 'T
             .empty value
@@ -1199,7 +1199,7 @@
               :tags $ #{} :function-contract :generic :lexical-binder :unit
         'renamed-option-payload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn renamed-option-payload (value)
-            hint-fn $ {}
+            fn-type $ {}
               :args $ [] 'T
               :generics $ [] 'T
             Some value
@@ -1233,7 +1233,7 @@
             %{} 'TestEntry (:name |named-zero-arg-callback-preserves-generic-map)
               :code $ quote $ let
                   build $ fn ()
-                    hint-fn $ Fn $ -> (Map Tag Number)
+                    fn-type $ Fn $ -> (Map Tag Number)
                     {} $ :a 7
                   result $ run-frame build
                 assert-type result $ Map Tag Number
@@ -1251,7 +1251,7 @@
             %{} 'TestEntry (:name |nested-run-frame-preserves-generic-map)
               :code $ quote $ let
                   build $ fn ()
-                    hint-fn $ Fn $ -> (Map Tag Number)
+                    fn-type $ Fn $ -> (Map Tag Number)
                     {} $ :a 9
                   nested $ frame-or-option
                     fn () $ run-frame build
@@ -1281,22 +1281,22 @@
             %{} 'TestEntry (:name |exact-repro-local-closures-preserve-generic-map)
               :code $ quote $ let
                   frame $ fn (build)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       Fn $ -> Value
                       -> Value
                       :generics Value
                     build
                   build $ fn ()
-                    hint-fn $ Fn $ -> (Map Tag Number)
+                    fn-type $ Fn $ -> (Map Tag Number)
                     {} $ :a 1
                   use-map $ fn (x)
-                    hint-fn $ Fn (Map Tag V) (-> Number) (:generics V)
+                    fn-type $ Fn (Map Tag V) (-> Number) (:generics V)
                     count x
                 assert= 1 $ use-map $ frame build
               :tags $ #{} :unit
         'same-named-inherited-count $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn same-named-inherited-count (value)
-            hint-fn $ {}
+            fn-type $ {}
               :args $ [] 'T
               :generics $ [] 'T
             .count value
@@ -1373,7 +1373,7 @@
             %{} 'TestEntry (:name |local-empty-option-before-payload)
               :code $ quote $ let
                   choose $ fn (left right)
-                    hint-fn $ Fn T T (-> T) (:generics T)
+                    fn-type $ Fn T T (-> T) (:generics T)
                     , right
                 assert= |x $ .unwrap $ choose None (Some |x)
               :tags $ #{} :bottom :generic :unit
@@ -1387,7 +1387,7 @@
             %{} 'TestEntry (:name |nil-remains-a-concrete-generic)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :host)
+                    fn-type $ Fn (-> Unit) (:open :host)
                     assert= nil $ same-type-second nil nil
                     , &unit
                 run!
@@ -1533,7 +1533,7 @@
           :code $ quote $ defn test-fn-inference ()
             let
                 f $ fn (x)
-                  hint-fn $ Fn Number $ -> Number
+                  fn-type $ Fn Number $ -> Number
                   + x 1
               assert-type (f 1) Number
               &inspect-type f
@@ -1543,26 +1543,26 @@
             %{} 'TestEntry (:name |type-predicates-evaluate-once-in-order)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :reflect)
+                    fn-type $ Fn (-> Unit) (:open :reflect)
                     let
                         produce-number $ fn ()
-                          hint-fn $ Fn $ -> Number
+                          fn-type $ Fn $ -> Number
                           println |predicate-number
                           , 7
                         produce-list $ fn ()
-                          hint-fn $ Fn $ -> (List Number)
+                          fn-type $ Fn $ -> (List Number)
                           println |predicate-list
                           [] 1 2
                         produce-bool $ fn ()
-                          hint-fn $ Fn $ -> Bool
+                          fn-type $ Fn $ -> Bool
                           println |predicate-bool
                           , false
                         produce-bound-bool $ fn ()
-                          hint-fn $ Fn $ -> Bool
+                          fn-type $ Fn $ -> Bool
                           println |predicate-bound
                           , false
                         local-callback $ fn (value)
-                          hint-fn $ Fn Number $ -> Number
+                          fn-type $ Fn Number $ -> Number
                           &+ value 1
                       assert= true $ bool? $ bool?
                         number? $ produce-number
@@ -1579,10 +1579,10 @@
             %{} 'TestEntry (:name |type-predicates-propagate-argument-errors)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :reflect)
+                    fn-type $ Fn (-> Unit) (:open :reflect)
                     let
                         fail-bool $ fn ()
-                          hint-fn $ Fn $ -> Bool
+                          fn-type $ Fn $ -> Bool
                           raise |predicate-must-run
                       assert= false $ try
                         bool? $ fail-bool
@@ -1592,7 +1592,7 @@
                         fn (message) (assert= |predicate-must-run message) false
                       let
                           open-bool $ fn ()
-                            hint-fn $ Fn $ -> Dynamic
+                            fn-type $ Fn $ -> Dynamic
                             , false
                         assert= true $ bool? $ open-bool
                         assert= false $ number? $ open-bool
@@ -1605,33 +1605,33 @@
             %{} 'TestEntry (:name |known-callback-arity-ranges)
               :code $ quote $ let
                   one $ fn (x)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     + x 1
                   zero $ fn ()
-                    hint-fn $ Fn $ -> Number
+                    fn-type $ Fn $ -> Number
                     , 8
                   optional $ fn (x delta)
-                    hint-fn $ Fn Number (Option Number) (-> Number)
+                    fn-type $ Fn Number (Option Number) (-> Number)
                     + x $ match delta
                       (:some n) n
                       (:none) 0
                   invoke-one $ fn (callback)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       Fn Number $ -> Number
                       -> Number
                     let
                         alias callback
                         captured $ fn ()
-                          hint-fn $ Fn $ -> Number
+                          fn-type $ Fn $ -> Number
                           alias 7
                       captured
                   invoke-zero $ fn (callback)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       Fn $ -> Number
                       -> Number
                     callback
                   invoke-optional $ fn (callback)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       Fn Number (Option Number) (-> Number)
                       -> Unit
                     assert= 7 $ callback 7
@@ -1645,23 +1645,23 @@
             %{} 'TestEntry (:name |known-callback-evaluation-and-open-transport)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :reflect)
+                    fn-type $ Fn (-> Unit) (:open :reflect)
                     let
                         trace $ ref |
                         record $ fn (label value)
-                          hint-fn $ Fn String Number $ -> Number
+                          fn-type $ Fn String Number $ -> Number
                           reset! trace $ str (deref trace) label
                           , value
                         add $ fn (left right)
-                          hint-fn $ Fn Number Number $ -> Number
+                          fn-type $ Fn Number Number $ -> Number
                           record |c $ + left right
                         produce $ fn ()
-                          hint-fn $ Fn $ ->
+                          fn-type $ Fn $ ->
                             Fn Number Number $ -> Number
                           reset! trace $ str (deref trace) |h
                           , add
                         keep-open $ fn (callback)
-                          hint-fn $ Fn AnyFn $ -> AnyFn
+                          fn-type $ Fn AnyFn $ -> AnyFn
                           , callback
                       assert= 15 $
                         produce
@@ -1882,16 +1882,16 @@
             %{} 'TestEntry (:name |fold-preserves-independent-generic-seed)
               :code $ quote $ let
                   keep-prefix $ fn (xs seed)
-                    hint-fn $ Fn (List Elem) Acc (-> Acc) (:generics Elem Acc)
+                    fn-type $ Fn (List Elem) Acc (-> Acc) (:generics Elem Acc)
                     foldl xs seed $ fn (acc item) acc
                   keep-method $ fn (xs seed)
-                    hint-fn $ Fn (List Elem) Acc (-> Acc) (:generics Elem Acc)
+                    fn-type $ Fn (List Elem) Acc (-> Acc) (:generics Elem Acc)
                     .foldl xs seed $ fn (acc item) acc
                   keep-postfix $ fn (xs seed)
-                    hint-fn $ Fn (List Elem) Acc (-> Acc) (:generics Elem Acc)
+                    fn-type $ Fn (List Elem) Acc (-> Acc) (:generics Elem Acc)
                     xs .foldl seed $ fn (acc item) acc
                   keep-threaded $ fn (xs seed)
-                    hint-fn $ Fn (List Elem) Acc (-> Acc) (:generics Elem Acc)
+                    fn-type $ Fn (List Elem) Acc (-> Acc) (:generics Elem Acc)
                     -> xs $ .foldl seed $ fn (acc item) acc
                 assert= |seed $ keep-prefix ([] 1 2) |seed
                 assert= 3 $ keep-prefix ([] |a |b) 3
@@ -1909,11 +1909,11 @@
             %{} 'TestEntry (:name |literal-spread-preserves-element-contract)
               :code $ quote $ let
                   append-numbers $ fn (xs)
-                    hint-fn $ Fn (List Number)
+                    fn-type $ Fn (List Number)
                       -> $ List Number
                     xs .concat ([] 2) & $ [] $ [] 3
                   transport $ fn (xs)
-                    hint-fn $ Fn (List Dynamic)
+                    fn-type $ Fn (List Dynamic)
                       -> $ List Dynamic
                     xs .concat & $ [] $ [] |value
                 assert= ([] 1 2 3)

@@ -1715,8 +1715,19 @@ fn removed_surface_syntax_error(name: &str, expr: &Calcit, call_stack: &CallStac
   match name {
     "tag-match" => Some(removed_tag_match_error(expr, call_stack)),
     "eval" => Some(removed_runtime_eval_error(expr, call_stack)),
+    calcit::LEGACY_HINT_FN_SYNTAX_NAME => Some(removed_hint_fn_error(expr, call_stack)),
     _ => None,
   }
+}
+
+fn removed_hint_fn_error(expr: &Calcit, call_stack: &CallStackList) -> CalcitErr {
+  CalcitErr::use_msg_stack_location_with_code(
+    CalcitErrKind::Syntax,
+    "`hint-fn` was retired in 0.69.0; migrate to `fn-type` (e.g. `fn-type $ Fn …` or `fn-type Async`), or run `calcit edit format` to rewrite the Snapshot",
+    "E_REMOVED_SYNTAX",
+    call_stack,
+    expr.get_location(),
+  )
 }
 
 fn removed_tag_match_error(expr: &Calcit, call_stack: &CallStackList) -> CalcitErr {

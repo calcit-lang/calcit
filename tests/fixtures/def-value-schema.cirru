@@ -359,7 +359,7 @@
             let
                 received $ ref 0
                 dispatch! $ fn (op)
-                  hint-fn $ Fn Number $ -> Unit
+                  fn-type $ Fn Number $ -> Unit
                   reset! received op
                   , &unit
                 controller $ Controller :dispatch dispatch!
@@ -375,7 +375,7 @@
             %{} 'TestEntry (:name |empty-nominal-callback-input)
               :code $ quote $ let
                   controller $ Controller :dispatch $ fn (items)
-                    hint-fn $ Fn (List left/Item) (-> Unit)
+                    fn-type $ Fn (List left/Item) (-> Unit)
                     assert= 0 $ count items
                     , &unit
                 assert= &unit $
@@ -465,7 +465,7 @@
             foldl xs
               assert-type ([]) (List T)
               fn (acc item)
-                hint-fn $ Fn (List T) T $ -> (List T)
+                fn-type $ Fn (List T) T $ -> (List T)
                 append acc item
           :examples $ []
           :schema $ quote $ Fn (List T)
@@ -493,7 +493,7 @@
                 received $ ref |before
               generic-controller
                 fn (op)
-                  hint-fn $ Fn String $ -> Unit
+                  fn-type $ Fn String $ -> Unit
                   reset! received op
                   , &unit
                 , |after
@@ -514,7 +514,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |preserves-order-through-nested-literal-spreads)
             :code $ quote $ let
                 sink $ fn (a b c)
-                  hint-fn $ Fn Number Number Number $ -> (List Number)
+                  fn-type $ Fn Number Number Number $ -> (List Number)
                   [] a b c
               assert= ([] 1 2 3)
                 sink & ([] 1) & $ [] 2 & $ [] 3
@@ -622,7 +622,7 @@
           :code $ quote $ defn wrong-controller-call ()
             let
                 dispatch! $ fn (op)
-                  hint-fn $ Fn Number $ -> Unit
+                  fn-type $ Fn Number $ -> Unit
                   , &unit
                 controller $ Controller :dispatch dispatch!
               (:dispatch controller) |wrong
@@ -927,7 +927,7 @@
                 checked-empty EmptyBox
               assert= true $ let
                   check-empty! $ fn ()
-                    hint-fn $ Fn (-> Bool) (:open :reflect)
+                    fn-type $ Fn (-> Bool) (:open :reflect)
                     &struct? $ checked-empty EmptyBox
                 check-empty!
               assert= :failed $ checked-empty PairBox
@@ -1289,7 +1289,7 @@
             %{} 'TestEntry (:name |nullish-scalar-boundary)
               :code $ quote $ let
                   verify! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         base $ HostScalarBox :value nil
                       assert= :failed $ checked-assoc base :value |wrong
@@ -1315,7 +1315,7 @@
             %{} 'TestEntry (:name |nullable-absence-NullishFunctionBox)
               :code $ quote $ let
                   verify! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         payload number-id
                         base $ NullishFunctionBox :value payload
@@ -1606,7 +1606,7 @@
             %{} 'TestEntry (:name |nullish-scalar-boundary)
               :code $ quote $ let
                   verify! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         base $ HostScalarBox :value nil
                       assert= :failed $ checked-with base :value |wrong
@@ -1632,7 +1632,7 @@
             %{} 'TestEntry (:name |nullable-absence-NullishFunctionBox)
               :code $ quote $ let
                   verify! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         payload number-id
                         base $ NullishFunctionBox :value payload
@@ -2141,7 +2141,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |recur-keeps-base-exits)
             :code $ quote $ let
                 verify! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  fn-type $ Fn (-> Unit) (:features :js-ffi)
                   assert= |found $ recursive-nullish-exit 3
                   assert= |found $ recursive-nullish-exit 1
                   assert= true $ js-nullish? $ recursive-nullish-exit 0
@@ -2506,7 +2506,7 @@
           :code $ quote $ defn make-arrays (n)
             calcit.js/js-array & $ map (range n)
               fn (_idx)
-                hint-fn $ Fn Number (-> JsObject) (:features :js-ffi)
+                fn-type $ Fn Number (-> JsObject) (:features :js-ffi)
                 calcit.js/js-array
           :examples $ []
           :schema $ quote $ Fn Number (-> JsObject) (:features :js-ffi)
@@ -2514,7 +2514,7 @@
             %{} 'TestEntry (:name |empty-and-independent-children)
               :code $ quote $ let
                   verify! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         empty-array $ make-arrays 0
                         arrays $ make-arrays 3
@@ -2533,7 +2533,7 @@
             %{} 'TestEntry (:name |preserves-open-elements)
               :code $ quote $ let
                   verify! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         members $ decode-map-as ([] 0 false nil |) 'List
                         array $ calcit.js/js-array & members
@@ -2544,7 +2544,7 @@
             %{} 'TestEntry (:name |preserves-evaluation-order)
               :code $ quote $ let
                   verify! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                    fn-type $ Fn (-> Unit) (:features :js-ffi)
                     let
                         trace $ ref $ [] 0
                         array $ calcit.js/js-array
@@ -2552,7 +2552,7 @@
                           , & $ do (swap! trace append 2)
                             map ([] 3 4)
                               fn (value)
-                                hint-fn $ Fn Number $ -> Number
+                                fn-type $ Fn Number $ -> Number
                                 swap! trace append value
                                 , value
                       assert= ([] 0 1 2 3 4) @trace
@@ -2746,7 +2746,7 @@
             %{} 'TestEntry (:name |nominal-option-callback-omission)
               :code $ quote $ let
                   with-extra $ fn (value extra)
-                    hint-fn $ Fn Number (Option Number) (-> Number)
+                    fn-type $ Fn Number (Option Number) (-> Number)
                     + value $ extra .unwrap-or 10
                 assert= ([] 11 12)
                   map ([] 1 2) with-extra
@@ -3013,7 +3013,7 @@
         'checked-open-selector $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-open-selector (rows)
             &list:sort-by rows $ fn (row)
-              hint-fn $ Fn Dynamic $ -> Number
+              fn-type $ Fn Dynamic $ -> Number
               decode-map-as row 'Number
           :examples $ []
           :schema $ quote $ Fn (List Dynamic)
@@ -3268,7 +3268,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |preserves-present-nil)
             :code $ quote $ let
                 verify! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:open :host)
+                  fn-type $ Fn (-> Unit) (:open :host)
                   assert= (Some nil)
                     list-first $ [] nil
                   assert= None $ list-first $ []
@@ -3381,7 +3381,7 @@
                 assert= 5 $ chosen 4
                 let
                     call-captured $ fn (value)
-                      hint-fn $ Fn Number $ -> Number
+                      fn-type $ Fn Number $ -> Number
                       chosen value
                   let
                       chosen dec
@@ -3389,26 +3389,26 @@
                     assert= 5 $ call-captured 4
                 let
                     apply-chosen $ fn (chosen)
-                      hint-fn $ Fn
+                      fn-type $ Fn
                         Fn Number $ -> Number
                         -> Number
                       assert= 3 $ chosen 4
                       assert= 3 $ chosen & $ [] 4
                       chosen 4
                   assert= 3 $ apply-chosen $ fn (value)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     dec value
                 let
                     chosen $ fn (value)
-                      hint-fn $ Fn Number $ -> Number
+                      fn-type $ Fn Number $ -> Number
                       dec value
                     apply-chosen $ fn (chosen)
-                      hint-fn $ Fn
+                      fn-type $ Fn
                         Fn Number $ -> Number
                         -> Number
                       chosen 4
                   assert= 4 $ apply-chosen $ fn (v)
-                    hint-fn $ Fn Number $ -> Number
+                    fn-type $ Fn Number $ -> Number
                     sum-tail v $ assert-type ([]) (List Number)
               :tags $ #{} :known-function-alias
             %{} 'TestEntry (:name |named-value-keeps-identity-after-escaping-let)

@@ -88,7 +88,7 @@
             println $ str |tails (show-filter $ :filter $ with-filter $ View :filter :all :title |t) (show-filter $ let-filter 1) (show-mode $ flip-mode $ Mode :light)
             let
                 local $ fn (f)
-                  hint-fn $ Fn Filter (-> String)
+                  fn-type $ Fn Filter (-> String)
                   show-filter f
               println $ local :done
             , &unit

@@ -6,7 +6,7 @@ fn literal_spread_fix_is_guarded_atomic_and_idempotent() {
   let snapshot = directory.path().join("calcit.cirru");
   fs::copy("tests/fixtures/fix-command.cirru", &snapshot).expect("copy fixture");
   let target = "fix-command.main/literal-spread";
-  let source = "quote $ defn literal-spread () $ let\n    *counter $ ref 0\n    f $ fn (a b)\n      hint-fn $ Fn Number Number (-> Number)\n      + (* a 10) b\n  f & $ []\n    do\n      reset! *counter $ + @*counter 1\n      , @*counter\n    do\n      reset! *counter $ + @*counter 1\n      , @*counter";
+  let source = "quote $ defn literal-spread () $ let\n    *counter $ ref 0\n    f $ fn (a b)\n      fn-type $ Fn Number Number (-> Number)\n      + (* a 10) b\n  f & $ []\n    do\n      reset! *counter $ + @*counter 1\n      , @*counter\n    do\n      reset! *counter $ + @*counter 1\n      , @*counter";
   assert_success(
     &run_calcit(&snapshot, &["edit", "def", target, "--input-format", "cirru", "--code", source]),
     "add spread source",
@@ -100,7 +100,7 @@ fn spread_fix_never_writes_unproved_calls() {
   for (name, parameters, call, arguments) in cases {
     let target = format!("fix-command.main/{name}");
     let source = format!(
-      "quote $ defn {name} {parameters} $ let\n    f $ fn (a b)\n      hint-fn $ Fn Number Number (-> Number)\n      + a b\n  {call}"
+      "quote $ defn {name} {parameters} $ let\n    f $ fn (a b)\n      fn-type $ Fn Number Number (-> Number)\n      + a b\n  {call}"
     );
     assert_success(
       &run_calcit(&snapshot, &["edit", "def", &target, "--input-format", "cirru", "--code", &source]),
@@ -177,7 +177,7 @@ fn spread_fix_preserves_rest_and_unknown_macro_boundaries() {
   for (name, source) in [
     (
       "fixed-sum",
-      "quote $ defn fixed-sum (a b)\n  hint-fn $ Fn Number Number (-> Number)\n  + a b",
+      "quote $ defn fixed-sum (a b)\n  fn-type $ Fn Number Number (-> Number)\n  + a b",
     ),
     (
       "spread-syntax",
@@ -203,11 +203,11 @@ fn spread_fix_preserves_rest_and_unknown_macro_boundaries() {
   let cases = [
     (
       "rest-spread",
-      "quote $ defn rest-spread () $ let\n    f $ fn (& xs)\n      hint-fn $ Fn & Number (-> Number)\n      , 1\n  f & $ [] 1 2",
+      "quote $ defn rest-spread () $ let\n    f $ fn (& xs)\n      fn-type $ Fn & Number (-> Number)\n      , 1\n  f & $ [] 1 2",
     ),
     (
       "macro-spread",
-      "quote $ defn macro-spread () $ let\n    f $ fn (a b)\n      hint-fn $ Fn Number Number (-> Number)\n      + a b\n  spread-wrapper $ f & $ [] 1 2",
+      "quote $ defn macro-spread () $ let\n    f $ fn (a b)\n      fn-type $ Fn Number Number (-> Number)\n      + a b\n  spread-wrapper $ f & $ [] 1 2",
     ),
     (
       "macro-headed-spread",
@@ -398,7 +398,7 @@ fn typed_rest_spread_is_already_valid_and_remains_unmodified() {
   ] {
     let target = format!("fix-command.main/{name}");
     let source = format!(
-      "quote $ defn {name} (xs)\n  let\n      sink $ fn (label & values)\n        hint-fn $ Fn String & Number (-> Number)\n        values .len\n    {call}"
+      "quote $ defn {name} (xs)\n  let\n      sink $ fn (label & values)\n        fn-type $ Fn String & Number (-> Number)\n        values .len\n    {call}"
     );
     assert_success(
       &run_calcit(&snapshot, &["edit", "def", &target, "--input-format", "cirru", "--code", &source]),

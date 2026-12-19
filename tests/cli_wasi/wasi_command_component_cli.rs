@@ -1419,7 +1419,7 @@ fn recursive_instances_preserve_values_and_reject_growing_calls() {
   }
   for code in [
     "quote $ defn hop (x n) (walk ([] x) n)",
-    "quote $ defn hop (x n)\n  let\n      cb $ fn (k)\n        hint-fn $ Fn Number (-> Number)\n        walk ([] x) k\n      callbacks $ [] cb\n    (&list:nth callbacks 0) n",
+    "quote $ defn hop (x n)\n  let\n      cb $ fn (k)\n        fn-type $ Fn Number (-> Number)\n        walk ([] x) k\n      callbacks $ [] cb\n    (&list:nth callbacks 0) n",
   ] {
     let edit = Command::new(env!("CARGO_BIN_EXE_calcit"))
       .args([path, "edit", "def", "app.main/hop", "--overwrite", "--code", code])
@@ -1534,7 +1534,7 @@ fn wasi_microservice_profile_rejects_out_of_profile_constructs() {
     ),
     (
       "cirru-quote-to-list-deftype-alias",
-      "quote $ defn main! () (let ((f (fn (q) (hint-fn $ Fn app.main/QuoteAlias (-> Unit)) (let ((_l (.to-list q))) &unit)))) &unit)",
+      "quote $ defn main! () (let ((f (fn (q) (fn-type $ Fn app.main/QuoteAlias (-> Unit)) (let ((_l (.to-list q))) &unit)))) &unit)",
       "quote $ Fn (-> Unit)",
       &["E_WASM_TARGET", "Cirru AST reflection", "try-parse-cirru-edn-as"],
     ),
@@ -1593,7 +1593,7 @@ fn wasi_microservice_profile_rejects_out_of_profile_constructs() {
       "--input-format",
       "cirru",
       "--code",
-      "quote $ defimpl ValidBox Show (.show (fn (self) (hint-fn $ Fn ValidBox (-> String)) (str (:n self))))",
+      "quote $ defimpl ValidBox Show (.show (fn (self) (fn-type $ Fn ValidBox (-> String)) (str (:n self))))",
     ],
     vec![
       "edit",

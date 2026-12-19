@@ -42,7 +42,7 @@
             %{} 'TestEntry (:name |nominal-and-empty-branches)
               :code $ quote $ let
                   changes $ fn (idx)
-                    hint-fn $ Fn Number $ -> (List Change)
+                    fn-type $ Fn Number $ -> (List Change)
                     if (&= idx 0)
                       [] $ Change :replace $ indexed-value idx
                       []
@@ -53,7 +53,7 @@
             %{} 'TestEntry (:name |match-known-map-operations)
               :code $ quote $ let
                   apply-op $ fn (base op)
-                    hint-fn $ Fn Dynamic Change $ -> Dynamic
+                    fn-type $ Fn Dynamic Change $ -> Dynamic
                     match op
                       (:replace v) v
                       (:assoc k v) (&map:assoc base k v)
@@ -64,7 +64,7 @@
             %{} 'TestEntry (:name |reads-payload-from-mixed-match-results)
               :code $ quote $ let
                   check $ fn (op)
-                    hint-fn $ Fn Number $ -> Bool
+                    fn-type $ Fn Number $ -> Bool
                     let
                         ops $ match
                           if (&= op 0) (Change :replace 1) (Change :assoc :id 1)
@@ -153,7 +153,7 @@
             %{} 'TestEntry (:name |consecutive-mixed-replacements)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :reflect)
+                    fn-type $ Fn (-> Unit) (:open :reflect)
                     assert= |hello $ apply-changes
                       {} $ :a 1
                       []
@@ -188,7 +188,7 @@
             :name |replaces-and-preserves-scalars-across-empty-and-nonempty
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  fn-type $ Fn (-> Unit) (:open :reflect)
                   assert= true $ is-text? $ apply-many 1 ([] |hi)
                   assert= |hi $ apply-many 1 $ [] |hi
                   assert= |there $ apply-many 1 $ [] |hi |there
@@ -440,7 +440,7 @@
             %{} 'TestEntry (:name |identical-reads-open-scalar-by-kind)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :reflect)
+                    fn-type $ Fn (-> Unit) (:open :reflect)
                     assert= true $ identical? (indexed-value 4) nil
                     assert= true $ identical? false $ indexed-value 3
                     assert= true $ identical? (indexed-value 2) -0
@@ -451,7 +451,7 @@
             %{} 'TestEntry (:name |open-map-update-preserves-values)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :reflect)
+                    fn-type $ Fn (-> Unit) (:open :reflect)
                     let
                         old $ {} (nil nil) (:x 1)
                         added $ &map:assoc old nil false
@@ -483,7 +483,7 @@
             %{} 'TestEntry (:name |merge-open-map-values-in-both-orders)
               :code $ quote $ let
                   run! $ fn ()
-                    hint-fn $ Fn (-> Unit) (:open :reflect)
+                    fn-type $ Fn (-> Unit) (:open :reflect)
                     let
                         old $ {} (nil nil) (:x 1)
                         other $ {} $ :x 0
@@ -512,7 +512,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |common-map-rows-preserve-key-kinds)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  fn-type $ Fn (-> Unit) (:open :reflect)
                   let
                       rows $ &list:nth
                         &map:diff-triple
@@ -521,12 +521,12 @@
                         , 2
                       a $
                         fn (x)
-                          hint-fn $ Fn Dynamic (-> Tag) (:open :reflect)
+                          fn-type $ Fn Dynamic (-> Tag) (:open :reflect)
                           &type-of x
                         &list:nth (&list:nth rows 0) 0
                       b $
                         fn (x)
-                          hint-fn $ Fn Dynamic (-> Tag) (:open :reflect)
+                          fn-type $ Fn Dynamic (-> Tag) (:open :reflect)
                           &type-of x
                         &list:nth (&list:nth rows 1) 0
                     assert= (#{} :nil :tag) (#{} a b)
@@ -623,7 +623,7 @@
             %{} 'TestEntry (:name |reads-each-variant)
               :code $ quote $ let
                   read-change $ fn (replace?)
-                    hint-fn $ Fn Bool $ -> Number
+                    fn-type $ Fn Bool $ -> Number
                     let
                         changes $ if replace?
                           [] $ Change :replace 5
@@ -637,7 +637,7 @@
             %{} 'TestEntry (:name |matches-aggregate-payloads-by-variant)
               :code $ quote $ let
                   read-change $ fn (replace?)
-                    hint-fn $ Fn Bool $ -> Bool
+                    fn-type $ Fn Bool $ -> Bool
                     let
                         changes $ if replace?
                           [] $ Change :replace $ {} (:score 5)
@@ -667,14 +667,14 @@
             %{} 'TestEntry (:name |matches-transformed-operation)
               :code $ quote $ let
                   transform $ fn (op)
-                    hint-fn $ Fn Change $ -> Change
+                    fn-type $ Fn Change $ -> Change
                     match op
                       (:replace _)
                         Change :assoc :score $ [] 7
                       (:assoc _ _)
                         Change :replace $ {} $ :score 5
                   read-change $ fn (replace?)
-                    hint-fn $ Fn Bool $ -> Bool
+                    fn-type $ Fn Bool $ -> Bool
                     let
                         op $ transform $ if replace? (Change :assoc :key 1) (Change :replace 1)
                       match op
@@ -690,7 +690,7 @@
             %{} 'TestEntry (:name |collects-nominal-results)
               :code $ quote $ let
                   collect $ fn (acc n)
-                    hint-fn $ Fn (List Change) Number $ -> Number
+                    fn-type $ Fn (List Change) Number $ -> Number
                     if (&= n 0) (.len acc)
                       recur
                         &list:concat acc $ number-changes n 0
@@ -703,7 +703,7 @@
                   old $ {} $ :left ([] 1)
                   new $ {} $ :right ([] 2)
                   collect $ fn (rows ops)
-                    hint-fn $ Fn
+                    fn-type $ Fn
                       List $ Tuple Tag (List Number) (List Number)
                       List Change
                       -> $ List Change
@@ -1003,7 +1003,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |preserves-scalar-and-boxed-distinction)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  fn-type $ Fn (-> Unit) (:open :reflect)
                   assert= ([] 20 20 10)
                     [] (walk 0 2) (walk false 2) (walk nil 2)
                   assert= ([] 20 20 10)
@@ -1021,7 +1021,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |descends-closed-and-open-instances)
             :code $ quote $ let
                 run! $ fn ()
-                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  fn-type $ Fn (-> Unit) (:open :reflect)
                   assert= ([] 20 20 10)
                     []
                       walk-descend $ [] $ [] 0

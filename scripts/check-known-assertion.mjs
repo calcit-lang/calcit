@@ -862,11 +862,11 @@ try {
         return matched;
       };
       const tests = tagged("calcit.core/assert-type", "assert-boundary", 10);
-      const returnTests = tagged("calcit.core/hint-fn", "return-boundary", 3);
-      const callTests = tagged("calcit.core/hint-fn", "call-boundary", 19);
-      const genericTests = tagged("calcit.core/hint-fn", "generic-call-proof", 1);
-      const hintTests = tagged("calcit.core/hint-fn", "hint-value-boundary", 3);
-      const asyncTests = tagged("calcit.core/hint-fn", "async-return-boundary", 1);
+      const returnTests = tagged("calcit.core/fn-type", "return-boundary", 3);
+      const callTests = tagged("calcit.core/fn-type", "call-boundary", 19);
+      const genericTests = tagged("calcit.core/fn-type", "generic-call-proof", 1);
+      const hintTests = tagged("calcit.core/fn-type", "hint-value-boundary", 3);
+      const asyncTests = tagged("calcit.core/fn-type", "async-return-boundary", 1);
       const tailTests = tagged("calcit.core/foldl-compare", "tail-return-proof", 3);
       const restTests = tagged("calcit.core/&str-spaced", "tail-return-proof", 1);
       const formattingTests = tagged("calcit.core/str-spaced", "tail-return-proof", 1);

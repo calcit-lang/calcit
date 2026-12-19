@@ -24,6 +24,18 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.69.0 正式版：物理退役旧名 `hint-fn`
+
+升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.69.0`（npm 正式渠道 `latest`）。
+
+### 破坏性变更与迁移
+
+- **物理退役局部函数类型标注旧名 `hint-fn`**：
+  - `0.68.0` 引入了语义更清晰的 `fn-type` 替代 `hint-fn`；本版本正式移除 `hint-fn` 语法别名及 `calcit.core/hint-fn` 定义。
+  - 源码、示例或测试中继续书写可执行 `(hint-fn ...)` 或引用 `calcit.core/hint-fn` 会在预处理期直接报阻断错误 `E_REMOVED_SYNTAX`（Native、JS、WASM、WASI 后端一致）。
+  - 引号字面量数据（如 `quote $ hint-fn ...`）、同名局部变量以及历史清理规则名 `redundant-hint-fn-v1` / 诊断码 `W_REDUNDANT_HINT_FN` 不受影响。
+  - **迁移方式**：在项目根目录运行 `calcit edit format`，自动将 Snapshot 中的 `:code`、`:examples` 与 `:tests` 中的 `hint-fn` 单向改写为 `fn-type`；也可手动将 `hint-fn $ Fn …` / `hint-fn Async` 替换为 `fn-type $ Fn …` / `fn-type Async`。
+
 ## 0.68.0 正式版：核心库 `Dynamic` 收敛、开放原语退役与 WASM/WASI 对齐
 
 升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.68.0`（npm 正式渠道 `latest`）。本版本完成核心库 `Dynamic` 开放边界的系统收敛（`data-dynamic` 清零、`schema-dynamic` 降至 92 且待迁移项为 0），参数化 `BufList<T>`，引入不可伪造的原生异步能力类型 `NativeAsyncCapability`，并补齐 WASM/WASI 对 `CirruNode` 与 `BufferByte` 混合联合的 lowering。

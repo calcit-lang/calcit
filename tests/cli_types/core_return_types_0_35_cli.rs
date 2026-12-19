@@ -24,7 +24,7 @@ fn whole_diff_triple_into_a_list_parameter_is_rejected() {
 fn cirru_rows_into_a_string_list_parameter_are_rejected() {
   for rows in ["rows $ .unwrap $ .to-list $ cirru-quote (a b)", "rows $ parse-cirru-list |c"] {
     let snippet =
-      format!("let\n    names $ fn (xs)\n      hint-fn $ Fn (List String) (-> Number)\n      count xs\n    {rows}\n  names rows\n");
+      format!("let\n    names $ fn (xs)\n      fn-type $ Fn (List String) (-> Number)\n      count xs\n    {rows}\n  names rows\n");
     let outcome = check_snippet(&snippet);
     let text = format_check_diagnostics(&outcome);
     assert!(!outcome.is_ok(), "{text}");
@@ -34,7 +34,7 @@ fn cirru_rows_into_a_string_list_parameter_are_rejected() {
 
 #[test]
 fn tuple_slots_and_cirru_rows_into_dynamic_lists_still_pass() {
-  let snippet = "let\n    triple $ &map:diff-triple ({} (|a 1)) ({} (|b 2))\n    any-rows $ fn (xs)\n      hint-fn $ Fn (List Dynamic) (-> Number)\n      count xs\n  [] (&list:nth triple 0) (count triple) (any-rows $ parse-cirru-list |c)\n";
+  let snippet = "let\n    triple $ &map:diff-triple ({} (|a 1)) ({} (|b 2))\n    any-rows $ fn (xs)\n      fn-type $ Fn (List Dynamic) (-> Number)\n      count xs\n  [] (&list:nth triple 0) (count triple) (any-rows $ parse-cirru-list |c)\n";
   let outcome = eval_snippet(snippet);
   assert!(outcome.is_ok(), "{}", format_eval_diagnostics(&outcome));
   let rendered = format!("{}", outcome.value.expect("eval should succeed"));
@@ -43,7 +43,7 @@ fn tuple_slots_and_cirru_rows_into_dynamic_lists_still_pass() {
 
 #[test]
 fn method_spelling_of_diff_triple_returns_the_tuple_too() {
-  let snippet = "let\n    rows $ fn (xs)\n      hint-fn $ Fn (List Dynamic) (-> Number)\n      count xs\n    triple $ .diff-triple ({} (|a 1)) ({} (|b 2))\n  rows triple\n";
+  let snippet = "let\n    rows $ fn (xs)\n      fn-type $ Fn (List Dynamic) (-> Number)\n      count xs\n    triple $ .diff-triple ({} (|a 1)) ({} (|b 2))\n  rows triple\n";
   let outcome = check_snippet(snippet);
   let text = format_check_diagnostics(&outcome);
   assert!(!outcome.is_ok(), "{text}");

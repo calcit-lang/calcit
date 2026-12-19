@@ -2395,7 +2395,7 @@ fn scoped_parser_distinguishes_type_var_and_named_ref() {
 #[test]
 fn lexical_hint_keeps_captured_variables_out_of_its_owned_generics() {
   let hint = Calcit::from(vec![
-    symbol("hint-fn"),
+    symbol("fn-type"),
     Calcit::from(vec![
       symbol("{}"),
       Calcit::from(vec![

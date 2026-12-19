@@ -925,7 +925,7 @@ fn p6_part7_wasm_and_wasi_scalar_truthiness_rejections() {
       "unsafe-producer",
       "",
       "quote $ Fn (-> Number) (:features :js-ffi)",
-      "(let ((as-bool (fn () (hint-fn $ Fn (-> Bool) (:features :js-ffi)) (unsafe-coerce 0 'Bool)))) (if (as-bool) 1 2))",
+      "(let ((as-bool (fn () (fn-type $ Fn (-> Bool) (:features :js-ffi)) (unsafe-coerce 0 'Bool)))) (if (as-bool) 1 2))",
       &["E_WASM_TARGET", "[js-host-boundary]"],
     ),
     (
@@ -1321,7 +1321,7 @@ fn p6_part12_source_core_predicate_overrides_and_erasing_bindings() {
       "calcit.predicate-origin",
       "rejected-guard",
       &format!(
-        "quote $ defn rejected-guard (value) (hint-fn $ Fn (JsNullish JsObject) (-> Unit) (:features :js-ffi)) (if ({name} value) {then_b} {else_b})"
+        "quote $ defn rejected-guard (value) (fn-type $ Fn (JsNullish JsObject) (-> Unit) (:features :js-ffi)) (if ({name} value) {then_b} {else_b})"
       ),
       false,
     );
@@ -1335,7 +1335,7 @@ fn p6_part12_source_core_predicate_overrides_and_erasing_bindings() {
       &mut doc,
       "calcit.predicate-origin",
       "main!",
-      "quote $ defn main! () (hint-fn $ Fn (-> Unit) (:features :js-ffi)) (rejected-guard (unsafe-coerce &unit (JsNullish JsObject))) &unit",
+      "quote $ defn main! () (fn-type $ Fn (-> Unit) (:features :js-ffi)) (rejected-guard (unsafe-coerce &unit (JsNullish JsObject))) &unit",
       false,
     );
     set_edn_schema(

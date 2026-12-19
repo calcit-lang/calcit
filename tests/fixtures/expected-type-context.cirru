@@ -89,7 +89,7 @@
           :code $ quote $ defn tag-local-generic-lhs ()
             let
                 f $ fn (a b)
-                  hint-fn $ Fn T T (-> Bool) (:generics T)
+                  fn-type $ Fn T T (-> Bool) (:generics T)
                     :where $ T Eq
                   = a b
               f :red (Color :red)
@@ -158,7 +158,7 @@
           :code $ quote $ defn tag-local-fn-arg ()
             let
                 f $ fn (c)
-                  hint-fn $ Fn Color (-> String)
+                  fn-type $ Fn Color (-> String)
                   show-color c
               f :green
           :schema $ quote $ Fn (-> String)

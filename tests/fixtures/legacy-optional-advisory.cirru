@@ -77,17 +77,17 @@
           :code $ quote $ defn use-hint-fn (x)
             let
                 pick $ fn (value)
-                  hint-fn $ Fn (Optional Number) (-> Bool)
+                  fn-type $ Fn (Optional Number) (-> Bool)
                   nil? value
               pick x
               , &unit
           :examples $ []
           :schema $ quote $ Fn Number (-> Unit)
-        'use-option-hint $ %{} 'CodeEntry (:doc "|A local hint-fn with Option is not listed.")
+        'use-option-hint $ %{} 'CodeEntry (:doc "|A local fn-type with Option is not listed.")
           :code $ quote $ defn use-option-hint (x)
             let
                 pick $ fn (value)
-                  hint-fn $ Fn (Option Number) (-> Bool)
+                  fn-type $ Fn (Option Number) (-> Bool)
                   .some? value
               pick $ Option :some x
               , &unit

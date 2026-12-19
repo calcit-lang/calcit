@@ -22,7 +22,7 @@
           :code $ quote $ defn f (n)
             let
                 g $ fn (x)
-                  hint-fn $ Fn Self $ -> Number
+                  fn-type $ Fn Self $ -> Number
                   , x
               g n
           :examples $ []

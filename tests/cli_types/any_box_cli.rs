@@ -767,7 +767,7 @@ fn any_box_dyn_trait_cross_ns_and_hash_work_on_native_and_js_and_reject_unsafe_t
         'BoxAlertPluginImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl BoxAlert any-dyn.traits/AlertPlugin
             .emit $ fn (self)
-              hint-fn $ Fn any-dyn.main/BoxAlert (-> String)
+              fn-type $ Fn any-dyn.main/BoxAlert (-> String)
               &str:concat |box: (:label self)
           :examples $ []
           :schema $ quote Impl
@@ -893,7 +893,7 @@ fn wasm_any_box_dyn_trait_cross_ns_and_hash_round_trip() {
         'BoxAlertPluginImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl BoxAlert any-dyn-wasm.traits/AlertPlugin
             .emit $ fn (self)
-              hint-fn $ Fn any-dyn-wasm.main/BoxAlert (-> String)
+              fn-type $ Fn any-dyn-wasm.main/BoxAlert (-> String)
               &str:concat |box: (:label self)
           :examples $ []
           :schema $ quote Impl

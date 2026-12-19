@@ -1073,7 +1073,7 @@ fn predicate_guard_proof_is_invalidated_when_body_changes() {
 
   for replacement in [
     "defn guarded-number? (x) true",
-    "defn guarded-number? (x) (hint-fn ({} (:async true))) (number? x)",
+    "defn guarded-number? (x) (fn-type ({} (:async true))) (number? x)",
     "defn guarded-number? (x) (&= x 1)",
     "defn guarded-number? (x) (if (number? x) true (string? x))",
     "defn guarded-number? (x) (&let (x 7) (number? x))",

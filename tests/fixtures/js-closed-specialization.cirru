@@ -187,7 +187,7 @@
             let
                 log $ ref $ assert-type ([]) (List String)
                 record $ fn (label value)
-                  hint-fn $ Fn String T (-> T) (:generics T) (:features :state)
+                  fn-type $ Fn String T (-> T) (:generics T) (:features :state)
                   reset! log $ append (deref log) label
                   , value
                 p $ Point :y (record |first-y 2) :x $ record |second-x 1
