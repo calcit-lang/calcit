@@ -493,6 +493,8 @@ pub(in crate::perceus_codegen) enum CoreCallIntrinsic {
   JoinString,
   TupleConstruct,
   TupleNth,
+  ListMapPair,
+  ListFilterPair,
   DecodeMapAs,
   TryParseCirruEdnAs,
   NumberConvert,
@@ -528,6 +530,8 @@ impl CoreCallIntrinsic {
       "join-string" => Some(Self::JoinString),
       "&tuple" => Some(Self::TupleConstruct),
       "&tuple:nth" => Some(Self::TupleNth),
+      "&list:map-pair" => Some(Self::ListMapPair),
+      "&list:filter-pair" => Some(Self::ListFilterPair),
       "decode-map-as" => Some(Self::DecodeMapAs),
       "try-parse-cirru-edn-as" => Some(Self::TryParseCirruEdnAs),
       "number->int8" | "number->int16" | "number->int32" | "number->int64" | "number->uint8" | "number->uint16" | "number->uint32"

@@ -3138,17 +3138,96 @@
                   raise "|filter-pair expected a 2-element list pair"
                 raise "|filter-pair expected a 2-element list pair"
           :examples $ []
-          :schema $ quote $ Fn (List P) Fn
+          :schema $ quote $ Fn (List P)
+            Fn Dynamic Dynamic (-> Bool) (:features :pass)
             -> $ List P
             :generics P
+            :open :intrinsic
+            :cases
+              Fn
+                List $ Tuple K V
+                Fn K V (-> Bool) (:features :pass)
+                -> $ List $ Tuple K V
+                :generics K V
+              Fn
+                List $ List E
+                Fn E E (-> Bool) (:features :pass)
+                -> $ List $ List E
+                :generics E
           :tags $ #{} :internal
-          :tests $ [] $ %{} 'TestEntry (:name |filters-key-value-pairs)
-            :code $ quote $ assert=
-              [] $ [] :b 12
-              &list:filter-pair
-                [] ([] :a 2) ([] :b 12)
-                fn (k v) (> v 10)
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |filters-key-value-pairs)
+              :code $ quote $ assert=
+                [] $ [] :b 12
+                &list:filter-pair
+                  [] ([] :a 2) ([] :b 12)
+                  fn (k v)
+                    if (number? v) (> v 10) false
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |filters-typed-map-entries-and-tuples)
+              :code $ quote $ let
+                  m $ assert-type (&{} |a 2 |b 12) (Map String Number)
+                  from-map $ &list:filter-pair (&map:to-list m)
+                    fn (k v) (> v 10)
+                  tuples $ assert-type
+                    [] ([] :a 2) ([] :b 12)
+                    List $ Tuple Tag Number
+                  from-tuples $ &list:filter-pair tuples $ fn (k v) (> v 10)
+                assert-type from-map $ List $ Tuple String Number
+                assert-type from-tuples $ List $ Tuple Tag Number
+                assert=
+                  [] $ [] |b 12
+                  , from-map
+                assert=
+                  [] $ [] :b 12
+                  , from-tuples
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |filters-homogeneous-list-pairs)
+              :code $ quote $ let
+                  xs $ assert-type
+                    [] ([] 1 2) ([] 3 12)
+                    List $ List Number
+                  kept $ &list:filter-pair xs $ fn (k v) (> v 10)
+                assert-type kept $ List $ List Number
+                assert=
+                  [] $ [] 3 12
+                  , kept
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |preserves-empty-input-and-errors)
+              :code $ quote $ do
+                assert= ([])
+                  &list:filter-pair ([])
+                    fn (k v) (raise |unexpected-callback)
+                assert= |filter-callback-failed $ try
+                  &list:filter-pair
+                    assert-type
+                      [] $ [] :a 1
+                      List $ Tuple Tag Number
+                    fn (k v) (raise |filter-callback-failed)
+                  fn (error) error
+                assert= :rejected $ try
+                  do
+                    &list:filter-pair
+                      [] $ [] :a
+                      fn (k v) true
+                    , :returned
+                  fn (error) :rejected
+                assert= :rejected $ try
+                  do
+                    &list:filter-pair ([] 1)
+                      fn (k v) true
+                    , :returned
+                  fn (error) :rejected
+                assert= :rejected $ try
+                  do
+                    &list:filter-pair
+                      assert-type
+                        [] $ [] 1 2 3
+                        List $ List Number
+                      fn (k v) (> v 0)
+                    , :returned
+                  fn (error) :rejected
+              :tags $ #{} :core :unit
         '&list:find-index-from $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &list:find-index-from (xs f i)
             if
@@ -3564,7 +3643,18 @@
             Fn Dynamic Dynamic (-> R) (:features :pass)
             -> $ List R
             :generics P R
-            :open :reflect
+            :open :intrinsic
+            :cases
+              Fn
+                List $ Tuple K V
+                Fn K V (-> R) (:features :pass)
+                -> $ List R
+                :generics K V R
+              Fn
+                List $ List E
+                Fn E E (-> R) (:features :pass)
+                -> $ List R
+                :generics E R
           :tags $ #{} :internal
           :tests $ []
             %{} 'TestEntry (:name |maps-key-value-pairs)
@@ -3646,6 +3736,33 @@
                       fn (k v) ([] k v)
                     , :returned
                   fn (error) :rejected
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |maps-distinct-map-to-list-entries)
+              :code $ quote $ let
+                  m $ assert-type (&{} |a 1 |b 2) (Map String Number)
+                  values $ &list:map-pair (&map:to-list m)
+                    fn (k v) (+ v 10)
+                  labels $ &list:map-pair (&map:to-list m)
+                    fn (k v) (str k |= v)
+                assert-type values $ List Number
+                assert-type labels $ List String
+                assert= (#{} 11 12) (&list:to-set values)
+                assert= (#{} |a=1 |b=2) (&list:to-set labels)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |maps-fixed-tuple-and-homogeneous-list-pairs)
+              :code $ quote $ let
+                  tuples $ assert-type
+                    [] ([] :a 1) ([] :b 2)
+                    List $ Tuple Tag Number
+                  tuple-out $ &list:map-pair tuples $ fn (k v) (+ v 10)
+                  lists $ assert-type
+                    [] ([] 1 2) ([] 3 4)
+                    List $ List Number
+                  list-out $ &list:map-pair lists $ fn (k v) (+ k v)
+                assert-type tuple-out $ List Number
+                assert-type list-out $ List Number
+                assert= ([] 11 12) tuple-out
+                assert= ([] 3 7) list-out
               :tags $ #{} :core :unit
         '&list:mappend $ %{} 'CodeEntry (:doc "|internal helper for list :mappend method entry")
           :code $ quote $ defn &list:mappend (x y) (&list:concat x y)
@@ -3817,6 +3934,30 @@
                   fn (x)
                     fn-type $ Fn Number $ -> Number
                     , x
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |selects-fn-and-tag-cases-and-empty-input)
+              :code $ quote $ let
+                  empty-nums $ assert-type ([]) (List Number)
+                  entries $ map-entries $ &{} |b 2 |a 1
+                  nums $ assert-type ([] 3 1 2) (List Number)
+                assert= ([])
+                  &list:sort-by empty-nums $ fn (x) (raise |unexpected-sort-callback)
+                assert= ([] 3 2 1)
+                  &list:sort-by nums $ fn (x) (&* x -1)
+                assert= ([] 1 2)
+                  map (&list:sort-by entries :value)
+                    fn (entry) (:value entry)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |local-alias-selects-fn-and-tag-cases)
+              :code $ quote $ let
+                  order &list:sort-by
+                  entries $ map-entries $ &{} |b 2 |a 1
+                  nums $ assert-type ([] 3 1 2) (List Number)
+                assert= ([] 3 2 1)
+                  order nums $ fn (x) (&* x -1)
+                assert= ([] 1 2)
+                  map (order entries :value)
+                    fn (entry) (:value entry)
               :tags $ #{} :core :unit
         '&list:to-set $ %{} 'CodeEntry
           :doc "|internal function for converting list to set\nSyntax: (&list:to-set list)\nParams: list (list)\nReturns: set\nConverts list to set, removing duplicates"

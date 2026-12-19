@@ -95,16 +95,39 @@ pub(super) fn instantiate_matching_fn_case(
 }
 
 fn case_receiver_shape_matches(expected: &CalcitTypeAnnotation, actual: &CalcitTypeAnnotation) -> bool {
-  matches!(
-    (expected, actual),
-    (
-      CalcitTypeAnnotation::List(_),
-      CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_)
-    ) | (CalcitTypeAnnotation::Set(_), CalcitTypeAnnotation::Set(_))
-      | (CalcitTypeAnnotation::Map(_, _), CalcitTypeAnnotation::Map(_, _))
-      | (CalcitTypeAnnotation::String, CalcitTypeAnnotation::String)
-      | (CalcitTypeAnnotation::Number, CalcitTypeAnnotation::Number)
-  )
+  match (expected, actual) {
+    (CalcitTypeAnnotation::List(exp_item), CalcitTypeAnnotation::List(act_item)) => case_list_item_shape_matches(exp_item, act_item),
+    (CalcitTypeAnnotation::List(exp_item), CalcitTypeAnnotation::Tuple(slots)) => {
+      CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_none_or(|act_item| case_list_item_shape_matches(exp_item, act_item))
+    }
+    (CalcitTypeAnnotation::Set(_), CalcitTypeAnnotation::Set(_))
+    | (CalcitTypeAnnotation::Map(_, _), CalcitTypeAnnotation::Map(_, _))
+    | (CalcitTypeAnnotation::String, CalcitTypeAnnotation::String)
+    | (CalcitTypeAnnotation::Number, CalcitTypeAnnotation::Number) => true,
+    _ => false,
+  }
+}
+
+fn case_list_item_shape_matches(expected: &Arc<CalcitTypeAnnotation>, actual: &Arc<CalcitTypeAnnotation>) -> bool {
+  if matches!(expected.as_ref(), CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic)
+    || matches!(actual.as_ref(), CalcitTypeAnnotation::Never)
+  {
+    return true;
+  }
+  let exp = CalcitTypeAnnotation::expand_schema_alias(expected);
+  let act = CalcitTypeAnnotation::expand_schema_alias(actual);
+  match (exp.as_ref(), act.as_ref()) {
+    (CalcitTypeAnnotation::Tuple(es), CalcitTypeAnnotation::Tuple(as_)) => {
+      es.len() == as_.len() && es.iter().zip(as_.iter()).all(|(e, a)| case_list_item_shape_matches(e, a))
+    }
+    (CalcitTypeAnnotation::List(e), CalcitTypeAnnotation::List(a)) => case_list_item_shape_matches(e, a),
+    (CalcitTypeAnnotation::Map(ek, ev), CalcitTypeAnnotation::Map(ak, av)) => {
+      case_list_item_shape_matches(ek, ak) && case_list_item_shape_matches(ev, av)
+    }
+    (CalcitTypeAnnotation::Set(e), CalcitTypeAnnotation::Set(a)) => case_list_item_shape_matches(e, a),
+    (CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic, _) | (_, CalcitTypeAnnotation::Never) => true,
+    _ => exp == act,
+  }
 }
 
 pub(super) fn instantiate_fn_signature_return(fn_sig: &CalcitFnTypeAnnotation, args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation> {
