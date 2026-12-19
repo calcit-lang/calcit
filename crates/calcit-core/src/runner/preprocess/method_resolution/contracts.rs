@@ -465,7 +465,15 @@ pub(in super::super) fn static_method_contract_with_impls(
   let Some(expected_receiver) = signature.arg_types.first().or(signature.rest_type.as_ref()) else {
     return StaticMethodContract::open_with_definition("selected method schema has no receiver parameter", definition);
   };
-  let Some(bindings) = method_receiver_bindings(receiver, signature, scope) else {
+  let (signature, expected_receiver, bindings) = if let Some(bindings) = method_receiver_bindings(receiver, signature, scope) {
+    (signature, expected_receiver, bindings)
+  } else if let Some((case_sig, case_recv, bindings)) = signature.cases.iter().find_map(|case| {
+    let case_recv = case.arg_types.first().or(case.rest_type.as_ref())?;
+    let bindings = method_receiver_bindings(receiver, case.as_ref(), scope)?;
+    Some((case.as_ref(), case_recv, bindings))
+  }) {
+    (case_sig, case_recv, bindings)
+  } else {
     return StaticMethodContract::open_with_definition(
       format!(
         "receiver {} cannot prove schema receiver {}",

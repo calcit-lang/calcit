@@ -101,8 +101,6 @@ const runtimePolymorphic = new Set([
   "&list:flatten",
   "&list:foldl-shortcut",
   "&list:sort-by",
-  "&list?",
-  "&str",
   "&struct:assoc",
   "&struct:contains?",
   "&struct:extend-as",
@@ -147,12 +145,7 @@ const compilerSpecializedPositions = new Map([
     "表面 schema 的单一 :rest 槽位无法表达 K 与 V 交替出现的变参对；预处理将每组尾随键值按接收者的 (K, V) 展开校验，并拒绝不成对的参数数量。",
   ],
 ]);
-const reviewedCompatibilityPositions = new Map([
-  [
-    "&turn-string|schema.args.0",
-    "内部 primitive 仅接受五类内建标量（Bool/Number/String/Tag/Symbol），当前类型语法无法以单一输入类型表达该集合。对外的 to-string 要求 ToString 证据；应用代码不应直接调用此 Dynamic primitive。",
-  ],
-]);
+const reviewedCompatibilityPositions = new Map([]);
 const reviewedPublicBoundaryPositions = new Map([
   [
     "&list:filter-pair|schema.args.1.args.0",
@@ -187,24 +180,8 @@ const reviewedPublicBoundaryPositions = new Map([
     "The one-line formatter consumes recursively heterogeneous Cirru syntax nodes; the missing recursive leaf-or-list union is retained as a reviewed presentation boundary.",
   ],
   [
-    "&str:concat|schema.args.0",
-    "The internal concatenation primitive renders each operand with the same universal string conversion as str; Dynamic is the honest presentation input, and only the String result carries evidence.",
-  ],
-  [
-    "&str:concat|schema.args.1",
-    "The internal concatenation primitive renders each operand with the same universal string conversion as str; Dynamic is the honest presentation input, and only the String result carries evidence.",
-  ],
-  [
-    "str|schema.args.0",
-    "String conversion deliberately accepts every runtime value; Dynamic is the honest universal presentation input rather than lost business-domain evidence.",
-  ],
-  [
     "str|schema.rest",
     "Variadic string conversion deliberately accepts every runtime value; Dynamic is the honest universal presentation input rather than a relation between arguments.",
-  ],
-  [
-    "str-spaced|schema.args.0",
-    "公开格式化边界的必需首项沿用原 rest 的异质输入能力；转换后仅传递 String，不让此输入证明具体业务类型。",
   ],
   [
     "str-spaced|schema.rest",
@@ -293,11 +270,11 @@ function classify(entry) {
       rationale: "内部构造器按位置解析变体列表、泛型列表和 where 元数据，最终生成 EnumDef。",
     };
   }
-  if (name === "&display-stack") {
+  if (name === "&str") {
     return {
-      owner: "runtime-internals",
+      owner: "runtime-primitives",
       decision: "retain-reviewed",
-      rationale: "保留历史调用的尾随参数求值；打印当前调用栈时只使用调用上下文。",
+      rationale: "首项已收紧为泛型 T；仅保留历史兼容的异质尾随参数求值边界，不参与返回值或业务类型证明。",
     };
   }
   if (name === "&union-def:new") {

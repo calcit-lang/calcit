@@ -1510,7 +1510,13 @@ pub(super) fn specialize_callback_expr_arg_inner(
         };
         arg.ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(new_sig)));
       }
-    } else if is_dynamic_expr_type(&arg.ty) && !is_dynamic_expr_type(&sig.return_type) {
+    }
+    let resolved_ret = arg
+      .ty
+      .resolve_to_fn()
+      .map(|s| s.return_type.clone())
+      .unwrap_or_else(|| sig.return_type.clone());
+    if is_dynamic_expr_type(&arg.ty) && !is_dynamic_expr_type(&resolved_ret) {
       let mut params = Vec::with_capacity(expected_params.len());
       let mut call_args = Vec::with_capacity(expected_params.len());
       for (i, ty) in expected_params.iter().enumerate() {
@@ -1527,7 +1533,7 @@ pub(super) fn specialize_callback_expr_arg_inner(
           location: None,
         });
       }
-      let ret_ty = normalize_lexical_type_vars(&sig.return_type);
+      let ret_ty = normalize_lexical_type_vars(&resolved_ret);
       let lambda = TypedFn {
         params,
         rest_param: None,
