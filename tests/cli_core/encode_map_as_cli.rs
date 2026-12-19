@@ -55,3 +55,28 @@ fn values_of_another_type_are_rejected_before_running() {
     assert!(text.contains("E_CODEC_DERIVE"), "{value}:\n{text}");
   }
 }
+
+#[test]
+fn codec_boundaries_reject_invalid_inputs_and_open_targets_at_compile_time() {
+  // 1. `encode-map-as` on a homogeneous struct infers `Map Tag Tag`, rejecting mismatched `assert-type`.
+  let (ok, text) = eval("let ((m (RuntimeMapMeta :kind :ok))) (assert-type (encode-map-as m RuntimeMapMeta) (Map String Number))\n");
+  assert!(!ok, "mismatched assert-type on encoded struct must fail:\n{text}");
+  assert!(text.contains("E_ASSERT_TYPE_MISMATCH"), "{text}");
+
+  // 2. `try-parse-cirru-edn-as` rejects non-String input at compile time.
+  let (ok, text) = eval("try-parse-cirru-edn-as 123 RuntimeMapMeta\n");
+  assert!(!ok, "non-String input to try-parse-cirru-edn-as must fail:\n{text}");
+  assert!(text.contains("E_CODEC_DERIVE"), "{text}");
+
+  // 3. `try-parse-cirru-edn-as` rejects open Dynamic target type at compile time.
+  let (ok, text) = eval("try-parse-cirru-edn-as \"|do 1\" Dynamic\n");
+  assert!(!ok, "open Dynamic target in try-parse-cirru-edn-as must fail:\n{text}");
+  assert!(text.contains("E_CODEC_DERIVE"), "{text}");
+
+  // 4. `decode-map-as` and `try-decode-map-as` reject already-nominal Struct inputs at compile time.
+  for head in ["decode-map-as", "try-decode-map-as"] {
+    let (ok, text) = eval(&format!("{head} (RuntimeMapMeta :kind :ok) RuntimeMapMeta\n"));
+    assert!(!ok, "already-nominal Struct passed to {head} must fail:\n{text}");
+    assert!(text.contains("E_CODEC_DERIVE"), "{head}:\n{text}");
+  }
+}

@@ -112,7 +112,7 @@ fn resolve_target_type_from_shape_graph(graph: &DataShapeGraph, fallback: &Arc<C
   }
 }
 
-pub(super) fn infer_encoded_map_return_type(graph: &DataShapeGraph) -> Arc<CalcitTypeAnnotation> {
+pub(crate) fn infer_encoded_map_return_type(graph: &DataShapeGraph) -> Arc<CalcitTypeAnnotation> {
   let graph_is_closed = !graph.nodes.iter().any(|n| matches!(n, DataShapeNode::Dynamic));
   let mut active_stack = Vec::new();
   let mut memo = HashMap::new();

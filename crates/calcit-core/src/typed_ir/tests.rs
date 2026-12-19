@@ -2868,3 +2868,100 @@ fn sanitize_diagnostic_local_name_and_audit_strip_synthetic_gensyms_and_coords()
     assert_eq!(extract_audit_owner(site), "demo.san/check");
   }
 }
+
+#[test]
+fn known_nominal_codec_calls_lower_to_clean_typed_ir_without_dynamic() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo-codec3614)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.codec3614/main!) (:mode :native) (:reload-fn 'demo.codec3614/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.codec3614
+    %{} 'FileEntry
+      :defs $ {}
+        'Meta $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Meta (:kind Tag)
+          :examples $ []
+          :schema $ quote StructDef
+        'parse-meta $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn parse-meta (raw)
+            try-parse-cirru-edn-as raw Meta
+          :examples $ []
+          :schema $ quote $ Fn String (-> (Result Meta String))
+        'decode-json-meta $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-json-meta (jv)
+            try-decode-map-as jv Meta
+          :examples $ []
+          :schema $ quote $ Fn JsonValue (-> (Result Meta String))
+        'decode-json-meta! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-json-meta! (jv)
+            decode-map-as jv Meta
+          :examples $ []
+          :schema $ quote $ Fn JsonValue (-> Meta)
+        'encode-meta $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn encode-meta (m)
+            encode-map-as m Meta
+          :examples $ []
+          :schema $ quote $ Fn Meta (-> (Map Tag Tag))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.codec3614
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.codec3614",
+    &[
+      "Meta",
+      "parse-meta",
+      "decode-json-meta",
+      "decode-json-meta!",
+      "encode-meta",
+      "main!",
+      "reload!",
+    ],
+  );
+  let module = &ir.modules["demo.codec3614"];
+
+  for (def_name, expected_callee) in [
+    ("parse-meta", "try-parse-cirru-edn-as"),
+    ("decode-json-meta", "try-decode-map-as"),
+    ("decode-json-meta!", "decode-map-as"),
+    ("encode-meta", "encode-map-as"),
+  ] {
+    let TypedDefKind::Function(f) = &module.defs[def_name].kind else {
+      panic!("expected Function for {def_name}");
+    };
+    let expr = &f.body[0];
+    assert!(
+      !expr.ty.contains_dynamic(),
+      "{def_name} lowered TypedExpr must not contain Dynamic: {:?}",
+      expr.ty
+    );
+    let TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } = &expr.kind
+    else {
+      panic!("expected CallDirect for {def_name}, got {:?}", expr.kind);
+    };
+    assert_eq!(callee_ns.as_ref(), "calcit.core");
+    assert_eq!(callee_def.as_ref(), expected_callee);
+    assert_eq!(args.len(), 2, "{def_name} should pass [input, static_shape_json]");
+    assert!(
+      matches!(&args[1].kind, TypedExprKind::Literal(TypedLiteral::Str(s)) if s.contains("\"k\":\"struct\"")),
+      "{def_name} should emit static DataShape JSON literal, got {:?}",
+      args[1].kind
+    );
+  }
+}

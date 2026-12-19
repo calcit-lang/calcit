@@ -1051,6 +1051,64 @@ fn safe_typed_decode_expression_has_result_target_type() {
 }
 
 #[test]
+fn encode_map_as_infers_concrete_wire_type_from_lowered_shape_handle() {
+  let list_num_ty = CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number));
+  let graph =
+    crate::calcit::data_shape::DataShapeGraph::build_for_encode(&list_num_ty, calcit::CORE_NS).expect("list number encode shape");
+  let expr = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::EncodeMapAs, Arc::from(calcit::CORE_NS)),
+    Calcit::from(vec![Calcit::Number(1.0)]),
+    Calcit::tag("list"),
+    graph.into_calcit_handle(),
+  ]);
+  assert!(matches!(
+    infer_static_type_from_expr(&expr).as_deref(),
+    Some(CalcitTypeAnnotation::List(inner)) if matches!(inner.as_ref(), CalcitTypeAnnotation::Number)
+  ));
+
+  // Homogeneous struct encodes to `Map<Tag, Tag>` without Dynamic.
+  let mut wire_meta_def =
+    crate::calcit::CalcitStructDef::from_fields(cirru_edn::EdnTag::new("WireMeta"), vec![cirru_edn::EdnTag::new("kind")]);
+  wire_meta_def.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::Tag)]);
+  let tag_field_struct = CalcitTypeAnnotation::Struct(Arc::new(wire_meta_def), Arc::new(vec![]));
+  let struct_graph = crate::calcit::data_shape::DataShapeGraph::build_for_encode(&tag_field_struct, calcit::CORE_NS)
+    .expect("homogeneous struct encode shape");
+  let struct_expr = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::EncodeMapAs, Arc::from(calcit::CORE_NS)),
+    Calcit::Nil,
+    Calcit::tag("struct"),
+    struct_graph.into_calcit_handle(),
+  ]);
+  assert!(matches!(
+    infer_static_type_from_expr(&struct_expr).as_deref(),
+    Some(CalcitTypeAnnotation::Map(k, v))
+      if matches!(k.as_ref(), CalcitTypeAnnotation::Tag) && matches!(v.as_ref(), CalcitTypeAnnotation::Tag)
+  ));
+
+  // Heterogeneous struct encodes to `Map<Tag, Dynamic>` in surface preprocess
+  // (erasing internal `OpenTypeFamily::EncodedData`).
+  let mut wire_mixed_def = crate::calcit::CalcitStructDef::from_fields(
+    cirru_edn::EdnTag::new("WireMixed"),
+    vec![cirru_edn::EdnTag::new("code"), cirru_edn::EdnTag::new("label")],
+  );
+  wire_mixed_def.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::String)]);
+  let mixed_struct = CalcitTypeAnnotation::Struct(Arc::new(wire_mixed_def), Arc::new(vec![]));
+  let mixed_graph =
+    crate::calcit::data_shape::DataShapeGraph::build_for_encode(&mixed_struct, calcit::CORE_NS).expect("mixed struct encode shape");
+  let mixed_expr = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::EncodeMapAs, Arc::from(calcit::CORE_NS)),
+    Calcit::Nil,
+    Calcit::tag("struct"),
+    mixed_graph.into_calcit_handle(),
+  ]);
+  assert!(matches!(
+    infer_static_type_from_expr(&mixed_expr).as_deref(),
+    Some(CalcitTypeAnnotation::Map(k, v))
+      if matches!(k.as_ref(), CalcitTypeAnnotation::Tag) && matches!(v.as_ref(), CalcitTypeAnnotation::Dynamic)
+  ));
+}
+
+#[test]
 fn assert_type_expression_has_declared_target_type() {
   let target = Calcit::Enum(calcit::CalcitEnumValue {
     tag: Arc::new(Calcit::tag("list")),

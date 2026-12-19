@@ -153,8 +153,13 @@ impl CalcitSyntax {
       let nil_t = Arc::new(CalcitTypeAnnotation::Nil);
       let cirru_quote_t = Arc::new(CalcitTypeAnnotation::CirruQuote);
       let any_t = Arc::new(CalcitTypeAnnotation::Any);
+      let syntax_t = Arc::new(CalcitTypeAnnotation::Syntax(Arc::new(super::MacroSyntaxType::Syntax)));
       let list_dyn = Arc::new(CalcitTypeAnnotation::List(Arc::clone(&dyn_t)));
       let value_t = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+      let result_value_t = Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Result"),
+        Arc::new(vec![Arc::clone(&value_t), Arc::clone(&string_t)]),
+      ));
       let ref_value_t = Arc::new(CalcitTypeAnnotation::Ref(Arc::clone(&value_t), super::FnOpenReasonNote(None)));
 
       let mut map = HashMap::with_hasher(foldhash::fast::FixedState::default());
@@ -218,15 +223,35 @@ impl CalcitSyntax {
             param_types: vec![Arc::clone(&value_t), Arc::clone(&dyn_t)],
             return_type: Arc::clone(&value_t),
           }),
-          UnsafeCoerce | JsCast | TryJsCast | DecodeMapAs | TryDecodeMapAs | EncodeMapAs => Some(SyntaxTypeSignature {
+          UnsafeCoerce | JsCast | TryJsCast => Some(SyntaxTypeSignature {
             param_names: vec!["value", "type"],
             param_types: vec![Arc::clone(&dyn_t), Arc::clone(&dyn_t)],
             return_type: Arc::clone(&dyn_t),
           }),
-          ParseCirruEdnAs | TryParseCirruEdnAs => Some(SyntaxTypeSignature {
-            param_names: vec!["text", "type"],
-            param_types: vec![Arc::clone(&string_t), Arc::clone(&dyn_t)],
+          DecodeMapAs => Some(SyntaxTypeSignature {
+            param_names: vec!["value", "type"],
+            param_types: vec![Arc::clone(&dyn_t), Arc::clone(&syntax_t)],
+            return_type: Arc::clone(&value_t),
+          }),
+          TryDecodeMapAs => Some(SyntaxTypeSignature {
+            param_names: vec!["value", "type"],
+            param_types: vec![Arc::clone(&dyn_t), Arc::clone(&syntax_t)],
+            return_type: Arc::clone(&result_value_t),
+          }),
+          EncodeMapAs => Some(SyntaxTypeSignature {
+            param_names: vec!["value", "type"],
+            param_types: vec![Arc::clone(&value_t), Arc::clone(&syntax_t)],
             return_type: Arc::clone(&dyn_t),
+          }),
+          ParseCirruEdnAs => Some(SyntaxTypeSignature {
+            param_names: vec!["text", "type"],
+            param_types: vec![Arc::clone(&string_t), Arc::clone(&syntax_t)],
+            return_type: Arc::clone(&value_t),
+          }),
+          TryParseCirruEdnAs => Some(SyntaxTypeSignature {
+            param_names: vec!["text", "type"],
+            param_types: vec![Arc::clone(&string_t), Arc::clone(&syntax_t)],
+            return_type: Arc::clone(&result_value_t),
           }),
           AnyBox => Some(SyntaxTypeSignature {
             param_names: vec!["value"],
@@ -327,5 +352,52 @@ mod tests {
     assert!(CalcitSyntax::is_fn_type_head("fn-type"));
     assert!(CalcitSyntax::is_fn_type_head("hint-fn"));
     assert!(!CalcitSyntax::is_fn_type_head("assert-type"));
+  }
+
+  #[test]
+  fn codec_syntax_signatures_use_syntax_type_expr_and_typed_returns() {
+    for syntax in [
+      CalcitSyntax::DecodeMapAs,
+      CalcitSyntax::TryDecodeMapAs,
+      CalcitSyntax::EncodeMapAs,
+      CalcitSyntax::ParseCirruEdnAs,
+      CalcitSyntax::TryParseCirruEdnAs,
+    ] {
+      let sig = syntax.get_type_signature().expect("codec syntax signature");
+      assert!(
+        matches!(sig.param_types.get(1).map(AsRef::as_ref), Some(CalcitTypeAnnotation::Syntax(_))),
+        "{syntax} second parameter must be Syntax, got {:?}",
+        sig.param_types.get(1)
+      );
+    }
+
+    let parse_sig = CalcitSyntax::TryParseCirruEdnAs
+      .get_type_signature()
+      .expect("try-parse-cirru-edn-as signature");
+    assert_eq!(parse_sig.param_types[0].as_ref(), &CalcitTypeAnnotation::String);
+    assert!(matches!(
+      parse_sig.return_type.as_ref(),
+      CalcitTypeAnnotation::TypeRef(name, args)
+        if name.as_ref() == "calcit.core/Result"
+          && matches!(args.first().map(AsRef::as_ref), Some(CalcitTypeAnnotation::TypeVar(t)) if t.as_ref() == "T")
+          && matches!(args.get(1).map(AsRef::as_ref), Some(CalcitTypeAnnotation::String))
+    ));
+
+    let try_decode_sig = CalcitSyntax::TryDecodeMapAs
+      .get_type_signature()
+      .expect("try-decode-map-as signature");
+    assert_eq!(try_decode_sig.return_type, parse_sig.return_type);
+
+    let decode_sig = CalcitSyntax::DecodeMapAs.get_type_signature().expect("decode-map-as signature");
+    assert!(matches!(
+      decode_sig.return_type.as_ref(),
+      CalcitTypeAnnotation::TypeVar(t) if t.as_ref() == "T"
+    ));
+
+    let encode_sig = CalcitSyntax::EncodeMapAs.get_type_signature().expect("encode-map-as signature");
+    assert!(matches!(
+      encode_sig.param_types[0].as_ref(),
+      CalcitTypeAnnotation::TypeVar(t) if t.as_ref() == "T"
+    ));
   }
 }
