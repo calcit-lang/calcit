@@ -282,13 +282,21 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::NumberQuestion => {
         self.expect_arity("number?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        let ok = matches!(eff.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_));
-        self.emit_static_type_predicate(&args[0], ok)
+        if matches!(eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic)
+          || (eff.resolve_to_union().is_some() && wasm_val_type(eff.as_ref()) == ValType::I32)
+        {
+          self.emit_any_type_predicate(&args[0], &CalcitTypeAnnotation::Number)
+        } else {
+          let ok = matches!(eff.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_));
+          self.emit_static_type_predicate(&args[0], ok)
+        }
       }
       CalcitProc::BoolQuestion => {
         self.expect_arity("bool?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        if matches!(eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic) {
+        if matches!(eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic)
+          || (eff.resolve_to_union().is_some() && wasm_val_type(eff.as_ref()) == ValType::I32)
+        {
           self.emit_any_type_predicate(&args[0], &CalcitTypeAnnotation::Bool)
         } else {
           self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::Bool))
@@ -306,20 +314,32 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::ListQuestion => {
         self.expect_arity("list?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        self.emit_static_type_predicate(
-          &args[0],
-          extract_list_elem_type(eff.as_ref()).is_some() || matches!(eff.as_ref(), CalcitTypeAnnotation::Tuple(_)),
-        )
+        if eff.resolve_to_union().is_some() && wasm_val_type(eff.as_ref()) == ValType::I32 {
+          self.emit_union_descriptor_range_predicate(&args[0], DESC_LIST_SCALAR, DESC_LIST_HEAP)
+        } else {
+          self.emit_static_type_predicate(
+            &args[0],
+            extract_list_elem_type(eff.as_ref()).is_some() || matches!(eff.as_ref(), CalcitTypeAnnotation::Tuple(_)),
+          )
+        }
       }
       CalcitProc::MapQuestion => {
         self.expect_arity("map?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        self.emit_static_type_predicate(&args[0], extract_map_kv_types(eff.as_ref()).is_some())
+        if eff.resolve_to_union().is_some() && wasm_val_type(eff.as_ref()) == ValType::I32 {
+          self.emit_union_descriptor_range_predicate(&args[0], DESC_MAP_SS, DESC_MAP_HH)
+        } else {
+          self.emit_static_type_predicate(&args[0], extract_map_kv_types(eff.as_ref()).is_some())
+        }
       }
       CalcitProc::SetQuestion => {
         self.expect_arity("set?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        self.emit_static_type_predicate(&args[0], extract_set_elem_type(eff.as_ref()).is_some())
+        if eff.resolve_to_union().is_some() && wasm_val_type(eff.as_ref()) == ValType::I32 {
+          self.emit_union_descriptor_range_predicate(&args[0], DESC_SET_SCALAR, DESC_SET_HEAP)
+        } else {
+          self.emit_static_type_predicate(&args[0], extract_set_elem_type(eff.as_ref()).is_some())
+        }
       }
       CalcitProc::FnQuestion => {
         self.expect_arity("fn?", args, 1)?;
@@ -329,7 +349,9 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::TagQuestion => {
         self.expect_arity("tag?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        if matches!(eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic) {
+        if matches!(eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic)
+          || (eff.resolve_to_union().is_some() && wasm_val_type(eff.as_ref()) == ValType::I32)
+        {
           self.emit_any_type_predicate(&args[0], &CalcitTypeAnnotation::Tag)
         } else {
           self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::Tag))

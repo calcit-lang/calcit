@@ -40,6 +40,10 @@ pub(crate) enum ShapeNode {
     name: String,
     variants: Vec<(String, Vec<usize>)>,
   },
+  Union {
+    name: String,
+    members: Vec<usize>,
+  },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +68,7 @@ impl ShapeGraph {
         ShapeNode::Map { key, value } => pending.extend([*key, *value]),
         ShapeNode::Tuple(slots) => pending.extend(slots.iter().copied()),
         ShapeNode::Enum { variants, .. } => pending.extend(variants.iter().flat_map(|(_, slots)| slots.iter().copied())),
+        ShapeNode::Union { members, .. } => pending.extend(members.iter().copied()),
         _ => {}
       }
     }
@@ -330,6 +335,15 @@ pub(crate) fn parse_shape_graph_json(raw: &str) -> Result<ShapeGraph, String> {
         }
         ShapeNode::Enum { id, name, variants }
       }
+      "union" => {
+        let name = item.get("name").and_then(MiniJson::as_str).unwrap_or("").to_owned();
+        let members_arr = item.get("members").and_then(MiniJson::as_arr).ok_or("missing `members`")?;
+        let mut members = Vec::with_capacity(members_arr.len());
+        for m in members_arr {
+          members.push(m.as_usize().ok_or("invalid union member node idx")?);
+        }
+        ShapeNode::Union { name, members }
+      }
       other => return Err(format!("unsupported DataShape node kind `{other}` in Perceus WASM backend")),
     };
     nodes.push(node);
@@ -345,6 +359,7 @@ pub(crate) fn parse_shape_graph_json(raw: &str) -> Result<ShapeGraph, String> {
       ShapeNode::Map { key, value } => valid(key) && valid(value),
       ShapeNode::Struct { fields, .. } => fields.iter().all(|(_, idx)| valid(idx)),
       ShapeNode::Enum { variants, .. } => variants.iter().all(|(_, payloads)| payloads.iter().all(valid)),
+      ShapeNode::Union { members, .. } => members.iter().all(valid),
       _ => true,
     };
     if !valid_children {
@@ -526,5 +541,9 @@ pub(super) fn shape_node_to_type_annotation_with_opts(
         Arc::new(Vec::new()),
       )))
     }
+    ShapeNode::Union { name, .. } => Ok(Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from(name.as_str()),
+      Arc::new(Vec::new()),
+    ))),
   }
 }

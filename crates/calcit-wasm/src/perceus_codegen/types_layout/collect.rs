@@ -447,6 +447,27 @@ impl TypeRegistry {
       _ => {}
     }
 
+    if let Some(union_def) = ty.resolve_to_union()
+      && let Ok(members) = union_def.checked_members()
+    {
+      for member in members {
+        let scalar_ty = match member.kind {
+          calcit_core::calcit::UnionMemberKind::Number => Some(CalcitTypeAnnotation::Number),
+          calcit_core::calcit::UnionMemberKind::Bool => Some(CalcitTypeAnnotation::Bool),
+          calcit_core::calcit::UnionMemberKind::Tag => Some(CalcitTypeAnnotation::Tag),
+          calcit_core::calcit::UnionMemberKind::Symbol => Some(CalcitTypeAnnotation::Symbol),
+          _ => None,
+        };
+        if let Some(st) = scalar_ty {
+          self.uses_any_box = true;
+          if let Some(key) = self.resolve_canonical_any_key(&st, "") {
+            let tag_id = self.intern_any_type_id(key);
+            self.boxed_any_types.entry(tag_id).or_insert_with(|| Arc::new(st));
+          }
+        }
+      }
+    }
+
     if let Some(tmpl) = self.resolve_struct_template(None, ty) {
       self.register_struct_spec(None, ty, None);
       let visit_key = self

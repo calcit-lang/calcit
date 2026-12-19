@@ -39,8 +39,9 @@ pub(crate) use dispatch::{
 pub(crate) use plan::prepare_codecs_for_program;
 
 use cirru_parse::{
-  build_fn_cirru_alloc_node, build_fn_cirru_append_form, build_fn_cirru_free_arena, build_fn_cirru_has_later_key, build_fn_cirru_parse,
-  build_fn_cirru_parse_items, build_fn_cirru_push_child, build_fn_cirru_same_form,
+  build_fn_cirru_alloc_node, build_fn_cirru_append_form, build_fn_cirru_free_arena, build_fn_cirru_has_later_key,
+  build_fn_cirru_node_to_val, build_fn_cirru_parse, build_fn_cirru_parse_items, build_fn_cirru_parse_list,
+  build_fn_cirru_parse_list_entry, build_fn_cirru_push_child, build_fn_cirru_same_form,
 };
 use edn_emit::{build_fn_edn_fmt_ev, build_fn_edn_formatter};
 use edn_parse::{build_fn_edn_decode_entry, build_fn_edn_decode_node, build_fn_edn_parse_ev_entry, build_fn_edn_parse_ev_node};
@@ -138,6 +139,7 @@ pub(crate) struct CodecModulePlan {
   uses_edn_fmt_dynamic: bool,
   uses_json_parse: bool,
   uses_cirru_parser: bool,
+  uses_cirru_list_parse: bool,
   uses_edn_value_parse: bool,
   uses_number_parse: bool,
 
@@ -176,6 +178,9 @@ pub(crate) struct CodecModulePlan {
   fn_cirru_append_form: u32,
   fn_cirru_parse: u32,
   fn_cirru_free_arena: u32,
+  fn_cirru_parse_list: u32,
+  fn_cirru_node_to_val: u32,
+  fn_cirru_parse_list_entry: u32,
   fn_edn_parse_ev_node: u32,
   fn_edn_parse_ev_entry: u32,
 
@@ -206,6 +211,13 @@ fn result_str_err_type(ok_ty: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnota
     Arc::from("calcit.core/Result"),
     Arc::new(vec![ok_ty, Arc::new(CalcitTypeAnnotation::String)]),
   ))
+}
+
+fn cirru_node_list_type() -> Arc<CalcitTypeAnnotation> {
+  Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeRef(
+    Arc::from("calcit.core/CirruNode"),
+    Arc::new(Vec::new()),
+  ))))
 }
 
 fn emit_push_rodata_lit(f: &mut Function, registry: &TypeRegistry, fn_sb_push_bytes: u32, sb_local: u32, lit: &[u8]) {
@@ -376,6 +388,12 @@ impl CodecModulePlan {
       self.fn_cirru_free_arena = reg(vec![ValType::I32], vec![]);
     }
 
+    if self.uses_cirru_list_parse {
+      self.fn_cirru_parse_list = reg(vec![ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_node_to_val = reg(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_parse_list_entry = reg(vec![ValType::I32], vec![ValType::I32]);
+    }
+
     if self.uses_edn_value_parse {
       self.fn_edn_parse_ev_node = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
       self.fn_edn_parse_ev_entry = reg(vec![ValType::I32], vec![ValType::I32]);
@@ -523,6 +541,12 @@ impl CodecModulePlan {
       code_sec.function(&build_fn_cirru_append_form(self));
       code_sec.function(&build_fn_cirru_parse(self, io));
       code_sec.function(&build_fn_cirru_free_arena(self, io));
+    }
+
+    if self.uses_cirru_list_parse {
+      code_sec.function(&build_fn_cirru_parse_list(self, io));
+      code_sec.function(&build_fn_cirru_node_to_val(self, io));
+      code_sec.function(&build_fn_cirru_parse_list_entry(self, env)?);
     }
 
     if self.uses_edn_value_parse {

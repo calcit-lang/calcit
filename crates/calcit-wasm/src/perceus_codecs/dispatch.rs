@@ -17,7 +17,7 @@ use crate::perceus_codegen::{
 use super::data_shape::{ShapeNode, parse_shape_graph_json};
 use super::plan::{classify_map_decode_input, json_serializer_key, map_encoder_spec_key, static_check_typed_value_against_shape};
 use super::string_builder::SB_FAILED_OFFSET;
-use super::{is_nominal_named, result_str_err_type};
+use super::{cirru_node_list_type, is_nominal_named, result_str_err_type};
 
 fn emit_cg_numeric_refinement_fits(cg: &mut PerceusWasmCtx<'_>, kind: CalcitNumericRefinement, val_f64: u32) {
   use CalcitNumericRefinement::*;
@@ -401,6 +401,12 @@ pub(crate) fn try_emit_codec_method(
       emit_edn_format_call(cg, receiver, recv_ty, None, false)?;
       Ok(true)
     }
+    "parse-cirru-list" if matches!(recv_ty, CalcitTypeAnnotation::String) => {
+      cg.expect_arity(".parse-cirru-list", args, 0)?;
+      cg.emit_expr(receiver)?;
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_parse_list_entry));
+      Ok(true)
+    }
     _ => Ok(false),
   }
 }
@@ -430,6 +436,29 @@ pub(crate) fn try_emit_codec_proc(
       emit_edn_format_call(cg, &args[0], val_eff.as_ref(), args.get(1), true)?;
       Ok(true)
     }
+    CalcitProc::ParseCirruList => {
+      cg.expect_arity("parse-cirru-list", args, 1)?;
+      let ok_ty = cirru_node_list_type();
+      cg.emit_expr(&args[0])?;
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_parse_list_entry));
+      emit_unwrap_codec_result_or_trap(cg, &ok_ty, _expr_ty)?;
+      Ok(true)
+    }
+    CalcitProc::NativeTryParseCirruList => {
+      cg.expect_arity("&try-parse-cirru-list", args, 2)?;
+      let proto_eff = cg.effective_type(&args[0]);
+      cg.emit_expr(&args[0])?;
+      if effective_ownership(args[0].ownership, proto_eff.as_ref()).is_heap_managed()
+        && wasm_val_type(proto_eff.as_ref()) == ValType::I32
+      {
+        cg.emit(Instruction::Call(FN_RC_DROP));
+      } else {
+        cg.emit(Instruction::Drop);
+      }
+      cg.emit_expr(&args[1])?;
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_parse_list_entry));
+      Ok(true)
+    }
     _ => Ok(false),
   }
 }
@@ -440,6 +469,7 @@ enum CodecCoreIntrinsic {
   EdnFormat,
   JsonParse,
   EdnParse,
+  ParseCirruList { unwrap: bool },
   ParseCirruEdnAs { unwrap: bool },
   DecodeMapAs { unwrap: bool },
   EncodeMapAs,
@@ -453,6 +483,8 @@ impl CodecCoreIntrinsic {
       "edn:format" => Some(Self::EdnFormat),
       "json:parse" | "&try-parse-json-value" => Some(Self::JsonParse),
       "edn:parse" => Some(Self::EdnParse),
+      "try-parse-cirru-list" => Some(Self::ParseCirruList { unwrap: false }),
+      "parse-cirru-list" => Some(Self::ParseCirruList { unwrap: true }),
       "try-parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: false }),
       "parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: true }),
       "try-decode-map-as" => Some(Self::DecodeMapAs { unwrap: false }),
@@ -504,6 +536,16 @@ pub(crate) fn try_emit_codec_core_call(
       cg.expect_arity(name, args, 1)?;
       cg.emit_expr(&args[0])?;
       cg.emit_raw(Instruction::Call(cg.codecs.fn_edn_parse_ev_entry));
+      Ok(true)
+    }
+    CodecCoreIntrinsic::ParseCirruList { unwrap } => {
+      cg.expect_arity(name, args, 1)?;
+      let ok_ty = cirru_node_list_type();
+      cg.emit_expr(&args[0])?;
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_parse_list_entry));
+      if unwrap {
+        emit_unwrap_codec_result_or_trap(cg, &ok_ty, expr_ty)?;
+      }
       Ok(true)
     }
     CodecCoreIntrinsic::ParseCirruEdnAs { unwrap } => {

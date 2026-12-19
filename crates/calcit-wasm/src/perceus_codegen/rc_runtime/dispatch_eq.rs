@@ -261,6 +261,102 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
       cg.block_depth -= 1;
     }
 
+    // Heterogeneous heap-only Tuple structs (`calcit.core/Tuple`) share the same
+    // memory layout as `DESC_LIST_HEAP` (`offset 8 = len`, `offset 16 + i*8 = heap ptr`).
+    // Compare them element-by-element via `FN_DISPATCH_EQ_BORROW` so literals such as
+    // `([] |a ([] |b |c) ([]))` compare equal to `List<CirruNode>` from `parse-cirru-list`.
+    let heap_tuple_descs: Vec<i32> = env
+      .registry
+      .structs
+      .iter()
+      .filter(|s| {
+        s.base_key == "calcit.core/Tuple" && s.fields.iter().all(|f| f.val_type == ValType::I32 && f.ownership.is_heap_managed())
+      })
+      .map(|s| s.desc_id)
+      .collect();
+    if !heap_tuple_descs.is_empty() {
+      let emit_is_heap_seq = |cg: &mut FnCodegen<'_>, desc_local: u32| {
+        cg.emit(Instruction::LocalGet(desc_local));
+        cg.emit(Instruction::I32Const(DESC_LIST_HEAP));
+        cg.emit(Instruction::I32Eq);
+        for &td in &heap_tuple_descs {
+          cg.emit(Instruction::LocalGet(desc_local));
+          cg.emit(Instruction::I32Const(td));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::I32Or);
+        }
+      };
+      emit_is_heap_seq(&mut cg, desc_a);
+      emit_is_heap_seq(&mut cg, desc_b);
+      cg.emit(Instruction::I32And);
+      cg.emit(Instruction::If(BlockType::Empty));
+      cg.block_depth += 1;
+      {
+        let len = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::LocalGet(a_local));
+        cg.emit(Instruction::I32Load(mem_i32(8)));
+        cg.emit(Instruction::LocalTee(len));
+        cg.emit(Instruction::LocalGet(b_local));
+        cg.emit(Instruction::I32Load(mem_i32(8)));
+        cg.emit(Instruction::I32Ne);
+        cg.emit(Instruction::If(BlockType::Empty));
+        cg.block_depth += 1;
+        cg.emit(Instruction::I32Const(0));
+        cg.emit(Instruction::Return);
+        cg.emit(Instruction::End);
+        cg.block_depth -= 1;
+
+        let i_tmp = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::I32Const(0));
+        cg.emit(Instruction::LocalSet(i_tmp));
+        cg.emit(Instruction::Block(BlockType::Empty));
+        cg.emit(Instruction::Loop(BlockType::Empty));
+        cg.block_depth += 2;
+        {
+          cg.emit(Instruction::LocalGet(i_tmp));
+          cg.emit(Instruction::LocalGet(len));
+          cg.emit(Instruction::I32GeU);
+          cg.emit(Instruction::BrIf(1));
+
+          let off = cg.alloc_local(ValType::I32);
+          cg.emit(Instruction::LocalGet(i_tmp));
+          cg.emit(Instruction::I32Const(3));
+          cg.emit(Instruction::I32Shl);
+          cg.emit(Instruction::LocalSet(off));
+
+          cg.emit(Instruction::LocalGet(a_local));
+          cg.emit(Instruction::LocalGet(off));
+          cg.emit(Instruction::I32Add);
+          cg.emit(Instruction::I32Load(mem_i32(16)));
+          cg.emit(Instruction::LocalGet(b_local));
+          cg.emit(Instruction::LocalGet(off));
+          cg.emit(Instruction::I32Add);
+          cg.emit(Instruction::I32Load(mem_i32(16)));
+          cg.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
+          cg.emit(Instruction::I32Eqz);
+          cg.emit(Instruction::If(BlockType::Empty));
+          cg.block_depth += 1;
+          cg.emit(Instruction::I32Const(0));
+          cg.emit(Instruction::Return);
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+
+          cg.emit(Instruction::LocalGet(i_tmp));
+          cg.emit(Instruction::I32Const(1));
+          cg.emit(Instruction::I32Add);
+          cg.emit(Instruction::LocalSet(i_tmp));
+          cg.emit(Instruction::Br(0));
+        }
+        cg.emit(Instruction::End);
+        cg.emit(Instruction::End);
+        cg.block_depth -= 2;
+        cg.emit(Instruction::I32Const(1));
+        cg.emit(Instruction::Return);
+      }
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+    }
+
     // Nominal enums with the same `base_key` can be monomorphized into distinct
     // `desc_id`s when an unconstructed variant carries `Never` (for example,
     // `(Result :ok &unit)` as `Result<Unit, Never>` vs `(wait-ms 0)` as

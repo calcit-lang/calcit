@@ -2866,7 +2866,7 @@ pub(super) fn build_fn_edn_decode_node(
       }
       f.instruction(&Instruction::I32Const(0));
     }
-    ShapeNode::Dynamic => {
+    ShapeNode::Dynamic | ShapeNode::Union { .. } => {
       f.instruction(&Instruction::I32Const(0));
     }
   }
