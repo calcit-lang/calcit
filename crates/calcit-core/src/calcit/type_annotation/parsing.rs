@@ -1668,6 +1668,14 @@ impl CalcitTypeAnnotation {
           open_reason,
         )))
       }
+      "buf-list" => {
+        if warn_arity && raw_args.len() > 1 {
+          eprintln!("[Warn] :buf-list expects at most 1 argument, got {}", raw_args.len());
+        }
+        Some(Arc::new(CalcitTypeAnnotation::BufList(
+          raw_args.first().map(parse_nested).unwrap_or_else(|| DYNAMIC_TYPE.clone()),
+        )))
+      }
       "fn" => {
         if let Some(schema_form) = raw_args.first()
           && let Some(parsed) = Self::parse_fn_annotation_from_schema_form(schema_form, generics, strict_named_refs)
@@ -1783,6 +1791,11 @@ impl CalcitTypeAnnotation {
           return Some(Arc::new(CalcitTypeAnnotation::Ref(
             args.first().cloned().unwrap_or_else(|| DYNAMIC_TYPE.clone()),
             open_reason,
+          )));
+        }
+        "BufList" => {
+          return Some(Arc::new(CalcitTypeAnnotation::BufList(
+            args.first().cloned().unwrap_or_else(|| DYNAMIC_TYPE.clone()),
           )));
         }
         "Fn" => {

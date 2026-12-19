@@ -668,6 +668,48 @@ pub(super) fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Ar
       let elem = infer_homogeneous_type(args.iter().map(|a| &a.ty));
       Arc::new(CalcitTypeAnnotation::Set(elem))
     }
+    NativeBufListNew => Arc::new(CalcitTypeAnnotation::BufList(Arc::new(CalcitTypeAnnotation::Never))),
+    NativeBufListPush => match args.first().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {
+      Some(ty) => match ty.as_ref() {
+        CalcitTypeAnnotation::BufList(elem) if !matches!(elem.as_ref(), CalcitTypeAnnotation::Never) => {
+          Arc::new(CalcitTypeAnnotation::BufList(elem.clone()))
+        }
+        CalcitTypeAnnotation::BufList(_) => args
+          .get(1)
+          .map(|item| Arc::new(CalcitTypeAnnotation::BufList(item.ty.clone())))
+          .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::BufList(Arc::new(CalcitTypeAnnotation::Never)))),
+        _ => DYNAMIC_TYPE.clone(),
+      },
+      None => DYNAMIC_TYPE.clone(),
+    },
+    NativeBufListConcat => match args.first().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {
+      Some(ty) => match ty.as_ref() {
+        CalcitTypeAnnotation::BufList(elem) if !matches!(elem.as_ref(), CalcitTypeAnnotation::Never) => {
+          Arc::new(CalcitTypeAnnotation::BufList(elem.clone()))
+        }
+        CalcitTypeAnnotation::BufList(_) => match args.get(1).map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {
+          Some(rhs) => match rhs.as_ref() {
+            CalcitTypeAnnotation::List(elem) => Arc::new(CalcitTypeAnnotation::BufList(elem.clone())),
+            CalcitTypeAnnotation::Tuple(slots) => match CalcitTypeAnnotation::homogeneous_tuple_item(slots) {
+              Some(elem) => Arc::new(CalcitTypeAnnotation::BufList(elem.clone())),
+              None => DYNAMIC_TYPE.clone(),
+            },
+            _ => Arc::new(CalcitTypeAnnotation::BufList(Arc::new(CalcitTypeAnnotation::Never))),
+          },
+          None => Arc::new(CalcitTypeAnnotation::BufList(Arc::new(CalcitTypeAnnotation::Never))),
+        },
+        _ => DYNAMIC_TYPE.clone(),
+      },
+      None => DYNAMIC_TYPE.clone(),
+    },
+    NativeBufListToList => match args.first().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {
+      Some(ty) => match ty.as_ref() {
+        CalcitTypeAnnotation::BufList(elem) => Arc::new(CalcitTypeAnnotation::List(elem.clone())),
+        _ => DYNAMIC_TYPE.clone(),
+      },
+      None => DYNAMIC_TYPE.clone(),
+    },
+    NativeBufListCount => Arc::new(CalcitTypeAnnotation::Number),
     NativeFsReadDir => infer_fs_read_dir_return_type(args),
     NativeListNth => match args.first().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {
       Some(ty) => match ty.as_ref() {

@@ -165,3 +165,99 @@ fn native_async_capability_rejects_user_construction_and_decoding() {
     "{dyn_text}"
   );
 }
+
+#[test]
+fn parameterized_buf_list_checks_and_rejects_heterogeneous_writes() {
+  let source = r#"{}
+  :package |demo
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:mode :js) (:target :browser)
+      :modules $ []
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+      :defs $ {}
+        'ok-buf-list-to-list-typed $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-buf-list-to-list-typed ()
+            let
+                buf $ &buf-list:new
+              &buf-list:push buf 1
+              &buf-list:concat buf $ [] 2 3
+              &buf-list:to-list buf
+          :schema $ quote $ Fn (-> (List Number))
+        'ok-buf-list-contextual-return $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-buf-list-contextual-return () (&buf-list:new)
+          :schema $ quote $ Fn (-> (BufList Number))
+        'ok-buf-list-param-push $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-buf-list-param-push (buf x)
+            &buf-list:push buf x
+          :schema $ quote $ Fn (BufList Number) Number (-> (BufList Number))
+        'ok-buf-list-direct-push-to-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-buf-list-direct-push-to-list ()
+            &buf-list:to-list $ &buf-list:push (&buf-list:new) |hi
+          :schema $ quote $ Fn (-> (List String))
+        'ok-buf-list-closure-push $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-buf-list-closure-push ()
+            let
+                buf $ &buf-list:new
+              each ([] 1 2 3) $ fn (x) (&buf-list:push buf x)
+              &buf-list:to-list buf
+          :schema $ quote $ Fn (-> (List Number))
+        'bad-buf-list-heterogeneous-push $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-buf-list-heterogeneous-push ()
+            let
+                buf $ &buf-list:new
+              &buf-list:push buf 1
+              &buf-list:push buf |x
+              &buf-list:to-list buf
+          :schema $ quote $ Fn (-> (List Number))
+        'bad-buf-list-heterogeneous-concat $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-buf-list-heterogeneous-concat ()
+            let
+                buf $ &buf-list:new
+              &buf-list:push buf 1
+              &buf-list:concat buf $ [] |x
+              &buf-list:to-list buf
+          :schema $ quote $ Fn (-> (List Number))
+        'bad-buf-list-param-wrong-push $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-buf-list-param-wrong-push (buf)
+            &buf-list:push buf |x
+          :schema $ quote $ Fn (BufList Number) (-> (BufList Number))
+        'bad-buf-list-return-mismatch $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-buf-list-return-mismatch ()
+            let
+                buf $ &buf-list:new
+              &buf-list:push buf 1
+              &buf-list:to-list buf
+          :schema $ quote $ Fn (-> (List String))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#;
+  let outcome = check_all_defs_edn(source);
+  let text = format_check_diagnostics(&outcome);
+  assert!(!outcome.is_ok(), "{text}");
+
+  for passed in [
+    "ok-buf-list-to-list-typed",
+    "ok-buf-list-contextual-return",
+    "ok-buf-list-param-push",
+    "ok-buf-list-direct-push-to-list",
+    "ok-buf-list-closure-push",
+  ] {
+    assert_def_passed(&outcome, "demo.main", passed);
+  }
+
+  for rejected in [
+    "bad-buf-list-heterogeneous-push",
+    "bad-buf-list-heterogeneous-concat",
+    "bad-buf-list-param-wrong-push",
+    "bad-buf-list-return-mismatch",
+  ] {
+    assert!(
+      text.contains(&format!("demo.main/{rejected}")),
+      "expected diagnostic for demo.main/{rejected}, got:\n{text}"
+    );
+  }
+}

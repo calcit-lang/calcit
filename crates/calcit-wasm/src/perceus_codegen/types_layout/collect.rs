@@ -422,8 +422,9 @@ impl TypeRegistry {
         let dyn_display = format!("(&dyn {})", trait_def.name);
         self.intern_string(dyn_display.as_bytes());
       }
-      CalcitTypeAnnotation::BufList => {
+      CalcitTypeAnnotation::BufList(elem) => {
         self.uses_buf_list = true;
+        self.collect_type(elem.as_ref());
       }
       CalcitTypeAnnotation::OpenFamily(_) => {
         if let Some(expanded) = unwrap_schema_alias(ty) {

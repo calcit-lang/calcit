@@ -54,7 +54,7 @@ impl CalcitTypeAnnotation {
       Calcit::Ref(_, _) => Self::Ref(DYNAMIC_TYPE.clone(), FnOpenReasonNote(None)),
       Calcit::Symbol { .. } => Self::Symbol,
       Calcit::Buffer(_) => Self::Buffer,
-      Calcit::BufList(_) => Self::BufList,
+      Calcit::BufList(_) => Self::BufList(DYNAMIC_TYPE.clone()),
       Calcit::CirruQuote(_) => Self::CirruQuote,
       Calcit::AnyBox(_) => Self::Any,
       Calcit::AnyRef(reference) if is_native_ffi_resource_ref(reference) => Self::FfiResource,
@@ -340,6 +340,7 @@ impl CalcitTypeAnnotation {
       Self::Map(key, value) => Self::Map(mapped(key), mapped(value)),
       Self::Set(inner) => Self::Set(mapped(inner)),
       Self::Ref(inner, open_reason) => Self::Ref(mapped(inner), *open_reason),
+      Self::BufList(inner) => Self::BufList(mapped(inner)),
       Self::Nullable(inner) => Self::Nullable(mapped(inner)),
       Self::Variadic(inner) => Self::Variadic(mapped(inner)),
       Self::Fn(signature) => {
@@ -392,7 +393,6 @@ impl CalcitTypeAnnotation {
       Self::DynFn => Edn::Symbol(Arc::from("Fn")),
       Self::Method => Edn::Symbol(Arc::from("Method")),
       Self::Buffer => Edn::Symbol(Arc::from("Buffer")),
-      Self::BufList => Edn::Symbol(Arc::from("BufList")),
       Self::CirruQuote => Edn::Symbol(Arc::from("CirruQuote")),
       Self::JsObject => Edn::Symbol(Arc::from("JsObject")),
       Self::FfiResource => Edn::Symbol(Arc::from("FfiResource")),
@@ -439,6 +439,13 @@ impl CalcitTypeAnnotation {
           Edn::Symbol(Arc::from("Ref"))
         } else {
           Edn::enum_value("Ref", vec![inner.to_type_edn()])
+        }
+      }
+      Self::BufList(inner) => {
+        if Arc::ptr_eq(inner, &DYNAMIC_TYPE) {
+          Edn::Symbol(Arc::from("BufList"))
+        } else {
+          Edn::enum_value("BufList", vec![inner.to_type_edn()])
         }
       }
       Self::Nullable(inner) => Edn::enum_value("JsNullish", vec![inner.to_type_edn()]),
@@ -589,6 +596,12 @@ impl CalcitTypeAnnotation {
         }
         return format!("ref<{}>", inner.describe_bounded(depth + 1, remaining));
       }
+      Self::BufList(inner) => {
+        if matches!(inner.as_ref(), Self::Dynamic) {
+          return "buf-list".to_string();
+        }
+        return format!("buf-list<{}>", inner.describe_bounded(depth + 1, remaining));
+      }
       Self::Tuple(items) => {
         let rendered = render_bounded_type_list(items, depth + 1, remaining, CalcitTypeAnnotation::describe_bounded);
         return format!("tuple<{rendered}>");
@@ -676,7 +689,7 @@ impl CalcitTypeAnnotation {
       Self::DynFn => 9,
       Self::Ref(_, _) => 10,
       Self::Buffer => 11,
-      Self::BufList => 39,
+      Self::BufList(_) => 39,
       Self::Method => 40,
       Self::CirruQuote => 12,
       Self::Fn(_) => 16,

@@ -702,7 +702,7 @@ fn bootstrap_core_trait_names_match_core_impl_definitions() {
     (CalcitTypeAnnotation::CirruQuote, "&core-cirru-quote-impls"),
     (CalcitTypeAnnotation::Any, "&core-any-box-impls"),
     (CalcitTypeAnnotation::Buffer, "&core-buffer-impls"),
-    (CalcitTypeAnnotation::BufList, "&core-buf-list-impls"),
+    (CalcitTypeAnnotation::BufList(DYNAMIC_TYPE.clone()), "&core-buf-list-impls"),
     (CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::UnionDef), "&core-def-impls"),
     (
       infer_runtime_value_type(&Calcit::UnionDef(Arc::new(CalcitUnionDef::new(
@@ -4728,4 +4728,46 @@ fn contains_dynamic_inspects_fn_guards_and_active_overload_cases() {
     overloaded_guarded_dynamic.contains_dynamic(),
     "overloaded Fn with Dynamic inside a :cases guard must report contains_dynamic() == true"
   );
+}
+
+#[test]
+fn parameterized_buf_list_parsing_invariance_and_runtime_match() {
+  let num = Arc::new(CalcitTypeAnnotation::Number);
+  let str_ty = Arc::new(CalcitTypeAnnotation::String);
+  let buf_num = CalcitTypeAnnotation::BufList(num);
+  let buf_str = CalcitTypeAnnotation::BufList(str_ty);
+  let buf_never = CalcitTypeAnnotation::BufList(NEVER_TYPE.clone());
+  let buf_dyn = CalcitTypeAnnotation::BufList(DYNAMIC_TYPE.clone());
+
+  assert_eq!(buf_num.to_brief_string(), "buf-list<:number>");
+  assert_eq!(buf_num.describe(), "buf-list<number>");
+  assert_eq!(buf_dyn.describe(), "buf-list");
+  assert_eq!(
+    CalcitTypeAnnotation::parse_type_annotation_from_edn(&buf_num.to_type_edn()).as_ref(),
+    &buf_num
+  );
+  assert_eq!(
+    CalcitTypeAnnotation::parse_type_annotation_from_edn(&buf_dyn.to_type_edn()).as_ref(),
+    &buf_dyn
+  );
+
+  // Invariant in proof mode (mutable container, like Ref<T>)
+  assert!(buf_num.is_proven_for(&buf_num));
+  assert!(!buf_num.is_proven_for(&buf_str));
+  assert!(!buf_never.is_proven_for(&buf_num));
+  assert!(!buf_num.is_proven_for(&buf_never));
+  assert!(!buf_dyn.is_proven_for(&buf_num));
+  assert!(!buf_num.contains_dynamic());
+  assert!(buf_dyn.contains_dynamic());
+
+  // Runtime value matching checks elements
+  let num_buf_val = Calcit::BufList(Arc::new(std::sync::Mutex::new(vec![Calcit::Number(1.0), Calcit::Number(2.0)])));
+  let mixed_buf_val = Calcit::BufList(Arc::new(std::sync::Mutex::new(vec![
+    Calcit::Number(1.0),
+    Calcit::Str(Arc::from("x")),
+  ])));
+  assert!(value_matches_type_annotation(&num_buf_val, &buf_num));
+  assert!(!value_matches_type_annotation(&num_buf_val, &buf_str));
+  assert!(!value_matches_type_annotation(&mixed_buf_val, &buf_num));
+  assert!(value_matches_type_annotation(&mixed_buf_val, &buf_dyn));
 }

@@ -567,6 +567,28 @@ pub fn preprocess_defn(
           ctx.check_warnings,
         );
       }
+      // Propagate captured empty BufList<Never> -> BufList<T> refinements to the outer scope.
+      let refined_bufs: Vec<_> = ctx
+        .scope_types
+        .iter()
+        .filter_map(|(name, current)| {
+          if param_symbols.iter().any(|p| p == name) {
+            return None;
+          }
+          if matches!(current.as_ref(), CalcitTypeAnnotation::BufList(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::Never))
+            && let Some(after) = body_types.get(name)
+            && matches!(after.as_ref(), CalcitTypeAnnotation::BufList(inner) if !matches!(inner.as_ref(), CalcitTypeAnnotation::Never))
+          {
+            Some((name.clone(), after.clone()))
+          } else {
+            None
+          }
+        })
+        .collect();
+      for (name, annotation) in refined_bufs {
+        ctx.scope_types.annotate(name, annotation);
+      }
+
       Ok(Calcit::from(forms))
     }
     (Some(a), Some(b)) => Err(

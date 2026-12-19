@@ -635,7 +635,10 @@ impl TypeRegistry {
       CalcitTypeAnnotation::Symbol => Some("symbol".to_owned()),
       CalcitTypeAnnotation::Tag => Some("tag".to_owned()),
       CalcitTypeAnnotation::Buffer => Some("buffer".to_owned()),
-      CalcitTypeAnnotation::BufList => Some("buf-list".to_owned()),
+      CalcitTypeAnnotation::BufList(elem) => {
+        let inner = self.monomorphized_type_key(elem.as_ref(), depth + 1)?;
+        Some(format!("buf-list<{inner}>"))
+      }
       CalcitTypeAnnotation::CirruQuote => Some("cirru-quote".to_owned()),
       CalcitTypeAnnotation::EnumDef(_) => Some("enum-def".to_owned()),
       CalcitTypeAnnotation::StructDef(_) => Some("struct-def".to_owned()),

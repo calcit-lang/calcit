@@ -565,6 +565,15 @@ pub fn preprocess_core_let(
       local.type_info = annotation;
       xs[1] = Calcit::from(CalcitList::from(&[Calcit::Local(local), form]));
     }
+  } else if let Some(Calcit::List(pair)) = xs.get(1)
+    && let (Some(Calcit::Local(local)), Some(init_form)) = (pair.first(), pair.get(1))
+    && matches!(local.type_info.as_ref(), CalcitTypeAnnotation::BufList(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::Never))
+    && let Some(refined) = body_types.get(&local.sym)
+    && matches!(refined.as_ref(), CalcitTypeAnnotation::BufList(inner) if !matches!(inner.as_ref(), CalcitTypeAnnotation::Never))
+  {
+    let mut updated = local.clone();
+    updated.type_info = refined.clone();
+    xs[1] = Calcit::from(CalcitList::from(&[Calcit::Local(updated), init_form.clone()]));
   }
   let shadowed = match xs.get(1) {
     Some(Calcit::List(pair)) => match pair.first() {

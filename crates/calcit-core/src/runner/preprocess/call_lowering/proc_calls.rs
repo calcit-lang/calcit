@@ -3,12 +3,13 @@ use super::*;
 pub(super) fn check_and_lower_proc_call(
   ys: &FingerVec<Calcit>,
   def_name: &Arc<str>,
-  ctx: &PreprocessContext<'_>,
+  ctx: &mut PreprocessContext<'_>,
 ) -> Result<Option<Calcit>, CalcitErr> {
   let Some(Calcit::Proc(proc)) = ys.first() else {
     return Ok(None);
   };
   let processed_args = CalcitList::from(ys.drop_left());
+  refine_buflist_local_on_write(proc, &processed_args, ctx.scope_types);
 
   if matches!(proc, CalcitProc::Todo) {
     check_todo_proc(&processed_args, def_name, ctx)?;
@@ -65,6 +66,48 @@ pub(super) fn check_and_lower_proc_call(
   }
 
   Ok(None)
+}
+
+fn is_fresh_empty_buf_list_call(expr: &Calcit) -> bool {
+  matches!(
+    expr,
+    Calcit::List(items) if items.len() == 1 && matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeBufListNew)))
+  )
+}
+
+fn refine_buflist_local_on_write(proc: &CalcitProc, processed_args: &CalcitList, scope_types: &mut ScopeTypes) {
+  if processed_args.len() != 2 {
+    return;
+  }
+  let Some(Calcit::Local(local)) = processed_args.first() else {
+    return;
+  };
+  let is_empty_buf = scope_types.get(&local.sym).is_some_and(
+    |ty| matches!(ty.as_ref(), CalcitTypeAnnotation::BufList(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::Never)),
+  );
+  if !is_empty_buf {
+    return;
+  }
+  let Some(second_arg) = processed_args.get(1) else {
+    return;
+  };
+  let elem_ty = match proc {
+    CalcitProc::NativeBufListPush => resolve_type_value(second_arg, scope_types),
+    CalcitProc::NativeBufListConcat => resolve_type_value(second_arg, scope_types).and_then(|list_ty| {
+      let expanded = CalcitTypeAnnotation::expand_schema_alias(&list_ty);
+      match expanded.as_ref() {
+        CalcitTypeAnnotation::List(elem) => Some(elem.clone()),
+        CalcitTypeAnnotation::Tuple(slots) => CalcitTypeAnnotation::homogeneous_tuple_item(slots).cloned(),
+        _ => None,
+      }
+    }),
+    _ => None,
+  };
+  if let Some(elem_ty) = elem_ty
+    && !matches!(elem_ty.as_ref(), CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic)
+  {
+    scope_types.annotate(local.sym.clone(), Arc::new(CalcitTypeAnnotation::BufList(elem_ty)));
+  }
 }
 
 fn check_todo_proc(processed_args: &CalcitList, def_name: &Arc<str>, ctx: &PreprocessContext<'_>) -> Result<(), CalcitErr> {
@@ -198,6 +241,12 @@ fn check_trait_or_impl_declaration(
 /// named/indirect calls. Other proc arguments keep their existing policy;
 /// the audit validates all of them.
 fn check_proc_generic_contract(proc: &CalcitProc, processed_args: &CalcitList, ctx: &PreprocessContext<'_>) -> Result<(), CalcitErr> {
+  if matches!(proc, CalcitProc::NativeBufListPush | CalcitProc::NativeBufListConcat)
+    && processed_args.len() == 2
+    && processed_args.first().is_some_and(is_fresh_empty_buf_list_call)
+  {
+    return Ok(());
+  }
   if let Some(contract) = proc.get_type_signature()
     && (REQUIRE_ASSERTION_PROOF.with(Cell::get)
       || contract

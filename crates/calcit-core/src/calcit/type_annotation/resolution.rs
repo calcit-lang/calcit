@@ -13,8 +13,10 @@ impl CalcitTypeAnnotation {
     }
     *remaining -= 1;
     // Collection tags describe the runtime kind, not their generic contract.
-    if !matches!(self, Self::List(_) | Self::Map(_, _) | Self::Set(_) | Self::Ref(_, _))
-      && let Some(tag) = self.builtin_tag_name()
+    if !matches!(
+      self,
+      Self::List(_) | Self::Map(_, _) | Self::Set(_) | Self::Ref(_, _) | Self::BufList(_)
+    ) && let Some(tag) = self.builtin_tag_name()
     {
       return format!(":{tag}");
     }
@@ -30,6 +32,7 @@ impl CalcitTypeAnnotation {
       ),
       Self::Set(inner) => format!("set<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
       Self::Ref(inner, _) => format!("ref<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
+      Self::BufList(inner) => format!("buf-list<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
       Self::Tuple(items) => {
         let rendered = render_bounded_type_list(items, depth + 1, remaining, CalcitTypeAnnotation::to_brief_string_bounded);
         format!("tuple<{rendered}>")
@@ -177,6 +180,7 @@ impl CalcitTypeAnnotation {
       List,
       Set,
       Ref(FnOpenReasonNote),
+      BufList,
       Nullable,
       Variadic,
       SyntaxExpr,
@@ -234,6 +238,10 @@ impl CalcitTypeAnnotation {
             }
             Self::Ref(inner, open_reason) => {
               tasks.push(Task::BuildUnary(Unary::Ref(*open_reason)));
+              tasks.push(Task::Visit(inner, scope));
+            }
+            Self::BufList(inner) => {
+              tasks.push(Task::BuildUnary(Unary::BufList));
               tasks.push(Task::Visit(inner, scope));
             }
             Self::Nullable(inner) => {
@@ -307,6 +315,7 @@ impl CalcitTypeAnnotation {
             Unary::List => Self::List(inner),
             Unary::Set => Self::Set(inner),
             Unary::Ref(open_reason) => Self::Ref(inner, open_reason),
+            Unary::BufList => Self::BufList(inner),
             Unary::Nullable => Self::Nullable(inner),
             Unary::Variadic => Self::Variadic(inner),
             Unary::SyntaxExpr => Self::Syntax(Arc::new(MacroSyntaxType::Expr(inner))),
@@ -394,7 +403,12 @@ impl CalcitTypeAnnotation {
       Self::TypeRef(_, args) | Self::Struct(_, args) | Self::Enum(_, args) | Self::Tuple(args) => {
         args.iter().for_each(|arg| visit(arg));
       }
-      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Nullable(inner) | Self::Variadic(inner) => {
+      Self::List(inner)
+      | Self::Set(inner)
+      | Self::Ref(inner, _)
+      | Self::BufList(inner)
+      | Self::Nullable(inner)
+      | Self::Variadic(inner) => {
         visit(inner);
       }
       Self::AssocType(base, _, args) => {
@@ -628,6 +642,7 @@ impl CalcitTypeAnnotation {
         CalcitTypeAnnotation::List(inner)
         | CalcitTypeAnnotation::Set(inner)
         | CalcitTypeAnnotation::Ref(inner, _)
+        | CalcitTypeAnnotation::BufList(inner)
         | CalcitTypeAnnotation::Nullable(inner)
         | CalcitTypeAnnotation::Variadic(inner) => walk(inner, name, bindings, visiting),
         CalcitTypeAnnotation::Map(key, value) => walk(key, name, bindings, visiting) || walk(value, name, bindings, visiting),
@@ -1192,6 +1207,7 @@ impl CalcitTypeAnnotation {
       Self::List(inner) => Arc::new(Self::List(norm(inner))),
       Self::Set(inner) => Arc::new(Self::Set(norm(inner))),
       Self::Ref(inner, open_reason) => Arc::new(Self::Ref(norm(inner), *open_reason)),
+      Self::BufList(inner) => Arc::new(Self::BufList(norm(inner))),
       Self::Nullable(inner) => Arc::new(Self::Nullable(norm(inner))),
       Self::Tuple(items) => Arc::new(Self::Tuple(Arc::new(items.iter().map(&mut norm).collect()))),
       Self::Map(k, v) => Arc::new(Self::Map(norm(k), norm(v))),

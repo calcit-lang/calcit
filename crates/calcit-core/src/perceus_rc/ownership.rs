@@ -69,7 +69,7 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
     | CalcitTypeAnnotation::Syntax(_)
     | CalcitTypeAnnotation::Ref(_, _)
     | CalcitTypeAnnotation::Buffer
-    | CalcitTypeAnnotation::BufList
+    | CalcitTypeAnnotation::BufList(_)
     | CalcitTypeAnnotation::CirruQuote
     | CalcitTypeAnnotation::Variadic(_)
     | CalcitTypeAnnotation::Union(_)

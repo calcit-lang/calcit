@@ -665,7 +665,9 @@ pub enum CalcitTypeAnnotation {
   Set(Arc<CalcitTypeAnnotation>),
   Ref(Arc<CalcitTypeAnnotation>, FnOpenReasonNote),
   Buffer,
-  BufList,
+  /// Mutable append-only list with element type annotation
+  /// `BufList Dynamic` for dynamic buf-list, `BufList<T>` for typed buf-list
+  BufList(Arc<CalcitTypeAnnotation>),
   CirruQuote,
   /// Variadic parameter type constraint (for & args)
   Variadic(Arc<CalcitTypeAnnotation>),
@@ -1277,9 +1279,12 @@ impl CalcitTypeAnnotation {
 
   pub(crate) fn validate_applied_type_args(&self) -> Result<(), String> {
     match self {
-      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Variadic(inner) | Self::Nullable(inner) => {
-        inner.validate_applied_type_args()
-      }
+      Self::List(inner)
+      | Self::Set(inner)
+      | Self::Ref(inner, _)
+      | Self::BufList(inner)
+      | Self::Variadic(inner)
+      | Self::Nullable(inner) => inner.validate_applied_type_args(),
       Self::Map(key, value) => {
         key.validate_applied_type_args()?;
         value.validate_applied_type_args()
@@ -1411,7 +1416,6 @@ impl CalcitTypeAnnotation {
       | Self::Tag
       | Self::DynFn
       | Self::Buffer
-      | Self::BufList
       | Self::CirruQuote
       | Self::Method
       | Self::Dynamic
@@ -1441,7 +1445,7 @@ impl CalcitTypeAnnotation {
       "method" => Some(Self::Method),
       "ref" => Some(Self::Ref(DYNAMIC_TYPE.clone(), FnOpenReasonNote(None))),
       "buffer" => Some(Self::Buffer),
-      "buf-list" => Some(Self::BufList),
+      "buf-list" => Some(Self::BufList(DYNAMIC_TYPE.clone())),
       "cirru-quote" => Some(Self::CirruQuote),
       "nil" => Some(Self::Nil),
       "unit" => Some(Self::Unit),
@@ -1468,7 +1472,7 @@ impl CalcitTypeAnnotation {
       Self::Set(_) => Some("set"),
       Self::Ref(_, _) => Some("ref"),
       Self::Buffer => Some("buffer"),
-      Self::BufList => Some("buf-list"),
+      Self::BufList(_) => Some("buf-list"),
       Self::CirruQuote => Some("cirru-quote"),
       Self::Nil => Some("nil"),
       Self::Unit => Some("unit"),
@@ -1617,9 +1621,12 @@ impl CalcitTypeAnnotation {
   fn contains_dynamic_memo(&self, visited: &mut HashSet<usize>) -> bool {
     match self {
       Self::Dynamic => true,
-      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Variadic(inner) | Self::Nullable(inner) => {
-        Self::contains_dynamic_arc(inner, visited)
-      }
+      Self::List(inner)
+      | Self::Set(inner)
+      | Self::Ref(inner, _)
+      | Self::BufList(inner)
+      | Self::Variadic(inner)
+      | Self::Nullable(inner) => Self::contains_dynamic_arc(inner, visited),
       Self::Map(k, v) => Self::contains_dynamic_arc(k, visited) || Self::contains_dynamic_arc(v, visited),
       Self::AssocType(base, _, args) => {
         Self::contains_dynamic_arc(base, visited) || args.iter().any(|item| Self::contains_dynamic_arc(item, visited))
@@ -1681,7 +1688,7 @@ impl CalcitTypeAnnotation {
       "Syntax" => Some(Self::Syntax(Arc::new(MacroSyntaxType::Syntax))),
       "Ref" => Some(Self::Ref(DYNAMIC_TYPE.clone(), FnOpenReasonNote(None))),
       "Buffer" => Some(Self::Buffer),
-      "BufList" => Some(Self::BufList),
+      "BufList" => Some(Self::BufList(DYNAMIC_TYPE.clone())),
       "CirruQuote" => Some(Self::CirruQuote),
       "Method" => Some(Self::Method),
       "JsObject" => Some(Self::JsObject),

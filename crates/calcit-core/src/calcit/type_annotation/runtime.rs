@@ -68,7 +68,20 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
       _ => false,
     },
     CalcitTypeAnnotation::Buffer => matches!(value, Calcit::Buffer(_)),
-    CalcitTypeAnnotation::BufList => matches!(value, Calcit::BufList(_)),
+    CalcitTypeAnnotation::BufList(item) => match value {
+      Calcit::BufList(buf) => {
+        if runtime_walk_skips(item) {
+          return true;
+        }
+        let key = Arc::as_ptr(buf) as *const () as usize;
+        let Some(_visit) = RefVisit::enter(key, item) else {
+          return true;
+        };
+        let items = buf.lock().ok().map(|guard| guard.clone());
+        items.is_some_and(|xs| xs.iter().all(|el| value_matches_type_annotation(el, item)))
+      }
+      _ => false,
+    },
     CalcitTypeAnnotation::CirruQuote => matches!(value, Calcit::CirruQuote(_)),
     CalcitTypeAnnotation::Method => matches!(value, Calcit::Method(_, crate::calcit::MethodKind::Invoke(_))),
     CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Fn(_) => matches!(value, Calcit::Fn { .. } | Calcit::Proc(_)),
@@ -348,7 +361,7 @@ pub fn infer_runtime_value_type(value: &Calcit) -> Arc<CalcitTypeAnnotation> {
       crate::calcit::FnOpenReasonNote(None),
     )),
     Calcit::Buffer(_) => Arc::new(CalcitTypeAnnotation::Buffer),
-    Calcit::BufList(_) => Arc::new(CalcitTypeAnnotation::BufList),
+    Calcit::BufList(_) => Arc::new(CalcitTypeAnnotation::BufList(crate::calcit::DYNAMIC_TYPE.clone())),
     Calcit::CirruQuote(_) => Arc::new(CalcitTypeAnnotation::CirruQuote),
     Calcit::AnyBox(_) => Arc::new(CalcitTypeAnnotation::Any),
     Calcit::AnyRef(reference) if is_native_ffi_resource_ref(reference) => Arc::new(CalcitTypeAnnotation::FfiResource),

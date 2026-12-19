@@ -33,7 +33,7 @@ use super::js_ffi::{
   try_lower_core_js_ffi_import_call, try_lower_js_string_method_call,
 };
 use super::lower_call::{
-  build_adhoc_anonymous_enum_def, find_assert_type_for_local, infer_buflist_local_elem_type, infer_local_lambda_fn_schema_from_calls,
+  build_adhoc_anonymous_enum_def, find_assert_type_for_local, infer_local_lambda_fn_schema_from_calls,
   infer_local_runtime_fn_schema_from_calls, lower_args_with_spread, lower_call_spread_expr, lower_cirru_quote_literal,
   lower_list_literal_with_spread, lower_quote_expr,
 };
@@ -46,7 +46,8 @@ use super::lower_nominal::{
 };
 use super::lower_program::{
   data_def_args_need_runtime_eval, extract_embedded_hint_fn_schema, extract_tag_from_calcit, fn_type_from_typed_fn,
-  fn_type_from_typed_fn_with_hint, lower_fn_form, lower_runtime_fn, lower_runtime_impl_def, peel_non_compact_quotes_in_data_def,
+  fn_type_from_typed_fn_with_hint, lower_fn_form_with_scope, lower_runtime_fn, lower_runtime_impl_def,
+  peel_non_compact_quotes_in_data_def,
 };
 use super::{current_lowering_generics, normalize_lexical_type_vars};
 
@@ -243,7 +244,12 @@ fn lower_expr_inner(
         override_ty.clone()
       } else if !matches!(local.type_info.as_ref(), CalcitTypeAnnotation::Dynamic) {
         let local_ty = normalize_lexical_type_vars(&local.type_info);
-        if is_dynamic_expr_type(&local_ty)
+        if matches!(local_ty.as_ref(), CalcitTypeAnnotation::BufList(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::Never))
+          && let Some(scope_ty) = scope.get(&(local.sym.clone(), local.idx))
+          && matches!(scope_ty.as_ref(), CalcitTypeAnnotation::BufList(inner) if !matches!(inner.as_ref(), CalcitTypeAnnotation::Never))
+        {
+          scope_ty.clone()
+        } else if is_dynamic_expr_type(&local_ty)
           && let Some(scope_ty) = scope.get(&(local.sym.clone(), local.idx))
           && !is_dynamic_expr_type(scope_ty)
         {
@@ -561,7 +567,7 @@ fn lower_list_expr(
               infer_local_lambda_fn_schema_from_calls(&local.sym, local.idx, fn_items, items.iter().skip(2), scope, compiled)
             })
           {
-            let lambda = lower_fn_form(fn_items, &asserted_fn, TypedExportKind::Normal, compiled);
+            let lambda = lower_fn_form_with_scope(fn_items, &asserted_fn, TypedExportKind::Normal, Some(scope), compiled);
             finalize_inferred_local_lambda(lambda, asserted_fn)
           } else if let Calcit::Fn { info, .. } = raw_init
             && let Some(asserted_fn) = find_assert_type_for_local(&local.sym, local.idx, items.iter().skip(2))
@@ -648,11 +654,6 @@ fn lower_list_expr(
             (Arc::from(format!("#never_return:{}", local.sym)), local.idx),
             Arc::new(CalcitTypeAnnotation::Never),
           );
-        }
-        if matches!(ty.as_ref(), CalcitTypeAnnotation::BufList)
-          && let Some(buf_elem_ty) = infer_buflist_local_elem_type(&local.sym, local.idx, items.iter().skip(2), scope, compiled)
-        {
-          scope.insert((Arc::from(format!("#buflist:{}", local.sym)), local.idx), buf_elem_ty);
         }
         binding = TypedParam {
           sym: local.sym.clone(),
@@ -793,10 +794,11 @@ fn lower_list_expr(
         }
         _ => false,
       });
-      let mut lambda = lower_fn_form(
+      let mut lambda = lower_fn_form_with_scope(
         items,
         embedded.as_deref().unwrap_or(&DYNAMIC_TYPE),
         TypedExportKind::Normal,
+        Some(scope),
         compiled,
       );
       if !has_explicit_user_hint {
@@ -1006,17 +1008,44 @@ fn lower_list_expr(
           };
         }
       }
-      if *proc == CalcitProc::NativeBufListToList
-        && args.len() == 1
-        && let TypedExprKind::Local { sym, idx } = &args[0].kind
-        && let Some(elem_ty) = scope.get(&(Arc::from(format!("#buflist:{sym}")), *idx)).cloned()
-        && !is_dynamic_expr_type(&elem_ty)
+      if *proc == CalcitProc::NativeBufListPush
+        && args.len() == 2
+        && matches!(
+          args[0].kind,
+          TypedExprKind::CallProc {
+            proc: CalcitProc::NativeBufListNew,
+            ..
+          }
+        )
+        && !is_dynamic_expr_type(&args[1].ty)
+        && !matches!(args[1].ty.as_ref(), CalcitTypeAnnotation::Never)
       {
-        return TypedExpr {
-          ty: Arc::new(CalcitTypeAnnotation::List(elem_ty)),
-          kind: TypedExprKind::CallProc { proc: *proc, args },
-          location: None,
+        let expected_buf = Arc::new(CalcitTypeAnnotation::BufList(args[1].ty.clone()));
+        coerce_expr_to_expected_type(&mut args[0], &expected_buf);
+      }
+      if *proc == CalcitProc::NativeBufListConcat
+        && args.len() == 2
+        && matches!(
+          args[0].kind,
+          TypedExprKind::CallProc {
+            proc: CalcitProc::NativeBufListNew,
+            ..
+          }
+        )
+      {
+        let rhs_expanded = CalcitTypeAnnotation::expand_schema_alias(&args[1].ty);
+        let elem = match rhs_expanded.as_ref() {
+          CalcitTypeAnnotation::List(elem) => Some(elem.clone()),
+          CalcitTypeAnnotation::Tuple(slots) => CalcitTypeAnnotation::homogeneous_tuple_item(slots).cloned(),
+          _ => None,
         };
+        if let Some(elem) = elem
+          && !is_dynamic_expr_type(&elem)
+          && !matches!(elem.as_ref(), CalcitTypeAnnotation::Never)
+        {
+          let expected_buf = Arc::new(CalcitTypeAnnotation::BufList(elem));
+          coerce_expr_to_expected_type(&mut args[0], &expected_buf);
+        }
       }
       if *proc == CalcitProc::NativeListNth
         && let Some(tuple_nth) = try_lower_tuple_nth(&mut args)

@@ -125,7 +125,7 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
       calcit::FnOpenReasonNote(None),
     ))),
     Calcit::Buffer(_) => Some(Arc::new(CalcitTypeAnnotation::Buffer)),
-    Calcit::BufList(_) => Some(Arc::new(CalcitTypeAnnotation::BufList)),
+    Calcit::BufList(_) => Some(Arc::new(CalcitTypeAnnotation::BufList(calcit::DYNAMIC_TYPE.clone()))),
     Calcit::CirruQuote(_) => Some(Arc::new(CalcitTypeAnnotation::CirruQuote)),
     Calcit::Method(_, calcit::MethodKind::Invoke(_)) => Some(Arc::new(CalcitTypeAnnotation::Method)),
     Calcit::Fn { info, .. } => Some(resolve_namespace_type_refs_for_body(

@@ -57,7 +57,10 @@ impl Hash for CalcitTypeAnnotation {
         inner.hash(state);
       }
       Self::Buffer => "buffer".hash(state),
-      Self::BufList => "buf-list".hash(state),
+      Self::BufList(inner) => {
+        "buf-list".hash(state);
+        inner.hash(state);
+      }
       Self::CirruQuote => "cirru-quote".hash(state),
       Self::Variadic(inner) => {
         "variadic".hash(state);
@@ -176,7 +179,6 @@ impl Ord for CalcitTypeAnnotation {
       | (Self::Tag, Self::Tag)
       | (Self::DynFn, Self::DynFn)
       | (Self::Buffer, Self::Buffer)
-      | (Self::BufList, Self::BufList)
       | (Self::CirruQuote, Self::CirruQuote)
       | (Self::Method, Self::Method)
       | (Self::FfiResource, Self::FfiResource)
@@ -190,6 +192,7 @@ impl Ord for CalcitTypeAnnotation {
       (Self::Syntax(a), Self::Syntax(b)) => a.cmp(b),
       (Self::Set(a), Self::Set(b)) => a.cmp(b),
       (Self::Ref(a, ao), Self::Ref(b, bo)) => a.cmp(b).then_with(|| ao.cmp(bo)),
+      (Self::BufList(a), Self::BufList(b)) => a.cmp(b),
       (Self::Variadic(a), Self::Variadic(b)) => a.cmp(b),
       (Self::OpenFamily(a), Self::OpenFamily(b)) => a.cmp(b),
       (Self::Union(a), Self::Union(b)) => a

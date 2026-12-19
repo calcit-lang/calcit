@@ -155,7 +155,7 @@ fn buffer_list_procs_reject_tag_receivers() {
           warning.code() == Some("E_FN_ARG_TYPE_MISMATCH")
             && warning
               .message()
-              .contains(&format!("Proc `{operation}` arg 1 expects type `:buf-list`"))
+              .contains(&format!("Proc `{operation}` arg 1 expects type `buf-list<"))
             && warning.message().contains("got `:tag`")
         }),
         "{operation} should reject a Tag receiver during preprocessing, got: {warnings:?}"

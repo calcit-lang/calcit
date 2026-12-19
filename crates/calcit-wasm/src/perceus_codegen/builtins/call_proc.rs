@@ -716,7 +716,7 @@ impl<'a> FnCodegen<'a> {
       }
       CalcitProc::NativeBufListNew => {
         self.expect_arity("&buf-list:new", args, 0)?;
-        self.emit_buf_list_new()
+        self.emit_buf_list_new(expr_ty)
       }
       CalcitProc::NativeBufListPush => {
         self.expect_arity("&buf-list:push", args, 2)?;

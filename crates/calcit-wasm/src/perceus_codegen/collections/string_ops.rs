@@ -99,7 +99,7 @@ impl<'a> FnCodegen<'a> {
         Ok(out)
       }
       CalcitTypeAnnotation::Buffer => self.emit_format_buffer_to_str(val_local),
-      CalcitTypeAnnotation::BufList => self.emit_format_buf_list_to_str(val_local),
+      CalcitTypeAnnotation::BufList(_) => self.emit_format_buf_list_to_str(val_local),
       CalcitTypeAnnotation::DynTrait(trait_def) => {
         self.emit_rc_drop(val_local);
         let text = format!("(&dyn {})", trait_def.name);

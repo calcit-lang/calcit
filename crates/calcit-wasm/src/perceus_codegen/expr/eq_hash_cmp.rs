@@ -401,7 +401,7 @@ impl<'a> FnCodegen<'a> {
 
     if matches!(
       ty,
-      CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::Ref(_, _) | CalcitTypeAnnotation::BufList
+      CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::Ref(_, _) | CalcitTypeAnnotation::BufList(_)
     ) {
       self.emit(Instruction::LocalGet(a_local));
       self.emit(Instruction::LocalGet(b_local));
@@ -921,7 +921,7 @@ impl<'a> FnCodegen<'a> {
         CalcitTypeAnnotation::Ref(_, _) => Some(6),
         CalcitTypeAnnotation::Enum(_, _) => Some(7),
         CalcitTypeAnnotation::Buffer => Some(8),
-        CalcitTypeAnnotation::BufList => Some(9),
+        CalcitTypeAnnotation::BufList(_) => Some(9),
         CalcitTypeAnnotation::List(_) => Some(10),
         CalcitTypeAnnotation::Set(_) => Some(11),
         CalcitTypeAnnotation::Map(_, _) => Some(12),
@@ -1059,7 +1059,7 @@ impl<'a> FnCodegen<'a> {
       CalcitTypeAnnotation::Nil => "nil",
       CalcitTypeAnnotation::Unit => "unit",
       CalcitTypeAnnotation::Buffer => "buffer",
-      CalcitTypeAnnotation::BufList => "buf-list",
+      CalcitTypeAnnotation::BufList(_) => "buf-list",
       CalcitTypeAnnotation::Ref(_, _) => "ref",
       CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => "fn",
       CalcitTypeAnnotation::Any => "any-box",

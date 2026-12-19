@@ -29,7 +29,6 @@
       |app.collection-value/Scalar#mixed-collection-initializers "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |app.collection-value/keep-fields#keeps-heterogeneous-field-map "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |calcit.core/&=#compares-cirru-quotes-and-entry-structs "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
-      |calcit.core/&buf-list:to-list#freezes-heterogeneous-members-in-order "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |calcit.core/&compare#orders-cirru-quotes-and-traits "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |calcit.core/&core-buffer-methods#exposes-buffer-methods "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |calcit.core/&core-cirru-quote-methods#exposes-cirru-quote-methods "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"

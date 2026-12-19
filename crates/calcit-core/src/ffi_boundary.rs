@@ -174,7 +174,7 @@ impl CalcitTypeAnnotation {
       | Self::Set(_)
       | Self::Ref(_, _)
       | Self::Buffer
-      | Self::BufList
+      | Self::BufList(_)
       | Self::CirruQuote
       | Self::Variadic(_)
       | Self::Union(_)

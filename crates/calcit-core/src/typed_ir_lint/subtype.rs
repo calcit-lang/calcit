@@ -150,7 +150,7 @@ impl<'a> CoreLintEnv<'a> {
       (Ty::Map(k1, v1), Ty::Map(k2, v2)) => sub(k1, k2, assumed) && sub(v1, v2, assumed),
       (Ty::Tuple(i1), Ty::Tuple(i2)) => sub_slice(i1, i2, assumed),
       (Ty::Tuple(items), Ty::List(elem)) => items.iter().all(|i| sub(i, elem, assumed)),
-      (Ty::Ref(a, _), Ty::Ref(b, _)) => sub(a, b, assumed) && sub(b, a, assumed),
+      (Ty::Ref(a, _), Ty::Ref(b, _)) | (Ty::BufList(a), Ty::BufList(b)) => sub(a, b, assumed) && sub(b, a, assumed),
       (Ty::StructDef(s1), Ty::StructDef(s2)) => CalcitStructDef::same_identity(s1, s2),
       (Ty::EnumDef(e1), Ty::EnumDef(e2)) => CalcitEnumDef::same_identity(e1, e2),
       (Ty::Tag, Ty::OpenFamily(OpenTypeFamily::UnionDef)) => true,
