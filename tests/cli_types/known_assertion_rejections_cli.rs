@@ -1080,6 +1080,44 @@ fn part9_proof_audit_and_shortcut_fold_rejections() {
     );
   }
 
+  // 2b. Distinct A (`Number`) vs R (`String`) negative tests (3 cases)
+  for (name, items, callback, expected_code) in [
+    (
+      "fold-step-wrong-continue",
+      "[] 1 2",
+      "fn (acc item) (fn-type (Fn Number Number (-> (calcit.core/&fold-step Number String)))) (&fold-step :continue |bad)",
+      "E_FN_RETURN_TYPE_MISMATCH",
+    ),
+    (
+      "fold-step-wrong-stop",
+      "[] 1 2",
+      "fn (acc item) (fn-type (Fn Number Number (-> (calcit.core/&fold-step Number String)))) (&fold-step :stop 42)",
+      "E_FN_RETURN_TYPE_MISMATCH",
+    ),
+    (
+      "legacy-dynamic-bool-distinct-types",
+      "[] true false",
+      "fn (acc item) (:: item acc)",
+      "E_ASSERT_TYPE_UNPROVEN",
+    ),
+  ] {
+    let mut doc = base.clone();
+    set_edn_def(
+      &mut doc,
+      "calcit.assert-evidence",
+      "run-tests",
+      &format!("quote $ defwasm-export run-tests () (assert-type (&list:foldl-shortcut ({items}) 0 |fallback ({callback})) String) 1"),
+      true,
+    );
+    let outcome = check_proof_doc(&doc, &proof_audit_opts());
+    assert!(!outcome.is_ok(), "{name}: expected rejection, got ok");
+    let diagnostics = format_diagnostics_with_stack(&outcome);
+    assert!(
+      diagnostics.contains(expected_code) || diagnostics.contains("E_FN_ARG_TYPE_MISMATCH") || diagnostics.contains("E_LEGACY_SYNTAX"),
+      "{name}: missing expected diagnostic {expected_code}:\n{diagnostics}"
+    );
+  }
+
   // 3. Shadowed Dynamic local in `&list:foldl-shortcut` (2 cases)
   for (name, shadow_body) in [
     (

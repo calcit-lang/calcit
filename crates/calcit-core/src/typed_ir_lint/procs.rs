@@ -153,8 +153,30 @@ impl Linter<'_, '_> {
       });
     }
     let ret = &eff_cb.return_type;
+    // Nominal `&fold-step<A, R>` proves continue (`A`) and stop (`R`) directly from
+    // the callback's return type, without needing syntactic tail inspection.
+    if let Some((cb_acc, cb_ret)) = ret.extract_fold_step_inners() {
+      let acc_ok = !cb_acc.contains_dynamic()
+        && (env.is_subtype(&cb_acc, &eff_cb.arg_types[0], ns)
+          || (eff_cb.arg_types[0].contains_never() && env.is_subtype(&eff_cb.arg_types[0], &cb_acc, ns)));
+      if !acc_ok {
+        self.check_subtype(&cb_acc, &eff_cb.arg_types[0], || {
+          let (eb, ab) = (eff_cb.arg_types[0].to_brief_string(), cb_acc.to_brief_string());
+          format!("{label} `&fold-step` :continue payload expects `{eb}`, got `{ab}`")
+        });
+      }
+      let res_ty = env.join_types(default_ty, &cb_ret, ns).unwrap_or_else(|| Arc::new(Ty::Dynamic));
+      let ret_ok = !cb_ret.contains_dynamic() && !res_ty.contains_dynamic() && !eff_cb.is_async_invocation();
+      if !ret_ok && !cb_ret.contains_dynamic() {
+        self.check_subtype(&cb_ret, default_ty, || {
+          let (eb, ab) = (default_ty.to_brief_string(), cb_ret.to_brief_string());
+          format!("{label} `&fold-step` :stop payload expects `{eb}`, got `{ab}`")
+        });
+      }
+      return Some(if acc_ok && ret_ok { res_ty } else { Arc::new(Ty::Dynamic) });
+    }
     if !matches!(ret.as_ref(), Ty::Never) && !ret.is_any_enum_family() && env.resolve_enum(ret, ns).is_none() {
-      self.expect_type(&format!("{label} reducer return"), ret, "enum (`:: bool acc`)");
+      self.expect_type(&format!("{label} reducer return"), ret, "enum (`&fold-step` or `:: bool acc`)");
     }
     let proven = !res_ty.contains_dynamic()
       && !eff_cb.is_async_invocation()

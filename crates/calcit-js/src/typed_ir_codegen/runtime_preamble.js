@@ -1806,13 +1806,39 @@ function $listFoldlShortcut(xs, init, defaultVal, f) {
   let state = init;
   for (const item of xs) {
     const res = f(state, item);
-    if (Array.isArray(res) && res.length >= 2) {
-      if (res[0]) return res[1];
-      state = res[1];
-    } else if ($isEnum(res)) {
-      if (res.tag === "true" || res.tag === true) return res.fields[0];
-      state = res.fields[0];
+    if ($isEnum(res)) {
+      if (res.__enum === "calcit.core/&fold-step") {
+        if (res.fields.length < 1) {
+          throw new TypeError("&list:foldl-shortcut expected a value in &fold-step");
+        }
+        if (res.tag === "stop") return res.fields[0];
+        if (res.tag === "continue") {
+          state = res.fields[0];
+          continue;
+        }
+        throw new TypeError(`&list:foldl-shortcut invalid &fold-step tag: ${$toStr(res.tag)}`);
+      }
+      const isTrue = res.tagVal === true || (res.tagVal === undefined && res.tag === "true");
+      const isFalse = res.tagVal === false || (res.tagVal === undefined && res.tag === "false");
+      if (isTrue || isFalse) {
+        if (res.fields.length < 1) {
+          throw new TypeError("&list:foldl-shortcut expected a value in the enum");
+        }
+        if (isTrue) return res.fields[0];
+        state = res.fields[0];
+        continue;
+      }
+      throw new TypeError(`&list:foldl-shortcut return value must be a boolean or &fold-step, but received: ${$toStr(res.tag)}`);
     }
+    if (Array.isArray(res) && res.length >= 2) {
+      if (res[0] === true) return res[1];
+      if (res[0] === false) {
+        state = res[1];
+        continue;
+      }
+      throw new TypeError(`&list:foldl-shortcut return value must be a boolean, but received: ${$toStr(res[0])}`);
+    }
+    throw new TypeError(`&list:foldl-shortcut return value must be :: boolean accumulator or &fold-step, but received: ${$toStr(res)}`);
   }
   return defaultVal;
 }

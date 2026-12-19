@@ -684,6 +684,19 @@ pub(super) fn validate_definition(
         if after_type.prove_with_bindings(&item.before_type, &mut HashMap::new()).is_proven() {
           continue;
         }
+        // Unwrapping `def` over raw `&enum-def:new` evaluates the descriptor twice into distinct `Arc`
+        // allocations; treat structurally identical declarations as precision-preserving.
+        if item.origin == RewriteOrigin::MacroExpansion
+          && let (CalcitTypeAnnotation::EnumDef(after_def), CalcitTypeAnnotation::EnumDef(before_def)) =
+            (after_type.as_ref(), item.before_type.as_ref())
+          && after_def.definition_ref() == before_def.definition_ref()
+          && after_def.name() == before_def.name()
+          && after_def.generics() == before_def.generics()
+          && after_def.where_bounds() == before_def.where_bounds()
+          && after_def.variants() == before_def.variants()
+        {
+          continue;
+        }
         violations.push(Violation {
           invariant: "(b) rewriting never lowers type precision",
           detail: format!(

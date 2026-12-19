@@ -1315,15 +1315,43 @@ impl<'a> FnCodegen<'a> {
     };
     let elem_is_heap = map_kv.is_some() || (classify_ownership(elem_ty.as_ref()).is_heap_managed() && elem_val_ty == ValType::I32);
 
-    let mut acc_ty = merge_type_evidence(&Arc::new(expr_ty.clone()), &init_eff);
-    acc_ty = merge_type_evidence(&acc_ty, &default_eff);
+    let step_info = if let Some(sig) = &fn_sig
+      && sig.return_type.extract_fold_step_inners().is_some()
+    {
+      let layout = self.resolve_enum_layout(None, sig.return_type.as_ref(), None)?;
+      let stop_idx = layout
+        .resolve_variant_index(&EdnTag::new("stop"), None)
+        .ok_or_else(|| PerceusCodegenError::new(self.owner, "&fold-step missing `:stop` variant"))?;
+      let continue_idx = layout
+        .resolve_variant_index(&EdnTag::new("continue"), None)
+        .ok_or_else(|| PerceusCodegenError::new(self.owner, "&fold-step missing `:continue` variant"))?;
+      let continue_ty = layout.variants[continue_idx].payload_types.first().cloned();
+      let stop_ty = layout.variants[stop_idx].payload_types.first().cloned();
+      Some((stop_idx as i32, continue_ty, stop_ty))
+    } else {
+      None
+    };
+
+    // Keep accumulator type `A` and result/default type `R` strictly distinct so
+    // WASM locals, loads, RC ops, and return block match each type independently.
+    let mut acc_ty = init_eff;
     if let Some(sig) = &fn_sig
       && let Some(p0) = sig.arg_types.first()
     {
       acc_ty = merge_type_evidence(&acc_ty, p0);
     }
+    if let Some((_, Some(ref cont_ty), _)) = step_info {
+      acc_ty = merge_type_evidence(&acc_ty, cont_ty);
+    }
     let acc_val_ty = wasm_val_type(acc_ty.as_ref());
     let acc_is_heap = classify_ownership(acc_ty.as_ref()).is_heap_managed() && acc_val_ty == ValType::I32;
+
+    let mut ret_ty = merge_type_evidence(&Arc::new(expr_ty.clone()), &default_eff);
+    if let Some((_, _, Some(ref stop_ty))) = step_info {
+      ret_ty = merge_type_evidence(&ret_ty, stop_ty);
+    }
+    let ret_val_ty = wasm_val_type(ret_ty.as_ref());
+    let ret_is_heap = classify_ownership(ret_ty.as_ref()).is_heap_managed() && ret_val_ty == ValType::I32;
 
     self.emit_expr(xs_expr)?;
     let xs_tmp = self.alloc_local(ValType::I32);
@@ -1334,7 +1362,7 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalSet(acc_tmp));
 
     self.emit_expr(default_expr)?;
-    let default_tmp = self.alloc_local(acc_val_ty);
+    let default_tmp = self.alloc_local(ret_val_ty);
     self.emit(Instruction::LocalSet(default_tmp));
 
     self.emit_expr(fn_expr)?;
@@ -1346,7 +1374,7 @@ impl<'a> FnCodegen<'a> {
     let sig_idx = self.intern_sig(vec![ValType::I32, acc_val_ty, elem_val_ty], vec![ValType::I32]);
     let i_tmp = self.alloc_local(ValType::I32);
     let broke_tmp = self.alloc_local(ValType::I32);
-    let out_tmp = self.alloc_local(acc_val_ty);
+    let out_tmp = self.alloc_local(ret_val_ty);
     self.emit(Instruction::I32Const(0));
     self.emit(Instruction::LocalSet(broke_tmp));
     if reverse {
@@ -1461,27 +1489,39 @@ impl<'a> FnCodegen<'a> {
       });
       self.emit(Instruction::LocalSet(res_ptr));
 
-      // `res_ptr` is DESC_ANON_ENUM: offset 8 = Bool tag (bit 31 set for Bool, bit 0 = 0/1), offset 24 = payload 0.
-      let flag_tmp = self.alloc_local(ValType::I32);
-      let next_acc = self.alloc_local(acc_val_ty);
-      self.emit(Instruction::LocalGet(res_ptr));
-      self.emit(Instruction::I32Load(mem_i32(8)));
-      self.emit(Instruction::I32Const(1));
-      self.emit(Instruction::I32And);
-      self.emit(Instruction::LocalSet(flag_tmp));
-      self.emit(Instruction::LocalGet(res_ptr));
-      self.emit_load_slot(24, acc_val_ty);
-      self.emit(Instruction::LocalSet(next_acc));
-      if acc_is_heap {
-        self.emit_rc_dup(next_acc);
-      }
-      self.emit_rc_drop(res_ptr);
+      // Nominal `&fold-step`: offset 8 = variant index, payload 0 = `EnumLayout::payload_offset(0)` (16).
+      // Legacy `DESC_ANON_ENUM`: offset 8 = Bool tag (bit 0 = 0/1), payload 0 = offset 24.
+      let (flag_tmp, payload_offset) = if let Some((stop_idx, _, _)) = step_info {
+        let flag = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalGet(res_ptr));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::I32Const(stop_idx));
+        self.emit(Instruction::I32Eq);
+        self.emit(Instruction::LocalSet(flag));
+        (flag, EnumLayout::payload_offset(0))
+      } else {
+        let flag = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalGet(res_ptr));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32And);
+        self.emit(Instruction::LocalSet(flag));
+        (flag, 24)
+      };
 
       self.emit(Instruction::LocalGet(flag_tmp));
       self.emit(Instruction::If(BlockType::Empty));
       self.block_depth += 1;
       {
-        self.emit(Instruction::LocalGet(next_acc));
+        let stop_val = self.alloc_local(ret_val_ty);
+        self.emit(Instruction::LocalGet(res_ptr));
+        self.emit_load_slot(payload_offset, ret_val_ty);
+        self.emit(Instruction::LocalSet(stop_val));
+        if ret_is_heap {
+          self.emit_rc_dup(stop_val);
+        }
+        self.emit_rc_drop(res_ptr);
+        self.emit(Instruction::LocalGet(stop_val));
         self.emit(Instruction::LocalSet(out_tmp));
         self.emit(Instruction::I32Const(1));
         self.emit(Instruction::LocalSet(broke_tmp));
@@ -1490,6 +1530,14 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::End);
       self.block_depth -= 1;
 
+      let next_acc = self.alloc_local(acc_val_ty);
+      self.emit(Instruction::LocalGet(res_ptr));
+      self.emit_load_slot(payload_offset, acc_val_ty);
+      self.emit(Instruction::LocalSet(next_acc));
+      if acc_is_heap {
+        self.emit_rc_dup(next_acc);
+      }
+      self.emit_rc_drop(res_ptr);
       self.emit(Instruction::LocalGet(next_acc));
       self.emit(Instruction::LocalSet(acc_tmp));
 
@@ -1506,10 +1554,10 @@ impl<'a> FnCodegen<'a> {
     self.emit_rc_drop(xs_tmp);
 
     self.emit(Instruction::LocalGet(broke_tmp));
-    self.emit(Instruction::If(BlockType::Result(acc_val_ty)));
+    self.emit(Instruction::If(BlockType::Result(ret_val_ty)));
     self.block_depth += 1;
     {
-      if acc_is_heap {
+      if ret_is_heap {
         self.emit_rc_drop(default_tmp);
       }
       self.emit(Instruction::LocalGet(out_tmp));
