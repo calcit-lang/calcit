@@ -575,6 +575,59 @@ impl<'a> FnCodegen<'a> {
     if let Some(p_tmp) = pat_tmp {
       let p_len = self.emit_load_collection_len(p_tmp);
 
+      // Native `trim` requires the 2nd argument to be a single Unicode scalar (1 UTF-8 codepoint).
+      // Trap if `p_len == 0` or `p_len != utf8_scalar_byte_len(p_tmp[12])`.
+      let first_b = self.alloc_local(ValType::I32);
+      let expected_len = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalGet(p_len));
+      self.emit(Instruction::I32Eqz);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::Unreachable);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      self.emit(Instruction::LocalGet(p_tmp));
+      self.emit(Instruction::I32Load8U(mem_u8(12)));
+      self.emit(Instruction::LocalTee(first_b));
+      self.emit(Instruction::I32Const(0x80));
+      self.emit(Instruction::I32LtU);
+      self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+      self.block_depth += 1;
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::Else);
+      self.emit(Instruction::LocalGet(first_b));
+      self.emit(Instruction::I32Const(0xE0));
+      self.emit(Instruction::I32LtU);
+      self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+      self.block_depth += 1;
+      self.emit(Instruction::I32Const(2));
+      self.emit(Instruction::Else);
+      self.emit(Instruction::LocalGet(first_b));
+      self.emit(Instruction::I32Const(0xF0));
+      self.emit(Instruction::I32LtU);
+      self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+      self.block_depth += 1;
+      self.emit(Instruction::I32Const(3));
+      self.emit(Instruction::Else);
+      self.emit(Instruction::I32Const(4));
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      self.emit(Instruction::LocalSet(expected_len));
+
+      self.emit(Instruction::LocalGet(p_len));
+      self.emit(Instruction::LocalGet(expected_len));
+      self.emit(Instruction::I32Ne);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::Unreachable);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
       let j = self.alloc_local(ValType::I32);
       let m_ok = self.alloc_local(ValType::I32);
 

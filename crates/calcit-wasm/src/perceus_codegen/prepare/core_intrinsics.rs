@@ -556,10 +556,8 @@ pub(in crate::perceus_codegen) fn pull_reachable_core_defs_for_perceus(out: &mut
   let Ok(compiled) = calcit_core::program::clone_reachable_compiled_program_snapshot() else {
     return;
   };
-  let Some(core_file) = compiled.get("calcit.core") else {
-    return;
-  };
-  let core_ns: Arc<str> = Arc::from("calcit.core");
+  let is_pullable_builtin_ns =
+    |ns: &str, def: &str| -> bool { (ns == "calcit.core" && !is_perceus_core_intrinsic(def)) || ns == "calcit.test" };
 
   let mut refs: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
   for module in out.modules.values() {
@@ -586,29 +584,35 @@ pub(in crate::perceus_codegen) fn pull_reachable_core_defs_for_perceus(out: &mut
     }
   }
 
-  let mut worklist: Vec<Arc<str>> = refs
+  let mut worklist: Vec<(Arc<str>, Arc<str>)> = refs
     .into_iter()
-    .filter(|(ns, def)| ns.as_ref() == "calcit.core" && !is_perceus_core_intrinsic(def.as_ref()))
-    .map(|(_, def)| def)
+    .filter(|(ns, def)| is_pullable_builtin_ns(ns.as_ref(), def.as_ref()))
     .collect();
   worklist.sort();
   worklist.dedup();
 
-  let mut visited: HashSet<Arc<str>> = out
-    .modules
-    .get("calcit.core")
-    .map(|m| m.defs.keys().cloned().collect())
-    .unwrap_or_default();
-  let mut pulled: BTreeMap<Arc<str>, TypedDef> = BTreeMap::new();
+  let mut visited: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+  for ns_name in ["calcit.core", "calcit.test"] {
+    if let Some(m) = out.modules.get(ns_name) {
+      let ns_arc: Arc<str> = Arc::from(ns_name);
+      for def_name in m.defs.keys() {
+        visited.insert((ns_arc.clone(), def_name.clone()));
+      }
+    }
+  }
+  let mut pulled: BTreeMap<Arc<str>, BTreeMap<Arc<str>, TypedDef>> = BTreeMap::new();
 
-  while let Some(def_name) = worklist.pop() {
-    if !visited.insert(def_name.clone()) {
+  while let Some((ns, def_name)) = worklist.pop() {
+    if !visited.insert((ns.clone(), def_name.clone())) {
       continue;
     }
-    let Some(entry) = core_file.defs.get(def_name.as_ref()) else {
+    let Some(file_entry) = compiled.get(ns.as_ref()) else {
       continue;
     };
-    let Ok(mut lowered) = calcit_core::typed_ir::lower_definition(&core_ns, &def_name, entry, &compiled) else {
+    let Some(entry) = file_entry.defs.get(def_name.as_ref()) else {
+      continue;
+    };
+    let Ok(mut lowered) = calcit_core::typed_ir::lower_definition(&ns, &def_name, entry, &compiled) else {
       continue;
     };
     calcit_core::typed_ir::desugar_typed_def(&mut lowered);
@@ -619,24 +623,21 @@ pub(in crate::perceus_codegen) fn pull_reachable_core_defs_for_perceus(out: &mut
     for e in &tf.body {
       collect_direct_def_refs_in_typed_expr(e, &mut sub_refs);
     }
-    for (ns, sub_def) in sub_refs {
-      if ns.as_ref() == "calcit.core" && !is_perceus_core_intrinsic(sub_def.as_ref()) && !visited.contains(&sub_def) {
-        worklist.push(sub_def);
+    for (sub_ns, sub_def) in sub_refs {
+      if is_pullable_builtin_ns(sub_ns.as_ref(), sub_def.as_ref()) && !visited.contains(&(sub_ns.clone(), sub_def.clone())) {
+        worklist.push((sub_ns, sub_def));
       }
     }
-    pulled.insert(def_name, lowered);
+    pulled.entry(ns).or_default().insert(def_name, lowered);
   }
 
-  if !pulled.is_empty() {
-    let core_mod = out
-      .modules
-      .entry(core_ns.clone())
-      .or_insert_with(|| calcit_core::typed_ir::TypedModule {
-        namespace: core_ns,
-        defs: BTreeMap::new(),
-      });
-    for (name, def) in pulled {
-      core_mod.defs.entry(name).or_insert(def);
+  for (ns, defs) in pulled {
+    let mod_entry = out.modules.entry(ns.clone()).or_insert_with(|| calcit_core::typed_ir::TypedModule {
+      namespace: ns,
+      defs: BTreeMap::new(),
+    });
+    for (name, def) in defs {
+      mod_entry.defs.entry(name).or_insert(def);
     }
   }
 }
