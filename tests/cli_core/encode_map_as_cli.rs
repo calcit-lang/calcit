@@ -30,17 +30,27 @@ fn eval(snippet: &str) -> (bool, String) {
 
 #[test]
 fn encoded_struct_drops_absent_options_and_decodes_back() {
-  let snippet = "let\n    r $ RuntimeMapResponse :code 200 :message (Option :none) :body nil :meta (Option :some $ RuntimeMapMeta :kind :x)\n    m $ encode-map-as r RuntimeMapResponse\n  assert= r $ decode-map-as m RuntimeMapResponse\n  , m\n";
+  let snippet = "let\n    r $ RuntimeMapResponse :code 200 :message (Option :none) :body (Option :none) :meta (Option :some $ RuntimeMapMeta :kind :x)\n    m $ encode-map-as r (RuntimeMapResponse (Option String))\n  assert= r $ decode-map-as m (RuntimeMapResponse (Option String))\n  , m\n";
   let (ok, text) = eval(snippet);
   assert!(ok, "{text}");
   assert!(text.contains("(:meta ({} (:kind :x)))"), "{text}");
   assert!(!text.contains(":message"), "{text}");
+  assert!(!text.contains(":body"), "{text}");
+}
+
+#[test]
+fn encoded_parameterized_response_round_trips_edn_value() {
+  let snippet = "let\n    body $ EdnValue :map $ &{} (EdnValue :number 1) (EdnValue :tag |ok) (EdnValue :tag |items) (EdnValue :set $ #{} (EdnValue :nil) (EdnValue :string |x))\n    r $ RuntimeMapResponse :code 201 :message (Option :some |created) :body body :meta (Option :none)\n    m $ encode-map-as r (RuntimeMapResponse EdnValue)\n  assert= r $ decode-map-as m (RuntimeMapResponse EdnValue)\n  , m\n";
+  let (ok, text) = eval(snippet);
+  assert!(ok, "{text}");
+  assert!(text.contains("(:code 201)"), "{text}");
+  assert!(!text.contains(":meta"), "{text}");
 }
 
 #[test]
 fn values_of_another_type_are_rejected_before_running() {
   for value in ["1", "({} (:code 1))", "(Option :some 1)"] {
-    let (ok, text) = eval(&format!("encode-map-as {value} RuntimeMapResponse\n"));
+    let (ok, text) = eval(&format!("encode-map-as {value} (RuntimeMapResponse (Option String))\n"));
     assert!(!ok, "{value} should be rejected:\n{text}");
     assert!(text.contains("E_CODEC_DERIVE"), "{value}:\n{text}");
   }
