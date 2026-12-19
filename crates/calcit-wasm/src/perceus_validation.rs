@@ -507,8 +507,6 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
       | CalcitProc::FormatToLisp
       | CalcitProc::ParseCirru
       | CalcitProc::NativeTryParseCirru
-      | CalcitProc::ParseCirruList
-      | CalcitProc::NativeTryParseCirruList
       | CalcitProc::NativeCirruType
       | CalcitProc::NativeCirruNth
       | CalcitProc::NativeCirruQuoteToList
@@ -568,8 +566,6 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
           import.def.as_ref(),
           "parse-cirru"
             | "try-parse-cirru"
-            | "parse-cirru-list"
-            | "try-parse-cirru-list"
             | "format-cirru"
             | "format-cirru-one-liner"
             | "format-to-cirru"
@@ -598,7 +594,7 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
     Calcit::Method(name, MethodKind::Invoke(receiver))
       if {
         let expanded = CalcitTypeAnnotation::expand_value_type_aliases(receiver);
-        (matches!(name.as_ref(), "parse-cirru" | "parse-cirru-list") && matches!(expanded.as_ref(), CalcitTypeAnnotation::String))
+        (matches!(name.as_ref(), "parse-cirru") && matches!(expanded.as_ref(), CalcitTypeAnnotation::String))
           || (matches!(name.as_ref(), "to-list" | "leaf-text" | "list?" | "leaf?")
             && matches!(expanded.as_ref(), CalcitTypeAnnotation::CirruQuote))
       } =>

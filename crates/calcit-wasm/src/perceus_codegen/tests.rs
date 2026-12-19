@@ -2751,3 +2751,90 @@ fn native_numeric_lowering_emits_i32_i64_f32_instructions_and_preserves_i64_prec
   assert_eq!(metrics.live_allocs, 0, "zero leaks");
   assert_eq!(metrics.total_allocs, 0, "zero heap allocations for native scalar numeric paths");
 }
+
+#[test]
+fn perceus_buffer_byte_mixed_scalar_heap_union_zero_leak() {
+  let snapshot_cirru = r#"
+{} (:about "|BufferByte mixed scalar/heap union test") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.unionbox/main!) (:mode :native) (:reload-fn 'demo.unionbox/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.unionbox
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                describe $ fn (x)
+                  fn-type $ Fn BufferByte $ -> String
+                  match x
+                    (Number n) (str |num: n)
+                    (String s) (str |hex: s)
+                a $ describe 10
+                b $ describe |ff
+              if (and (&= a |num:10) (&= b |hex:ff)) 1 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.unionbox
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot_cirru, "demo.unionbox", &["main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.unionbox".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit BufferByte union wasm");
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 1.0);
+  assert_eq!(metrics.live_allocs, 0, "zero leaks for boxed union scalars and heap strings");
+}
+
+#[test]
+fn perceus_parse_cirru_list_and_cirru_node_zero_leak() {
+  let snapshot_cirru = r#"
+{} (:about "|parse-cirru-list and CirruNode codec parity test") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.cirrulist/main!) (:mode :native) (:reload-fn 'demo.cirrulist/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.cirrulist
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                r1 $ &= ([] ([] |a |b)) (parse-cirru-list "|a b")
+                r2 $ &= ([] ([] |a ([] |b |c) ([]))) (decode-map-as (parse-cirru-list "|a (b c) ()") (List CirruNode))
+                r3 $ not (result:ok? (try-decode-map-as ([] |a 1) (List CirruNode)))
+                r4 $ &= (Result :ok ([])) (| .parse-cirru-list)
+                r5 $ &= (Result :ok ([] ([] |a "||quoted ) $ ,"))) ((str "|a " (char-from-code 34) "||quoted ) $ ," (char-from-code 34)) .parse-cirru-list)
+                r6 $ &= (Result :ok ([] ([] |a ([] |b |c)))) ("|a $ b c" .parse-cirru-list)
+                r7 $ &= (Result :ok ([] ([] |a ([] |b) |c))) ("|a\n  b\n  , c" .parse-cirru-list)
+                r8 $ result:err? ("|a (b" .parse-cirru-list)
+                r9 $ result:err? ((char-from-code 41) .parse-cirru-list)
+                r10 $ &= ([] ([] |; |comment ([] |child)) ([] |a |b)) (parse-cirru-list "|; comment\n  child\na b")
+              if (and r1 (and r2 (and r3 (and r4 (and r5 (and r6 (and r7 (and r8 (and r9 r10))))))))) 1 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.cirrulist
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot_cirru, "demo.cirrulist", &["main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.cirrulist".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit parse-cirru-list wasm");
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 1.0);
+  assert_eq!(metrics.live_allocs, 0, "zero leaks on both :ok and :err parse-cirru-list paths");
+}

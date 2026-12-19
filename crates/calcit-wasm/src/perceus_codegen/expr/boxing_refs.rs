@@ -51,6 +51,15 @@ impl<'a> FnCodegen<'a> {
     arg: &PerceusExpr,
     expected_desc: i32,
   ) -> Result<(), PerceusCodegenError> {
+    self.emit_union_descriptor_range_predicate(arg, expected_desc, expected_desc)
+  }
+
+  pub(in crate::perceus_codegen) fn emit_union_descriptor_range_predicate(
+    &mut self,
+    arg: &PerceusExpr,
+    min_desc: i32,
+    max_desc: i32,
+  ) -> Result<(), PerceusCodegenError> {
     let eff = self.effective_type(arg);
     let is_heap = effective_ownership(arg.ownership, eff.as_ref()).is_heap_managed() && wasm_val_type(eff.as_ref()) == ValType::I32;
     self.emit_expr(arg)?;
@@ -58,21 +67,63 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalTee(ptr));
     self.emit(Instruction::If(BlockType::Result(ValType::I32)));
     self.block_depth += 1;
+    let desc = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalGet(ptr));
     self.emit(Instruction::I32Load(mem_i32(4)));
     self.emit(Instruction::I32Const(0xFFFF));
     self.emit(Instruction::I32And);
-    self.emit(Instruction::I32Const(expected_desc));
-    self.emit(Instruction::I32Eq);
+    if min_desc == max_desc {
+      self.emit(Instruction::I32Const(min_desc));
+      self.emit(Instruction::I32Eq);
+    } else {
+      self.emit(Instruction::LocalTee(desc));
+      self.emit(Instruction::I32Const(min_desc));
+      self.emit(Instruction::I32GeS);
+      self.emit(Instruction::LocalGet(desc));
+      self.emit(Instruction::I32Const(max_desc));
+      self.emit(Instruction::I32LeS);
+      self.emit(Instruction::I32And);
+    }
     self.emit(Instruction::Else);
     self.emit(Instruction::I32Const(0));
     self.emit(Instruction::End);
     self.block_depth -= 1;
-    if is_heap {
+    if is_heap && !arg.borrowed {
       let res = self.alloc_set(ValType::I32);
       self.emit_drop_ptr(ptr);
       self.emit(Instruction::LocalGet(res));
     }
+    Ok(())
+  }
+
+  pub(in crate::perceus_codegen) fn emit_scalar_union_box(
+    &mut self,
+    value: &PerceusExpr,
+    actual_ty: &CalcitTypeAnnotation,
+  ) -> Result<(), PerceusCodegenError> {
+    let canonical_ty = match actual_ty {
+      CalcitTypeAnnotation::Numeric(_) => &CalcitTypeAnnotation::Number,
+      other => other,
+    };
+    let type_tag_id = self
+      .registry
+      .lookup_any_type_id(canonical_ty, "")
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("cannot assign union scalar box tag for `{actual_ty:?}`")))?;
+    let val_ty = wasm_val_type(actual_ty);
+    self.emit_expr(value)?;
+    let val_tmp = self.alloc_set(val_ty);
+
+    let ptr = self.emit_alloc_header(BOXED_EXISTENTIAL_BYTES, ANY_KIND_AND_SIZE);
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::I32Const(type_tag_id));
+    self.emit(Instruction::I32Store(mem_i32(8)));
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::I32Store(mem_i32(12)));
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::LocalGet(val_tmp));
+    self.emit_store_slot(16, val_ty);
+    self.emit(Instruction::LocalGet(ptr));
     Ok(())
   }
 

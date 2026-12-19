@@ -17,7 +17,7 @@ use super::data_shape::{ShapeGraph, ShapeNode, parse_shape_graph_json, shape_nod
 use super::dispatch::{is_compound_str_format_target, is_numeric_str_format_target};
 use super::{
   CodecModulePlan, EdnFormatSpec, EdnShapeDecoderSpec, JsonSerializeSpec, MapDecodeInputKind, MapEncodeTask, MapShapeDecoderSpec,
-  MapShapeEncoderSpec, is_nominal_named, result_str_err_type,
+  MapShapeEncoderSpec, cirru_node_list_type, is_nominal_named, result_str_err_type,
 };
 
 pub(crate) fn prepare_codecs_for_program(
@@ -88,6 +88,15 @@ pub(crate) fn prepare_codecs_for_program(
     plan.uses_sb = true;
     plan.uses_edn_eq = true;
     registry.intern_string(b"invalid Cirru EDN syntax");
+  }
+  if plan.uses_cirru_list_parse {
+    let list_ty = cirru_node_list_type();
+    registry.collect_type(list_ty.as_ref());
+    registry.collect_type(result_str_err_type(list_ty).as_ref());
+    registry.uses_heap_list = true;
+    plan.uses_cirru_parser = true;
+    plan.uses_sb = true;
+    registry.intern_string(b"parse-cirru-list failed: invalid Cirru syntax");
   }
   if plan.uses_cirru_parser {
     plan.uses_sb = true;
@@ -1262,6 +1271,9 @@ fn scan_expr_for_codecs(
         CalcitProc::ParseFloat => {
           plan.uses_number_parse = true;
         }
+        CalcitProc::ParseCirruList | CalcitProc::NativeTryParseCirruList => {
+          plan.uses_cirru_list_parse = true;
+        }
         CalcitProc::NativeStr | CalcitProc::TurnString | CalcitProc::NativeStrConcat => {
           for a in args {
             let a_eff = resolve_effective_expr_type(a, local_types);
@@ -1291,6 +1303,9 @@ fn scan_expr_for_codecs(
         }
         "to-edn" => {
           register_edn_formatter_for_type(owner, &recv_eff, plan, registry, 0)?;
+        }
+        "parse-cirru-list" if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) => {
+          plan.uses_cirru_list_parse = true;
         }
         "to-string" | "format" if is_numeric_str_format_target(recv_eff.as_ref()) => {
           plan.uses_number_format = true;
@@ -1333,6 +1348,9 @@ fn scan_expr_for_codecs(
         }
         "to-edn" => {
           register_edn_formatter_for_type(owner, &recv_eff, plan, registry, 0)?;
+        }
+        "parse-cirru-list" if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) => {
+          plan.uses_cirru_list_parse = true;
         }
         "to-string" | "format" if is_numeric_str_format_target(recv_eff.as_ref()) => {
           plan.uses_number_format = true;
@@ -1498,6 +1516,36 @@ pub(super) fn static_check_typed_value_against_shape(
         Err(format!("decode-map-as failed at {path}: expected tuple, got {input_ty}"))
       }
     }
+    ShapeNode::Union { name, members } => {
+      let short_name = name.rsplit_once('/').map(|(_, s)| s).unwrap_or(name.as_str());
+      if is_nominal_named(input_ty, short_name)
+        || matches!(input_ty, CalcitTypeAnnotation::TypeRef(r, _) if r.trim_start_matches('\'') == name.as_str())
+        || matches!(input_ty, CalcitTypeAnnotation::Union(u) if u.definition_ref().map(|r| r.as_ref()) == Some(name.as_str()) || u.name.ref_str() == short_name)
+      {
+        return Ok(());
+      }
+      if let Some(in_union) = input_ty.resolve_to_union()
+        && let Ok(in_members) = in_union.checked_members()
+      {
+        for in_m in in_members {
+          if !members
+            .iter()
+            .any(|&m_idx| static_check_typed_value_against_shape(in_m.annotation.as_ref(), graph, m_idx, path).is_ok())
+          {
+            return Err(format!("decode-map-as failed at {path}: expected {name}, got {}", in_m.annotation));
+          }
+        }
+        return Ok(());
+      }
+      if members
+        .iter()
+        .any(|&m_idx| static_check_typed_value_against_shape(input_ty, graph, m_idx, path).is_ok())
+      {
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected {name}, got {input_ty}"))
+      }
+    }
     _ => Err(format!("decode-map-as failed at {path}: incompatible input type `{input_ty}`")),
   }
 }
@@ -1571,6 +1619,9 @@ fn scan_core_codec_op(
     }
     "edn:parse" => {
       plan.uses_edn_value_parse = true;
+    }
+    "parse-cirru-list" | "try-parse-cirru-list" => {
+      plan.uses_cirru_list_parse = true;
     }
     "try-parse-cirru-edn-as" | "parse-cirru-edn-as" => {
       let Some(PerceusExprKind::Literal(TypedLiteral::Str(shape_json))) = args.get(1).map(|a| &a.kind) else {

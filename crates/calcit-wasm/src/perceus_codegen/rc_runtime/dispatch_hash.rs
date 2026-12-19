@@ -559,7 +559,8 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_hash_borrow(
     cg.block_depth -= 1;
   }
 
-  // Existential `Any` boxes (`DESC_ANY`): hash `type_tag_id` mixed with payload hash.
+  // Existential `Any` / boxed union scalar cells (`DESC_ANY`): hash the payload
+  // transparently so boxed union members match direct member hashes.
   cg.emit(Instruction::LocalGet(desc));
   cg.emit(Instruction::I32Const(DESC_ANY));
   cg.emit(Instruction::I32Eq);
@@ -582,10 +583,6 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_hash_borrow(
       cg.emit_load_slot(16, v_ty);
       cg.emit(Instruction::LocalSet(pv));
       cg.emit_borrowed_hash(concrete_ty.as_ref(), pv, 0)?;
-      cg.emit(Instruction::LocalGet(tag_id_local));
-      cg.emit(Instruction::I32Const(0x9E37_79B9u32 as i32));
-      cg.emit(Instruction::I32Mul);
-      cg.emit(Instruction::I32Xor);
       cg.emit(Instruction::Return);
       cg.emit(Instruction::End);
       cg.block_depth -= 1;

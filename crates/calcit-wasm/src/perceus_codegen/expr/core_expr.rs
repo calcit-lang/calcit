@@ -10,11 +10,11 @@ impl<'a> FnCodegen<'a> {
         let eff = self.effective_type(&args[0]);
         let is_union = eff.resolve_to_union().is_some() && wasm_val_type(eff.as_ref()) == ValType::I32;
         match proc {
-          CalcitProc::ListQuestion | CalcitProc::NativeListQ => {
+          CalcitProc::ListQuestion | CalcitProc::NativeListQ if !is_union => {
             Some(extract_list_elem_type(eff.as_ref()).is_some() || matches!(eff.as_ref(), CalcitTypeAnnotation::Tuple(_)))
           }
-          CalcitProc::MapQuestion => Some(extract_map_kv_types(eff.as_ref()).is_some()),
-          CalcitProc::SetQuestion => Some(extract_set_elem_type(eff.as_ref()).is_some()),
+          CalcitProc::MapQuestion if !is_union => Some(extract_map_kv_types(eff.as_ref()).is_some()),
+          CalcitProc::SetQuestion if !is_union => Some(extract_set_elem_type(eff.as_ref()).is_some()),
           CalcitProc::StringQuestion if !is_union => Some(matches!(eff.as_ref(), CalcitTypeAnnotation::String)),
           CalcitProc::NumberQuestion if !is_union => Some(matches!(
             eff.as_ref(),
@@ -111,6 +111,14 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::LocalSet(val_tmp));
       self.emit_option_some_alloc(&opt_layout, val_tmp, val_vt);
       return Ok(());
+    }
+    if expected_ty.resolve_to_union().is_some()
+      && wasm_val_type(expected_ty) == ValType::I32
+      && actual_ty.resolve_to_union().is_none()
+      && classify_ownership(actual_ty.as_ref()).is_scalar()
+      && !matches!(actual_ty.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)
+    {
+      return self.emit_scalar_union_box(expr, actual_ty.as_ref());
     }
     self.emit_expr(expr)
   }
@@ -349,6 +357,41 @@ impl<'a> FnCodegen<'a> {
           self.emit_native_numeric_expr(init, kind)?;
           let native_idx = self.bind_native_local(local.clone(), kind, bind_eff);
           self.emit(Instruction::LocalSet(native_idx));
+          let res = self.emit_sequence(body);
+          self.unbind_local(&local);
+          return res;
+        }
+        if init_eff.resolve_to_union().is_some()
+          && init_val_ty == ValType::I32
+          && bind_eff.resolve_to_union().is_none()
+          && classify_ownership(bind_eff.as_ref()).is_scalar()
+          && !matches!(bind_eff.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)
+        {
+          self.emit_expr(init)?;
+          let box_ptr = self.alloc_set(ValType::I32);
+          let unboxed = self.alloc_local(val_ty);
+          self.emit(Instruction::LocalGet(box_ptr));
+          self.emit_load_slot(16, val_ty);
+          self.emit(Instruction::LocalSet(unboxed));
+          if !init.borrowed && effective_ownership(init.ownership, init_eff.as_ref()).is_heap_managed() {
+            self.emit_drop_ptr(box_ptr);
+          }
+          let wasm_idx = self.bind_local_typed(local.clone(), val_ty, bind_eff);
+          self.emit(Instruction::LocalGet(unboxed));
+          self.emit(Instruction::LocalSet(wasm_idx));
+          let res = self.emit_sequence(body);
+          self.unbind_local(&local);
+          return res;
+        }
+        if bind_eff.resolve_to_union().is_some()
+          && val_ty == ValType::I32
+          && init_eff.resolve_to_union().is_none()
+          && classify_ownership(init_eff.as_ref()).is_scalar()
+          && !matches!(init_eff.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)
+        {
+          self.emit_scalar_union_box(init, init_eff.as_ref())?;
+          let wasm_idx = self.bind_local_typed(local.clone(), val_ty, bind_eff);
+          self.emit(Instruction::LocalSet(wasm_idx));
           let res = self.emit_sequence(body);
           self.unbind_local(&local);
           return res;
@@ -1239,15 +1282,18 @@ impl<'a> FnCodegen<'a> {
     let mut evaluated_args: Vec<(u32, ValType)> = Vec::with_capacity(args.len());
     for (i, arg) in args.iter().enumerate() {
       let arg_eff = self.effective_type(arg);
-      let merged_arg = if let Some(sig) = &fn_sig
-        && let Some(param_ty) = sig.arg_types.get(i)
-      {
+      let param_ty = fn_sig.as_ref().and_then(|sig| sig.arg_types.get(i));
+      let merged_arg = if let Some(param_ty) = param_ty {
         merge_type_evidence(param_ty, &arg_eff)
       } else {
         arg_eff
       };
       let v_ty = wasm_val_type(merged_arg.as_ref());
-      self.emit_expr(arg)?;
+      if let Some(param_ty) = param_ty {
+        self.emit_expr_coerced(arg, param_ty.as_ref())?;
+      } else {
+        self.emit_expr(arg)?;
+      }
       let tmp = self.alloc_set(v_ty);
       evaluated_args.push((tmp, v_ty));
     }
