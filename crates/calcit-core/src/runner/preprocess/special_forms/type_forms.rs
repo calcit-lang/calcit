@@ -311,6 +311,11 @@ pub(in super::super) fn preprocess_assert_type_with_obligation(
   {
     assertion_proof = Some(TypeProof::Proven);
   }
+  if !assertion_proof.is_some_and(TypeProof::is_proven)
+    && is_valid_encode_map_as_codec_assertion(&asserted_target, current_type.as_deref(), asserted_type.as_ref())
+  {
+    assertion_proof = Some(TypeProof::Proven);
+  }
   if !matches!(
     asserted_type.as_ref(),
     CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Nullable(_)
@@ -580,4 +585,52 @@ fn warn_js_host_unsafe_coerce(
     Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING.to_owned()),
     None,
   ));
+}
+
+fn is_core_edn_value_annotation(ty: &CalcitTypeAnnotation) -> bool {
+  match ty {
+    CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
+      matches!(name.as_ref(), "EdnValue" | "calcit.core/EdnValue")
+    }
+    CalcitTypeAnnotation::EnumDef(def) => def.name().ref_str() == "EdnValue",
+    _ => false,
+  }
+}
+
+/// `assert-type (encode-map-as v T) OutType` selects the monomorphized wire output
+/// representation in Perceus WASM codecs (`EdnValue`, or `Map<Tag|String, EdnValue|V>`
+/// for Struct-encoded maps). Keep unrelated targets (e.g. `Number`) rejected.
+fn is_valid_encode_map_as_codec_assertion(
+  asserted_target: &Calcit,
+  current_type: Option<&CalcitTypeAnnotation>,
+  asserted_type: &CalcitTypeAnnotation,
+) -> bool {
+  let Calcit::List(xs) = asserted_target else {
+    return false;
+  };
+  if !matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::EncodeMapAs, _))) {
+    return false;
+  }
+  let Some(graph) = xs.get(3).and_then(calcit::data_shape::DataShapeGraph::from_calcit_handle) else {
+    return false;
+  };
+  let graph_is_closed = !graph
+    .nodes
+    .iter()
+    .any(|node| matches!(node, calcit::data_shape::DataShapeNode::Dynamic));
+  if !graph_is_closed {
+    return false;
+  }
+  if is_core_edn_value_annotation(asserted_type) {
+    return true;
+  }
+  matches!(
+    (current_type, asserted_type),
+    (
+      Some(CalcitTypeAnnotation::Map(cur_k, cur_v)),
+      CalcitTypeAnnotation::Map(exp_k, exp_v),
+    ) if matches!(cur_k.as_ref(), CalcitTypeAnnotation::Tag)
+      && matches!(exp_k.as_ref(), CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::String)
+      && (exp_v.as_ref() == cur_v.as_ref() || is_core_edn_value_annotation(exp_v.as_ref()))
+  )
 }
