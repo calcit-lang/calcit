@@ -99,6 +99,24 @@ impl Linter<'_, '_> {
     if callee_ns == CORE_NS {
       match callee_def {
         "println" | "echo" | "eprintln" => return Some(Arc::new(Ty::Unit)),
+        "&get-raw" if arg_tys.len() == 2 => {
+          if let Some(args) = raw_args
+            && args.len() == 2
+            && let Some(projected) = crate::typed_ir::call_inference::project_typed_access_step(&arg_tys[0], &args[1])
+            && !projected.contains_dynamic()
+            && !matches!(projected.as_ref(), Ty::Never)
+          {
+            return Some(projected);
+          }
+        }
+        "&get-in" if arg_tys.len() == 2 => {
+          if let Some(args) = raw_args
+            && args.len() == 2
+            && let Some(projected) = crate::typed_ir::call_inference::infer_typed_get_in_return(&arg_tys[0], &args[1])
+          {
+            return Some(projected);
+          }
+        }
         "&call-spread" => {
           if let Some(Kind::ListLiteral { elements, .. }) = raw_args.and_then(|rs| rs.last()).map(|e| &e.kind)
             && !arg_tys.is_empty()

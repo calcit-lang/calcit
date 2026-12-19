@@ -19,7 +19,7 @@ use crate::program;
 
 mod ast;
 mod audit;
-mod call_inference;
+pub(crate) mod call_inference;
 mod data_shape;
 mod desugar;
 mod hof_specialize;

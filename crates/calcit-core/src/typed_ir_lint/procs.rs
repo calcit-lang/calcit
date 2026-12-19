@@ -357,8 +357,25 @@ impl Linter<'_, '_> {
           let extra = arg_tys.len().saturating_sub(1);
           return self.fail_arity(format!("`&map:assoc` expects key/value pairs after map, got {extra} extra arg(s)"));
         }
-        if !matches!(env.unfold_type_alias(arg_tys.first()?, ns).as_ref(), Ty::Map(_, _)) {
+        let u_map = env.unfold_type_alias(arg_tys.first()?, ns);
+        let Ty::Map(k_ty, v_ty) = u_map.as_ref() else {
           return self.fail_expect_type("`&map:assoc`", &arg_tys[0], "`Map<K, V>`");
+        };
+        for (pair_idx, pair) in arg_tys[1..].as_chunks::<2>().0.iter().enumerate() {
+          let k_pos = 1 + pair_idx * 2;
+          let v_pos = k_pos + 1;
+          let key_ok = (self.allow_decode_dyn && matches!(k_ty.as_ref(), Ty::Dynamic))
+            || (matches!(k_ty.as_ref(), Ty::Never) && !pair[0].contains_dynamic())
+            || env.is_subtype(&pair[0], k_ty, ns);
+          if !key_ok {
+            self.expect_ty(ErrKind::TypeMismatch, &format!("`&map:assoc` arg {k_pos} key"), &pair[0], k_ty);
+          }
+          let val_ok = (self.allow_decode_dyn && matches!(v_ty.as_ref(), Ty::Dynamic))
+            || (matches!(v_ty.as_ref(), Ty::Never) && !pair[1].contains_dynamic())
+            || env.is_subtype(&pair[1], v_ty, ns);
+          if !val_ok {
+            self.expect_ty(ErrKind::TypeMismatch, &format!("`&map:assoc` arg {v_pos} value"), &pair[1], v_ty);
+          }
         }
         let hint_ok = matches!(env.unfold_type_alias(hint, ns).as_ref(), Ty::Map(k, v) if self.allow_decode_dyn || (!k.contains_dynamic() && !v.contains_dynamic()));
         return Some(if hint_ok { hint.clone() } else { arg_tys[0].clone() });

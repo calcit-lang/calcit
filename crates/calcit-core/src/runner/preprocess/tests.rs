@@ -13144,3 +13144,13 @@ defn pure-redundant-map (xs)
   );
   clear_redundant_hint_sites();
 }
+
+#[test]
+fn non_negative_int_literal_rejects_negative_fractional_and_non_finite() {
+  assert_eq!(type_inference::non_negative_int_literal(&Calcit::Number(0.0)), Some(0));
+  assert_eq!(type_inference::non_negative_int_literal(&Calcit::Number(2.0)), Some(2));
+  assert_eq!(type_inference::non_negative_int_literal(&Calcit::Number(-1.0)), None);
+  assert_eq!(type_inference::non_negative_int_literal(&Calcit::Number(1.5)), None);
+  assert_eq!(type_inference::non_negative_int_literal(&Calcit::Number(f64::NAN)), None);
+  assert_eq!(type_inference::non_negative_int_literal(&Calcit::Number(f64::INFINITY)), None);
+}

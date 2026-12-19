@@ -18,6 +18,81 @@ use super::super::{
 };
 use super::*;
 
+/// Project one static step of `&get-raw` / `&get-in`. Returns `None` for
+/// dynamic keys, missing struct fields, incompatible map keys, or open bases.
+fn project_static_access_step(
+  base_type: &Arc<CalcitTypeAnnotation>,
+  step: &Calcit,
+  scope_types: &ScopeTypes,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  use CalcitTypeAnnotation as T;
+  let expanded = CalcitTypeAnnotation::expand_value_type_aliases(base_type);
+  match expanded.as_ref() {
+    T::Struct(..) | T::TypeRef(..) if expanded.resolve_to_struct().is_some() => {
+      let Calcit::Tag(field) = step else { return None };
+      resolve_struct_field_type(expanded.as_ref(), field.ref_str())
+    }
+    T::Map(key_type, val_type) if !matches!(key_type.as_ref(), T::Never) => {
+      let step_type = resolve_type_value(step, scope_types)?;
+      step_type.as_ref().is_compatible_with(key_type.as_ref()).then(|| val_type.clone())
+    }
+    T::Tuple(slots) => {
+      let idx = non_negative_int_literal(step)?;
+      slots.get(idx).cloned()
+    }
+    T::List(elem_type) => {
+      let step_type = resolve_type_value(step, scope_types)?;
+      matches!(step_type.as_ref(), T::Number | T::Numeric(_)).then(|| elem_type.clone())
+    }
+    T::String => {
+      let step_type = resolve_type_value(step, scope_types)?;
+      matches!(step_type.as_ref(), T::Number | T::Numeric(_)).then(|| Arc::new(T::String))
+    }
+    _ if expanded.resolve_to_enum().is_some() => {
+      let lit_idx = non_negative_int_literal(step)?;
+      if lit_idx == 0 {
+        let enum_def = expanded.resolve_to_enum()?;
+        return (!CalcitTypeAnnotation::is_anonymous_enum_def(&enum_def)).then(|| Arc::new(T::Tag));
+      }
+      let (_, slots) = resolve_enum_slot_types(&expanded, Some(lit_idx), false)?;
+      let mut iter = slots.into_iter();
+      let mut common = iter.next()?;
+      for next in iter {
+        common = join_return_types(common, next)?;
+      }
+      (!matches!(common.as_ref(), T::Dynamic | T::Never)).then_some(common)
+    }
+    _ => None,
+  }
+}
+
+fn infer_static_get_raw_type(base: &Calcit, key: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {
+  let base_type = resolve_type_value(base, scope_types)?;
+  let projected = project_static_access_step(&base_type, key, scope_types)?;
+  (!matches!(projected.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)).then_some(projected)
+}
+
+fn infer_static_get_in_type(base: &Calcit, path: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {
+  use CalcitTypeAnnotation as T;
+  let Calcit::List(path_items) = path else { return None };
+  if !matches!(path_items.first(), Some(Calcit::Proc(CalcitProc::List))) {
+    return None;
+  }
+  let mut current = resolve_type_value(base, scope_types)?;
+  for step in path_items.iter().skip(1) {
+    // `&get-in` returns `Option :none` upon encountering `nil`, so stepping past
+    // a nullable value only proceeds when the value is non-nil.
+    if let T::Nullable(inner) = current.as_ref() {
+      current = inner.clone();
+    }
+    current = project_static_access_step(&current, step, scope_types)?;
+  }
+  if let T::Nullable(inner) = current.as_ref() {
+    current = inner.clone();
+  }
+  (!matches!(current.as_ref(), T::Dynamic | T::Never | T::Nil)).then(|| T::core_option_type(current))
+}
+
 pub(crate) fn infer_return_type_from_compiled_callable(
   ns: &str,
   def: &str,
@@ -83,6 +158,22 @@ pub(crate) fn infer_return_type_from_compiled_callable(
     && let Some(inferred) = infer_core_nominal_absence_return_type(def, call_expr, scope_types)
   {
     return Some(inferred);
+  }
+  if ns == calcit::CORE_NS
+    && def == "&get-raw"
+    && call_expr.len() == 3
+    && let (Some(base), Some(key)) = (call_expr.get(1), call_expr.get(2))
+    && let Some(projected) = infer_static_get_raw_type(base, key, scope_types)
+  {
+    return Some(projected);
+  }
+  if ns == calcit::CORE_NS
+    && def == "&get-in"
+    && call_expr.len() == 3
+    && let (Some(base), Some(path)) = (call_expr.get(1), call_expr.get(2))
+    && let Some(projected) = infer_static_get_in_type(base, path, scope_types)
+  {
+    return Some(projected);
   }
   if ns == calcit::CORE_NS
     && def == "update"

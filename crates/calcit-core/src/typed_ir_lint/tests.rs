@@ -850,8 +850,29 @@ fn unified_object_safety_rejects_self_in_return_type_in_core_lint() {
 #[test]
 fn catches_forged_static_annotation_hiding_synthesized_dynamic_type() {
   let unit_ty = Arc::new(CalcitTypeAnnotation::Unit);
+  let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
   let forged_call = TypedExpr {
     // Forged static `Unit` annotation on an open `Dynamic`-returning call!
+    ty: unit_ty.clone(),
+    kind: TypedExprKind::CallDirect {
+      callee_ns: Arc::from("calcit.core"),
+      callee_def: Arc::from("&get-raw"),
+      args: vec![
+        TypedExpr {
+          ty: dyn_ty,
+          kind: TypedExprKind::Local {
+            sym: Arc::from("open-base"),
+            idx: 0,
+          },
+          location: None,
+        },
+        num_lit(0.0),
+      ],
+    },
+    location: None,
+  };
+  let static_call_forged = TypedExpr {
+    // A static String `&get-raw` projects `:string`, catching forged `:unit` as TypeMismatch.
     ty: unit_ty.clone(),
     kind: TypedExprKind::CallDirect {
       callee_ns: Arc::from("calcit.core"),
@@ -872,16 +893,32 @@ fn catches_forged_static_annotation_hiding_synthesized_dynamic_type() {
   };
   let do_block = TypedExpr {
     ty: num_ty(),
-    kind: TypedExprKind::Do(vec![forged_call, forged_global, num_lit(0.0)]),
+    kind: TypedExprKind::Do(vec![forged_call, static_call_forged, forged_global, num_lit(0.0)]),
     location: None,
   };
 
-  let program = single_fn_program("test.lint", "forged-dyn-in-do", vec![], num_ty(), vec![do_block]);
+  let program = single_fn_program(
+    "test.lint",
+    "forged-dyn-in-do",
+    vec![TypedParam {
+      sym: Arc::from("open-base"),
+      idx: 0,
+      ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+    }],
+    num_ty(),
+    vec![do_block],
+  );
   let errs = verify_typed_program(&program).expect_err("must reject forged static annotation hiding synthesized Dynamic");
   let dyn_errs: Vec<_> = errs.iter().filter(|e| e.kind == CoreLintErrorKind::DynamicLeakage).collect();
   assert!(
     dyn_errs.len() >= 2,
     "expected DynamicLeakage for both forged CallDirect and forged GlobalRef, got: {errs:?}"
+  );
+  assert!(
+    errs
+      .iter()
+      .any(|e| e.kind == CoreLintErrorKind::TypeMismatch && e.message.contains("synthesizes `:string`")),
+    "expected static &get-raw on String to synthesize `:string`, got: {errs:?}"
   );
 }
 
@@ -4704,5 +4741,57 @@ fn core_lint_diagnostics_sanitize_synthetic_local_names_and_inherited_coords() {
       .iter()
       .all(|s| !s.contains("vb__2") && !s.contains("ghost__7") && !s.contains("arg__0") && !s.contains("~@")),
     "rendered diagnostics must not leak synthetic names or ~@ prefixes: {rendered:#?}"
+  );
+}
+
+#[test]
+fn map_assoc_checks_every_pair_against_map_key_and_value() {
+  let map_ty = Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), num_ty()));
+  let bad_map_assoc = TypedExpr {
+    ty: map_ty.clone(),
+    kind: TypedExprKind::CallProc {
+      proc: CalcitProc::NativeMapAssoc,
+      args: vec![
+        TypedExpr {
+          ty: map_ty.clone(),
+          kind: TypedExprKind::Local {
+            sym: Arc::from("m"),
+            idx: 0,
+          },
+          location: None,
+        },
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Tag),
+          kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("a"))),
+          location: None,
+        },
+        num_lit(1.0),
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Tag),
+          kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("b"))),
+          location: None,
+        },
+        str_lit("bad"),
+      ],
+    },
+    location: None,
+  };
+  let program = single_fn_program(
+    "test.lint",
+    "bad-map-assoc",
+    vec![TypedParam {
+      sym: Arc::from("m"),
+      idx: 0,
+      ty: map_ty,
+    }],
+    Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), num_ty())),
+    vec![bad_map_assoc],
+  );
+  let errs = verify_typed_program(&program).expect_err("must reject mismatched trailing pair value in &map:assoc");
+  assert!(
+    errs
+      .iter()
+      .any(|e| e.kind == CoreLintErrorKind::TypeMismatch && e.message.contains("`&map:assoc` arg 4 value")),
+    "expected `&map:assoc` arg 4 value TypeMismatch, got: {errs:?}"
   );
 }

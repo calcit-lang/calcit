@@ -655,12 +655,17 @@ pub(in super::super) fn reject_unproven_struct_update(
     else {
       unreachable!("function parts produce a function signature")
     };
-    reject_strict_unproven_generic_relation(
-      head, args, &signature, scope_types, file_ns, call_stack, field.get_location().or_else(|| receiver.get_location()),
-    ).map_err(|mut error| {
-      error.hint = Some(format!("Nominal field :{field_name}; prove the assigned value before updating this field. A wrapper or return declaration is not a checked conversion.").into_boxed_str());
-      error
-    })?;
+    let value_location = args
+      .get(index)
+      .and_then(|value| value.get_location())
+      .or_else(|| field.get_location())
+      .or_else(|| receiver.get_location());
+    reject_strict_unproven_generic_relation(head, args, &signature, scope_types, file_ns, call_stack, value_location).map_err(
+      |mut error| {
+        error.hint = Some(format!("Nominal field :{field_name}; prove the assigned value before updating this field. A wrapper or return declaration is not a checked conversion.").into_boxed_str());
+        error
+      },
+    )?;
   }
   Ok(())
 }
@@ -697,7 +702,7 @@ pub(in super::super) fn check_struct_update_fields(
       && !actual_type.as_ref().is_compatible_with(expected_type.as_ref())
       && !type_checking::expression_is_proven_for(value_arg, &expected_type, scope_types, false)
     {
-      gen_check_warning_code(
+      gen_check_warning_code_at(
         format!(
           "[Error] struct update field `:{field_name}` expects type `{}`, but got `{}` at {file_ns}/{def_name}",
           expected_type.to_brief_string(),
@@ -705,6 +710,10 @@ pub(in super::super) fn check_struct_update_fields(
         ),
         "E_STRUCT_CONTRACT",
         file_ns,
+        value_arg
+          .get_location()
+          .or_else(|| field_arg.get_location())
+          .or_else(|| struct_arg.get_location()),
         check_warnings,
       );
     }
