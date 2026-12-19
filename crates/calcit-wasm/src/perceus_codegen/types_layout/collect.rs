@@ -38,6 +38,7 @@ impl TypeRegistry {
       "nil",
       "&unit",
       "(&fn)",
+      "(&ref ...)",
       "(&buffer)",
       "(&any-box)",
       "(&buf-list count=",

@@ -436,6 +436,40 @@ pub(crate) fn try_emit_codec_proc(
       emit_edn_format_call(cg, &args[0], val_eff.as_ref(), args.get(1), true)?;
       Ok(true)
     }
+    CalcitProc::FormatCirru => {
+      if args.is_empty() || args.len() > 2 {
+        return Err(PerceusCodegenError::new(
+          cg.owner,
+          format!("`format-cirru` expects 1 or 2 arguments, got {}", args.len()),
+        ));
+      }
+      cg.emit_expr(&args[0])?;
+      if args[0].borrowed {
+        let tmp = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::LocalTee(tmp));
+        cg.emit(Instruction::Call(FN_RC_DUP));
+        cg.emit(Instruction::LocalGet(tmp));
+      }
+      if let Some(inline_arg) = args.get(1) {
+        cg.emit_expr(inline_arg)?;
+      } else {
+        cg.emit(Instruction::I32Const(0));
+      }
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_format_entry));
+      Ok(true)
+    }
+    CalcitProc::FormatCirruOneLiner => {
+      cg.expect_arity("format-cirru-one-liner", args, 1)?;
+      cg.emit_expr(&args[0])?;
+      if args[0].borrowed {
+        let tmp = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::LocalTee(tmp));
+        cg.emit(Instruction::Call(FN_RC_DUP));
+        cg.emit(Instruction::LocalGet(tmp));
+      }
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_one_liner_entry));
+      Ok(true)
+    }
     CalcitProc::ParseCirruList => {
       cg.expect_arity("parse-cirru-list", args, 1)?;
       let ok_ty = cirru_node_list_type();
@@ -470,6 +504,8 @@ enum CodecCoreIntrinsic {
   JsonParse,
   EdnParse,
   ParseCirruList { unwrap: bool },
+  FormatCirru,
+  FormatCirruOneLiner,
   ParseCirruEdnAs { unwrap: bool },
   DecodeMapAs { unwrap: bool },
   EncodeMapAs,
@@ -485,6 +521,8 @@ impl CodecCoreIntrinsic {
       "edn:parse" => Some(Self::EdnParse),
       "try-parse-cirru-list" => Some(Self::ParseCirruList { unwrap: false }),
       "parse-cirru-list" => Some(Self::ParseCirruList { unwrap: true }),
+      "format-cirru" => Some(Self::FormatCirru),
+      "format-cirru-one-liner" => Some(Self::FormatCirruOneLiner),
       "try-parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: false }),
       "parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: true }),
       "try-decode-map-as" => Some(Self::DecodeMapAs { unwrap: false }),
@@ -536,6 +574,40 @@ pub(crate) fn try_emit_codec_core_call(
       cg.expect_arity(name, args, 1)?;
       cg.emit_expr(&args[0])?;
       cg.emit_raw(Instruction::Call(cg.codecs.fn_edn_parse_ev_entry));
+      Ok(true)
+    }
+    CodecCoreIntrinsic::FormatCirru => {
+      if args.is_empty() || args.len() > 2 {
+        return Err(PerceusCodegenError::new(
+          cg.owner,
+          format!("`format-cirru` expects 1 or 2 arguments, got {}", args.len()),
+        ));
+      }
+      cg.emit_expr(&args[0])?;
+      if args[0].borrowed {
+        let tmp = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::LocalTee(tmp));
+        cg.emit(Instruction::Call(FN_RC_DUP));
+        cg.emit(Instruction::LocalGet(tmp));
+      }
+      if let Some(inline_arg) = args.get(1) {
+        cg.emit_expr(inline_arg)?;
+      } else {
+        cg.emit(Instruction::I32Const(0));
+      }
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_format_entry));
+      Ok(true)
+    }
+    CodecCoreIntrinsic::FormatCirruOneLiner => {
+      cg.expect_arity("format-cirru-one-liner", args, 1)?;
+      cg.emit_expr(&args[0])?;
+      if args[0].borrowed {
+        let tmp = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::LocalTee(tmp));
+        cg.emit(Instruction::Call(FN_RC_DUP));
+        cg.emit(Instruction::LocalGet(tmp));
+      }
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_one_liner_entry));
       Ok(true)
     }
     CodecCoreIntrinsic::ParseCirruList { unwrap } => {

@@ -33,7 +33,10 @@ impl<'a> FnCodegen<'a> {
       return Ok(());
     }
 
-    if matches!(ty, CalcitTypeAnnotation::String | CalcitTypeAnnotation::Buffer) {
+    if matches!(
+      ty,
+      CalcitTypeAnnotation::String | CalcitTypeAnnotation::Symbol | CalcitTypeAnnotation::Buffer
+    ) {
       self.emit(Instruction::LocalGet(a_local));
       self.emit(Instruction::LocalGet(b_local));
       self.emit(Instruction::Call(FN_STR_EQ_BORROW));
@@ -917,16 +920,17 @@ impl<'a> FnCodegen<'a> {
         CalcitTypeAnnotation::Bool => Some(2),
         CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => Some(3),
         CalcitTypeAnnotation::Tag => Some(4),
-        CalcitTypeAnnotation::String => Some(5),
-        CalcitTypeAnnotation::Ref(_, _) => Some(6),
-        CalcitTypeAnnotation::Enum(_, _) => Some(7),
-        CalcitTypeAnnotation::Buffer => Some(8),
-        CalcitTypeAnnotation::BufList(_) => Some(9),
-        CalcitTypeAnnotation::List(_) => Some(10),
-        CalcitTypeAnnotation::Set(_) => Some(11),
-        CalcitTypeAnnotation::Map(_, _) => Some(12),
-        CalcitTypeAnnotation::Struct(_, _) => Some(13),
-        CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => Some(14),
+        CalcitTypeAnnotation::Symbol => Some(5),
+        CalcitTypeAnnotation::String => Some(6),
+        CalcitTypeAnnotation::Ref(_, _) => Some(7),
+        CalcitTypeAnnotation::Enum(_, _) => Some(8),
+        CalcitTypeAnnotation::Buffer => Some(9),
+        CalcitTypeAnnotation::BufList(_) => Some(10),
+        CalcitTypeAnnotation::List(_) => Some(11),
+        CalcitTypeAnnotation::Set(_) => Some(12),
+        CalcitTypeAnnotation::Map(_, _) => Some(13),
+        CalcitTypeAnnotation::Struct(_, _) => Some(14),
+        CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => Some(15),
         _ => None,
       }
     };
@@ -944,7 +948,7 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::F64Const(Ieee64::from(if ra < rb { -1.0 } else { 1.0 })));
       return Ok(());
     }
-    if matches!(eff_a.as_ref(), CalcitTypeAnnotation::String) {
+    if matches!(eff_a.as_ref(), CalcitTypeAnnotation::String | CalcitTypeAnnotation::Symbol) {
       return self.emit_str_compare(a_expr, b_expr);
     }
     if wasm_val_type(eff_a.as_ref()) == ValType::F64 {

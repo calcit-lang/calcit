@@ -256,9 +256,20 @@ impl<'a> MonoState<'a> {
 
         let local_core_alias = if let TypedExprKind::GlobalRef { ns, def, .. } = &init.kind
           && (self.templates.contains_key(&(ns.clone(), def.clone()))
-            || (ns.as_ref() == "calcit.core" && matches!(def.as_ref(), "slice" | "+")))
+            || (ns.as_ref() == "calcit.core" && matches!(def.as_ref(), "slice" | "+" | "format-cirru")))
         {
           Some((ns.clone(), def.clone()))
+        } else if let TypedExprKind::Lambda(lfn) = &init.kind
+          && lfn.body.len() == 1
+          && matches!(
+            &lfn.body[0].kind,
+            TypedExprKind::CallProc {
+              proc: CalcitProc::FormatCirru,
+              ..
+            }
+          )
+        {
+          Some((Arc::from("calcit.core"), Arc::from("format-cirru")))
         } else if let TypedExprKind::Local { sym, idx } = &init.kind {
           self
             .local_core_aliases
@@ -656,27 +667,36 @@ impl<'a> MonoState<'a> {
           self.rewrite_expr(a, bindings, local_env, self_owner);
         }
         let clean = method.trim_start_matches('.').trim_start_matches(':');
-        // Adapt a local alias to variadic `calcit.core/+` passed as a unary callback to `.map`.
+        // Adapt a local alias to variadic `calcit.core/+` or optional-arity `calcit.core/format-cirru`
+        // passed as a unary callback to `.map`.
         if clean == "map"
           && args.len() == 1
           && let TypedExprKind::Local { idx, sym } = &args[0].kind
-          && self
+          && let Some((ns, def)) = self
             .local_core_aliases
             .get(&(*idx, sym.clone()))
             .and_then(|s| s.last())
             .and_then(|o| o.as_ref())
-            .is_some_and(|(ns, def)| ns.as_ref() == "calcit.core" && def.as_ref() == "+")
+            .cloned()
+          && ns.as_ref() == "calcit.core"
+          && matches!(def.as_ref(), "+" | "format-cirru")
         {
+          let is_format_cirru = def.as_ref() == "format-cirru";
           let elem_ty = extract_list_elem_type(receiver.ty.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Number));
-          let p_sym: Arc<str> = Arc::from("__plus_unary_x");
-          let p_idx = 59_500u16;
+          let ret_ty = if is_format_cirru {
+            Arc::new(CalcitTypeAnnotation::String)
+          } else {
+            elem_ty.clone()
+          };
+          let p_sym: Arc<str> = Arc::from(if is_format_cirru { "__fmt_cirru_x" } else { "__plus_unary_x" });
+          let p_idx = if is_format_cirru { 59_501u16 } else { 59_500u16 };
           args[0] = TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
               generics: Arc::new(Vec::new()),
               where_bounds: Arc::new(Vec::new()),
               arg_types: vec![elem_ty.clone()],
               rest_type: None,
-              return_type: elem_ty.clone(),
+              return_type: ret_ty.clone(),
               fn_kind: Default::default(),
               features: Arc::new(HashSet::new()),
               runtime_arity: None,
@@ -691,10 +711,22 @@ impl<'a> MonoState<'a> {
                 ty: elem_ty.clone(),
               }],
               rest_param: None,
-              return_ty: elem_ty.clone(),
+              return_ty: ret_ty.clone(),
               body: vec![TypedExpr {
-                ty: elem_ty,
-                kind: TypedExprKind::Local { sym: p_sym, idx: p_idx },
+                ty: ret_ty,
+                kind: if is_format_cirru {
+                  TypedExprKind::CallDirect {
+                    callee_ns: Arc::from("calcit.core"),
+                    callee_def: Arc::from("format-cirru"),
+                    args: vec![TypedExpr {
+                      ty: elem_ty,
+                      kind: TypedExprKind::Local { sym: p_sym, idx: p_idx },
+                      location: None,
+                    }],
+                  }
+                } else {
+                  TypedExprKind::Local { sym: p_sym, idx: p_idx }
+                },
                 location: None,
               }],
               export_kind: TypedExportKind::Normal,

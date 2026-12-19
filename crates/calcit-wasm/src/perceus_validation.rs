@@ -497,8 +497,6 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
     Calcit::Proc(
       proc @ (CalcitProc::NativeGetDefDoc
       | CalcitProc::NativeGetDefSchema
-      | CalcitProc::FormatCirru
-      | CalcitProc::FormatCirruOneLiner
       | CalcitProc::FormatToCirru
       | CalcitProc::FormatToLisp
       | CalcitProc::ParseCirru
@@ -562,8 +560,6 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
           import.def.as_ref(),
           "parse-cirru"
             | "try-parse-cirru"
-            | "format-cirru"
-            | "format-cirru-one-liner"
             | "format-to-cirru"
             | "format-to-lisp"
             | "cirru-quote:to-list"
@@ -608,6 +604,7 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
       let items: Vec<&Calcit> = list.iter().collect();
       match items.first().copied() {
         Some(Calcit::Syntax(CalcitSyntax::HintFn | CalcitSyntax::Defmacro, _)) => None,
+        Some(Calcit::Syntax(CalcitSyntax::Quote, _)) if is_quoted_leaf(expr) => None,
         Some(Calcit::Syntax(CalcitSyntax::Defn | CalcitSyntax::DefWasmExport, _)) if items.len() >= 4 => {
           let body: Vec<Calcit> = items[3..].iter().map(|it| (*it).clone()).collect();
           find_unsupported_wasm_runtime_construct_in_body(&body, label, target)

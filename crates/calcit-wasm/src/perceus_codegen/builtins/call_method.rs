@@ -149,6 +149,7 @@ impl<'a> FnCodegen<'a> {
       if matches!(
         recv_ty,
         CalcitTypeAnnotation::String
+          | CalcitTypeAnnotation::Symbol
           | CalcitTypeAnnotation::Number
           | CalcitTypeAnnotation::Numeric(_)
           | CalcitTypeAnnotation::Bool
@@ -939,6 +940,12 @@ impl<'a> FnCodegen<'a> {
       return Ok(());
     }
 
+    if clean_method == "eq?" && args.len() == 1 && matches!(recv_ty, CalcitTypeAnnotation::Symbol) {
+      return self.emit_equals_proc(&[receiver.clone(), args[0].clone()]);
+    }
+    if clean_method == "compare" && args.len() == 1 && matches!(recv_ty, CalcitTypeAnnotation::Symbol) {
+      return self.emit_str_compare(receiver, &args[0]);
+    }
     if clean_method == "hash" && args.is_empty() {
       return self.emit_hash_proc(receiver);
     }

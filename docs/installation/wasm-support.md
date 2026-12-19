@@ -106,8 +106,6 @@ WASI command 和 HTTP handler 执行 `raise |订单不存在` 时，会先向宿
 &try-parse-cirru
 &try-parse-cirru-list
 deftype-slot
-format-cirru
-format-cirru-one-liner
 format-to-cirru
 generate-id!
 is-spreading-mark?
@@ -117,7 +115,6 @@ parse-cirru-list
 add-watch!
 remove-watch!
 to-lispy-string
-turn-symbol
 write-file
 ```
 

@@ -2838,3 +2838,54 @@ fn perceus_parse_cirru_list_and_cirru_node_zero_leak() {
   assert_eq!(metrics.result, 1.0);
   assert_eq!(metrics.live_allocs, 0, "zero leaks on both :ok and :err parse-cirru-list paths");
 }
+
+#[test]
+fn perceus_symbol_ref_debug_and_format_cirru_zero_leak() {
+  let snapshot_cirru = r#"
+{} (:about "|Wave 3 Symbol, Ref.debug, format-cirru, and format-cirru-one-liner zero-leak test") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.wave3/main!) (:mode :native) (:reload-fn 'demo.wave3/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.wave3
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                s1 $ to-symbol |ready
+                s2 $ turn-symbol (str |al |pha)
+                r1 $ ref 1
+                tree $ assert-type ([] ([] |a ([] |b |c) ([] |d |e))) (List CirruNode)
+                c1 $ &= |ready (to-string s1)
+                c2 $ &= |'alpha (.debug s2)
+                c3 $ &= -1 (.compare s2 'beta)
+                c4 $ &= (hash 'alpha) (.hash s2)
+                c5 $ &= "|do 'alpha" (trim (format-cirru-edn s2))
+                c6 $ .starts-with? (.debug r1) "|(&ref "
+                c7 $ &= "|\na (b c)\n  d e\n" (format-cirru tree)
+                c8 $ &= "|\na (b c) (d e)\n" (format-cirru tree true)
+                c9 $ &= "|defn (add (a b)) $ + a b" (format-cirru-one-liner ([] |defn ([] |add ([] |a |b)) ([] |+ |a |b)))
+              if (and c1 (and c2 (and c3 (and c4 (and c5 (and c6 (and c7 (and c8 c9)))))))) 1 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.wave3
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot_cirru, "demo.wave3", &["main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.wave3".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit wave 3 wasm");
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 1.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "zero leaks for Symbol, Ref.debug, format-cirru, and format-cirru-one-liner"
+  );
+}

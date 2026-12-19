@@ -46,6 +46,7 @@ pub(crate) const DESC_REF_HEAP: i32 = 14;
 pub(crate) const DESC_BUFFER: i32 = 15;
 pub(in crate::perceus_codegen) const DESC_ANON_ENUM: i32 = 16;
 pub(in crate::perceus_codegen) const DESC_BUF_LIST: i32 = 17;
+pub(crate) const DESC_SYMBOL: i32 = 18;
 pub(in crate::perceus_codegen) const FIRST_NOMINAL_DESC_ID: i32 = 20;
 
 pub(in crate::perceus_codegen) const BOXED_EXISTENTIAL_BYTES: i32 = 24;
