@@ -79,7 +79,6 @@ const runtimeMetadata = new Set([
   "&core-struct-methods",
   "&impl::new",
   "&trait::new",
-  "register-calcit-builtin-impls",
   "ControlFlow",
   "MapEntryDecision",
   "PathError",
@@ -97,7 +96,6 @@ const runtimePolymorphic = new Set([
   "&get-raw",
   "&impl:get",
   "&impl:nth",
-  "&inspect-type",
   "&list:flatten",
   "&list:foldl-shortcut",
   "&list:sort-by",
@@ -171,14 +169,6 @@ const reviewedPublicBoundaryPositions = new Map([
     "Handwritten :native-ffi host adapter boundary sealing an opaque host-issued async task capability token into the closed nominal FfiTask struct (FfiTaskOps: .cancel!, .cancel-with!); raw capability tokens are never exposed to generated bindings or application types.",
   ],
   [
-    "format-cirru|schema.args.0.item",
-    "The formatter consumes recursively heterogeneous Cirru syntax nodes; the missing recursive leaf-or-list union is retained as a reviewed presentation boundary.",
-  ],
-  [
-    "format-cirru-one-liner|schema.args.0.item",
-    "The one-line formatter consumes recursively heterogeneous Cirru syntax nodes; the missing recursive leaf-or-list union is retained as a reviewed presentation boundary.",
-  ],
-  [
     "str|schema.rest",
     "Variadic string conversion deliberately accepts every runtime value; Dynamic is the honest universal presentation input rather than a relation between arguments.",
   ],
@@ -238,7 +228,24 @@ function classify(entry) {
     return {
       owner: "runtime-internals",
       decision: "retain-reviewed",
-      rationale: "编译器自有的 trait/impl 元数据不是公开值契约；保留可审阅的边界说明。",
+      rationale:
+        "内部宏展开辅助函数规范化 trait 方法类型语法（兼容 Symbol、Tag 与嵌套 List），属于编译期语法元数据而非公开值契约。",
+    };
+  }
+  if (name === "&impl::new") {
+    return {
+      owner: "runtime-internals",
+      decision: "retain-reviewed",
+      rationale:
+        "内部 impl 构造器：首参接受 Trait/Tag/String/Symbol，尾参接受来源 Impl 或异质 (method fn) / :&associated-types 元数据条目，由编译器生成与校验。",
+    };
+  }
+  if (name === "&trait::new") {
+    return {
+      owner: "runtime-internals",
+      decision: "retain-reviewed",
+      rationale:
+        "内部 trait 构造器：requires 列表已收紧为 List Trait；其余槽位承载名称（Tag/Symbol）、方法签名对与关联类型/GAT 声明语法。",
     };
   }
   if (runtimeMetadata.has(name)) {
@@ -246,6 +253,34 @@ function classify(entry) {
       owner: "runtime-internals",
       decision: "retain-reviewed",
       rationale: "This definition transports compiler/runtime nominal metadata rather than ordinary application data.",
+    };
+  }
+  if (name === "&data-to-code") {
+    return {
+      owner: "compiler-forms",
+      decision: "retain-reviewed",
+      rationale: "编译期宏/代码生成原语：将开放 EDN 数据转换为随展开阶段变化的可执行 Calcit 代码。",
+    };
+  }
+  if (name === "&extract-code-into-edn") {
+    return {
+      owner: "compiler-forms",
+      decision: "retain-reviewed",
+      rationale: "编译期宏/反射原语：将引用代码提取为开放 EDN 数据结构用于序列化与展开分析。",
+    };
+  }
+  if (name === "defmacro" || name === "defn") {
+    return {
+      owner: "compiler-forms",
+      decision: "retain-reviewed",
+      rationale: "核心编译期语法形式：直接消费未求值的名称、参数列表与函数体语法，不作为运行时函数调用。",
+    };
+  }
+  if (name === "eval") {
+    return {
+      owner: "compiler-forms",
+      decision: "retain-reviewed",
+      rationale: "隔离的运行时 eval 边界：输入已收紧为 Syntax，返回值类型取决于被求值代码，需在调用点显式收窄。",
     };
   }
   if (compilerForms.has(name)) {
@@ -302,6 +337,41 @@ function classify(entry) {
       owner: "runtime-internals",
       decision: "retain-reviewed",
       rationale: "内部构造器按位置解析字段列表、泛型列表和 where 元数据，最终生成 StructDef。",
+    };
+  }
+  if (name === "&impl:get") {
+    return {
+      owner: "runtime-primitives",
+      decision: "retain-reviewed",
+      rationale: "内部 impl 反射读取：方法名接受 Tag/String/Symbol，返回异质的方法闭包条目；已知方法分派由编译器静态解析。",
+    };
+  }
+  if (name === "&impl:nth") {
+    return {
+      owner: "runtime-primitives",
+      decision: "retain-reviewed",
+      rationale: "内部 impl 按槽位索引读取：Impl 内各槽位存放异质方法函数，运行期索引返回值类型依赖具体槽位。",
+    };
+  }
+  if (name === "&trait-call") {
+    return {
+      owner: "runtime-primitives",
+      decision: "retain-reviewed",
+      rationale: "显式 trait 分派原语：已知 Trait、方法名与接收者的调用由编译器独立校验与特化；表面签名仅作多态运行期兜底。",
+    };
+  }
+  if (name === "&get-def-doc") {
+    return {
+      owner: "runtime-primitives",
+      decision: "retain-reviewed",
+      rationale: "仅限 cr/eval 运行时的定义文档反射原语：参数接受 ns/def 形式的 String 或 Symbol，返回闭合 String。",
+    };
+  }
+  if (name === "&get-def-schema") {
+    return {
+      owner: "runtime-primitives",
+      decision: "retain-reviewed",
+      rationale: "仅限 cr/eval 运行时的定义 schema 反射原语：参数接受 ns/def 形式的 String 或 Symbol，返回开放 EDN schema 数据。",
     };
   }
   if (runtimePolymorphic.has(name)) {

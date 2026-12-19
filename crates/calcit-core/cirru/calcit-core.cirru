@@ -945,15 +945,27 @@
               &impl::new Sequence
                 :: :&associated-types $ [] $ [] :Item 'Dynamic
                 :: :first $ fn (x)
+                  fn-type $ Fn T
+                    -> $ Option Dynamic
+                    :generics T
+                    :open :reflect
                   if
                     &= 0 $ &enum:count x
                     , None $ Some $ &enum:nth x 0
                 :: :last $ fn (x)
+                  fn-type $ Fn T
+                    -> $ Option Dynamic
+                    :generics T
+                    :open :reflect
                   if
                     &= 0 $ &enum:count x
                     , None $ Some $ &enum:nth x
                       &- (&enum:count x) 1
                 :: :nth $ fn (x i)
+                  fn-type $ Fn T Number
+                    -> $ Option Dynamic
+                    :generics T
+                    :open :reflect
                   if
                     and (number? i) (&>= i 0)
                       &< i $ &enum:count x
@@ -962,6 +974,10 @@
               &impl::new Lookup
                 :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'Dynamic)
                 :: :get $ fn (x i)
+                  fn-type $ Fn T Number
+                    -> $ Option Dynamic
+                    :generics T
+                    :open :reflect
                   if
                     and (number? i) (&>= i 0)
                       &< i $ &enum:count x
@@ -970,9 +986,12 @@
               &impl::new Updatable
                 :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'Dynamic)
                 :: :update $ fn (x k f)
-                  let
-                      index $ decode-map-as k 'Number
-                    &enum:assoc x index $ f $ &enum:nth x index
+                  fn-type $ Fn T Number
+                    Fn Dynamic (-> Dynamic) (:features :pass)
+                    -> T
+                    :generics T
+                    :open :reflect
+                  &enum:assoc x k $ f $ &enum:nth x k
               &impl::new Associable
                 :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'Dynamic)
                 :: :assoc &enum:assoc
@@ -1087,8 +1106,12 @@
         '&core-fn-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-fn-methods
             &impl::new :&core-fn-methods
-              :: :call $ defn &fn:call (f & args) (f & args)
-              :: :call-args $ defn &fn:call-args (f args) (f & args)
+              :: :call $ defn &fn:call (f & args)
+                fn-type $ Fn Fn (& Dynamic) (-> Dynamic) (:features :pass) (:open :reflect)
+                f & args
+              :: :call-args $ defn &fn:call-args (f args)
+                fn-type $ Fn Fn (List T) (-> Dynamic) (:generics T) (:features :pass) (:open :reflect)
+                f & args
               :: :map &fn:map
               :: :bind &fn:bind
               :: :mappend &fn:mappend
@@ -1372,14 +1395,12 @@
                 fn-type $ Fn Struct $ -> Bool
                 &= 0 $ &struct:count x
               :: :update $ defn &struct:update-impl (x k f)
-                fn-type $ Fn Struct Dynamic
+                fn-type $ Fn Struct Tag
                   Fn Dynamic (-> Dynamic) (:features :pass)
                   -> Struct
                   :open :reflect
                 if (&struct:contains? x k)
-                  let
-                      field $ decode-map-as k 'Tag
-                    &struct:assoc x field $ f $ &struct:get x field
+                  &struct:assoc x k $ f $ &struct:get x k
                   , x
           :examples $ []
           :schema $ quote Impl
@@ -2871,7 +2892,7 @@
         '&inspect-type $ %{} 'CodeEntry (:doc "|预处理阶段打印表达式的推断类型。")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic Tag (-> Unit) (:open :reflect)
+          :schema $ quote $ Fn T Tag (-> Unit) (:generics T)
           :tags $ #{} :builtin :dynamic :internal
         '&js-callable:check $ %{} 'CodeEntry
           :doc "|internal JavaScript primitive for checking a JavaScript function (`typeof value === \"function\"`) at the js-callable boundary.\nSyntax: (&js-callable:check f)\nParams: f (js-object)\nReturns: js-callable"
@@ -5440,7 +5461,7 @@
           :doc "|internal function for creating trait values\nSyntax: (&trait::new name methods [requires] [associated-types])\nParams: name (tag/symbol), methods (list of specs), optional requires list, optional associated type names\nReturns: trait\nCreates a trait definition value"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic List List List (-> Trait) (:open :reflect)
+          :schema $ quote $ Fn Dynamic List (List Trait) List (-> Trait) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&try-parse-cirru $ %{} 'CodeEntry
           :doc "|内部 Cirru 解析边界；显式接收 Result 原型，将语法失败收敛为 Result :err，供 try-parse-cirru 使用。"
@@ -11942,7 +11963,7 @@
           :doc "|将由字符串与嵌套 List 组成的 Cirru 程序树格式化为文本。语法：format-cirru data [inline?]，返回 String；可选 Bool 默认 false，true 使用 inline 布局。省略与 false 保持相同输出，和 format-cirru-edn 的默认 true 不同。无效树或非 Bool 参数被拒绝；native 与 JS 支持，WASM/WASI 明确 unsupported。"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn List Bool (-> String) (:open :reflect)
+          :schema $ quote $ Fn (List CirruNode) Bool (-> String)
           :tags $ #{} :builtin :internal :non-static-core
           :tests $ [] $ %{} 'TestEntry (:name |formats-nested-lines)
             :code $ quote $ do
@@ -11952,7 +11973,9 @@
                 format-cirru $ [] $ [] |a |b
                 , String
               let
-                  tree $ [] $ [] |a ([] |b |c) ([] |d |e)
+                  tree $ assert-type
+                    [] $ [] |a ([] |b |c) ([] |d |e)
+                    List CirruNode
                   inline "|\na (b c) (d e)\n"
                   expanded "|\na (b c)\n  d e\n"
                   formatter format-cirru
@@ -11993,7 +12016,7 @@
           :doc "|internal function for formatting Cirru as one-liner\nSyntax: (format-cirru-one-liner data)\nParams: data (list)\nReturns: string\nFormats nested list structure into Cirru one-liner syntax text"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn List (-> String) (:open :reflect)
+          :schema $ quote $ Fn (List CirruNode) (-> String)
           :tags $ #{} :builtin :internal :non-static-core
           :tests $ []
             %{} 'TestEntry (:name |formats-simple-form-on-one-line)
@@ -12008,9 +12031,14 @@
                   , "|+ 1 2"
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |rejects-spread-non-list)
-              :code $ quote $ assert= true
-                try
-                  format-cirru-one-liner & $ identity $ [] 1
+              :code $ quote $ let
+                  open-args $ fn ()
+                    fn-type $ Fn
+                      -> $ List Dynamic
+                      :open :reflect
+                    [] 1
+                assert= true $ try
+                  format-cirru-one-liner & $ open-args
                   fn (error)
                     &str:includes? (str error) |expected
               :tags $ #{} :core :unit
@@ -16144,7 +16172,7 @@
         'register-calcit-builtin-impls $ %{} 'CodeEntry (:doc "|注册 JavaScript 后端内建方法实现。Native 入口返回 Unit。")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Unit) (:open :reflect)
+          :schema $ quote $ Fn JsObject (-> Unit)
           :tags $ #{} :builtin :dynamic :effect :internal
         'repeat $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn repeat (x n0)
@@ -19163,6 +19191,7 @@
                       third $ if (&>= size 3) (&list:nth t0 2) ([])
                       &let
                         wrap-list $ fn (x)
+                          fn-type $ Fn T (-> List) (:generics T) (:open :reflect)
                           if (list? x) x $ [] x
                         if
                           and (tag? head) (&= head :fn) (&= size 3)

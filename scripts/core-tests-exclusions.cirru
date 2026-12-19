@@ -81,6 +81,7 @@
       |calcit.core/encode-map-as#round-trips-struct-and-option "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |calcit.core/enum?#keeps-generic-input-open-after-branch-join "|unsupported: CoreLint rejects joining narrowed :enum branch with generic TypeVar 'T"
       |calcit.core/foldl#accepts-explicitly-open-map-pair-callback "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
+      |calcit.core/format-cirru-one-liner#rejects-spread-non-list "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |calcit.core/get#distinguishes-disjoint-scalar-map-keys-and-set-deduplication "|unsupported: CoreLint rejects intentional disjoint scalar key probe (&map:get num-map true)"
       |calcit.core/get#reads-open-map-payload "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"
       |calcit.core/hint-fn#callable-return-contract "|unsupported: untyped-dynamic-rejected-by-typed-core-js: reachable Dynamic expression without static schema or any:box"

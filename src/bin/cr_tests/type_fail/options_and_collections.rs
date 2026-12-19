@@ -205,8 +205,12 @@ fn cirru_format_and_parse_procs_reject_number_inputs_before_runtime() {
   run_with_large_stack(|| {
     for (source, proc_name, expected_type) in [
       ("parse-cirru-list 1", "parse-cirru-list", ":string"),
-      ("format-cirru 1", "format-cirru", "list"),
-      ("format-cirru-one-liner 1", "format-cirru-one-liner", "list"),
+      ("format-cirru 1", "format-cirru", "list<type calcit.core/CirruNode>"),
+      (
+        "format-cirru-one-liner 1",
+        "format-cirru-one-liner",
+        "list<type calcit.core/CirruNode>",
+      ),
     ] {
       let (res, warnings) = preprocess_snippet(source);
       res.expect("invalid cirru proc input should produce a type warning before runtime");
@@ -298,6 +302,65 @@ fn turn_string_accepts_only_five_builtin_scalars_at_compile_time() {
       nil_res.is_err() || !nil_warnings.is_empty(),
       "`&turn-string nil` must be rejected at compile time"
     );
+  });
+}
+
+#[test]
+fn tightened_descriptor_and_syntax_contracts_3615() {
+  run_with_large_stack(|| {
+    let _strict = StrictTypesReset::enabled();
+    let unit_schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::Unit));
+    let string_schema = simple_fn_schema(vec![], Arc::new(CalcitTypeAnnotation::String));
+
+    for (expr, schema) in [
+      ("format-cirru $ parse-cirru-list \"|a (b c)\"", string_schema.clone()),
+      ("format-cirru-one-liner $ [] |+ |1 |2", string_schema.clone()),
+      ("&inspect-type 42", unit_schema.clone()),
+      ("&inspect-type 42 :fail-on-dynamic", unit_schema.clone()),
+      (
+        "do\n    &trait::new :DemoRequires ([] ([] :ping :fn)) ([] Eq)\n    , &unit",
+        unit_schema.clone(),
+      ),
+    ] {
+      let source = format!("defn main! ()\n  {expr}");
+      let entries = load_snippet_entries_with_main_schema(&source, Some(schema));
+      let (res, warnings) = preprocess_entries(&entries);
+      res.unwrap_or_else(|err| panic!("expected `{expr}` to pass preprocessing, got: {err:?}"));
+      assert!(warnings.is_empty(), "expected `{expr}` to produce no warnings, got: {warnings:?}");
+    }
+
+    for (expr, schema, expected_proc, actual_fragment) in [
+      (
+        "format-cirru $ [] $ [] 1 2",
+        string_schema.clone(),
+        "Proc `format-cirru` arg 1 expects type `list<type calcit.core/CirruNode>`",
+        "list<list<number>>",
+      ),
+      (
+        "format-cirru-one-liner $ [] 1 2",
+        string_schema,
+        "Proc `format-cirru-one-liner` arg 1 expects type `list<type calcit.core/CirruNode>`",
+        "list<number>",
+      ),
+      (
+        "let\n      xs $ [] 1\n    &trait::new :BadRequires ([]) xs\n    , &unit",
+        unit_schema.clone(),
+        "Proc `&trait::new` arg 3 expects type `list<trait>`",
+        "list<number>",
+      ),
+      (
+        "register-calcit-builtin-impls |bad",
+        unit_schema,
+        "Proc `register-calcit-builtin-impls` arg 1 expects type `:js-object`",
+        ":string",
+      ),
+    ] {
+      let source = format!("defn main! ()\n  {expr}");
+      let entries = load_snippet_entries_with_main_schema(&source, Some(schema));
+      let (res, warnings) = preprocess_entries(&entries);
+      assert!(res.is_ok(), "proc argument mismatch should be reported as warning for `{expr}`");
+      assert_has_warning(&warnings, "E_FN_ARG_TYPE_MISMATCH", &[expected_proc, actual_fragment], expr);
+    }
   });
 }
 

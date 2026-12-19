@@ -1443,3 +1443,15 @@
                 :args $ [] 'Tag
               :: 'Fn $ {} (:return 'String)
                 :args $ [] 'Symbol
+    {} (:family |definitions) (:version |0.68.0) (:issue |#3615)
+      :reason "|tighten_format-cirru_input_from_open_List_to_recursive_List_CirruNode"
+      :before $ {} (:declaration nil)
+        :name 'calcit.core/format-cirru
+        :runtime-arity $ {} (:max 2) (:min 1)
+        :schema $ quote $ {} (:kind :fn) (:return 'String)
+          :args $ [] 'List 'Bool
+      :after $ {} (:declaration nil)
+        :name 'calcit.core/format-cirru
+        :runtime-arity $ {} (:max 2) (:min 1)
+        :schema $ quote $ {} (:kind :fn) (:return 'String)
+          :args $ [] (:: 'List 'CirruNode) 'Bool
