@@ -54,8 +54,3 @@ fn project_advisory_location(file_ns: &str, location: Option<NodeLocation>) -> O
 fn push_coded_advisory(message: String, location: NodeLocation, code: &str) {
   push_advisory(LocatedWarning::new_with_detail(message, location, Some(code.to_owned()), None));
 }
-
-fn is_data_view_guard_local(value: &Calcit) -> bool {
-  matches!(value, Calcit::Symbol { sym, .. } | Calcit::Local(CalcitLocal { sym, .. })
-    if DATA_VIEW_GUARD_LOCALS.with(|locals| locals.borrow().contains(sym)))
-}

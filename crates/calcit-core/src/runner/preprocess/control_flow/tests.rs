@@ -1,8 +1,8 @@
 use super::super::LocatedWarning;
-use crate::{CalcitErr, builtins, calcit::CalcitTypeAnnotation, call_stack::CallStackList, program, runner, snapshot};
+use crate::{CalcitErr, builtins, call_stack::CallStackList, program, runner, snapshot};
 use std::{cell::RefCell, collections::HashSet, sync::Arc};
 
-fn run_control_flow_case<F>(app_code: &str, inject_data_view: bool, body: F)
+fn run_control_flow_case<F>(app_code: &str, body: F)
 where
   F: FnOnce(&str) + Send + 'static,
 {
@@ -15,34 +15,6 @@ where
 
       let app_ns = "tests.control_flow_match";
       let mut snap = crate::load_core_snapshot().expect("embedded core");
-      if inject_data_view {
-        let dv_file = snapshot::create_file_from_snippet(
-          r#"ns calcit.core
-
-defn data-view (x)
-  :: :other x
-"#,
-        )
-        .expect("data-view stub parses");
-        if let Some(core_file) = snap.files.get_mut(crate::calcit::CORE_NS)
-          && let Some(mut dv_entry) = dv_file.defs.get("data-view").cloned()
-        {
-          dv_entry.schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(crate::calcit::CalcitFnTypeAnnotation {
-            open_reason: Default::default(),
-            cases: Default::default(),
-            guard: None,
-            runtime_arity: None,
-            generics: Arc::new(vec![]),
-            where_bounds: Arc::new(vec![]),
-            arg_types: vec![crate::calcit::DYNAMIC_TYPE.clone()],
-            return_type: Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Data"), Arc::new(vec![]))),
-            fn_kind: crate::calcit::SchemaKind::Fn,
-            rest_type: None,
-            features: Arc::new(HashSet::new()),
-          })));
-          core_file.defs.insert("data-view".to_owned(), dv_entry);
-        }
-      }
       let mut app_file = snapshot::create_file_from_snippet(&app_code).expect("app snippet parses");
       for entry in app_file.defs.values_mut() {
         if let cirru_parser::Cirru::List(items) = &entry.code
@@ -91,7 +63,7 @@ defn check-dup (s)
     (:ok m) m
     (:err _e) 0
 "#;
-  run_control_flow_case(code, false, |ns| {
+  run_control_flow_case(code, |ns| {
     compile_def(ns, "Status").expect("Status compiles");
     let warnings = compile_def(ns, "check-dup").expect("check-dup preprocesses with warnings");
     assert!(
@@ -114,7 +86,7 @@ defn bad-nominal (s)
     _ 0
     (:ok n) n
 "#;
-  run_control_flow_case(nominal_non_trailing, false, |ns| {
+  run_control_flow_case(nominal_non_trailing, |ns| {
     compile_def(ns, "Status").expect("Status compiles");
     let err = compile_def(ns, "bad-nominal").expect_err("non-trailing wildcard on nominal enum must fail");
     assert_eq!(err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {err:?}");
@@ -129,7 +101,7 @@ defn bad-open (x)
     _ 0
     (:dyn v) 1
 "#;
-  run_control_flow_case(open_non_trailing, false, |ns| {
+  run_control_flow_case(open_non_trailing, |ns| {
     let err = compile_def(ns, "bad-open").expect_err("non-trailing wildcard on open enum must fail");
     assert_eq!(err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {err:?}");
   });
@@ -146,44 +118,9 @@ defn bad-dup-wildcard (s)
     _ 0
     _ 1
 "#;
-  run_control_flow_case(duplicate_wildcard, false, |ns| {
+  run_control_flow_case(duplicate_wildcard, |ns| {
     compile_def(ns, "Status").expect("Status compiles");
     let err = compile_def(ns, "bad-dup-wildcard").expect_err("duplicate wildcard must fail");
-    assert_eq!(err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {err:?}");
-  });
-}
-
-#[test]
-fn data_view_match_fallback_reports_duplicate_and_non_trailing_wildcard() {
-  let dup_code = r#"
-ns tests.control_flow_match
-
-defn dv-dup (x)
-  hint-fn $ Fn Dynamic (-> Number)
-  match (data-view x)
-    (:nil) 0
-    (:nil) 1
-    _ 2
-"#;
-  run_control_flow_case(dup_code, true, |ns| {
-    let warnings = compile_def(ns, "dv-dup").expect("data-view fallback collects check warnings");
-    assert!(
-      warnings.iter().any(|w| w.code() == Some("E_MATCH_SHAPE")),
-      "expected E_MATCH_SHAPE from data-view fallback, got: {warnings:?}"
-    );
-  });
-
-  let wildcard_code = r#"
-ns tests.control_flow_match
-
-defn dv-wildcard (x)
-  hint-fn $ Fn Dynamic (-> Number)
-  match (data-view x)
-    _ 0
-    (:nil) 1
-"#;
-  run_control_flow_case(wildcard_code, true, |ns| {
-    let err = compile_def(ns, "dv-wildcard").expect_err("data-view fallback with non-trailing wildcard must fail");
     assert_eq!(err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {err:?}");
   });
 }
@@ -202,7 +139,7 @@ defn describe (s)
     (:err msg) msg
     _ $ unreachable! |covered
 "#;
-  run_control_flow_case(code, false, |ns| {
+  run_control_flow_case(code, |ns| {
     compile_def(ns, "Status").expect("Status compiles");
     let warnings = compile_def(ns, "describe").expect("exhaustive match + trailing wildcard should compile");
     assert!(warnings.is_empty(), "expected 0 warnings, got: {warnings:?}");
@@ -222,7 +159,7 @@ defn try-size (x)
     (:dyn a b) 3
     _ 0
 "#;
-  run_control_flow_case(code, false, |ns| {
+  run_control_flow_case(code, |ns| {
     let warnings = compile_def(ns, "try-size").expect("anonymous enum multi-arity match should compile");
     assert!(warnings.is_empty(), "expected 0 warnings, got: {warnings:?}");
   });
@@ -253,7 +190,7 @@ defn read-slot (v)
     (:ok n) (&+ n 1)
     (:err msg) (count msg)
 "#;
-  run_control_flow_case(code, false, |ns| {
+  run_control_flow_case(code, |ns| {
     let warnings = compile_def(ns, "read-num").expect("read-num should compile");
     assert!(
       warnings.is_empty(),
@@ -306,7 +243,7 @@ defn diverge-bad-wildcard ()
     _ 0
     (:ok _v) 1
 "#;
-  run_control_flow_case(code, false, |ns| {
+  run_control_flow_case(code, |ns| {
     let w1 = compile_def(ns, "diverge-ok").expect("diverge-ok compiles");
     assert!(
       w1.iter().all(|w| w.code() != Some("E_MATCH_NOT_EXHAUSTIVE")),
@@ -330,7 +267,7 @@ defn diverge-bad-wildcard ()
 }
 
 #[test]
-fn literal_and_data_view_match_preserve_prepare_phase_for_loop_empty_accumulator() {
+fn literal_match_preserves_prepare_phase_for_loop_empty_accumulator() {
   let lit_code = r#"
 ns tests.control_flow_match
 
@@ -348,37 +285,12 @@ defn loop-lit (n tag)
             _ acc
         recur (&- i 1) next-acc
 "#;
-  run_control_flow_case(lit_code, false, |ns| {
+  run_control_flow_case(lit_code, |ns| {
     let _ = compile_def(crate::calcit::CORE_NS, "loop");
     let warnings = compile_def(ns, "loop-lit").expect("loop-lit should compile");
     assert!(
       warnings.is_empty(),
       "expected 0 warnings when loop accumulator flows through literal match, got: {warnings:?}"
-    );
-  });
-
-  let dv_code = r#"
-ns tests.control_flow_match
-
-defn loop-dv (n x)
-  hint-fn $ Fn Number Dynamic (-> (List Number))
-  loop
-      i n
-      acc $ []
-    if (&<= i 0)
-      , acc
-      let
-          next-acc $ match (data-view x)
-            (:number v) (conj acc v)
-            _ acc
-        recur (&- i 1) next-acc
-"#;
-  run_control_flow_case(dv_code, true, |ns| {
-    let _ = compile_def(crate::calcit::CORE_NS, "loop");
-    let warnings = compile_def(ns, "loop-dv").expect("loop-dv should compile");
-    assert!(
-      warnings.is_empty(),
-      "expected 0 warnings when loop accumulator flows through data-view match, got: {warnings:?}"
     );
   });
 }
@@ -423,7 +335,7 @@ defn if-match-bare-tags (flag opt)
       (:none) :green
     , :green
 "#;
-  run_control_flow_case(code, false, |ns| {
+  run_control_flow_case(code, |ns| {
     super::super::set_strict_types(true);
     let _ = compile_def(ns, "Color");
     let _ = compile_def(ns, "Item");
@@ -471,7 +383,7 @@ defn struct-callback-branches (flag)
     fn (e) (log-event! e)
     fn (e) (log-event! e)
 "#;
-  run_control_flow_case(code, false, |ns| {
+  run_control_flow_case(code, |ns| {
     super::super::set_strict_types(true);
     let _ = compile_def(ns, "Event");
     let _ = compile_def(ns, "Button");

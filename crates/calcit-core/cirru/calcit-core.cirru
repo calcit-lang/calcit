@@ -2034,6 +2034,70 @@
           :examples $ []
           :schema $ quote $ Fn T Number Dynamic (-> T) (:generics T) (:open :reflect)
           :tags $ #{} :builtin :internal
+          :tests $ []
+            %{} 'TestEntry (:name |keeps-bool-identity-after-erased-enum-update)
+              :code $ quote $ let
+                  replace $ fn (value flag)
+                    fn-type $ Fn (Option Bool) Bool (-> Dynamic) (:open :reflect)
+                    &enum:nth (&enum:assoc value 1 flag) 1
+                  first-key $ replace (Some true) false
+                  second-key $ replace (Some false) true
+                if (bool? first-key)
+                  do (assert= false first-key)
+                    assert= true $ contains? (&{} first-key |found) false
+                    assert= true $ contains? (&{} false |found) first-key
+                  assert= |expected-bool $ &type-of first-key
+                if (bool? second-key) (assert= true second-key)
+                  assert= |expected-bool $ &type-of second-key
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |retag-preserves-field-type)
+              :code $ quote $ let
+                  field $ fn (value i)
+                    fn-type $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
+                    &enum:nth value i
+                  renamed? $ fn (value)
+                    fn-type $ Fn Dynamic (-> Bool) (:open :reflect)
+                    match value
+                      (:renamed _) true
+                      _ false
+                  original $ Some false
+                  changed $ &enum:assoc original 0 :renamed
+                  payload $ field changed 1
+                assert= false $ renamed? original
+                assert= true $ renamed? changed
+                if (bool? payload) (assert= false payload)
+                  assert= :bool $ &type-of payload
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |boxed-bool-enum-updates)
+              :code $ quote $ let
+                  field $ fn (v i)
+                    fn-type $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
+                    &enum:nth v i
+                  verify $ fn (v)
+                    fn-type $ Fn Dynamic (-> Bool) (:open :reflect)
+                    if (bool? v) (not v) false
+                  boxed $ field (Some false) 1
+                  source $ Some 9
+                assert= true $ verify $ field
+                  &enum:assoc source 1 $ assert-type false Dynamic
+                  , 1
+                assert= true $ verify $ field (&enum:assoc source 0 boxed) 0
+                assert= true $ verify $ field
+                  &enum:assoc (:: :old) 0 boxed
+                  , 0
+                assert= true $ verify $ field
+                  &enum:assoc (Some true) 1 boxed
+                  , 1
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |updates-payload-at-index-1)
+              :code $ quote $ let
+                  source $ Some 9
+                  updated $ &enum:assoc source 1 42
+                assert= (Some 42) updated
+                match updated
+                  (:some v) (assert= 42 v)
+                  (:none) (assert= true false)
+              :tags $ #{} :core :unit
         '&enum:count $ %{} 'CodeEntry
           :doc "|Count tag and payload positions in an enum value."
           :code $ quote &runtime-implementation
@@ -6055,82 +6119,6 @@
               assert= :dyn-trait $ &type-of $ &list:nth xs 0
               assert= "|(&dyn Countable)" $ &str $ &list:nth xs 0
             :tags $ #{} :core :unit
-        'Data $ %{} 'CodeEntry
-          :doc "|Legacy descriptor retained for compatibility after data-view was removed in 0.62.0; scheduled for removal in a future non-patch release. :fn and :struct use AnyFn/AnyStruct. Remaining Dynamic positions are kept only for legacy runtime classification (list/map/set can hold non-EDN values, AnyEnum was removed in 0.63.0, ref requires alias safety, and other is an open catch-all). Prefer EdnValue (edn:parse), JsonValue (json:parse), try-decode-map-as, Any (any:box/any:downcast), or (Dyn Trait) in new code."
-          :code $ quote $ defenum Data (:nil) (:bool Bool) (:number Number) (:string String) (:tag Tag) (:symbol Symbol)
-            :list $ List Dynamic
-            :map $ Map Dynamic Dynamic
-            :set $ Set Dynamic
-            :fn AnyFn
-            :enum Dynamic
-            :struct AnyStruct
-            :ref Dynamic
-            :other Dynamic
-          :examples $ []
-          :schema $ quote EnumDef
-          :tags $ #{} :data
-          :tests $ []
-            %{} 'TestEntry (:name |keeps-bool-identity-after-erased-enum-update)
-              :code $ quote $ let
-                  replace $ fn (value flag)
-                    fn-type $ Fn Data Bool (-> Dynamic) (:open :reflect)
-                    &enum:nth (&enum:assoc value 1 flag) 1
-                  open-key $ replace (Data :other 1) false
-                  closed-key $ replace (Data :bool false) true
-                if (bool? open-key)
-                  do (assert= false open-key)
-                    assert= true $ contains? (&{} open-key |found) false
-                    assert= true $ contains? (&{} false |found) open-key
-                  assert= |expected-bool $ &type-of open-key
-                if (bool? closed-key) (assert= true closed-key)
-                  assert= |expected-bool $ &type-of closed-key
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |retag-preserves-field-type)
-              :code $ quote $ let
-                  field $ fn (value i)
-                    fn-type $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
-                    &enum:nth value i
-                  renamed? $ fn (value)
-                    fn-type $ Fn Dynamic (-> Bool) (:open :reflect)
-                    match value
-                      (:renamed _) true
-                      _ false
-                  original $ Data :bool false
-                  changed $ &enum:assoc original 0 :renamed
-                  payload $ field changed 1
-                assert= false $ renamed? original
-                assert= true $ renamed? changed
-                if (bool? payload) (assert= false payload)
-                  assert= :bool $ &type-of payload
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |boxed-bool-enum-updates)
-              :code $ quote $ let
-                  field $ fn (v i)
-                    fn-type $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
-                    &enum:nth v i
-                  verify $ fn (v)
-                    fn-type $ Fn Dynamic (-> Bool) (:open :reflect)
-                    if (bool? v) (not v) false
-                  boxed $ field (Data :bool false) 1
-                  source $ Data :other 9
-                assert= true $ verify $ field
-                  &enum:assoc source 1 $ assert-type false Dynamic
-                  , 1
-                assert= true $ verify $ field (&enum:assoc source 0 boxed) 0
-                assert= true $ verify $ field
-                  &enum:assoc (:: :old) 0 boxed
-                  , 0
-                assert= true $ verify $ field
-                  &enum:assoc (Data :bool true) 1 boxed
-                  , 1
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |updates-payload-at-index-1)
-              :code $ quote $ let
-                  source $ Data :other 9
-                  updated $ &enum:assoc source 1 42
-                assert= :other $ &enum:nth updated 0
-                assert= 42 $ &enum:nth updated 1
-              :tags $ #{} :core :unit
         'Debug $ %{} 'CodeEntry
           :doc "|Core trait: Debug. All built-in Calcit values implement this diagnostic representation."
           :code $ quote $ deftrait Debug
@@ -12815,14 +12803,14 @@
             %{} 'TestEntry (:name |open-element-classified-before-payload)
               :code $ quote $ let
                   classify $ fn (items)
-                    fn-type $ Fn (List Dynamic) (-> Data)
+                    fn-type $ Fn (List Dynamic) (-> EdnValue)
                     &let
                       v $ &list:nth items 0
-                      if (number? v) (Data :number v)
-                        if (string? v) (Data :string v) (Data :other v)
-                assert= (Data :number 2)
+                      if (number? v) (EdnValue :number v)
+                        if (string? v) (EdnValue :string v) (EdnValue :nil)
+                assert= (EdnValue :number 2)
                   classify $ [] 2
-                assert= (Data :string |x)
+                assert= (EdnValue :string |x)
                   classify $ [] |x
               :tags $ #{} :call-boundary :open-element-proof
             %{} 'TestEntry (:name |open-element-generic-propagation)

@@ -1,6 +1,6 @@
 //! Enum `match` preprocessing, exhaustiveness checking, and indexed match table construction.
 
-use super::match_lowering::{try_lower_data_view_match, try_lower_literal_match};
+use super::match_lowering::try_lower_literal_match;
 use super::*;
 
 pub(in crate::runner::preprocess) fn resolve_enum_type_for_match(
@@ -141,10 +141,6 @@ pub(in crate::runner::preprocess) fn process_match(
   }
 
   if let Some(lowered) = try_lower_literal_match(args, ctx, &mut phase)? {
-    return Ok(lowered);
-  }
-
-  if let Some(lowered) = try_lower_data_view_match(args, ctx, &mut phase)? {
     return Ok(lowered);
   }
 

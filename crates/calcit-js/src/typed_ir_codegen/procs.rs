@@ -279,7 +279,6 @@ pub(super) fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> Stri
     "PathError" => "$corePathErrorDef".to_owned(),
     "JsonValue" => "$coreJsonValueDef".to_owned(),
     "EdnValue" => "$coreEdnValueDef".to_owned(),
-    "Data" => "$coreDataDef".to_owned(),
     "MapDestruct" => "$coreMapDestructDef".to_owned(),
     "SetDestruct" => "$coreSetDestructDef".to_owned(),
     "StringDestruct" => "$coreStringDestructDef".to_owned(),

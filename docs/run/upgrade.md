@@ -24,6 +24,14 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.68.0 破坏性变更：物理移除遗留 `calcit.core/Data` 枚举
+
+- **移除 `calcit.core/Data` 与 JS 运行时导出**：`data-view` 已在 `0.62.0` 移除，本版本进一步物理移除遗留的 `calcit.core/Data` 枚举定义以及 JS 代码生成产物中的 `$coreDataDef` / `export const Data`。源码中继续引用 `Data` 会在预处理阶段报告 `E_REMOVED_CORE_FUNCTION`。
+- **迁移方式**：
+  - 结构化 EDN/JSON 数据改用封闭枚举 `EdnValue`（`edn:parse`）或 `JsonValue`（`json:parse`），或直接用 `try-decode-map-as` 解码为业务 `defstruct` / `defenum`。
+  - 需要在封闭边界间传递异构类型值时，改用 `Any`（`any:box` / `any:downcast`）或 `(Dyn Trait)`（`dyn:box`）。
+  - 自定义分类场景直接声明封闭名义 `defenum` / `defunion` 并配合穷尽 `match`。
+
 ## 即将推出的变更：`hint-fn` 重命名为 `fn-type`
 
 局部函数签名标注关键字从 `hint-fn` 重命名为更贴合语义的 `fn-type`（例如 `fn-type $ Fn Number (-> Number)`、`fn-type Async`）。

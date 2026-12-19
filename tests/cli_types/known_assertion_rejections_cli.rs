@@ -131,7 +131,7 @@ fn shared_preprocessor_rejects_known_assertion_return_and_call_contracts() {
       "@3.1.1.1.3.1",
     ),
     (
-      "let ((classify (fn (items) (hint-fn (Fn (List Dynamic) (-> Data))) (Data :number (&list:nth items 0))))) (classify ([] |wrong))"
+      "let ((classify (fn (items) (hint-fn (Fn (List Dynamic) (-> EdnValue))) (EdnValue :number (&list:nth items 0))))) (classify ([] |wrong))"
         .to_string(),
       "@3.1.0.1.3.2",
     ),

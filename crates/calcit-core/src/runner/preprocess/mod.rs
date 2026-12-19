@@ -286,6 +286,10 @@ fn retired_core_function_migration(name: &str) -> Option<(&'static str, &'static
       "0.65.0",
       "bind type slots at the entry level via `calcit config set-type-slot :slot-name ns/Type` (`:type-slots` in `calcit.cirru`)",
     )),
+    "Data" => Some((
+      "0.68.0",
+      "use closed nominal `defenum` / `defunion`, `EdnValue` (`edn:parse`), `JsonValue` (`json:parse`), `try-decode-map-as`, or `Any` (`any:box` / `any:downcast`)",
+    )),
     _ => None,
   }
 }

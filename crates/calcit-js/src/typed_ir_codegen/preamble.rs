@@ -14,7 +14,6 @@ export const Result = $coreResultDef;
 export const PathError = $corePathErrorDef;
 export const JsonValue = $coreJsonValueDef;
 export const EdnValue = $coreEdnValueDef;
-export const Data = $coreDataDef;
 export const FsPath = $coreFsPathDef;
 export const MapEntry = $coreMapEntryDef;
 export const JsString = $coreJsStringDef;
