@@ -344,7 +344,7 @@ impl Linter<'_, '_> {
         let Ty::Map(k_ty, v_ty) = u_map.as_ref() else {
           return self.fail_expect_type("`&map:get`", map_arg, "`Map<K, V>`");
         };
-        let key_ok = (self.allow_decode_dyn && matches!(k_ty.as_ref(), Ty::Dynamic))
+        let key_ok = (self.allow_decode_dyn && matches!(k_ty.as_ref(), Ty::Dynamic | Ty::Never))
           || (matches!(k_ty.as_ref(), Ty::Never) && !key_arg.contains_dynamic())
           || env.is_subtype(key_arg, k_ty, ns);
         if !key_ok {
@@ -364,13 +364,13 @@ impl Linter<'_, '_> {
         for (pair_idx, pair) in arg_tys[1..].as_chunks::<2>().0.iter().enumerate() {
           let k_pos = 1 + pair_idx * 2;
           let v_pos = k_pos + 1;
-          let key_ok = (self.allow_decode_dyn && matches!(k_ty.as_ref(), Ty::Dynamic))
+          let key_ok = (self.allow_decode_dyn && matches!(k_ty.as_ref(), Ty::Dynamic | Ty::Never))
             || (matches!(k_ty.as_ref(), Ty::Never) && !pair[0].contains_dynamic())
             || env.is_subtype(&pair[0], k_ty, ns);
           if !key_ok {
             self.expect_ty(ErrKind::TypeMismatch, &format!("`&map:assoc` arg {k_pos} key"), &pair[0], k_ty);
           }
-          let val_ok = (self.allow_decode_dyn && matches!(v_ty.as_ref(), Ty::Dynamic))
+          let val_ok = (self.allow_decode_dyn && matches!(v_ty.as_ref(), Ty::Dynamic | Ty::Never))
             || (matches!(v_ty.as_ref(), Ty::Never) && !pair[1].contains_dynamic())
             || env.is_subtype(&pair[1], v_ty, ns);
           if !val_ok {

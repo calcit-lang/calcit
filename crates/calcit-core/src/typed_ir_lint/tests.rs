@@ -4795,3 +4795,68 @@ fn map_assoc_checks_every_pair_against_map_key_and_value() {
     "expected `&map:assoc` arg 4 value TypeMismatch, got: {errs:?}"
   );
 }
+
+#[test]
+fn map_assoc_on_empty_never_map_allows_dynamic_only_in_open_boundary() {
+  let empty_map_ty = Arc::new(CalcitTypeAnnotation::Map(
+    Arc::new(CalcitTypeAnnotation::Never),
+    Arc::new(CalcitTypeAnnotation::Never),
+  ));
+  let list_dyn_ty = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Dynamic)));
+  let result_map_ty = Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), list_dyn_ty.clone()));
+  let assoc_expr = TypedExpr {
+    ty: result_map_ty,
+    kind: TypedExprKind::CallProc {
+      proc: CalcitProc::NativeMapAssoc,
+      args: vec![
+        TypedExpr {
+          ty: empty_map_ty.clone(),
+          kind: TypedExprKind::Local {
+            sym: Arc::from("m"),
+            idx: 0,
+          },
+          location: None,
+        },
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Tag),
+          kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("a"))),
+          location: None,
+        },
+        TypedExpr {
+          ty: list_dyn_ty.clone(),
+          kind: TypedExprKind::Local {
+            sym: Arc::from("xs"),
+            idx: 1,
+          },
+          location: None,
+        },
+      ],
+    },
+    location: None,
+  };
+  let prog = TypedProgram::default();
+  let env = CoreLintEnv::build(&prog);
+  let scope = LocalScope::from([((Arc::from("m"), 0), empty_map_ty), ((Arc::from("xs"), 1), list_dyn_ty)]);
+
+  // Outside an open boundary, dynamic value into empty Map<Never, Never> is rejected.
+  let closed_ctx = test_ctx(&env, "test.lint", "test.lint/closed-map-assoc", true, false);
+  let mut closed_report = CoreLintReport::default();
+  let mut closed_errs = Vec::new();
+  verify_expr(&closed_ctx, &assoc_expr, &scope, &mut closed_report, &mut closed_errs);
+  assert!(
+    closed_errs
+      .iter()
+      .any(|e| e.kind == CoreLintErrorKind::TypeMismatch && e.message.contains("`&map:assoc` arg 2 value")),
+    "closed function must reject dynamic value into empty Map<Never, Never>, got: {closed_errs:?}"
+  );
+
+  // Inside an explicit open boundary (`allow_decode_dyn`), empty Map<Never, Never> accepts dynamic values.
+  let open_ctx = test_ctx(&env, "test.lint", "test.lint/open-map-assoc", true, true);
+  let mut open_report = CoreLintReport::default();
+  let mut open_errs = Vec::new();
+  verify_expr(&open_ctx, &assoc_expr, &scope, &mut open_report, &mut open_errs);
+  assert!(
+    open_errs.is_empty(),
+    "open boundary should allow &map:assoc of List<Dynamic> onto empty Map<Never, Never>, got: {open_errs:?}"
+  );
+}
