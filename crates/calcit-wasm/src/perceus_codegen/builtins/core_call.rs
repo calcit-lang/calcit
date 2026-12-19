@@ -145,6 +145,14 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity("&tuple:nth", args, 2)?;
         self.emit_tuple_nth(expr_ty, &args[0], &args[1])
       }
+      CoreCallIntrinsic::ListMapPair => {
+        self.expect_arity("&list:map-pair", args, 2)?;
+        self.emit_list_map_pair(expr_ty, &args[0], &args[1])
+      }
+      CoreCallIntrinsic::ListFilterPair => {
+        self.expect_arity("&list:filter-pair", args, 2)?;
+        self.emit_list_filter_pair(expr_ty, &args[0], &args[1])
+      }
       CoreCallIntrinsic::DecodeMapAs => {
         if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {
           return Ok(());

@@ -1573,4 +1573,270 @@ impl<'a> FnCodegen<'a> {
     self.block_depth -= 1;
     Ok(())
   }
+
+  /// Resolve key/value slot types and representation (`Tuple<K, V>` vs runtime-checked 2-element `List<E>`)
+  /// for `&list:map-pair` and `&list:filter-pair`.
+  fn resolve_list_pair_slots(
+    &self,
+    op_name: &str,
+    pair_ty: &CalcitTypeAnnotation,
+    fn_sig: Option<&calcit_core::calcit::CalcitFnTypeAnnotation>,
+  ) -> Result<PairSlotLayout, PerceusCodegenError> {
+    let owned_alias = unwrap_schema_alias(pair_ty);
+    let unwrapped = owned_alias.as_deref().unwrap_or(pair_ty);
+    let (raw_k, raw_v, is_tuple) = match unwrapped {
+      CalcitTypeAnnotation::Tuple(slots) if slots.len() == 2 => (slots[0].clone(), slots[1].clone(), true),
+      CalcitTypeAnnotation::List(inner) => (inner.clone(), inner.clone(), false),
+      CalcitTypeAnnotation::Never => (Arc::new(CalcitTypeAnnotation::Never), Arc::new(CalcitTypeAnnotation::Never), false),
+      _ => {
+        return Err(PerceusCodegenError::new(
+          self.owner,
+          format!("unsupported `{op_name}` element type `{pair_ty:?}` in Perceus RC WASM backend"),
+        ));
+      }
+    };
+    let k_ty = if let Some(sig) = fn_sig
+      && let Some(p0) = sig.arg_types.first()
+    {
+      merge_type_evidence(&raw_k, p0)
+    } else {
+      raw_k
+    };
+    let v_ty = if let Some(sig) = fn_sig
+      && let Some(p1) = sig.arg_types.get(1)
+    {
+      merge_type_evidence(&raw_v, p1)
+    } else {
+      raw_v
+    };
+    let k_val_ty = wasm_val_type(k_ty.as_ref());
+    let v_val_ty = wasm_val_type(v_ty.as_ref());
+    Ok(PairSlotLayout {
+      is_tuple,
+      k_val_ty,
+      v_val_ty,
+      k_is_heap: classify_ownership(k_ty.as_ref()).is_heap_managed() && k_val_ty == ValType::I32,
+      v_is_heap: classify_ownership(v_ty.as_ref()).is_heap_managed() && v_val_ty == ValType::I32,
+    })
+  }
+
+  fn emit_load_pair_slots(
+    &mut self,
+    pair_ptr: u32,
+    pair_ty: &CalcitTypeAnnotation,
+    slots: PairSlotLayout,
+  ) -> Result<(u32, u32), PerceusCodegenError> {
+    let (k_offset, v_offset) = if slots.is_tuple {
+      let s_layout = self.resolve_struct_layout(None, pair_ty, None)?;
+      (s_layout.field_offset(0), s_layout.field_offset(1))
+    } else {
+      let pair_len = self.emit_load_collection_len(pair_ptr);
+      self.emit(Instruction::LocalGet(pair_len));
+      self.emit(Instruction::I32Const(2));
+      self.emit(Instruction::I32Ne);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::Call(FN_LIST_BOUNDS_TRAP));
+      self.emit(Instruction::Unreachable);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      (16, 24)
+    };
+    let k_tmp = self.alloc_local(slots.k_val_ty);
+    let v_tmp = self.alloc_local(slots.v_val_ty);
+    self.emit(Instruction::LocalGet(pair_ptr));
+    self.emit_load_slot(k_offset, slots.k_val_ty);
+    self.emit(Instruction::LocalSet(k_tmp));
+    self.emit(Instruction::LocalGet(pair_ptr));
+    self.emit_load_slot(v_offset, slots.v_val_ty);
+    self.emit(Instruction::LocalSet(v_tmp));
+    if slots.k_is_heap {
+      self.emit_rc_dup(k_tmp);
+    }
+    if slots.v_is_heap {
+      self.emit_rc_dup(v_tmp);
+    }
+    Ok((k_tmp, v_tmp))
+  }
+
+  pub(in crate::perceus_codegen) fn emit_list_map_pair(
+    &mut self,
+    expr_ty: &CalcitTypeAnnotation,
+    xs_expr: &PerceusExpr,
+    fn_expr: &PerceusExpr,
+  ) -> Result<(), PerceusCodegenError> {
+    let xs_eff = self.effective_type(xs_expr);
+    let fn_eff = self.effective_type(fn_expr);
+    let fn_sig = fn_eff.resolve_to_fn();
+    let pair_ty = extract_list_elem_type(xs_eff.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+    let slots = self.resolve_list_pair_slots("&list:map-pair", pair_ty.as_ref(), fn_sig.as_deref())?;
+
+    let raw_out_elem = extract_list_elem_type(expr_ty).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+    let out_elem_ty = if let Some(sig) = &fn_sig {
+      merge_type_evidence(&raw_out_elem, &sig.return_type)
+    } else {
+      raw_out_elem
+    };
+    let out_val_ty = wasm_val_type(out_elem_ty.as_ref());
+    let out_is_heap = classify_ownership(out_elem_ty.as_ref()).is_heap_managed();
+    let out_desc_id = if out_is_heap { DESC_LIST_HEAP } else { DESC_LIST_SCALAR };
+
+    self.emit_expr(xs_expr)?;
+    let xs_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalSet(xs_tmp));
+
+    self.emit_expr(fn_expr)?;
+    let fn_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalSet(fn_tmp));
+
+    let len_tmp = self.emit_load_collection_len(xs_tmp);
+    let dst_tmp = self.emit_alloc_list_of_len(len_tmp, out_desc_id);
+    let sig_idx = self.intern_sig(vec![ValType::I32, slots.k_val_ty, slots.v_val_ty], vec![out_val_ty]);
+
+    let i_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(i_tmp));
+
+    self.emit(Instruction::Block(BlockType::Empty));
+    self.emit(Instruction::Loop(BlockType::Empty));
+    self.block_depth += 2;
+    {
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I32GeU);
+      self.emit(Instruction::BrIf(1));
+
+      let pair_ptr = self.alloc_local(ValType::I32);
+      self.emit_slot_addr(xs_tmp, i_tmp, 3);
+      self.emit_load_slot(16, ValType::I32);
+      self.emit(Instruction::LocalSet(pair_ptr));
+
+      let (k_tmp, v_tmp) = self.emit_load_pair_slots(pair_ptr, pair_ty.as_ref(), slots)?;
+      self.emit_rc_dup(fn_tmp);
+      self.emit(Instruction::LocalGet(fn_tmp));
+      self.emit(Instruction::LocalGet(k_tmp));
+      self.emit(Instruction::LocalGet(v_tmp));
+      self.emit(Instruction::LocalGet(fn_tmp));
+      self.emit(Instruction::I32Load(mem_i32(8)));
+      self.emit(Instruction::CallIndirect {
+        type_index: sig_idx,
+        table_index: 0,
+      });
+      let mapped_tmp = self.alloc_local(out_val_ty);
+      self.emit(Instruction::LocalSet(mapped_tmp));
+
+      self.emit_slot_addr(dst_tmp, i_tmp, 3);
+      self.emit(Instruction::LocalGet(mapped_tmp));
+      self.emit_store_slot(16, out_val_ty);
+
+      self.emit_inc_i32(i_tmp);
+      self.emit(Instruction::Br(0));
+    }
+    self.emit(Instruction::End);
+    self.emit(Instruction::End);
+    self.block_depth -= 2;
+
+    self.emit_rc_drop(fn_tmp);
+    self.emit_rc_drop(xs_tmp);
+    self.emit(Instruction::LocalGet(dst_tmp));
+    Ok(())
+  }
+
+  pub(in crate::perceus_codegen) fn emit_list_filter_pair(
+    &mut self,
+    expr_ty: &CalcitTypeAnnotation,
+    xs_expr: &PerceusExpr,
+    fn_expr: &PerceusExpr,
+  ) -> Result<(), PerceusCodegenError> {
+    let xs_eff = self.effective_type(xs_expr);
+    let fn_eff = self.effective_type(fn_expr);
+    let fn_sig = fn_eff.resolve_to_fn();
+    let pair_ty = extract_list_elem_type(xs_eff.as_ref())
+      .or_else(|| extract_list_elem_type(expr_ty))
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+    let slots = self.resolve_list_pair_slots("&list:filter-pair", pair_ty.as_ref(), fn_sig.as_deref())?;
+    let desc_id = DESC_LIST_HEAP;
+
+    self.emit_expr(xs_expr)?;
+    let xs_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalSet(xs_tmp));
+
+    self.emit_expr(fn_expr)?;
+    let fn_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalSet(fn_tmp));
+
+    let len_tmp = self.emit_load_collection_len(xs_tmp);
+    let dst_tmp = self.emit_alloc_list_of_len(len_tmp, desc_id);
+    let sig_idx = self.intern_sig(vec![ValType::I32, slots.k_val_ty, slots.v_val_ty], vec![ValType::I32]);
+
+    let i_tmp = self.alloc_local(ValType::I32);
+    let out_len = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(i_tmp));
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(out_len));
+
+    self.emit(Instruction::Block(BlockType::Empty));
+    self.emit(Instruction::Loop(BlockType::Empty));
+    self.block_depth += 2;
+    {
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I32GeU);
+      self.emit(Instruction::BrIf(1));
+
+      let pair_ptr = self.alloc_local(ValType::I32);
+      self.emit_slot_addr(xs_tmp, i_tmp, 3);
+      self.emit_load_slot(16, ValType::I32);
+      self.emit(Instruction::LocalSet(pair_ptr));
+
+      let (k_tmp, v_tmp) = self.emit_load_pair_slots(pair_ptr, pair_ty.as_ref(), slots)?;
+      self.emit_rc_dup(fn_tmp);
+      self.emit(Instruction::LocalGet(fn_tmp));
+      self.emit(Instruction::LocalGet(k_tmp));
+      self.emit(Instruction::LocalGet(v_tmp));
+      self.emit(Instruction::LocalGet(fn_tmp));
+      self.emit(Instruction::I32Load(mem_i32(8)));
+      self.emit(Instruction::CallIndirect {
+        type_index: sig_idx,
+        table_index: 0,
+      });
+
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      {
+        self.emit_rc_dup(pair_ptr);
+        self.emit_slot_addr(dst_tmp, out_len, 3);
+        self.emit(Instruction::LocalGet(pair_ptr));
+        self.emit_store_slot(16, ValType::I32);
+        self.emit_inc_i32(out_len);
+      }
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      self.emit_inc_i32(i_tmp);
+      self.emit(Instruction::Br(0));
+    }
+    self.emit(Instruction::End);
+    self.emit(Instruction::End);
+    self.block_depth -= 2;
+
+    self.emit(Instruction::LocalGet(dst_tmp));
+    self.emit(Instruction::LocalGet(out_len));
+    self.emit(Instruction::I32Store(mem_i32(8)));
+
+    self.emit_rc_drop(fn_tmp);
+    self.emit_rc_drop(xs_tmp);
+    self.emit(Instruction::LocalGet(dst_tmp));
+    Ok(())
+  }
+}
+
+#[derive(Clone, Copy)]
+struct PairSlotLayout {
+  is_tuple: bool,
+  k_val_ty: ValType,
+  v_val_ty: ValType,
+  k_is_heap: bool,
+  v_is_heap: bool,
 }
