@@ -346,6 +346,11 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
           CalcitTypeAnnotation::core_result_type(target, Arc::new(CalcitTypeAnnotation::String))
         }),
 
+        Calcit::Syntax(CalcitSyntax::EncodeMapAs, _) => xs
+          .get(3)
+          .and_then(calcit::data_shape::DataShapeGraph::from_calcit_handle)
+          .map(|graph| erase_internal_encoded_data_family(&crate::typed_ir::data_shape::infer_encoded_map_return_type(&graph))),
+
         Calcit::Syntax(CalcitSyntax::AnyBox, _) => Some(Arc::new(CalcitTypeAnnotation::Any)),
 
         Calcit::Syntax(CalcitSyntax::AnyDowncast, _) => xs.get(2).map(|form| {
@@ -983,4 +988,32 @@ pub(super) fn infer_homogeneous_type<'a>(
   // No members supply no inhabitant, not an explicitly open value. Carry the
   // bottom member type through aliases and wrappers using ordinary relations.
   inferred.unwrap_or_else(|| crate::calcit::type_annotation::NEVER_TYPE.clone())
+}
+
+/// Replace Typed IR's internal `OpenTypeFamily::EncodedData` marker with surface
+/// `Dynamic` while preserving concrete encoded container/scalar shapes (`Map`,
+/// `List`, `Set`, `Tuple`, `Enum`, `Ref`, scalars) during preprocessing.
+fn erase_internal_encoded_data_family(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  match ty.as_ref() {
+    CalcitTypeAnnotation::OpenFamily(calcit::OpenTypeFamily::EncodedData) => calcit::DYNAMIC_TYPE.clone(),
+    CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(erase_internal_encoded_data_family(inner))),
+    CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(erase_internal_encoded_data_family(inner))),
+    CalcitTypeAnnotation::Ref(inner, note) => Arc::new(CalcitTypeAnnotation::Ref(erase_internal_encoded_data_family(inner), *note)),
+    CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
+      erase_internal_encoded_data_family(k),
+      erase_internal_encoded_data_family(v),
+    )),
+    CalcitTypeAnnotation::Tuple(slots) => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(
+      slots.iter().map(erase_internal_encoded_data_family).collect(),
+    ))),
+    CalcitTypeAnnotation::Enum(def, args) if !args.is_empty() => Arc::new(CalcitTypeAnnotation::Enum(
+      def.clone(),
+      Arc::new(args.iter().map(erase_internal_encoded_data_family).collect()),
+    )),
+    CalcitTypeAnnotation::TypeRef(name, args) if !args.is_empty() => Arc::new(CalcitTypeAnnotation::TypeRef(
+      name.clone(),
+      Arc::new(args.iter().map(erase_internal_encoded_data_family).collect()),
+    )),
+    _ => ty.clone(),
+  }
 }

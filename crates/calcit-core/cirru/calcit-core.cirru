@@ -9146,7 +9146,7 @@
                   :meta $ {} $ :kind :nested
                   :body $ {} $ :kind :json
                 RuntimeMapResponse $ Map Tag Tag
-          :schema $ quote $ Fn Dynamic Dynamic (-> Dynamic) (:open :decode)
+          :schema $ quote $ Fn Dynamic Syntax (-> T) (:generics T) (:open :decode)
           :tags $ #{} :builtin :internal :meta :syntax
           :tests $ []
             %{} 'TestEntry (:name |decodes-struct-and-option)
@@ -9312,6 +9312,16 @@
                   encode-map-as nested-map $ Map String $ List Number
                   Map String $ List Number
               :tags $ #{} :core :stage22 :unit
+            %{} 'TestEntry (:name |decodes-closed-json-and-edn-values)
+              :code $ quote $ match (json:parse "|{\"key\":\"wire\",\"value\":7}")
+                (:ok jv)
+                  let
+                      entry $ decode-map-as jv $ MapEntry String Number
+                    assert-type entry $ MapEntry String Number
+                    assert= |wire $ :key entry
+                    assert= 7 $ :value entry
+                (:err msg) (raise msg)
+              :tags $ #{} :core :unit
         'def $ %{} 'CodeEntry (:doc "|special macro to expose value to definition")
           :code $ quote $ defmacro def (_name x) x
           :examples $ []
@@ -10589,7 +10599,7 @@
                   {} $ :kind :json
                   , :meta None
                 RuntimeMapResponse $ Map Tag Tag
-          :schema $ quote $ Fn T Dynamic (-> Dynamic) (:generics T) (:open :decode)
+          :schema $ quote $ Fn T Syntax (-> Dynamic) (:generics T) (:open :decode)
           :tags $ #{} :builtin :internal :meta :syntax
           :tests $ []
             %{} 'TestEntry (:name |round-trips-struct-and-option)
@@ -10714,6 +10724,23 @@
                     encode-map-as nested-map $ Map String $ List RuntimeMapMeta
                     Map String $ List RuntimeMapMeta
               :tags $ #{} :core :stage22 :unit
+            %{} 'TestEntry (:name |infers-closed-encoded-shapes)
+              :code $ quote $ let
+                  meta $ RuntimeMapMeta :kind :nested
+                  rows $ [] meta
+                  ok-meta $ Result :ok meta
+                  enc-meta $ encode-map-as meta RuntimeMapMeta
+                  enc-rows $ encode-map-as rows $ List RuntimeMapMeta
+                  enc-ok $ encode-map-as ok-meta $ Result RuntimeMapMeta String
+                assert-type enc-meta $ Map Tag Tag
+                assert-type enc-rows $ List $ Map Tag Tag
+                assert-type enc-ok $ Result (Map Tag Tag) String
+                assert= (Result :ok meta) (try-decode-map-as enc-meta RuntimeMapMeta)
+                assert= (Result :ok rows)
+                  try-decode-map-as enc-rows $ List RuntimeMapMeta
+                assert= (Result :ok ok-meta)
+                  try-decode-map-as enc-ok $ Result RuntimeMapMeta String
+              :tags $ #{} :core :unit
         'ends-with? $ %{} 'CodeEntry
           :doc "|internal function for checking string suffix\nSyntax: (ends-with? s suffix)\nParams: s (string), suffix (string)\nReturns: boolean\nReturns true if string ends with suffix"
           :code $ quote &runtime-implementation
@@ -17701,7 +17728,10 @@
               (:err message)
                 assert= true $ string? message
               (:ok _) false
-          :schema $ quote $ Fn Dynamic Dynamic (-> Dynamic) (:open :decode)
+          :schema $ quote $ Fn Dynamic Syntax
+            -> $ Result T String
+            :generics T
+            :open :decode
           :tags $ #{} :builtin :data :syntax
           :tests $ []
             %{} 'TestEntry (:name |result-contract)
@@ -17919,6 +17949,50 @@
                     assert= true $ .includes? msg |$.body
                   (:ok _) (raise "|expected non-serializable struct to fail")
               :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |decodes-closed-json-and-edn-boundaries)
+              :code $ quote $ let
+                  json-ok $ json:parse "|{\"key\":\"count\",\"value\":42}"
+                  edn-ok $ edn:parse "|{} (1 |int-key) (:tag :ok) (:items (#{} :a nil))"
+                  json-bad $ json:parse "|{\"key\":\"count\",\"value\":\"bad\"}"
+                match json-ok
+                  (:ok jv)
+                    let
+                        decoded $ try-decode-map-as jv $ MapEntry String Number
+                      assert-type decoded $ Result (MapEntry String Number) String
+                      match decoded
+                        (:ok entry)
+                          do
+                            assert= |count $ :key entry
+                            assert= 42 $ :value entry
+                        (:err msg) (raise msg)
+                  (:err msg) (raise msg)
+                match edn-ok
+                  (:ok ev)
+                    let
+                        decoded $ try-decode-map-as ev EdnValue
+                      assert-type decoded $ Result EdnValue String
+                      match decoded
+                        (:ok v)
+                          match v
+                            (:map m)
+                              do
+                                assert=
+                                  Some $ EdnValue :string |int-key
+                                  get m $ EdnValue :number 1
+                                assert=
+                                  Some $ EdnValue :tag |ok
+                                  get m $ EdnValue :tag |tag
+                                assert=
+                                  Some $ EdnValue :set $ #{} (EdnValue :tag |a) (EdnValue :nil)
+                                  get m $ EdnValue :tag |items
+                            _ $ raise "|expected EdnValue :map"
+                        (:err msg) (raise msg)
+                  (:err msg) (raise msg)
+                match json-bad
+                  (:ok jv)
+                    assert= true $ .err? $ try-decode-map-as jv (MapEntry String Number)
+                  (:err msg) (raise msg)
+              :tags $ #{} :core :unit
         'try-js $ %{} 'CodeEntry
           :doc "|Capture JavaScript host exceptions (synchronous throws, host property getter throws, and async `calcit.js/js-await` Promise rejections) inside a `:js-ffi` adapter and return `Result<T, String>`. Syntax: (try-js body). Unavailable on Native, WASM/WASI, and `--static-core`."
           :code $ quote &runtime-implementation
@@ -17958,7 +18032,9 @@
               (:err message)
                 assert= true $ string? message
               (:ok _) false
-          :schema $ quote $ Fn String Dynamic (-> Dynamic) (:open :decode)
+          :schema $ quote $ Fn String Syntax
+            -> $ Result T String
+            :generics T
           :tags $ #{} :builtin :data :syntax
           :tests $ []
             %{} 'TestEntry (:name |result-contract)

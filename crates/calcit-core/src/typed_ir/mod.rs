@@ -20,7 +20,7 @@ use crate::program;
 mod ast;
 mod audit;
 pub(crate) mod call_inference;
-mod data_shape;
+pub(crate) mod data_shape;
 mod desugar;
 mod hof_specialize;
 mod js_ffi;
