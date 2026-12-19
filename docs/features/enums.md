@@ -304,7 +304,7 @@ let
 
 ## 按运行时类型分派与封闭多态
 
-`data-view` 与 `Data` 运行时分派辅助已在 `0.62.0` 移除；涉及动态输入时，优先使用封闭的 `edn:parse`（`EdnValue`）、`json:parse`（`JsonValue`）、`try-decode-map-as`，或用 `Any`（`any:box` / `any:downcast`）在封闭类型间传递。
+`data-view` 已在 `0.62.0` 移除，`calcit.core/Data` 仅作为遗留描述符保留以便兼容，计划在后续非 patch 版本移除。涉及动态输入时，优先使用封闭的 `edn:parse`（`EdnValue`）、`json:parse`（`JsonValue`）、`try-decode-map-as`，或用 `Any`（`any:box` / `any:downcast`）与 `(Dyn Trait)` 在封闭类型间传递。
 
 ### `type-of`（已在 `0.62.0` 移除）
 

@@ -5937,14 +5937,14 @@
               assert= "|(&dyn Countable)" $ &str $ &list:nth xs 0
             :tags $ #{} :core :unit
         'Data $ %{} 'CodeEntry
-          :doc "|Closed nominal view of an open value. Scalar and collection variants retain one level of type evidence. Function, enum, struct and ref payloads remain Dynamic; other contains values outside the named categories, including definitions and buffers."
+          :doc "|Legacy descriptor retained for compatibility after data-view was removed in 0.62.0; scheduled for removal in a future non-patch release. :fn and :struct use AnyFn/AnyStruct. Remaining Dynamic positions are kept only for legacy runtime classification (list/map/set can hold non-EDN values, AnyEnum was removed in 0.63.0, ref requires alias safety, and other is an open catch-all). Prefer EdnValue (edn:parse), JsonValue (json:parse), try-decode-map-as, Any (any:box/any:downcast), or (Dyn Trait) in new code."
           :code $ quote $ defenum Data (:nil) (:bool Bool) (:number Number) (:string String) (:tag Tag) (:symbol Symbol)
             :list $ List Dynamic
             :map $ Map Dynamic Dynamic
             :set $ Set Dynamic
-            :fn Dynamic
+            :fn AnyFn
             :enum Dynamic
-            :struct Dynamic
+            :struct AnyStruct
             :ref Dynamic
             :other Dynamic
           :examples $ []
@@ -7027,10 +7027,11 @@
           :code $ quote $ defstruct RuntimeMapMeta (:kind Tag)
           :examples $ []
           :schema $ quote Struct
-        'RuntimeMapResponse $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct RuntimeMapResponse (:code Number)
+        'RuntimeMapResponse $ %{} 'CodeEntry
+          :doc "|Internal codec fixture struct for encode-map-as/decode-map-as tests. Payload type T is parameterized so typed responses preserve their wire map shape without a Dynamic field."
+          :code $ quote $ defstruct RuntimeMapResponse (:generics T) (:code Number)
             :message $ Option String
-            :body Dynamic
+            :body T
             :meta $ Option RuntimeMapMeta
           :examples $ []
           :schema $ quote Struct
@@ -9037,7 +9038,7 @@
                 response $ decode-map-as
                   {} (:code 200) (:message |ok)
                     :body $ {} $ :kind :json
-                  , RuntimeMapResponse
+                  RuntimeMapResponse $ Map Tag Tag
               assert= 200 $ :code response
               assert= (Some |ok) (:message response)
             quote $ assert=
@@ -9046,7 +9047,7 @@
                 {} (:code 202)
                   :meta $ {} $ :kind :nested
                   :body $ {} $ :kind :json
-                , RuntimeMapResponse
+                RuntimeMapResponse $ Map Tag Tag
           :schema $ quote $ Fn Dynamic Dynamic (-> Dynamic) (:open :decode)
           :tags $ #{} :builtin :internal :meta :syntax
           :tests $ []
@@ -9056,11 +9057,11 @@
                     response $ decode-map-as
                       {} (:code 200) (:message |ok)
                         :body $ {} $ :kind :json
-                      , RuntimeMapResponse
+                      RuntimeMapResponse $ Map Tag Tag
                     missing $ decode-map-as
                       {} (:code 204)
                         :body $ {} $ :kind :json
-                      , RuntimeMapResponse
+                      RuntimeMapResponse $ Map Tag Tag
                   assert= 200 $ :code response
                   assert= (Some |ok) (:message response)
                   assert= None $ :message missing
@@ -9072,7 +9073,7 @@
                       {} (:code 201)
                         :message $ Some |already
                         :body $ {} $ :kind :json
-                      , RuntimeMapResponse
+                      RuntimeMapResponse Dynamic
                   assert= 201 $ :code response
                   assert= (Some |already) (:message response)
                   assert= true $ map? $ :body response
@@ -9083,14 +9084,14 @@
                   {} (:code 202)
                     :meta $ {} $ :kind :nested
                     :body $ {} $ :kind :json
-                  , RuntimeMapResponse
+                  RuntimeMapResponse $ Map Tag Tag
                 assert=
                   Some $ RuntimeMapMeta :kind :nested
                   :meta $ decode-map-as
                     {} (:code 202)
                       :meta $ {} $ :kind :nested
                       :body $ {} $ :kind :json
-                    , RuntimeMapResponse
+                    RuntimeMapResponse $ Map Tag Tag
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |decodes-inside-typed-first)
               :code $ quote $ assert= |abc
@@ -10486,35 +10487,37 @@
               {} (:code 200) (:message |ok)
                 :body $ {} $ :kind :json
               encode-map-as
-                %{} RuntimeMapResponse (:code 200)
-                  :message $ Some |ok
-                  :body $ {} $ :kind :json
-                  :meta None
-                , RuntimeMapResponse
+                RuntimeMapResponse :code 200 :message (Some |ok) :body
+                  {} $ :kind :json
+                  , :meta None
+                RuntimeMapResponse $ Map Tag Tag
           :schema $ quote $ Fn T Dynamic (-> Dynamic) (:generics T) (:open :decode)
           :tags $ #{} :builtin :internal :meta :syntax
           :tests $ []
             %{} 'TestEntry (:name |round-trips-struct-and-option)
               :code $ quote $ do
                 let
-                    full $ %{} RuntimeMapResponse (:code 202)
-                      :message $ Some |ok
-                      :body $ {} $ :kind :json
-                      :meta $ Some $ %{} RuntimeMapMeta (:kind :nested)
-                    missing $ %{} RuntimeMapResponse (:code 204) (:message None)
-                      :body $ {} $ :kind :json
-                      :meta None
+                    full $ RuntimeMapResponse :code 202 :message (Some |ok) :body
+                      {} $ :kind :json
+                      , :meta $ Some (RuntimeMapMeta :kind :nested)
+                    missing $ RuntimeMapResponse :code 204 :message None :body
+                      {} $ :kind :json
+                      , :meta None
                   assert=
                     {} (:code 202) (:message |ok)
                       :body $ {} $ :kind :json
                       :meta $ {} $ :kind :nested
-                    encode-map-as full RuntimeMapResponse
+                    encode-map-as full $ RuntimeMapResponse $ Map Tag Tag
                   assert=
                     {} (:code 204)
                       :body $ {} $ :kind :json
-                    encode-map-as missing RuntimeMapResponse
-                  assert= full $ decode-map-as (encode-map-as full RuntimeMapResponse) RuntimeMapResponse
-                  assert= missing $ decode-map-as (encode-map-as missing RuntimeMapResponse) RuntimeMapResponse
+                    encode-map-as missing $ RuntimeMapResponse $ Map Tag Tag
+                  assert= full $ decode-map-as
+                    encode-map-as full $ RuntimeMapResponse $ Map Tag Tag
+                    RuntimeMapResponse $ Map Tag Tag
+                  assert= missing $ decode-map-as
+                    encode-map-as missing $ RuntimeMapResponse $ Map Tag Tag
+                    RuntimeMapResponse $ Map Tag Tag
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |encodes-structs-inside-enum-payloads)
               :code $ quote $ do
@@ -17739,6 +17742,63 @@
                 assert= true $ .err? $ try-decode-map-as wrong-field-type RuntimeMapMeta
                 assert= true $ .err? $ try-decode-map-as extra-field RuntimeMapMeta
               :tags $ #{} :core :stage22 :unit
+            %{} 'TestEntry
+              :name |parameterized-runtime-map-response-edn-and-errors
+              :code $ quote $ let
+                  meta $ RuntimeMapMeta :kind :nested
+                  payload $ {} (1 |int-key) (:tag-val :ok)
+                    :sym-val $ quote foo
+                    :set-val $ #{} :a 2
+                    :nil-val nil
+                  raw $ {} (:code 200) (:message |ok) (:body payload)
+                    :meta $ {} $ :kind :nested
+                  decoded $ try-decode-map-as raw $ RuntimeMapResponse EdnValue
+                  bad-code $ {} (:code |bad) (:body nil)
+                  bad-fn $ {} (:code 200) (:body inc)
+                  bad-struct $ {} (:code 200) (:body meta)
+                assert-type decoded $ Result (RuntimeMapResponse EdnValue) String
+                match decoded
+                  (:ok resp)
+                    do
+                      assert= 200 $ :code resp
+                      assert= (Some |ok) (:message resp)
+                      assert= (Some meta) (:meta resp)
+                      match (:body resp)
+                        (:map m)
+                          do
+                            assert=
+                              Some $ EdnValue :string |int-key
+                              get m $ EdnValue :number 1
+                            assert=
+                              Some $ EdnValue :tag |ok
+                              get m $ EdnValue :tag |tag-val
+                            assert=
+                              Some $ EdnValue :symbol |foo
+                              get m $ EdnValue :tag |sym-val
+                            assert=
+                              Some $ EdnValue :set $ #{} (EdnValue :tag |a) (EdnValue :number 2)
+                              get m $ EdnValue :tag |set-val
+                            assert=
+                              Some $ EdnValue :nil
+                              get m $ EdnValue :tag |nil-val
+                        _ $ raise "|expected EdnValue :map"
+                  (:err msg) (raise msg)
+                match
+                  try-decode-map-as bad-code $ RuntimeMapResponse EdnValue
+                  (:err msg)
+                    assert= true $ .includes? msg |$.code
+                  (:ok _) (raise "|expected invalid code to fail")
+                match
+                  try-decode-map-as bad-fn $ RuntimeMapResponse EdnValue
+                  (:err msg)
+                    assert= true $ .includes? msg |$.body
+                  (:ok _) (raise "|expected non-serializable fn to fail")
+                match
+                  try-decode-map-as bad-struct $ RuntimeMapResponse EdnValue
+                  (:err msg)
+                    assert= true $ .includes? msg |$.body
+                  (:ok _) (raise "|expected non-serializable struct to fail")
+              :tags $ #{} :core :unit
         'try-js $ %{} 'CodeEntry
           :doc "|Capture JavaScript host exceptions (synchronous throws, host property getter throws, and async `calcit.js/js-await` Promise rejections) inside a `:js-ffi` adapter and return `Result<T, String>`. Syntax: (try-js body). Unavailable on Native, WASM/WASI, and `--static-core`."
           :code $ quote &runtime-implementation
@@ -17808,6 +17868,54 @@
                     parse-cirru-edn-as "|[] |a |b" $ List String
                     , 1
                   , |
+              :tags $ #{} :core :unit
+            %{} 'TestEntry
+              :name |parameterized-runtime-map-response-roundtrip-and-errors
+              :code $ quote $ let
+                  tag-resp $ try-parse-cirru-edn-as "|%{} :RuntimeMapResponse (:code 200) (:message (%:: :Option :some |ok)) (:body ({} (:kind :json))) (:meta (%:: :Option :none))" $ RuntimeMapResponse (Map Tag Tag)
+                  edn-resp $ try-parse-cirru-edn-as "|%{} :RuntimeMapResponse (:code 201) (:message (%:: :Option :none)) (:body ({} (1 |num) (:tags (#{} :a nil)))) (:meta (%:: :Option :some (%{} :RuntimeMapMeta (:kind :wire))))" $ RuntimeMapResponse EdnValue
+                  bad-resp $ try-parse-cirru-edn-as "|%{} :RuntimeMapResponse (:code |oops) (:message (%:: :Option :none)) (:body nil) (:meta (%:: :Option :none))" $ RuntimeMapResponse EdnValue
+                  plain-map-resp $ try-parse-cirru-edn-as "|{} (:code 200) (:body nil)" $ RuntimeMapResponse EdnValue
+                assert-type tag-resp $ Result
+                  RuntimeMapResponse $ Map Tag Tag
+                  , String
+                assert-type edn-resp $ Result (RuntimeMapResponse EdnValue) String
+                match tag-resp
+                  (:ok resp)
+                    do
+                      assert= 200 $ :code resp
+                      assert= (Some |ok) (:message resp)
+                      assert=
+                        {} $ :kind :json
+                        :body resp
+                      assert= None $ :meta resp
+                  (:err msg) (raise msg)
+                match edn-resp
+                  (:ok resp)
+                    do
+                      assert= 201 $ :code resp
+                      assert=
+                        Some $ RuntimeMapMeta :kind :wire
+                        :meta resp
+                      match (:body resp)
+                        (:map m)
+                          do
+                            assert=
+                              Some $ EdnValue :string |num
+                              get m $ EdnValue :number 1
+                            assert=
+                              Some $ EdnValue :set $ #{} (EdnValue :tag |a) (EdnValue :nil)
+                              get m $ EdnValue :tag |tags
+                        _ $ raise "|expected EdnValue :map"
+                  (:err msg) (raise msg)
+                match bad-resp
+                  (:err msg)
+                    assert= true $ or (.includes? msg |$.code) (.includes? msg "|struct type or fields")
+                  (:ok _) (raise "|expected invalid code to fail")
+                match plain-map-resp
+                  (:err msg)
+                    assert= true $ or (.includes? msg "|expected struct :RuntimeMapResponse") (.includes? msg "|struct type or fields")
+                  (:ok _) (raise "|expected plain map to be rejected for struct")
               :tags $ #{} :core :unit
         'try-parse-cirru-list $ %{} 'CodeEntry
           :doc "|Parse a Cirru expression list as Result<List,String>; errors are returned instead of raised. Prefer the .parse-cirru-list String method in user code."

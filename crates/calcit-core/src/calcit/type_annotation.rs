@@ -1829,11 +1829,14 @@ impl CalcitTypeAnnotation {
 
   fn type_ref_matches_struct_definition(name: &str, expected: &Arc<CalcitStructDef>) -> Option<bool> {
     let normalized = name.trim_start_matches('\'').trim_start_matches(':');
-    let resolved = Self::TypeRef(Arc::from(normalized), Arc::new(vec![])).resolve_to_struct();
-    if let Some(actual) = resolved.map(Arc::new)
+    let probe = Self::TypeRef(Arc::from(normalized), Arc::new(vec![]));
+    if let Some(actual) = probe.resolve_to_struct().map(Arc::new)
       && let Some(matches) = Self::struct_nominal_match(&actual, expected)
     {
       return Some(matches);
+    }
+    if probe.resolve_to_enum().is_some() {
+      return Some(false);
     }
     expected
       .definition_ref
@@ -1844,11 +1847,14 @@ impl CalcitTypeAnnotation {
 
   fn type_ref_matches_enum_definition(name: &str, expected: &Arc<CalcitEnumDef>) -> Option<bool> {
     let normalized = name.trim_start_matches('\'').trim_start_matches(':');
-    let resolved = Self::TypeRef(Arc::from(normalized), Arc::new(vec![])).resolve_to_enum();
-    if let Some(actual) = resolved.map(Arc::new)
+    let probe = Self::TypeRef(Arc::from(normalized), Arc::new(vec![]));
+    if let Some(actual) = probe.resolve_to_enum().map(Arc::new)
       && let Some(matches) = Self::enum_nominal_match(&actual, expected)
     {
       return Some(matches);
+    }
+    if probe.resolve_to_struct().is_some() {
+      return Some(false);
     }
     expected
       .definition_ref()
