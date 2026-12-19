@@ -17824,8 +17824,9 @@
               :tags $ #{} :unit
             %{} 'TestEntry (:name |decoded-ref-keeps-original-alias-open)
               :code $ quote $ let
-                  xs $ assert-type ([] 1) (List Dynamic)
-                  original $ ref $ &list:nth xs 0
+                  xs $ assert-type ([] 1 |x) (List Dynamic)
+                  idx $ if (= 1 1) 0 1
+                  original $ ref $ &list:nth xs idx
                   alias original
                 match
                   try-decode-map-as original $ Ref Number
@@ -17842,8 +17843,9 @@
               :tags $ #{} :ref-alias-boundary :unit
             %{} 'TestEntry (:name |rejected-ref-decode-preserves-original)
               :code $ quote $ let
-                  xs $ assert-type ([] |bad) (List Dynamic)
-                  original $ ref $ &list:nth xs 0
+                  xs $ assert-type ([] |bad 1) (List Dynamic)
+                  idx $ if (= 1 1) 0 1
+                  original $ ref $ &list:nth xs idx
                   alias original
                 match
                   try-decode-map-as original $ Ref Number
