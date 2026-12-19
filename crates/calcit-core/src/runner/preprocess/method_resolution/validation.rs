@@ -101,7 +101,7 @@ pub(in super::super) fn retired_trait_reachable_method_migration(
   match (receiver, method_name) {
     (
       CalcitTypeAnnotation::String | CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::Set(_),
-      "count",
+      "count" | "contains?",
     )
     | (CalcitTypeAnnotation::List(_), "add" | "nth")
     | (CalcitTypeAnnotation::Map(_, _), "includes?") => retired_method_migration(receiver, method_name),

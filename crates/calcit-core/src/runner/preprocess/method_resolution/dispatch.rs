@@ -357,11 +357,41 @@ pub(in super::super) fn resolve_impl_method<'a>(
       entry: candidate.entry,
     });
   }
+  if candidates.len() > 1
+    && let Some(builtin) = candidates.iter().find(|candidate| is_builtin_method_candidate(type_ref, candidate))
+    && candidates.iter().all(|candidate| is_core_table_candidate(type_ref, candidate))
+  {
+    return ImplMethodResolution::Selected(ImplMethodCandidate {
+      impl_value: builtin.impl_value,
+      entry: builtin.entry,
+    });
+  }
   match candidates.len() {
     0 => ImplMethodResolution::Missing,
     1 => ImplMethodResolution::Selected(candidates.into_iter().next().expect("checked one candidate")),
     _ => ImplMethodResolution::Ambiguous(candidates),
   }
+}
+
+fn is_core_table_candidate(type_ref: &CalcitTypeAnnotation, candidate: &ImplMethodCandidate<'_>) -> bool {
+  let core_symbol = if type_ref.resolve_to_struct().is_some() {
+    Some("&core-struct-impls")
+  } else if type_ref.resolve_to_enum().is_some() {
+    Some("&core-enum-impls")
+  } else if let Some(schema) = type_ref.resolve_schema_alias() {
+    return is_core_table_candidate(schema.as_ref(), candidate);
+  } else {
+    None
+  };
+  core_symbol.is_some_and(|symbol| {
+    resolve_core_impls(symbol).is_some_and(|impls| {
+      impls.iter().any(|builtin| {
+        builtin.name() == candidate.impl_value.name()
+          && Arc::ptr_eq(&builtin.fields, &candidate.impl_value.fields)
+          && Arc::ptr_eq(&builtin.values, &candidate.impl_value.values)
+      })
+    })
+  })
 }
 
 pub(in super::super) fn is_builtin_method_candidate(type_ref: &CalcitTypeAnnotation, candidate: &ImplMethodCandidate<'_>) -> bool {

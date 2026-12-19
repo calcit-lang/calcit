@@ -144,7 +144,6 @@ fn specialize_core_expected_types_inner(
     return None;
   }
   let required_arity = match fn_info.name.as_ref() {
-    "contains?" => 2,
     "assoc" | "update" => 3,
     _ => return None,
   };
@@ -156,11 +155,6 @@ fn specialize_core_expected_types_inner(
   let expanded_receiver = CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type);
 
   match fn_info.name.as_ref() {
-    "contains?" => {
-      let mut specialized = expected_types.to_vec();
-      specialized[1] = super::super::public_contains_key_type(receiver, &expanded_receiver, scope_types)?;
-      Some(specialized)
-    }
     "assoc" => specialize_assoc_expected_types(args, expanded_receiver.as_ref(), scope_types, expected_types),
     "update" => specialize_update_expected_types(args, expanded_receiver.as_ref(), scope_types, expected_types),
     _ => None,

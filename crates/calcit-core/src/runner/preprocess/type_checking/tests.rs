@@ -539,40 +539,6 @@ fn specialize_collection_sort_relates_comparator_to_members() {
 }
 
 #[test]
-fn specialize_contains_uses_collection_key_or_member_type() {
-  let fn_info = make_core_fn(
-    "contains?",
-    vec![crate::calcit::DYNAMIC_TYPE.clone(), crate::calcit::DYNAMIC_TYPE.clone()],
-  );
-  let number = Arc::new(CalcitTypeAnnotation::Number);
-  let string = Arc::new(CalcitTypeAnnotation::String);
-
-  let list_args = CalcitList::from(&[
-    make_local("items", Arc::new(CalcitTypeAnnotation::List(string.clone()))),
-    Calcit::Tag(EdnTag::new("bad")),
-  ]);
-  let list_specialized = specialize_core_expected_types(&fn_info, &list_args, &ScopeTypes::new(), &fn_info.arg_types)
-    .expect("list key lookup should specialize");
-  assert_eq!(list_specialized[1], number);
-
-  let map_args = CalcitList::from(&[
-    make_local("counts", Arc::new(CalcitTypeAnnotation::Map(string.clone(), number.clone()))),
-    Calcit::Number(0.0),
-  ]);
-  let map_specialized = specialize_core_expected_types(&fn_info, &map_args, &ScopeTypes::new(), &fn_info.arg_types)
-    .expect("map key lookup should specialize");
-  assert_eq!(map_specialized[1], string);
-
-  let set_args = CalcitList::from(&[
-    make_local("ids", Arc::new(CalcitTypeAnnotation::Set(number.clone()))),
-    Calcit::Tag(EdnTag::new("bad")),
-  ]);
-  let set_specialized = specialize_core_expected_types(&fn_info, &set_args, &ScopeTypes::new(), &fn_info.arg_types)
-    .expect("set membership should specialize");
-  assert_eq!(set_specialized[1], number);
-}
-
-#[test]
 fn specialize_assoc_uses_collection_key_and_value_types() {
   let fn_info = make_core_fn(
     "assoc",

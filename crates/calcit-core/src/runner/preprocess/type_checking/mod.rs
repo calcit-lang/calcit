@@ -36,7 +36,8 @@ use arg_loop::{
 
 pub(super) use bounds::{check_enum_method_where_bounds, check_fn_where_bounds};
 use bounds::{
-  check_generic_trait_bounds, check_generic_trait_bounds_with_declared, is_core_direct_struct_update_call, is_core_tuple_nth_call,
+  check_generic_trait_bounds, check_generic_trait_bounds_with_declared, is_core_direct_struct_update_call,
+  is_core_public_predicate_method_call, is_core_tuple_nth_call,
 };
 
 pub(crate) use call_checks::{

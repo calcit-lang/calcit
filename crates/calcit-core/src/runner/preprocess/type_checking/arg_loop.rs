@@ -194,6 +194,7 @@ pub(super) fn check_arg_types_loop_with_declared<F>(
         expected_type.clone()
       };
       let input_proof = proof.prove(&actual_type, &expected_for_proof);
+      let mut resolved_assoc_from_never = false;
       let compatible = if expected_type.resolve_to_nonoptional_fn().is_some() {
         // The call proof was prepared from every argument's safe input
         // evidence. A callback return may validate an already-bound output
@@ -204,7 +205,16 @@ pub(super) fn check_arg_types_loop_with_declared<F>(
         let expected_for_compat = if !ctx.where_bounds.is_empty()
           && expected_type.any_component(|node| matches!(node, CalcitTypeAnnotation::AssocType(_, _, _)))
         {
-          expected_type.substitute_type_vars_with_where_bounds(&candidate, ctx.where_bounds)
+          let mut assoc_bindings = candidate.clone();
+          for bound in ctx.where_bounds {
+            if !assoc_bindings.contains_key(&bound.name)
+              && super::bounds::bound_solely_by_never(ctx.args, ctx.expected_types, None, ctx.scope_types, &bound.name)
+            {
+              assoc_bindings.insert(bound.name.clone(), crate::calcit::type_annotation::NEVER_TYPE.clone());
+              resolved_assoc_from_never = true;
+            }
+          }
+          expected_type.substitute_type_vars_with_where_bounds(&assoc_bindings, ctx.where_bounds)
         } else {
           expected_type.clone()
         };
@@ -220,7 +230,7 @@ pub(super) fn check_arg_types_loop_with_declared<F>(
       };
       // A definite contradiction cannot be accepted by the migration relation;
       // unresolved boundaries retain their existing ordinary-checking policy.
-      if (input_proof.is_mismatch() || !compatible)
+      if ((!resolved_assoc_from_never && input_proof.is_mismatch()) || !compatible)
         && !(!expected_type.contains_type_var()
           && !may_rebind_local(arg)
           && expression_is_proven_for(arg, expected_type, ctx.scope_types, false))

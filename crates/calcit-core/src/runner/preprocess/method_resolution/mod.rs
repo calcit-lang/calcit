@@ -14,8 +14,8 @@ mod macro_contracts;
 mod validation;
 
 pub(super) use contracts::{
-  PredicateTarget, checked_predicate_method, describe_type, find_method_entry_for_type, public_contains_key_type,
-  public_predicate_dispatch, scoped_static_method_contract, static_method_contract_with_impls,
+  PredicateTarget, checked_predicate_method, describe_type, find_method_entry_for_type, public_predicate_dispatch,
+  scoped_static_method_contract, static_method_contract_with_impls,
 };
 pub use contracts::{
   StaticMethodContract, StaticMethodDescriptor, core_function_accepts_receiver, static_method_contract, static_method_contracts,

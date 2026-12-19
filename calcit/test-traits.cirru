@@ -1791,27 +1791,24 @@
               :tags $ #{} :empty-dispatch-boundary :trait :unit
             %{} 'TestEntry (:name |empty-rejects-non-bool-and-nil)
               :code $ quote $ let
-                  from-open $ fn (value)
-                    hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
-                    empty? value
-                assert= true $ from-open $ []
-                assert= true $ throws? $ from-open (EmptyProbe :item 1)
-                assert= true $ throws? $ from-open &unit
+                  empty-fns $ assert-type ([] empty?) (List Dynamic)
+                  dyn-empty $ assert-type (&list:nth empty-fns 0)
+                    Fn Dynamic (-> Bool) (:open :reflect)
+                assert= true $ dyn-empty $ []
+                assert= true $ throws? $ dyn-empty (EmptyProbe :item 1)
+                assert= true $ throws? $ dyn-empty &unit
               :tags $ #{} :empty-dispatch-boundary :trait :unit
             %{} 'TestEntry (:name |contains-rejects-non-bool-and-open-key)
               :code $ quote $ let
-                  has-open-index $ fn (value key)
-                    hint-fn $ Fn Dynamic Dynamic (-> Bool) (:open :reflect)
-                    contains? value key
-                  from-open $ fn (value key)
-                    hint-fn $ Fn Dynamic Dynamic (-> Bool) (:open :reflect)
-                    contains? value key
-                assert= true $ from-open
+                  contains-fns $ assert-type ([] contains?) (List Dynamic)
+                  dyn-contains $ assert-type (&list:nth contains-fns 0)
+                    Fn Dynamic Dynamic (-> Bool) (:open :reflect)
+                assert= true $ dyn-contains
                   {} $ :a 1
                   , :a
-                assert= true $ throws? $ from-open (ContainsProbe :item 1) 0
-                assert= true $ throws? $ has-open-index (Some 1) |bad-key
-                assert= true $ throws? $ from-open &unit 0
+                assert= true $ throws? $ dyn-contains (ContainsProbe :item 1) 0
+                assert= true $ throws? $ dyn-contains (Some 1) |bad-key
+                assert= true $ throws? $ dyn-contains &unit 0
               :tags $ #{} :contains-dispatch-boundary :trait :unit
             %{} 'TestEntry (:name |contains-keeps-argument-errors)
               :code $ quote $ let

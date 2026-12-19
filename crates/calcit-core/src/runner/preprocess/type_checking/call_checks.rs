@@ -806,6 +806,7 @@ pub(crate) fn check_user_fn_arg_types(
   check_warnings: &RefCell<Vec<LocatedWarning>>,
 ) {
   if super::super::checked_call_contract::check_collection_update_call(fn_info, head_form, args, scope_types, call_info, check_warnings)
+    || is_core_public_predicate_method_call(fn_info, args, call_info.file_ns, scope_types)
   {
     return;
   }
