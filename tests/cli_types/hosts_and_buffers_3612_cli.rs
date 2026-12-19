@@ -261,3 +261,37 @@ fn parameterized_buf_list_checks_and_rejects_heterogeneous_writes() {
     );
   }
 }
+
+#[test]
+fn native_dylib_async_fn_returns_native_async_capability_for_ffi_task() {
+  let source = r#"
+{}
+  :package |demo
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:mode :native) (:target :native)
+      :modules $ []
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+      :defs $ {}
+        'ok-call-dylib-edn-fn-task $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-call-dylib-edn-fn-task (cb)
+            ffi:task $ &call-dylib-edn-fn |/tmp/libdemo |watch cb
+          :schema $ quote $ Fn (Fn String (-> Unit)) (-> FfiTask) (:features :io)
+        'ok-try-call-dylib-edn-fn-task $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-try-call-dylib-edn-fn-task (cb)
+            match (&try-call-dylib-edn-fn |/tmp/libdemo |watch cb)
+              (:ok cap) (Result :ok (ffi:task cap))
+              (:err msg) (Result :err msg)
+          :schema $ quote $ Fn (Fn String (-> Unit)) (-> (Result FfiTask String)) (:features :io)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#;
+  let outcome = check_all_defs_edn(source);
+  let text = format_check_diagnostics(&outcome);
+  assert!(outcome.is_ok(), "{text}");
+  assert_def_passed(&outcome, "demo.main", "ok-call-dylib-edn-fn-task");
+  assert_def_passed(&outcome, "demo.main", "ok-try-call-dylib-edn-fn-task");
+}
