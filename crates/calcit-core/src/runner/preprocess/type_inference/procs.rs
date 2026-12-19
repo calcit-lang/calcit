@@ -228,6 +228,16 @@ pub(super) fn infer_proc_call_return_type(
   {
     return Some(field_type);
   }
+  if matches!(proc, CalcitProc::NativeEnumNth)
+    && let Some(slot_type) = infer_enum_nth_type(xs, scope_types)
+  {
+    return Some(slot_type);
+  }
+  if matches!(proc, CalcitProc::NativeEnumParams)
+    && let Some(params_type) = infer_enum_params_type(xs, scope_types)
+  {
+    return Some(params_type);
+  }
   if matches!(
     proc,
     CalcitProc::NativeStructAssoc | CalcitProc::NativeStructAssocAt | CalcitProc::NativeStructWith | CalcitProc::NativeStructWithAt

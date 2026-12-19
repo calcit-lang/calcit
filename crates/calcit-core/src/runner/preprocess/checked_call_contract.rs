@@ -220,6 +220,15 @@ pub(crate) fn resolve_bound_type_slot_chain(mut type_value: Arc<CalcitTypeAnnota
   type_value
 }
 
+pub(super) fn field_type_has_unbound_struct_var(field_type: &Arc<CalcitTypeAnnotation>, receiver_type: &CalcitTypeAnnotation) -> bool {
+  let field_vars = crate::calcit::type_annotation::free_type_variable_names(std::slice::from_ref(field_type));
+  if field_vars.is_empty() {
+    return false;
+  }
+  let receiver_vars = crate::calcit::type_annotation::free_type_variable_names(receiver_type.applied_nominal_args());
+  field_vars.iter().any(|name| !receiver_vars.contains(name))
+}
+
 fn is_source_function_form(arg: &Calcit) -> bool {
   matches!(
     arg,
@@ -552,7 +561,7 @@ fn resolve_checked_call_contract_inner(
         && let Some(field_name) = field_name
         && let Some(field_type) = super::type_inference::resolve_struct_field_type(receiver, field_name)
       {
-        let value_expected = if field_type.contains_type_var() && !receiver_type.contains_type_var() {
+        let value_expected = if field_type_has_unbound_struct_var(&field_type, receiver_type.as_ref()) {
           calcit::DYNAMIC_TYPE.clone()
         } else {
           field_type
@@ -624,9 +633,10 @@ fn resolve_checked_call_contract_inner(
           lowering: None,
         });
       };
-      // A field typed by the Struct's own parameter stays on the existing
-      // check; a callback must not get to choose that parameter.
-      if field_type.contains_type_var() {
+      // A field typed by an uninstantiated parameter of the Struct itself
+      // stays on the existing check; a callback must not get to choose that
+      // parameter. Caller-bound generics applied to the receiver are rigid.
+      if field_type_has_unbound_struct_var(&field_type, receiver_type.as_ref()) {
         return None;
       }
       Some(CheckedCallContract {

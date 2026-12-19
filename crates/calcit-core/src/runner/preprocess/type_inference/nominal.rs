@@ -143,19 +143,97 @@ pub(super) fn infer_struct_get_type(xs: &CalcitList, scope_types: &ScopeTypes) -
   infer_struct_field_type(struct_arg, field_name, scope_types)
 }
 
+pub(in super::super) fn non_negative_int_literal(arg: &Calcit) -> Option<usize> {
+  match arg {
+    Calcit::Number(n) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= usize::MAX as f64 => Some(*n as usize),
+    _ => None,
+  }
+}
+
 /// Infer the return type of `&struct:nth struct_value idx` by looking up the field type at the given index.
 pub(super) fn infer_struct_nth_type(xs: &CalcitList, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {
   if xs.len() < 3 {
     return None;
   }
   let struct_arg = xs.get(1)?;
-  let idx_arg = xs.get(2)?;
-  let idx = match idx_arg {
-    Calcit::Number(n) => *n as usize,
-    _ => return None,
-  };
+  let idx = non_negative_int_literal(xs.get(2)?)?;
   let type_info = resolve_type_value(struct_arg, scope_types)?;
   resolve_struct_field_type_by_index(type_info.as_ref(), idx)
+}
+
+/// Resolve substituted, declaration-qualified payload slot types for a nominal
+/// enum (excluding anonymous `(:: ...)` enums). Returns `None` when any slot
+/// retains an uninstantiated parameter from the enum declaration itself.
+pub(in super::super) fn resolve_enum_slot_types(
+  type_info: &Arc<CalcitTypeAnnotation>,
+  nth_index: Option<usize>,
+  collect_all_slots: bool,
+) -> Option<(CalcitEnumDef, Vec<Arc<CalcitTypeAnnotation>>)> {
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(type_info);
+  let enum_def = expanded.resolve_to_enum()?;
+  if CalcitTypeAnnotation::is_anonymous_enum_def(&enum_def) {
+    return None;
+  }
+  let qualified = enum_def.map_payload_types(|ty| resolve_enum_payload_type(&enum_def, ty.clone()));
+  let applied_args = expanded.applied_nominal_args();
+  let slots = if collect_all_slots {
+    let subst = crate::calcit::type_annotation::build_type_var_subst(qualified.generics(), applied_args);
+    qualified.payload_types_at_slot(None, &subst)
+  } else {
+    qualified.nth_payload_slot_types(applied_args, nth_index)?
+  };
+  let slot_vars = crate::calcit::type_annotation::free_type_variable_names(&slots);
+  if !slot_vars.is_empty() {
+    let applied_vars = crate::calcit::type_annotation::free_type_variable_names(applied_args);
+    if slot_vars.iter().any(|name| !applied_vars.contains(name)) {
+      return None;
+    }
+  }
+  Some((qualified, slots))
+}
+
+fn common_enum_slot_type(slots: &[Arc<CalcitTypeAnnotation>]) -> Option<Arc<CalcitTypeAnnotation>> {
+  let mut iter = slots.iter().cloned();
+  let mut common = iter.next()?;
+  for next in iter {
+    common = join_return_types(common, next)?;
+  }
+  (!matches!(common.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)).then_some(common)
+}
+
+/// Infer the return type of `&enum:nth enum_value idx` for nominal enums.
+/// Heterogeneous or dynamic multi-variant slots stay open (`None` -> `Dynamic`)
+/// rather than projecting to an arbitrary caller-chosen type.
+pub(super) fn infer_enum_nth_type(xs: &CalcitList, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {
+  if xs.len() < 3 {
+    return None;
+  }
+  let enum_arg = xs.get(1)?;
+  let idx_arg = xs.get(2)?;
+  let enum_type = resolve_type_value(enum_arg, scope_types)?;
+  let lit_idx = non_negative_int_literal(idx_arg);
+  if lit_idx == Some(0) {
+    let expanded = CalcitTypeAnnotation::expand_schema_alias(&enum_type);
+    let enum_def = expanded.resolve_to_enum()?;
+    if CalcitTypeAnnotation::is_anonymous_enum_def(&enum_def) {
+      return None;
+    }
+    return Some(Arc::new(CalcitTypeAnnotation::Tag));
+  }
+  let (_, slots) = resolve_enum_slot_types(&enum_type, lit_idx, false)?;
+  common_enum_slot_type(&slots)
+}
+
+/// Infer the element type of `&enum:params enum_value` when every payload
+/// across all variants shares one provable common type.
+pub(super) fn infer_enum_params_type(xs: &CalcitList, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {
+  if xs.len() < 2 {
+    return None;
+  }
+  let enum_type = resolve_type_value(xs.get(1)?, scope_types)?;
+  let (_, slots) = resolve_enum_slot_types(&enum_type, None, true)?;
+  let common = common_enum_slot_type(&slots)?;
+  Some(Arc::new(CalcitTypeAnnotation::List(common)))
 }
 
 pub(super) fn infer_struct_value_literal_type(xs: &CalcitList, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {

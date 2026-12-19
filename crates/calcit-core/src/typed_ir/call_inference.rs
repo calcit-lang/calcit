@@ -18,6 +18,7 @@ use super::hof_specialize::compose_fn_map_signature;
 use super::lower_expr::lower_expr;
 use super::lower_nominal::{
   collect_type_var_bindings, infer_homogeneous_type, resolve_enum_def_from_type, resolve_struct_field_by_index,
+  resolve_struct_field_by_name,
 };
 use super::lower_program::{
   extract_embedded_hint_fn_schema, fn_type_from_typed_fn, qualify_enum_def_in_ns, qualify_struct_def_in_ns, qualify_trait_def_in_ns,
@@ -279,8 +280,66 @@ fn infer_shortcut_fold_call_return(args: &[TypedExpr]) -> Option<Arc<CalcitTypeA
   }
 }
 
+pub(crate) fn project_typed_access_step(base_ty: &Arc<CalcitTypeAnnotation>, step: &TypedExpr) -> Option<Arc<CalcitTypeAnnotation>> {
+  use CalcitTypeAnnotation as T;
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(base_ty);
+  match expanded.as_ref() {
+    T::Struct(..) | T::TypeRef(..) if expanded.resolve_to_struct().is_some() => {
+      let tag = extract_literal_tag_expr(step)?;
+      resolve_struct_field_by_name(&expanded, tag.ref_str()).map(|(_, ty)| ty)
+    }
+    T::Map(key_ty, val_ty) if !matches!(key_ty.as_ref(), T::Never) => {
+      step.ty.as_ref().is_compatible_with(key_ty.as_ref()).then(|| val_ty.clone())
+    }
+    T::Tuple(slots) => {
+      let idx = step.as_non_negative_int_literal()?;
+      slots.get(idx).cloned()
+    }
+    T::List(elem_ty) => matches!(step.ty.as_ref(), T::Number | T::Numeric(_)).then(|| elem_ty.clone()),
+    T::String => matches!(step.ty.as_ref(), T::Number | T::Numeric(_)).then(|| Arc::new(T::String)),
+    _ if resolve_enum_def_from_type(&expanded).is_some() => {
+      let lit_idx = step.as_non_negative_int_literal()?;
+      if lit_idx == 0 {
+        let enum_def = resolve_enum_def_from_type(&expanded)?;
+        return (!CalcitTypeAnnotation::is_anonymous_enum_def(&enum_def)).then(|| Arc::new(T::Tag));
+      }
+      let enum_def = resolve_enum_def_from_type(&expanded)?;
+      homogeneous_enum_nth_types(&expanded, &enum_def, Some(lit_idx))
+    }
+    _ => None,
+  }
+}
+
+pub(crate) fn infer_typed_get_in_return(base_ty: &Arc<CalcitTypeAnnotation>, path: &TypedExpr) -> Option<Arc<CalcitTypeAnnotation>> {
+  use CalcitTypeAnnotation as T;
+  let steps: &[TypedExpr] = match &path.kind {
+    TypedExprKind::CallProc {
+      proc: CalcitProc::List,
+      args,
+    } => args,
+    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::TupleLiteral { elements } => elements,
+    _ => return None,
+  };
+  let mut current = base_ty.clone();
+  for step in steps {
+    if let T::Nullable(inner) = current.as_ref() {
+      current = inner.clone();
+    }
+    current = project_typed_access_step(&current, step)?;
+  }
+  if let T::Nullable(inner) = current.as_ref() {
+    current = inner.clone();
+  }
+  (!is_dynamic_expr_type(&current) && !matches!(current.as_ref(), T::Never | T::Nil)).then(|| T::core_option_type(current))
+}
+
 fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<Arc<CalcitTypeAnnotation>> {
   match (def, args) {
+    ("&get-raw", [base, key]) => {
+      let projected = project_typed_access_step(&base.ty, key)?;
+      (!is_dynamic_expr_type(&projected) && !matches!(projected.as_ref(), CalcitTypeAnnotation::Never)).then_some(projected)
+    }
+    ("&get-in", [base, path]) => infer_typed_get_in_return(&base.ty, path),
     ("concat", []) => Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never)))),
     ("concat", [first, ..]) => Some(first.ty.clone()),
     ("slice", [xs, ..]) => Some(xs.ty.clone()),
@@ -734,6 +793,7 @@ pub(super) fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Ar
     }
     NativeEnum => CalcitTypeAnnotation::anonymous_enum_type(),
     NativeEnumNth => infer_enum_nth_return_type(args),
+    NativeEnumParams => infer_enum_params_return_type(args),
     NativeEnumAssoc => args
       .first()
       .map(|a| a.ty.clone())
@@ -1019,6 +1079,30 @@ fn infer_enum_nth_return_type(args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation> {
   resolve_enum_def_from_type(&expanded)
     .and_then(|enum_def| homogeneous_enum_nth_types(&expanded, &enum_def, lit_idx))
     .unwrap_or_else(|| DYNAMIC_TYPE.clone())
+}
+
+fn infer_enum_params_return_type(args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation> {
+  let Some(enum_arg) = args.first() else {
+    return Arc::new(CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone()));
+  };
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(&enum_arg.ty);
+  let elem_ty = resolve_enum_def_from_type(&expanded)
+    .filter(|enum_def| !CalcitTypeAnnotation::is_anonymous_enum_def(enum_def))
+    .and_then(|enum_def| {
+      let subst = crate::calcit::type_annotation::build_type_var_subst(enum_def.generics(), expanded.applied_nominal_args());
+      let slot_tys: Vec<Arc<CalcitTypeAnnotation>> = enum_def
+        .payload_types_at_slot(None, &subst)
+        .iter()
+        .map(normalize_lexical_type_vars)
+        .collect();
+      if slot_tys.is_empty() {
+        return None;
+      }
+      let hom = infer_homogeneous_type(slot_tys.iter());
+      (!is_dynamic_expr_type(&hom) && !matches!(hom.as_ref(), CalcitTypeAnnotation::Never)).then_some(hom)
+    })
+    .unwrap_or_else(|| DYNAMIC_TYPE.clone());
+  Arc::new(CalcitTypeAnnotation::List(elem_ty))
 }
 
 fn infer_struct_to_map_return_type(args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation> {

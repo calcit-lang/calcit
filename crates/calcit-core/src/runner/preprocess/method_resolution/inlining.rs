@@ -146,6 +146,14 @@ pub(in super::super) fn try_specialize_polymorphic_call(
     return Some(Calcit::from(items));
   }
 
+  if fn_ns == calcit::CORE_NS
+    && fn_def == "update"
+    && processed_args.len() == 3
+    && let Some(lowered) = lower_static_struct_update(processed_args, &receiver_type, scope_types, file_ns)
+  {
+    return Some(lowered);
+  }
+
   let proc = match (fn_def, receiver_type.as_ref()) {
     // count
     ("count", T::List(_)) => NativeListCount,
@@ -919,6 +927,82 @@ pub(in super::super) fn static_struct_field_tag(field: &Calcit) -> Option<EdnTag
     Calcit::Str(name) => Some(EdnTag::from(name.as_ref())),
     _ => None,
   }
+}
+
+/// Lower `(update s :field f)` on a plain Struct with a statically known field
+/// to indexed `&struct:nth` + `&struct:assoc-at`, evaluating `s` and `f` once
+/// left-to-right. Generic structs keep their declared field type at compile
+/// time instead of hitting runtime dynamic validation against `'T`.
+fn lower_static_struct_update(
+  args: &CalcitList,
+  receiver_type: &Arc<CalcitTypeAnnotation>,
+  scope_types: &ScopeTypes,
+  file_ns: &str,
+) -> Option<Calcit> {
+  if !type_checking::is_direct_struct_receiver(receiver_type.as_ref())
+    || receiver_type.has_attached_trait_impl(&calcit::CalcitTrait::new_reference("calcit.core/Updatable"))
+  {
+    return None;
+  }
+  let receiver = args.first()?;
+  let Calcit::Tag(field_tag) = args.get(1)? else {
+    return None;
+  };
+  let updater = args.get(2)?;
+  let struct_def = receiver_type.resolve_to_struct()?;
+  let idx = struct_def.index_of(field_tag.ref_str())?;
+  let field_type = type_inference::resolve_struct_field_type(receiver_type.as_ref(), field_tag.ref_str())?;
+  // Keep uninstantiated struct parameters on the dynamic path until resolved.
+  if checked_call_contract::field_type_has_unbound_struct_var(&field_type, receiver_type.as_ref()) {
+    return None;
+  }
+  let make_temp = |role: &str, ty: Arc<CalcitTypeAnnotation>| -> Calcit {
+    static NEXT_TEMP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    let id = NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let sym: Arc<str> = Arc::from(format!("%calcit$hyg$struct_update_{role}_{id}"));
+    let idx = CalcitLocal::track_sym(&sym);
+    Calcit::Local(CalcitLocal {
+      idx,
+      sym,
+      info: Arc::new(CalcitSymbolInfo {
+        at_ns: Arc::from(file_ns),
+        at_def: Arc::from(GENERATED_DEF),
+      }),
+      location: None,
+      type_info: ty,
+    })
+  };
+  let target_ref = match receiver {
+    Calcit::Local(_) => receiver.to_owned(),
+    _ => make_temp("target", receiver_type.clone()),
+  };
+  let updater_type = resolve_type_value(updater, scope_types)
+    .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::from_function_parts(vec![field_type.clone()], field_type)));
+  let updater_ref = match updater {
+    Calcit::Local(_) => updater.to_owned(),
+    _ => make_temp("fn", updater_type),
+  };
+  let read_field = generated_call(vec![
+    Calcit::Proc(CalcitProc::NativeStructNth),
+    target_ref.to_owned(),
+    Calcit::Number(idx as f64),
+    Calcit::Tag(field_tag.to_owned()),
+  ]);
+  let next_value = generated_call(vec![updater_ref.to_owned(), read_field]);
+  let mut body = generated_call(vec![
+    Calcit::Proc(CalcitProc::NativeStructAssocAt),
+    target_ref.to_owned(),
+    Calcit::Number(idx as f64),
+    Calcit::Tag(field_tag.to_owned()),
+    next_value,
+  ]);
+  if !matches!(updater, Calcit::Local(_)) {
+    body = generated_let(updater_ref, updater.to_owned(), body, file_ns);
+  }
+  if !matches!(receiver, Calcit::Local(_)) {
+    body = generated_let(target_ref, receiver.to_owned(), body, file_ns);
+  }
+  Some(body)
 }
 
 /// Share static field lowering between direct/core calls and resolved methods.

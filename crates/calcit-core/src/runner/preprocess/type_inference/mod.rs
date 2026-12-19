@@ -64,15 +64,18 @@ use generics::{
   resolve_generic_return_type_parts_with_where_bounds,
 };
 
-pub(super) use nominal::{collect_struct_literal_values, infer_struct_value_annotation, resolve_struct_field_type};
+pub(super) use nominal::{
+  collect_struct_literal_values, infer_struct_value_annotation, non_negative_int_literal, resolve_enum_slot_types,
+  resolve_struct_field_type,
+};
 pub(crate) use nominal::{
   extract_field_name, infer_struct_field_type, resolve_enum_payload_type, resolve_enum_value, resolve_program_value_for_preprocess,
   resolve_struct_field_type_by_index, resolve_struct_value,
 };
 use nominal::{
-  infer_enum_annotation, infer_enum_annotation_with_proto, infer_enum_literal_type, infer_struct_get_type, infer_struct_literal_type,
-  infer_struct_nth_type, infer_struct_value_literal_type, infer_struct_value_literal_type_with_proto, resolve_enum_value_inner,
-  resolve_struct_value_inner,
+  infer_enum_annotation, infer_enum_annotation_with_proto, infer_enum_literal_type, infer_enum_nth_type, infer_enum_params_type,
+  infer_struct_get_type, infer_struct_literal_type, infer_struct_nth_type, infer_struct_value_literal_type,
+  infer_struct_value_literal_type_with_proto, resolve_enum_value_inner, resolve_struct_value_inner,
 };
 
 use procs::infer_proc_call_return_type;

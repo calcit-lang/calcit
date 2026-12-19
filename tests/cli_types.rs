@@ -23,6 +23,8 @@ mod empty_accumulator_cli;
 mod enum_tag_coercion_cli;
 #[path = "cli_types/expected_type_context_cli.rs"]
 mod expected_type_context_cli;
+#[path = "cli_types/field_projections_3605_cli.rs"]
+mod field_projections_3605_cli;
 #[path = "cli_types/generic_tuple_alias_cli.rs"]
 mod generic_tuple_alias_cli;
 #[path = "cli_types/incremental_analysis_cli.rs"]

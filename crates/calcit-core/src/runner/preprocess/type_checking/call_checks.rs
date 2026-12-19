@@ -187,6 +187,74 @@ pub(crate) fn check_proc_arg_types(
     return;
   }
 
+  if matches!(proc, CalcitProc::NativeEnumAssoc)
+    && args.len() == 3
+    && let (Some(enum_arg), Some(idx_arg), Some(val_arg)) = (args.first(), args.get(1), args.get(2))
+    && let Some(enum_type) = resolve_type_value(enum_arg, scope_types)
+    && let Some(actual_type) = resolve_type_value(val_arg, scope_types)
+  {
+    let val_loc = val_arg.get_location().or_else(|| call_location.clone());
+    let lit_idx = super::super::type_inference::non_negative_int_literal(idx_arg);
+    if lit_idx == Some(0) {
+      let expanded = CalcitTypeAnnotation::expand_schema_alias(&enum_type);
+      if let Some(enum_def) = expanded.resolve_to_enum()
+        && !CalcitTypeAnnotation::is_anonymous_enum_def(&enum_def)
+        && !actual_type.as_ref().is_compatible_with(&CalcitTypeAnnotation::Tag)
+      {
+        gen_check_warning_code_at(
+          format!(
+            "[Error] Proc `&enum:assoc` arg 3 at index 0 expects type `:tag`, but got `{}` in call at {file_ns}/{def_name}",
+            diagnostic_type_string(actual_type.as_ref()),
+          ),
+          "E_FN_ARG_TYPE_MISMATCH",
+          file_ns,
+          val_loc,
+          check_warnings,
+        );
+      }
+    } else if let Some(k) = lit_idx
+      && let Some((enum_def, slots)) = super::super::type_inference::resolve_enum_slot_types(&enum_type, Some(k), false)
+    {
+      if slots.is_empty() {
+        gen_check_warning_code_at(
+          format!(
+            "[Error] Proc `&enum:assoc` index {k} is out of range for enum `{}` in call at {file_ns}/{def_name}",
+            enum_def.name(),
+          ),
+          "E_FN_ARG_TYPE_MISMATCH",
+          file_ns,
+          idx_arg.get_location().or_else(|| call_location.clone()),
+          check_warnings,
+        );
+      } else {
+        let has_dynamic_slot = slots.iter().any(|st| matches!(st.as_ref(), CalcitTypeAnnotation::Dynamic));
+        let ok = if has_dynamic_slot {
+          slots.iter().any(|st| actual_type.as_ref().is_compatible_with(st.as_ref()))
+        } else {
+          slots.iter().all(|st| actual_type.as_ref().is_compatible_with(st.as_ref()))
+        };
+        if !ok {
+          let expected_str = slots
+            .iter()
+            .find(|st| !actual_type.as_ref().is_compatible_with(st.as_ref()))
+            .map(|st| diagnostic_type_string(st.as_ref()))
+            .unwrap_or_else(|| "Dynamic".to_owned());
+          gen_check_warning_code_at(
+            format!(
+              "[Error] Proc `&enum:assoc` arg 3 at index {k} expects type `{expected_str}` for enum `{}`, but got `{}` in call at {file_ns}/{def_name}",
+              enum_def.name(),
+              diagnostic_type_string(actual_type.as_ref()),
+            ),
+            "E_FN_ARG_TYPE_MISMATCH",
+            file_ns,
+            val_loc,
+            check_warnings,
+          );
+        }
+      }
+    }
+  }
+
   let expected_types = match proc {
     CalcitProc::Foldl | CalcitProc::NativeListFoldl | CalcitProc::NativeMapFoldKv | CalcitProc::NativeListFoldlShortcut => {
       specialize_collection_fold_expected_types(args, scope_types, &signature.arg_types)
