@@ -43,14 +43,25 @@ pub enum QuerySubcommand {
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "schema")]
-/// read a definition's schema (type information)
+/// read one or more definitions' schemas (type information)
 pub struct QuerySchemaCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// additional targets in format "namespace/definition"
+  #[argh(positional)]
+  pub extra_targets: Vec<String>,
   /// output format: Markdown-compatible human (default), edn, or json
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,
+}
+
+impl QuerySchemaCommand {
+  pub fn targets(&self) -> Vec<&str> {
+    std::iter::once(self.target.as_str())
+      .chain(self.extra_targets.iter().map(String::as_str))
+      .collect()
+  }
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
@@ -73,14 +84,17 @@ pub struct QueryTypeCommand {
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "type-at")]
-/// inspect static type evidence for an expression at a Snapshot path without running the program
+/// inspect static type evidence for one or more Snapshot paths, or all bindings of a definition, without running the program
 pub struct QueryTypeAtCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
-  /// snapshot path, e.g. "code@3.2", "@3.2", or "3.2"
+  /// snapshot path, e.g. "code@3.2", "@3.2", or "3.2" (repeatable; omit when using --all-bindings)
   #[argh(option)]
-  pub path: String,
+  pub path: Vec<String>,
+  /// infer a compact table of all parameter, let, narrowed branch, and return types for the definition
+  #[argh(switch, long = "all-bindings")]
+  pub all_bindings: bool,
   /// output format: Markdown-compatible human (default), edn, or json
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,
@@ -168,11 +182,14 @@ pub struct QueryErrorCommand {}
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "def")]
-/// read a definition's full code, summary (`--summary`), examples/tests (`--only`), or builtin metadata
+/// read one or more definitions' full code, summary (`--summary`), examples/tests (`--only`), or builtin metadata
 pub struct QueryDefCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// additional targets in format "namespace/definition"
+  #[argh(positional)]
+  pub extra_targets: Vec<String>,
   /// output format: Markdown-compatible human (default), edn, json, or cirru (`quote $ <definition>` for `edit def --overwrite`, or with `--only examples` one `quote $ <example>` per example without JSON AST for `edit meta --examples`)
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,
@@ -197,6 +214,14 @@ pub struct QueryDefCommand {
   /// non-chunked Markdown output; use --format cirru for source that can be written back
   #[argh(switch)]
   pub raw: bool,
+}
+
+impl QueryDefCommand {
+  pub fn targets(&self) -> Vec<&str> {
+    std::iter::once(self.target.as_str())
+      .chain(self.extra_targets.iter().map(String::as_str))
+      .collect()
+  }
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]

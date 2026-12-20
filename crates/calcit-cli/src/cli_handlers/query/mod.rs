@@ -37,8 +37,8 @@ pub use type_query::{
 };
 
 use context::{ContextDiagnostic, handle_context};
-use inspect::{handle_config, handle_def, handle_defs, handle_error, handle_ns, handle_ns_cirru_view};
-use schema::handle_schema;
+use inspect::{handle_config, handle_def, handle_def_batch, handle_defs, handle_error, handle_ns, handle_ns_cirru_view};
+use schema::{handle_schema, handle_schema_batch};
 use search::{SearchCommonOpts, SearchSource, handle_search_expr, handle_search_leaf};
 use type_query::{handle_type, handle_type_at};
 use usages::{handle_find, handle_fuzzy_search, handle_usages};
@@ -285,7 +285,12 @@ fn resolve_search_cursor_references(
 
 fn resolve_query_cursor_references(cmd: &mut QueryCommand, input_path: &str) -> Result<(), String> {
   match &mut cmd.subcommand {
-    QuerySubcommand::Def(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
+    QuerySubcommand::Def(opts) => {
+      opts.target = resolve_cursor_target_argument(input_path, &opts.target)?;
+      for extra in &mut opts.extra_targets {
+        *extra = resolve_cursor_target_argument(input_path, extra)?;
+      }
+    }
     QuerySubcommand::Usages(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
     QuerySubcommand::Search(opts) => {
       resolve_search_cursor_references(input_path, &mut opts.filter, &mut opts.start_path)?;
@@ -293,14 +298,23 @@ fn resolve_query_cursor_references(cmd: &mut QueryCommand, input_path: &str) -> 
     QuerySubcommand::SearchExpr(opts) => {
       resolve_search_cursor_references(input_path, &mut opts.filter, &mut opts.start_path)?;
     }
-    QuerySubcommand::Schema(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
+    QuerySubcommand::Schema(opts) => {
+      opts.target = resolve_cursor_target_argument(input_path, &opts.target)?;
+      for extra in &mut opts.extra_targets {
+        *extra = resolve_cursor_target_argument(input_path, extra)?;
+      }
+    }
     QuerySubcommand::Type(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
     QuerySubcommand::TypeAt(opts) => {
-      if opts.target == "@cursor" && opts.path == "@cursor" {
-        (opts.target, opts.path) = resolve_active_cursor_reference(input_path)?;
+      if opts.target == "@cursor" && opts.path.len() == 1 && opts.path[0] == "@cursor" {
+        let (target, path) = resolve_active_cursor_reference(input_path)?;
+        opts.target = target;
+        opts.path[0] = path;
       } else {
         opts.target = resolve_cursor_target_argument(input_path, &opts.target)?;
-        opts.path = resolve_cursor_path_argument(input_path, &opts.target, &opts.path)?;
+        for path in &mut opts.path {
+          *path = resolve_cursor_path_argument(input_path, &opts.target, path)?;
+        }
       }
     }
     QuerySubcommand::Context(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
@@ -319,6 +333,7 @@ fn structured_query_request(cmd: &QueryCommand) -> Option<(QueryRenderFormat, &'
     QuerySubcommand::TypeAt(opts) => (opts.format.as_str(), "query.type-at", opts.target.as_str()),
     QuerySubcommand::Context(opts) => (opts.format.as_str(), "query.context", opts.target.as_str()),
     QuerySubcommand::Def(opts) => (opts.format.as_str(), "query.def", opts.target.as_str()),
+    QuerySubcommand::Schema(opts) => (opts.format.as_str(), "query.schema", opts.target.as_str()),
     QuerySubcommand::Defs(opts) => (opts.format.as_str(), "query.defs", opts.namespace.as_str()),
     QuerySubcommand::Search(opts) => (opts.format.as_str(), "query.search", opts.pattern.as_str()),
     QuerySubcommand::SearchExpr(opts) => (opts.format.as_str(), "query.search-expr", opts.pattern.as_str()),
@@ -407,8 +422,12 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
     QuerySubcommand::Config(opts) => handle_config(input_path, opts),
     QuerySubcommand::Error(_) => handle_error(input_path),
     QuerySubcommand::Def(opts) => {
-      let (ns, def) = parse_target(&opts.target)?;
-      handle_def(input_path, ns, def, opts, entry)
+      if opts.extra_targets.is_empty() {
+        let (ns, def) = parse_target(&opts.target)?;
+        handle_def(input_path, ns, def, opts, entry)
+      } else {
+        handle_def_batch(input_path, opts, entry)
+      }
     }
     QuerySubcommand::Find(opts) => {
       if opts.exact {
@@ -456,9 +475,13 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
       handle_search_expr(input_path, &opts.pattern, opts.json, opts.start_path.as_deref(), &common_opts)
     }
     QuerySubcommand::Schema(opts) => {
-      let (ns, def) = parse_target(&opts.target)?;
       let format = StructuredOutputFormat::parse(&opts.format, "query schema")?;
-      handle_schema(input_path, ns, def, format, entry)
+      if opts.extra_targets.is_empty() {
+        let (ns, def) = parse_target(&opts.target)?;
+        handle_schema(input_path, ns, def, format, entry)
+      } else {
+        handle_schema_batch(input_path, opts, format, entry)
+      }
     }
     QuerySubcommand::Type(opts) => handle_type(input_path, opts, entry),
     QuerySubcommand::TypeAt(opts) => handle_type_at(input_path, opts, entry),
@@ -604,25 +627,33 @@ pub(super) fn load_snapshot_for_context(
   attach_modules_and_core_to_snapshot(snapshot, input_path).map(Cow::Owned)
 }
 
-fn load_snapshot_for_namespace(
+fn load_snapshot_for_namespaces(
   input_path: &str,
-  namespace: &str,
+  namespaces: &[&str],
   entry: Option<&str>,
 ) -> Result<Cow<'static, snapshot::Snapshot>, String> {
   let mut main_snapshot = load_main_snapshot(input_path)?;
   if entry.is_some() {
     main_snapshot.select_entry(entry)?;
   }
-  if main_snapshot.files.contains_key(namespace) {
+  if namespaces.iter().all(|ns| main_snapshot.files.contains_key(*ns)) {
     return Ok(Cow::Owned(main_snapshot));
   }
-  if is_core_namespace(namespace) {
+  if !namespaces.is_empty() && namespaces.iter().all(|ns| is_core_namespace(ns)) {
     return core_snapshot().map(Cow::Borrowed);
   }
   if entry.is_none() {
     main_snapshot.select_entry(None)?;
   }
   attach_modules_and_core_to_snapshot(main_snapshot, input_path).map(Cow::Owned)
+}
+
+fn load_snapshot_for_namespace(
+  input_path: &str,
+  namespace: &str,
+  entry: Option<&str>,
+) -> Result<Cow<'static, snapshot::Snapshot>, String> {
+  load_snapshot_for_namespaces(input_path, &[namespace], entry)
 }
 
 pub fn load_snapshot_for_static_analysis(input_path: &str, entry: Option<&str>) -> Result<snapshot::Snapshot, String> {

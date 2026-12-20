@@ -416,7 +416,8 @@ mod type_query_tests {
     let mut type_at = QueryCommand {
       subcommand: QuerySubcommand::TypeAt(QueryTypeAtCommand {
         target: "@cursor".to_string(),
-        path: "@cursor".to_string(),
+        path: vec!["@cursor".to_string()],
+        all_bindings: false,
         format: "json".to_string(),
       }),
     };
@@ -425,7 +426,7 @@ mod type_query_tests {
       panic!("type-at command should remain type-at")
     };
     assert_eq!(type_at.target, "app.main/main!");
-    assert_eq!(type_at.path, tail_path);
+    assert_eq!(type_at.path, vec![tail_path]);
 
     let mut mismatched_filter = Some("app.other/demo".to_string());
     let mut cursor_start = Some("@cursor".to_string());
