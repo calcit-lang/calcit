@@ -118,7 +118,7 @@ calcit docs agents --contract
 - **`foldl` 初始空集合语法**：`foldl xs [] $ fn ...` 中，`[]` 会因 `$` 右结合被解析为 `([] (fn ...))` 而非空列表。正确写法是先绑定 `init $ []`，再传 `init`；或对空 map 同理使用 `init $ {}`。
 - **告警会使 eval 失败**：有类型告警时，`calcit eval` 会以错误退出（这是预期行为，便于阻断不安全用法）。
   - 例：`cargo run --bin calcit -- calcit/test.cirru eval '&list:nth 1 0'` 会提示 `:list` vs `:number` 的类型告警。
-- **JS FFI 动态访问告警（opt-in）**：传 `--warn-dyn-method` 时，裸 `JsObject` 上的 `.-`/`.!`/`aget`/`aset`/`js-get`/`js-set`（静态字面量 key）会额外报告 `W_JS_FFI_UNTYPED_ACCESS`，提示声明 external-object trait 提升类型覆盖度；不传 flag 时静默。
+- **JS FFI 动态访问检查**：默认严格模式下，项目源码中裸 `JsObject`（含 `deftype` 别名）上的静态字面量 `.-`/`.!`/`.?-`/`.?!`/`aget`/`aset`/`js-get`/`js-set` 直接报 `E_JS_FFI_CONTRACT`（依赖源码报 `W_JS_FFI_UNTYPED_ACCESS`），提示声明 `:external-object` trait 或改用 `JsValue` 收窄；旧 `--warn-dyn-method` 已在 `0.65.0` 移除，盘点存量卫生问题请用 `calcit analyze weak-types`。
 - **assert-type 仅做检查**：`assert-type` 在预处理阶段生效，不会改变运行值。
   - 例：`cargo run --bin calcit -- calcit/test.cirru eval 'let ((x 1)) (assert-type x :list) x'` 依然返回 `1`，并在检查阶段报告类型不匹配。
 - **常用排错方式**：遇到报错先看 `.calcit/error.cirru`，它会提供更完整的栈信息。

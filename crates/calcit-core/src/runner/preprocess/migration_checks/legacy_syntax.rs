@@ -478,20 +478,34 @@ pub(in crate::runner::preprocess) fn reject_cond_without_default(
   if matches!(last.first(), Some(Calcit::Bool(true))) {
     return Ok(());
   }
+  let else_like_label = match last.first() {
+    Some(Calcit::Tag(tag)) if tag.ref_str() == "else" => Some(":else"),
+    Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "else" => Some("else"),
+    _ => None,
+  };
+  let message = if let Some(label) = else_like_label {
+    format!(
+      "`cond` needs a final `true` branch so control flow cannot fall through to an implicit absent/Unit value; Calcit uses `true <fallback>`, not `{label}`"
+    )
+  } else {
+    format!(
+      "`cond` needs a final `true` branch so control flow cannot fall through to an implicit absent/Unit value, but the last of its {} branch(es) tests another condition",
+      args.len()
+    )
+  };
   let mut error = CalcitErr::use_msg_stack_location_with_code(
     CalcitErrKind::Syntax,
-    format!(
-      "`cond` needs a final `true` branch so that no value falls through to nil, but the last of its {} branch(es) tests another condition",
-      args.len()
-    ),
+    message,
     "E_MATCH_NOT_EXHAUSTIVE",
     call_stack,
     call_location.or_else(|| last.first().and_then(Calcit::get_location)),
   );
-  error.hint = Some(
-    "Add `true <fallback>` as the last pair, e.g. `true 0`; when no other case can happen, write `true $ raise |unreachable` so the exit is explicit."
-      .into(),
-  );
+  error.hint = Some(if let Some(label) = else_like_label {
+    format!("Replace `{label}` with `true` in the final pair, e.g. `true <fallback>` (or `true &unit` in statement position).").into()
+  } else {
+    "Add `true <fallback>` as the last pair, e.g. `true 0` (or `true &unit` in statement position); when no other case can happen, write `true $ raise |unreachable` so the exit is explicit."
+      .into()
+  });
   Err(error)
 }
 

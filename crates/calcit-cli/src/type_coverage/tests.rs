@@ -1022,3 +1022,59 @@ fn hygiene_inventory_reports_when_weak_type_hits_are_zero() {
   assert!(human.contains("## Hygiene findings"));
   assert!(!human.contains("No weak type usage found"));
 }
+
+#[test]
+fn hygiene_inventory_covers_extended_runtime_type_predicates_in_open_boundaries() {
+  let schema = |text: &str| {
+    let form = cirru_parser::parse(text).expect("parse schema").remove(0);
+    calcit_core::snapshot::parse_schema_annotation_for_write(&form).expect("schema parses")
+  };
+
+  let mut entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse("defn inspect-open (x)\n  do\n    symbol? x\n    tuple? x\n    buffer? x\n    data-view x\n    &type-of x")
+      .expect("parse inspect-open")
+      .remove(0),
+  );
+  entry.schema = schema("Fn Dynamic (-> Dynamic) (:open :reflect)");
+
+  let mut snapshot = calcit_core::snapshot::Snapshot {
+    package: "app".to_owned(),
+    ..Default::default()
+  };
+  let mut file = calcit_core::snapshot::FileInSnapShot {
+    ns: calcit_core::snapshot::NsEntry {
+      doc: String::new(),
+      code: cirru_parser::parse("ns app.reflect").expect("parse ns").remove(0),
+    },
+    defs: HashMap::new(),
+  };
+  file.defs.insert("inspect-open".to_owned(), entry);
+  snapshot.files.insert("app.reflect".to_owned(), file);
+
+  let options = crate::cli_args::WeakTypesCommand {
+    ns: Some("app.reflect".to_owned()),
+    ns_prefix: None,
+    only: None,
+    intent: None,
+    coverage_level: None,
+    deps: false,
+    ffi_evidence: false,
+    schema_evidence: false,
+    summary_only: false,
+    incremental: false,
+    format: "json".to_owned(),
+  };
+
+  let json: serde_json::Value =
+    serde_json::from_str(&super::format_weak_types_json(&options, &snapshot).expect("format json")).expect("parse json");
+  assert_eq!(json["data"]["summary"]["hygiene"]["runtime_type_predicate"], 5);
+  let symbols: Vec<&str> = json["data"]["hygiene_findings"]
+    .as_array()
+    .expect("hygiene_findings")
+    .iter()
+    .filter_map(|row| row["symbol"].as_str())
+    .collect();
+  for expected in ["symbol?", "tuple?", "buffer?", "data-view", "&type-of"] {
+    assert!(symbols.contains(&expected), "missing {expected} in {symbols:?}");
+  }
+}

@@ -175,7 +175,29 @@ fn split_postfix_hygiene_leaf(raw: &str) -> Option<(HygieneCategory, String)> {
 fn is_runtime_type_predicate(name: &str) -> bool {
   matches!(
     name,
-    "map?" | "list?" | "set?" | "number?" | "string?" | "bool?" | "tag?" | "fn?" | "struct?" | "enum?" | "nil?" | "non-nil?"
+    "type-of"
+      | "&type-of"
+      | "data-view"
+      | "bool?"
+      | "number?"
+      | "string?"
+      | "tag?"
+      | "symbol?"
+      | "list?"
+      | "map?"
+      | "set?"
+      | "fn?"
+      | "struct?"
+      | "&struct?"
+      | "enum?"
+      | "tuple?"
+      | "buffer?"
+      | "buf-list?"
+      | "ref?"
+      | "struct-def?"
+      | "enum-def?"
+      | "nil?"
+      | "non-nil?"
   )
 }
 

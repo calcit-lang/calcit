@@ -251,9 +251,9 @@ pub(super) fn guidance_for_stem(stem: &str) -> Option<DiagnosticGuidance> {
       "features/traits.md",
     ),
     "MATCH_NOT_EXHAUSTIVE" => g(
-      "`match` expression does not cover all variants of the scrutinee enum or union.",
-      "Missing one or more enum variants or union members without a wildcard `_` fallback arm.",
-      "Add arms for every uncovered variant/member, or add a trailing `_` fallback arm when intentional.",
+      "`match` does not cover all enum/union variants, or `cond` omits its required final `true <fallback>` branch.",
+      "Missing enum/union arms without `_`, or a `cond` whose last pair tests a condition (or uses `:else`/`else` instead of `true`).",
+      "For `match`, cover every variant or add a `_` fallback arm; for `cond`, end with `true <fallback>` (or `true &unit` in statement position / `true $ raise |unreachable`).",
       "features/enums.md",
     ),
     "MATCH_SHAPE" => g(
@@ -421,9 +421,9 @@ pub(super) fn guidance_for_stem(stem: &str) -> Option<DiagnosticGuidance> {
       "features/static-analysis.md",
     ),
     "JS_FFI_CONTRACT" => g(
-      "JS FFI declaration or call violates the typed JS FFI contract.",
-      "Invalid JS FFI metadata, mismatched parameter/return types, or invalid external-object trait declaration.",
-      "Define typed external-object traits and explicit `:schema` on JS FFI adapters.",
+      "JS FFI declaration or call violates the typed JS FFI contract (including bare `JsObject` `.-`/`.!`/`aget`/`js-get` static field access).",
+      "Accessing a static field/method on bare `JsObject` (or alias), invalid `:ffi` metadata, mismatched types, or dereferencing `JsNullish` without narrowing.",
+      "Declare an external-object trait (`deftrait ... :ffi {:kind :external-object ...}`) and coerce via `js-cast`/`try-js-cast`, or narrow unknown host values with `JsValue` (`js-value:as-*`) inside a `:js-ffi` adapter.",
       "features/js-interop.md",
     ),
     "JS_FFI_FEATURE_REQUIRED" => g(
@@ -445,9 +445,9 @@ pub(super) fn guidance_for_stem(stem: &str) -> Option<DiagnosticGuidance> {
       "run/strict-nil-migration.md",
     ),
     "RUNTIME_TYPE_PREDICATE" => g(
-      "Runtime type predicate (`number?`, `string?`, `map?`, etc.) used outside an explicit decode/reflect boundary.",
-      "Branching on runtime type tags in statically typed code instead of using nominal enums/unions.",
-      "Model variants with `defenum` / `defunion` and `match`, or confine runtime checks to an explicit `(:open :decode)` boundary.",
+      "Runtime type predicate (`number?`, `string?`, `map?`, `nil?`, etc.) blocks outside `(:open :reflect|:decode)` and warns inside.",
+      "Branching on runtime tags instead of nominal types (pass `--deny-migration-warnings` to block `W_RUNTIME_TYPE_PREDICATE`).",
+      "Use `defenum`/`defunion` + `match`, `Option` (`.some?`/`.none?`), `JsValue` (`js-value:as-*`), or `Any` (`any:downcast`).",
       "features/typed-application-boundaries.md",
     ),
     "STATIC_CORE_BOUNDARY" => g(
@@ -481,9 +481,9 @@ pub(super) fn guidance_for_stem(stem: &str) -> Option<DiagnosticGuidance> {
       "type-guidance.md",
     ),
     "JS_FFI_UNTYPED_ACCESS" => g(
-      "Untyped property/method access (`.-`, `.!`, `aget`, `js-get`) on a bare `JsObject`.",
-      "Accessing JS object fields dynamically without an external-object trait declaration.",
-      "Declare a typed external-object trait for the JS shape and call typed methods instead of bare `.-`/`js-get`.",
+      "Untyped static property/method access (`.-`, `.!`, `.?-`, `.?!`, `aget`, `aset`, `js-get`, `js-set`) on a bare `JsObject` (or audited `unsafe-coerce` in `analyze weak-types`).",
+      "Accessing JS object fields dynamically on bare `JsObject` without an external-object trait declaration.",
+      "Declare `deftrait ... :ffi {:kind :external-object ...}` for the JS shape and coerce via `js-cast`/`try-js-cast`, or narrow unknown values with `JsValue` (`js-value:as-*`) inside a `:js-ffi` adapter.",
       "features/js-interop.md",
     ),
     "NIL_TYPE_DEBT" => g(

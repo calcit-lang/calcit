@@ -677,10 +677,12 @@ pub(super) fn reject_or_warn_on_nullable_js_ffi_dereference(
   let Some(receiver_type) = resolve_type_value(receiver, scope_types) else {
     return Ok(());
   };
-  let CalcitTypeAnnotation::Nullable(inner) = receiver_type.as_ref() else {
+  let expanded_receiver = CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type);
+  let CalcitTypeAnnotation::Nullable(inner) = expanded_receiver.as_ref() else {
     return Ok(());
   };
-  if !matches!(inner.as_ref(), CalcitTypeAnnotation::JsObject) {
+  let expanded_inner = CalcitTypeAnnotation::expand_value_type_aliases(inner);
+  if !matches!(expanded_inner.as_ref(), CalcitTypeAnnotation::JsObject) {
     return Ok(());
   }
 
@@ -883,7 +885,8 @@ pub(super) fn reject_or_warn_on_untyped_js_ffi_field_access(
   // the raw operation would write a `:field` property, so it takes the same
   // gate (a string key keeps explicit raw JavaScript semantics there).
   // Nullable receivers and declared traits are covered by other diagnostics.
-  let receiver_label = match receiver_type.as_ref() {
+  let expanded_receiver = CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type);
+  let receiver_label = match expanded_receiver.as_ref() {
     CalcitTypeAnnotation::JsObject => "`JsObject`".to_owned(),
     CalcitTypeAnnotation::TypeVar(name) if is_tag_key_operation(head, args) => format!("type variable `{name}`"),
     _ => return Ok(()),
