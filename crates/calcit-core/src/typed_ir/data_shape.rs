@@ -435,12 +435,29 @@ fn serialize_data_shape_graph_json(graph: &DataShapeGraph) -> String {
           .iter()
           .map(|(tag, idx)| format!("[{},{}]", json_escape_str(tag.ref_str()), idx))
           .collect();
-        format!(
-          r#"{{"k":"struct","id":{},"name":{},"fields":[{}]}}"#,
-          json_escape_str(&struct_id),
-          json_escape_str(nominal.name.ref_str()),
-          fields_str.join(",")
-        )
+        let has_defaults = (0..fields.len()).any(|idx| nominal.field_default(idx).is_some());
+        if has_defaults {
+          let defaults_str: Vec<String> = (0..fields.len())
+            .map(|idx| match nominal.field_default(idx) {
+              Some(val) => serialize_shape_default_json(val),
+              None => "null".to_owned(),
+            })
+            .collect();
+          format!(
+            r#"{{"k":"struct","id":{},"name":{},"fields":[{}],"defaults":[{}]}}"#,
+            json_escape_str(&struct_id),
+            json_escape_str(nominal.name.ref_str()),
+            fields_str.join(","),
+            defaults_str.join(",")
+          )
+        } else {
+          format!(
+            r#"{{"k":"struct","id":{},"name":{},"fields":[{}]}}"#,
+            json_escape_str(&struct_id),
+            json_escape_str(nominal.name.ref_str()),
+            fields_str.join(",")
+          )
+        }
       }
       DataShapeNode::Enum {
         nominal,
@@ -479,6 +496,23 @@ fn serialize_data_shape_graph_json(graph: &DataShapeGraph) -> String {
     nodes_json.push(entry);
   }
   format!(r#"{{"root":{},"nodes":[{}]}}"#, graph.root, nodes_json.join(","))
+}
+
+fn serialize_shape_default_json(value: &Calcit) -> String {
+  match value {
+    Calcit::Bool(b) => format!(r#"{{"k":"bool","v":{b}}}"#),
+    Calcit::Number(n) if n.is_finite() => {
+      let normalized = if *n == 0.0 { 0.0 } else { *n };
+      format!(r#"{{"k":"number","v":{normalized}}}"#)
+    }
+    Calcit::Str(s) => format!(r#"{{"k":"string","v":{}}}"#, json_escape_str(s)),
+    Calcit::Tag(t) => format!(r#"{{"k":"tag","v":{}}}"#, json_escape_str(t.ref_str())),
+    Calcit::Nil => r#"{"k":"nil"}"#.to_owned(),
+    Calcit::List(xs) if xs.is_empty() => r#"{"k":"empty_list"}"#.to_owned(),
+    Calcit::Map(m) if m.is_empty() => r#"{"k":"empty_map"}"#.to_owned(),
+    Calcit::Set(s) if s.is_empty() => r#"{"k":"empty_set"}"#.to_owned(),
+    _ => "null".to_owned(),
+  }
 }
 
 fn json_escape_str(s: &str) -> String {

@@ -13,7 +13,7 @@ use crate::perceus_codegen::{
   extract_map_kv_types, extract_set_elem_type, resolve_effective_expr_type, resolve_enum_variant_payload_type, unwrap_schema_alias,
 };
 
-use super::data_shape::{ShapeGraph, ShapeNode, parse_shape_graph_json, shape_node_to_type_annotation_with_opts};
+use super::data_shape::{ShapeDefault, ShapeGraph, ShapeNode, parse_shape_graph_json, shape_node_to_type_annotation_with_opts};
 use super::dispatch::{is_compound_str_format_target, is_numeric_str_format_target};
 use super::{
   CodecModulePlan, EdnFormatSpec, EdnShapeDecoderSpec, JsonSerializeSpec, MapDecodeInputKind, MapEncodeTask, MapShapeDecoderSpec,
@@ -416,7 +416,12 @@ fn prepare_shape_graph_types_with_opts(
           registry.uses_heap_map = true;
         }
       }
-      ShapeNode::Struct { id, name, fields } => {
+      ShapeNode::Struct {
+        id,
+        name,
+        fields,
+        defaults,
+      } => {
         registry.intern_string(format!("'{name}").as_bytes());
         registry.intern_string(format!(":{name}").as_bytes());
         if !id.is_empty() {
@@ -428,6 +433,17 @@ fn prepare_shape_graph_types_with_opts(
           registry.intern_string(fname.as_bytes());
           registry.intern_string(format!(":{fname}").as_bytes());
           registry.intern_string(format!("|{fname}").as_bytes());
+        }
+        for def in defaults.iter().flatten() {
+          match def {
+            ShapeDefault::String(s) => {
+              registry.intern_string(s.as_bytes());
+            }
+            ShapeDefault::Tag(t) => {
+              registry.intern_tag(&EdnTag::new(t.as_str()));
+            }
+            _ => {}
+          }
         }
       }
       ShapeNode::Enum { id, name, variants } => {

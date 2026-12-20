@@ -4454,6 +4454,21 @@ function $decodePlainToEdnValue(val, nodeIdx, nodes, path, fromWire, depth) {
   throw new Error(`${path}: cannot decode ${$typeLabel(val)} into calcit.core/EdnValue`);
 }
 
+function $materializeShapeDefault(def) {
+  if (!def) return undefined;
+  switch (def.k) {
+    case "bool": return def.v;
+    case "number": return def.v;
+    case "string": return def.v;
+    case "tag": return Symbol.for(":" + def.v);
+    case "nil": return null;
+    case "empty_list": return [];
+    case "empty_map": return new Map();
+    case "empty_set": return new Set();
+    default: return undefined;
+  }
+}
+
 function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 0) {
   if (depth > $MAX_DECODE_DEPTH) throw new $DecodeDepthError(path);
   const node = nodes[nodeIdx];
@@ -4593,8 +4608,13 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
         }
         if (fromWire) {
           const expected = new Set(node.fields.map(([name]) => name));
+          const required = new Set(
+            node.fields
+              .map(([name], i) => (node.defaults && node.defaults[i] ? null : name))
+              .filter((name) => name !== null)
+          );
           const actual = new Set(Object.keys(val).filter((name) => name !== "__struct"));
-          const missing = [...expected].filter((name) => !actual.has(name)).sort();
+          const missing = [...required].filter((name) => !actual.has(name)).sort();
           const unknown = [...actual].filter((name) => !expected.has(name)).sort();
           if (missing.length !== 0 || unknown.length !== 0) {
             throw new Error(`${path}: struct :${shortExpected} fields mismatch; missing [${missing.join(", ")}], unknown [${unknown.join(", ")}]`);
@@ -4602,10 +4622,16 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
         }
         const out = { __struct: node.id };
         let changed = val.__struct !== node.id;
-        for (const [fName, fTy] of node.fields) {
+        for (let fi = 0; fi < node.fields.length; fi++) {
+          const [fName, fTy] = node.fields[fi];
           if (!Object.prototype.hasOwnProperty.call(val, fName)) {
             if (nodes[fTy]?.k === "map_option") {
               Object.defineProperty(out, fName, { value: $none, enumerable: true, configurable: true, writable: true });
+              changed = true;
+              continue;
+            }
+            if (node.defaults && node.defaults[fi]) {
+              Object.defineProperty(out, fName, { value: $materializeShapeDefault(node.defaults[fi]), enumerable: true, configurable: true, writable: true });
               changed = true;
               continue;
             }
@@ -4648,7 +4674,8 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
         }
       }
       const out = { __struct: node.id };
-      for (const [fName, fTy] of node.fields) {
+      for (let fi = 0; fi < node.fields.length; fi++) {
+        const [fName, fTy] = node.fields[fi];
         let present = false;
         let rawFieldVal = undefined;
         if (isMap) {
@@ -4667,6 +4694,10 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
         if (!present) {
           if (nodes[fTy]?.k === "map_option") {
             Object.defineProperty(out, fName, { value: $none, enumerable: true, configurable: true, writable: true });
+            continue;
+          }
+          if (node.defaults && node.defaults[fi]) {
+            Object.defineProperty(out, fName, { value: $materializeShapeDefault(node.defaults[fi]), enumerable: true, configurable: true, writable: true });
             continue;
           }
           throw new Error(`${path}: missing required field :${fName} for ${node.id}`);
@@ -5004,10 +5035,15 @@ function $decodeJsonWithNode(rawVal, nodeIdx, nodes, path, depth = 0) {
         }
       }
       const out = { __struct: node.id };
-      for (const [fName, fTy] of node.fields) {
+      for (let fi = 0; fi < node.fields.length; fi++) {
+        const [fName, fTy] = node.fields[fi];
         if (!Object.prototype.hasOwnProperty.call(rawVal, fName)) {
           if (nodes[fTy]?.k === "map_option") {
             Object.defineProperty(out, fName, { value: $none, enumerable: true, configurable: true, writable: true });
+            continue;
+          }
+          if (node.defaults && node.defaults[fi]) {
+            Object.defineProperty(out, fName, { value: $materializeShapeDefault(node.defaults[fi]), enumerable: true, configurable: true, writable: true });
             continue;
           }
           throw new Error(`${path}: struct ${node.id} is missing required field :${fName}`);

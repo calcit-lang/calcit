@@ -8,7 +8,7 @@ use crate::perceus_codegen::{
 };
 
 use super::super::cirru_parse::emit_cirru_load_leaf_ptr_len;
-use super::super::data_shape::ShapeNode;
+use super::super::data_shape::{ShapeNode, emit_materialize_shape_default};
 use super::super::emit_bytes_eq_const;
 use super::EdnDecodeNodeCtx;
 
@@ -21,7 +21,12 @@ pub(super) fn emit_decode_nominal(f: &mut Function, ctx: &EdnDecodeNodeCtx<'_>, 
   let val_f64_local = |k: usize| ctx.val_f64_local(k);
 
   match node {
-    ShapeNode::Struct { id, name, fields } => {
+    ShapeNode::Struct {
+      id,
+      name,
+      fields,
+      defaults,
+    } => {
       let s_layout = env
         .registry
         .lookup_struct_spec(None, node_ty.as_ref(), None)
@@ -301,6 +306,20 @@ pub(super) fn emit_decode_nominal(f: &mut Function, ctx: &EdnDecodeNodeCtx<'_>, 
           f.instruction(&Instruction::I32Store(mem_i32(8)));
           f.instruction(&Instruction::LocalGet(12));
           f.instruction(&Instruction::LocalSet(val_i32_local(fi)));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::LocalSet(seen_local(fi)));
+        } else if let Some(default_val) = defaults.get(fi).and_then(Option::as_ref) {
+          emit_materialize_shape_default(
+            f,
+            default_val,
+            &spec.graph.nodes[*fnode],
+            &spec.node_types,
+            env,
+            io,
+            12,
+            val_i32_local(fi),
+            val_f64_local(fi),
+          )?;
           f.instruction(&Instruction::I32Const(1));
           f.instruction(&Instruction::LocalSet(seen_local(fi)));
         } else {

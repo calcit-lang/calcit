@@ -272,7 +272,18 @@ pub(super) fn deserialize_data_shape_graph_json(json: &str, call_stack: &CallSta
           fields.push((EdnTag::new(tag), child));
         }
         let field_tags: Vec<EdnTag> = fields.iter().map(|(t, _)| t.clone()).collect();
-        let (nominal, nominal_path) = resolve_shape_struct_def(id, name, &field_tags, call_stack);
+        let field_defaults = match item.get("defaults") {
+          Some(arr) => {
+            let defaults_arr = arr.as_array().ok_or_else(|| format!("node #{idx} struct `defaults` not array"))?;
+            let mut out = Vec::with_capacity(defaults_arr.len());
+            for entry in defaults_arr {
+              out.push(parse_shape_default_json(entry, idx)?);
+            }
+            out
+          }
+          None => vec![],
+        };
+        let (nominal, nominal_path) = resolve_shape_struct_def(id, name, &field_tags, &field_defaults, call_stack);
         DataShapeNode::Struct {
           nominal,
           nominal_path,
@@ -353,10 +364,49 @@ pub(super) fn deserialize_data_shape_graph_json(json: &str, call_stack: &CallSta
 
 type NominalPath = (Arc<str>, Arc<str>);
 
+fn parse_shape_default_json(entry: &serde_json::Value, idx: usize) -> Result<Option<Calcit>, String> {
+  if entry.is_null() {
+    return Ok(None);
+  }
+  let kind = entry
+    .get("k")
+    .and_then(|v| v.as_str())
+    .ok_or_else(|| format!("node #{idx} struct default missing `k`"))?;
+  match kind {
+    "bool" => entry
+      .get("v")
+      .and_then(|v| v.as_bool())
+      .map(|b| Some(Calcit::Bool(b)))
+      .ok_or_else(|| format!("node #{idx} bool default missing `v`")),
+    "number" => entry
+      .get("v")
+      .and_then(|v| v.as_f64())
+      .filter(|n| n.is_finite())
+      .map(|n| Some(Calcit::Number(n)))
+      .ok_or_else(|| format!("node #{idx} number default missing finite `v`")),
+    "string" => entry
+      .get("v")
+      .and_then(|v| v.as_str())
+      .map(|s| Some(Calcit::new_str(s)))
+      .ok_or_else(|| format!("node #{idx} string default missing `v`")),
+    "tag" => entry
+      .get("v")
+      .and_then(|v| v.as_str())
+      .map(|s| Some(Calcit::tag(s)))
+      .ok_or_else(|| format!("node #{idx} tag default missing `v`")),
+    "nil" => Ok(Some(Calcit::Nil)),
+    "empty_list" => Ok(Some(Calcit::from(vec![]))),
+    "empty_map" => Ok(Some(Calcit::Map(Default::default()))),
+    "empty_set" => Ok(Some(Calcit::Set(Default::default()))),
+    other => Err(format!("node #{idx} unknown struct default kind `{other}`")),
+  }
+}
+
 fn resolve_shape_struct_def(
   id: &str,
   name: &str,
   field_tags: &[EdnTag],
+  field_defaults: &[Option<Calcit>],
   call_stack: &CallStackList,
 ) -> (Arc<CalcitStructDef>, Option<NominalPath>) {
   if let Some((ns, def_name)) = id.rsplit_once('/') {
@@ -366,9 +416,16 @@ fn resolve_shape_struct_def(
     }
     let mut def = CalcitStructDef::from_fields(EdnTag::new(name), field_tags.to_vec());
     def.definition_ref = Some(Arc::from(id));
+    if field_defaults.iter().any(Option::is_some) {
+      def.field_defaults = Arc::new(field_defaults.to_vec());
+    }
     return (Arc::new(def), path);
   }
-  (Arc::new(CalcitStructDef::from_fields(EdnTag::new(name), field_tags.to_vec())), None)
+  let mut def = CalcitStructDef::from_fields(EdnTag::new(name), field_tags.to_vec());
+  if field_defaults.iter().any(Option::is_some) {
+    def.field_defaults = Arc::new(field_defaults.to_vec());
+  }
+  (Arc::new(def), None)
 }
 
 fn resolve_shape_enum_def(

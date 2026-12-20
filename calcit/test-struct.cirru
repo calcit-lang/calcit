@@ -75,20 +75,106 @@
             :marks (Set Tag) (#{})
           :examples $ []
           :schema $ quote StructDef
+          :tests $ [] $ %{} 'TestEntry (:name |typed-decoding-fills-empty-container-defaults)
+            :code $ quote $ let
+                expected-all $ DefaultEmptyContainers :items ([]) :table ({}) :marks $ #{}
+                expected-one $ DefaultEmptyContainers :items ([] |one) :table ({}) :marks $ #{}
+                edn-omit $ try-parse-cirru-edn-as "|%{} :DefaultEmptyContainers (:items ([] |one))" DefaultEmptyContainers
+                json-omit $ try-parse-json-as |{} DefaultEmptyContainers
+                map-omit $ try-decode-map-as ({}) DefaultEmptyContainers
+                json-bad $ try-parse-json-as "|{\"items\":null}" DefaultEmptyContainers
+                edn-bad $ try-parse-cirru-edn-as "|%{} :DefaultEmptyContainers (:marks 42)" DefaultEmptyContainers
+              assert= (Result :ok expected-one) edn-omit
+              assert= (Result :ok expected-all) json-omit
+              assert= (Result :ok expected-all) map-omit
+              assert= true $ .err? json-bad
+              assert= true $ .err? edn-bad
+            :tags $ #{} :struct-defaults :unit
         'DefaultFields $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct DefaultFields (:host String) (:port Number 8080) (:label String |guest) (:mode Tag :read) (:secure? Bool false)
             :tags (List String) ([])
             :proxy $ Option String
           :examples $ []
           :schema $ quote StructDef
-          :tests $ [] $ %{} 'TestEntry (:name |omitted-fields-take-declared-defaults)
-            :code $ quote $ do
-              assert=
-                DefaultFields :host |a :port 8080 :label |guest :mode :read :secure? false :tags ([]) :proxy None
-                DefaultFields :host |a
-              assert= 1 $ :port $ DefaultFields :host |a :port 1
-              assert= (DefaultOnly :size 12) (DefaultOnly)
-            :tags $ #{} :struct-defaults :unit
+          :tests $ []
+            %{} 'TestEntry (:name |omitted-fields-take-declared-defaults)
+              :code $ quote $ do
+                assert=
+                  DefaultFields :host |a :port 8080 :label |guest :mode :read :secure? false :tags ([]) :proxy None
+                  DefaultFields :host |a
+                assert= 1 $ :port $ DefaultFields :host |a :port 1
+                assert= (DefaultOnly :size 12) (DefaultOnly)
+              :tags $ #{} :struct-defaults :unit
+            %{} 'TestEntry (:name |typed-decoding-fills-declared-defaults)
+              :code $ quote $ let
+                  expected-default $ DefaultFields :host |a :port 8080 :label |guest :mode :read :secure? false :tags ([]) :proxy None
+                  expected-override $ DefaultFields :host |b :port 9090 :label |admin :mode :write :secure? true :tags ([] |v1) :proxy $ Some |p1
+                  expected-jv-partial $ DefaultFields :host |b :port 9090 :label |admin :mode :read :secure? true :tags ([] |v1) :proxy $ Some |p1
+                  edn-omit $ try-parse-cirru-edn-as "|%{} :DefaultFields (:host |a) (:proxy (%:: :Option :none))" DefaultFields
+                  edn-over $ try-parse-cirru-edn-as (format-cirru-edn expected-override) DefaultFields
+                  edn-bad-type $ try-parse-cirru-edn-as "|%{} :DefaultFields (:host |a) (:port |bad) (:proxy (%:: :Option :none))" DefaultFields
+                  edn-bad-nil $ try-parse-cirru-edn-as "|%{} :DefaultFields (:host |a) (:port nil) (:proxy (%:: :Option :none))" DefaultFields
+                  edn-miss-req $ try-parse-cirru-edn-as "|%{} :DefaultFields (:proxy (%:: :Option :none))" DefaultFields
+                  json-omit $ try-parse-json-as "|{\"host\":\"a\"}" DefaultFields
+                  json-over $ try-parse-json-as (format-json-as expected-override DefaultFields) DefaultFields
+                  json-bad-null $ try-parse-json-as "|{\"host\":\"a\",\"port\":null}" DefaultFields
+                  json-bad-type $ try-parse-json-as "|{\"host\":\"a\",\"port\":\"bad\"}" DefaultFields
+                  json-miss-req $ try-parse-json-as |{} DefaultFields
+                  map-omit $ try-decode-map-as
+                    {} $ :host |a
+                    , DefaultFields
+                  map-over-str $ try-decode-map-as
+                    {} (:host |b) (:label |admin)
+                    , DefaultFields
+                  map-bad-type $ try-decode-map-as
+                    {} (:host |a) (:port |bad)
+                    , DefaultFields
+                  map-miss-req $ try-decode-map-as
+                    {} $ :port 1234
+                    , DefaultFields
+                  ev-omit $ match (edn:parse "|{} (:host |a)")
+                    (:ok doc) (try-decode-map-as doc DefaultFields)
+                    (:err e) (Result :err e)
+                  ev-over $ match
+                    edn:parse "|{} (:host |b) (:port 9090) (:label |admin) (:mode :write) (:secure? true) (:tags ([] |v1)) (:proxy |p1)"
+                    (:ok doc) (try-decode-map-as doc DefaultFields)
+                    (:err e) (Result :err e)
+                  ev-bad-nil $ match (edn:parse "|{} (:host |a) (:port nil)")
+                    (:ok doc) (try-decode-map-as doc DefaultFields)
+                    (:err e) (Result :err e)
+                  jv-omit $ match (json:parse "|{\"host\":\"a\"}")
+                    (:ok doc) (try-decode-map-as doc DefaultFields)
+                    (:err e) (Result :err e)
+                  jv-partial $ match
+                    json:parse "|{\"host\":\"b\",\"port\":9090,\"label\":\"admin\",\"secure?\":true,\"tags\":[\"v1\"],\"proxy\":\"p1\"}"
+                    (:ok doc) (try-decode-map-as doc DefaultFields)
+                    (:err e) (Result :err e)
+                  jv-bad-null $ match (json:parse "|{\"host\":\"a\",\"label\":null}")
+                    (:ok doc) (try-decode-map-as doc DefaultFields)
+                    (:err e) (Result :err e)
+                assert= (Result :ok expected-default) edn-omit
+                assert= (Result :ok expected-override) edn-over
+                assert= true $ .err? edn-bad-type
+                assert= true $ .err? edn-bad-nil
+                assert= true $ .err? edn-miss-req
+                assert= (Result :ok expected-default) json-omit
+                assert= (Result :ok expected-override) json-over
+                assert= true $ .err? json-bad-null
+                assert= true $ .err? json-bad-type
+                assert= true $ .err? json-miss-req
+                assert= (Result :ok expected-default) map-omit
+                assert=
+                  Result :ok $ DefaultFields :host |b :label |admin
+                  , map-over-str
+                assert= true $ .err? map-bad-type
+                assert= true $ .err? map-miss-req
+                assert= (Result :ok expected-default) ev-omit
+                assert= (Result :ok expected-override) ev-over
+                assert= true $ .err? ev-bad-nil
+                assert= (Result :ok expected-default) jv-omit
+                assert= (Result :ok expected-jv-partial) jv-partial
+                assert= true $ .err? jv-bad-null
+              :tags $ #{} :struct-defaults :unit
         'DefaultOnly $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct DefaultOnly (:size Number 12)
             :hint $ Option String

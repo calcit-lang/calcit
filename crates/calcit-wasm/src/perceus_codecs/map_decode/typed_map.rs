@@ -11,7 +11,7 @@ use crate::perceus_codegen::{
   map_desc_id, mem_f64, mem_i32, wasm_val_type,
 };
 
-use super::super::data_shape::ShapeNode;
+use super::super::data_shape::{ShapeNode, emit_materialize_shape_default};
 use super::super::edn_parse::emit_validate_numeric_refinement;
 use super::super::plan::option_needs_tagged_some;
 use super::super::{CodecModulePlan, MapShapeDecoderSpec, emit_bytes_eq_const, is_nominal_named};
@@ -39,7 +39,9 @@ pub(super) fn emit_typed_map_node(
 
   if node_idx == spec.graph.root {
     match node {
-      ShapeNode::Struct { name, fields, .. } => {
+      ShapeNode::Struct {
+        name, fields, defaults, ..
+      } => {
         let s_layout = env
           .registry
           .lookup_struct_spec(None, node_ty.as_ref(), None)
@@ -196,6 +198,20 @@ pub(super) fn emit_typed_map_node(
             f.instruction(&Instruction::I32Store(mem_i32(8)));
             f.instruction(&Instruction::LocalGet(9));
             f.instruction(&Instruction::LocalSet(val_i32_local(fi)));
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::LocalSet(seen_local(fi)));
+          } else if let Some(default_val) = defaults.get(fi).and_then(Option::as_ref) {
+            emit_materialize_shape_default(
+              f,
+              default_val,
+              &spec.graph.nodes[*fnode],
+              &spec.node_types,
+              env,
+              io,
+              9,
+              val_i32_local(fi),
+              val_f64_local(fi),
+            )?;
             f.instruction(&Instruction::I32Const(1));
             f.instruction(&Instruction::LocalSet(seen_local(fi)));
           } else {
