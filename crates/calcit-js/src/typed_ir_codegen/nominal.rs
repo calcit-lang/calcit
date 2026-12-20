@@ -20,6 +20,60 @@ pub(super) fn is_primitive_js_key_type(ty: &calcit_core::calcit::CalcitTypeAnnot
   )
 }
 
+/// Returns `true` when `ty` is a primitive JS value that can never be `NaN` or an object,
+/// so JS `===` has 100% identical semantics to `$eq`.
+pub(super) fn is_non_nan_primitive_eq_type(ty: &CalcitTypeAnnotation) -> bool {
+  use CalcitTypeAnnotation as T;
+  matches!(
+    T::expand_schema_alias(&Arc::new(ty.clone())).as_ref(),
+    T::Unit | T::Nil | T::Bool | T::String | T::Tag | T::Never
+  )
+}
+
+pub(super) fn is_numeric_type(ty: &CalcitTypeAnnotation) -> bool {
+  use CalcitTypeAnnotation as T;
+  matches!(T::expand_schema_alias(&Arc::new(ty.clone())).as_ref(), T::Number | T::Numeric(_))
+}
+
+pub(super) fn is_string_type(ty: &CalcitTypeAnnotation) -> bool {
+  use CalcitTypeAnnotation as T;
+  matches!(T::expand_schema_alias(&Arc::new(ty.clone())).as_ref(), T::String)
+}
+
+pub(super) fn is_non_nan_number_literal(expr: &TypedExpr) -> bool {
+  matches!(&expr.kind, TypedExprKind::Literal(TypedLiteral::Number(n)) if !n.is_nan())
+}
+
+/// Returns `true` when JS `===` is guaranteed to match `$eq(lhs, rhs)` exactly,
+/// preserving Calcit's `(= NaN NaN) => true` and `(= -0 0) => true` semantics.
+pub(super) fn can_use_strict_js_eq(lhs: &TypedExpr, rhs: &TypedExpr) -> bool {
+  if is_non_nan_primitive_eq_type(&lhs.ty) && is_non_nan_primitive_eq_type(&rhs.ty) {
+    return true;
+  }
+  if is_numeric_type(&lhs.ty) && is_numeric_type(&rhs.ty) && (is_non_nan_number_literal(lhs) || is_non_nan_number_literal(rhs)) {
+    return true;
+  }
+  false
+}
+
+/// Returns `true` when a map key expression (or the map's static key type) is a primitive JS key,
+/// making native `Map.prototype.{has,get,set,delete}` 100% identical to `$mapFindKey`.
+pub(super) fn is_primitive_map_key(map_expr: &TypedExpr, key_expr: &TypedExpr) -> bool {
+  if is_primitive_js_key_type(&key_expr.ty) {
+    return true;
+  }
+  matches!(
+    CalcitTypeAnnotation::expand_schema_alias(&map_expr.ty).as_ref(),
+    CalcitTypeAnnotation::Map(k_ty, _) if is_primitive_js_key_type(k_ty)
+  )
+}
+
+/// Returns `true` when an expression is trivially pure and cheap to evaluate conditionally
+/// (no side effects, no exceptions, no allocations).
+pub(super) fn is_simple_pure_expr(expr: &TypedExpr) -> bool {
+  matches!(expr.kind, TypedExprKind::Literal(_) | TypedExprKind::Local { .. })
+}
+
 pub(super) fn struct_id(s: &CalcitStructDef, fallback_ns: Option<&str>, fallback_name: Option<&str>) -> String {
   if let Some(def_ref) = s.definition_ref.as_deref() {
     def_ref.to_owned()

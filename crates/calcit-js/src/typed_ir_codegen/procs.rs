@@ -1,13 +1,19 @@
 //! Core runtime helper tables, direct `calcit.core`/`calcit.test` calls, and `CalcitProc` emission.
 
-use calcit_core::calcit::{CORE_NS, CalcitProc};
+use calcit_core::calcit::{CORE_NS, CalcitProc, CalcitTypeAnnotation};
 use calcit_core::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral, TypedStructFieldUpdate};
 
 use super::EmitContext;
 use super::defs::expr_has_await_js;
 use super::expr::{emit_expr, emit_struct_field_update};
+use super::fast_paths::{
+  emit_option_or, emit_option_or_else, emit_option_unwrap_or, emit_option_unwrap_or_else, emit_result_unwrap_or,
+};
 use super::mangle::{format_prop_access, js_string};
-use super::nominal::{concrete_nominal_struct_def, emit_enum_def_js, emit_struct_def_js, emit_trait_def_js};
+use super::nominal::{
+  can_use_strict_js_eq, concrete_nominal_struct_def, emit_enum_def_js, emit_struct_def_js, emit_trait_def_js, is_primitive_js_key_type,
+  is_primitive_map_key, is_string_type,
+};
 use super::reachability::extract_shape_json_nominal_ids;
 
 pub(super) fn number_convert_kind(def: &str) -> Option<&'static str> {
@@ -408,8 +414,128 @@ pub(super) fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> Stri
   }
 }
 
+fn try_emit_typed_core_collection_call(def: &str, args: &[TypedExpr], emitted: &[String]) -> Option<String> {
+  use CalcitTypeAnnotation as T;
+  let first_arg = args.first()?;
+  let first_ty = T::expand_schema_alias(&first_arg.ty);
+  match (def, emitted) {
+    ("count", [x]) => match first_ty.as_ref() {
+      T::List(_) | T::Buffer => Some(format!("({x}).length")),
+      T::Map(_, _) | T::Set(_) => Some(format!("({x}).size")),
+      T::String => Some(format!("Array.from({x}).length")),
+      _ => None,
+    },
+    ("empty?", [x]) => match first_ty.as_ref() {
+      T::List(_) | T::Buffer | T::String => Some(format!("(({x}).length === 0)")),
+      T::Map(_, _) | T::Set(_) => Some(format!("(({x}).size === 0)")),
+      _ => None,
+    },
+    ("first", [x]) => match first_ty.as_ref() {
+      T::List(_) => Some(format!("$listFirst({x})")),
+      T::String => Some(format!("$strFirst({x})")),
+      _ => None,
+    },
+    ("last", [x]) => match first_ty.as_ref() {
+      T::List(_) => Some(format!("$listLast({x})")),
+      T::String => Some(format!("$strLast({x})")),
+      _ => None,
+    },
+    ("rest", [x]) => match first_ty.as_ref() {
+      T::List(_) => Some(format!("({x}).slice(1)")),
+      T::String => Some(format!("Array.from({x}).slice(1).join(\"\")")),
+      _ => None,
+    },
+    ("contains?", [coll, k]) => match first_ty.as_ref() {
+      T::Map(_, _) => {
+        if is_primitive_map_key(first_arg, &args[1]) {
+          Some(format!("(({coll}).has({k}))"))
+        } else {
+          Some(format!("$mapHas({coll}, {k})"))
+        }
+      }
+      T::Set(el) => {
+        if is_primitive_js_key_type(&args[1].ty) || is_primitive_js_key_type(el) {
+          Some(format!("(({coll}).has({k}))"))
+        } else {
+          Some(format!("$setHas({coll}, {k})"))
+        }
+      }
+      T::List(_) => Some(format!("$listContains({coll}, {k})")),
+      T::String => Some(format!("$strContains({coll}, {k})")),
+      _ => None,
+    },
+    ("includes?", [coll, v]) => match first_ty.as_ref() {
+      T::Set(el) => {
+        if is_primitive_js_key_type(&args[1].ty) || is_primitive_js_key_type(el) {
+          Some(format!("(({coll}).has({v}))"))
+        } else {
+          Some(format!("$setHas({coll}, {v})"))
+        }
+      }
+      T::List(el) => {
+        if is_primitive_js_key_type(&args[1].ty) || is_primitive_js_key_type(el) {
+          Some(format!("(({coll}).includes({v}))"))
+        } else {
+          Some(format!("$listIncludes({coll}, {v})"))
+        }
+      }
+      T::String => Some(format!("(({coll}).includes({v}))")),
+      _ => None,
+    },
+    ("get", [coll, k]) => match first_ty.as_ref() {
+      T::Map(_, _) => {
+        if is_primitive_map_key(first_arg, &args[1]) {
+          Some(format!("$mapGetPrim({coll}, {k})"))
+        } else {
+          Some(format!("$mapGet({coll}, {k})"))
+        }
+      }
+      _ => None,
+    },
+    ("map", [coll, f]) => match first_ty.as_ref() {
+      T::List(_) => Some(format!("$listMap({coll}, {f})")),
+      T::Set(_) => Some(format!("$setMap({coll}, {f})")),
+      T::Map(_, _) => Some(format!("$mapMap({coll}, {f})")),
+      _ => None,
+    },
+    ("filter", [coll, f]) => match first_ty.as_ref() {
+      T::List(_) => Some(format!("$listFilter({coll}, {f})")),
+      T::Set(_) => Some(format!("$setFilter({coll}, {f})")),
+      T::Map(_, _) => Some(format!("$mapFilter({coll}, {f})")),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
 pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_>) -> String {
+  // Option / Result fast paths (evaluated before emitting all args to support
+  // non-escaping producer fusion and lazy closure elimination).
+  match (def, args) {
+    ("option:some?", [o]) => return format!("(({}).tag === \"some\")", emit_expr(o, ctx)),
+    ("option:none?", [o]) => return format!("(({}).tag === \"none\")", emit_expr(o, ctx)),
+    ("result:ok?", [r]) => return format!("(({}).tag === \"ok\")", emit_expr(r, ctx)),
+    ("result:err?", [r]) => return format!("(({}).tag === \"err\")", emit_expr(r, ctx)),
+    ("option:unwrap-or", [o, fb]) => return emit_option_unwrap_or(o, fb, ctx),
+    ("option:unwrap-or-else", [o, f]) => return emit_option_unwrap_or_else(o, f, ctx),
+    ("option:or", [o, other]) => return emit_option_or(o, other, ctx),
+    ("option:or-else", [o, f]) => return emit_option_or_else(o, f, ctx),
+    ("result:unwrap-or", [r, fb]) => return emit_result_unwrap_or(r, fb, ctx),
+    ("result:ok", [r]) if matches!(r.kind, TypedExprKind::Local { .. }) => {
+      let r_js = emit_expr(r, ctx);
+      return format!("(({r_js}).tag === \"ok\" ? $some(({r_js}).fields[0]) : $none)");
+    }
+    ("result:err", [r]) if matches!(r.kind, TypedExprKind::Local { .. }) => {
+      let r_js = emit_expr(r, ctx);
+      return format!("(({r_js}).tag === \"err\" ? $some(({r_js}).fields[0]) : $none)");
+    }
+    _ => {}
+  }
+
   let emitted: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+  if let Some(specialized) = try_emit_typed_core_collection_call(def, args, &emitted) {
+    return specialized;
+  }
   match (def, emitted.as_slice()) {
     ("js-value:from", [x]) => format!("({x})"),
     ("constantly", [x]) => format!("(($v) => () => $v)({x})"),
@@ -466,8 +592,21 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     (">=", xs) if xs.len() > 2 => format!("$geChain({})", xs.join(", ")),
     ("buffer?", [v]) => format!("(({v}) instanceof Uint8Array)"),
     ("str", []) => "\"\"".to_owned(),
-    ("str", [x]) => format!("$toStr({x})"),
-    ("str", xs) => format!("$strMulti({})", xs.join(", ")),
+    ("str", [x]) => {
+      if is_string_type(&args[0].ty) {
+        format!("({x})")
+      } else {
+        format!("$toStr({x})")
+      }
+    }
+    ("str", xs) => {
+      if args.iter().all(|a| is_string_type(&a.ty)) {
+        let parts: Vec<String> = xs.iter().map(|x| format!("({x})")).collect();
+        format!("({})", parts.join(" + "))
+      } else {
+        format!("$strMulti({})", xs.join(", "))
+      }
+    }
     ("&str-spaced", [head_q, rest @ ..]) => {
       if rest.is_empty() {
         "\"\"".to_owned()
@@ -652,7 +791,13 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     BitNot => check_unary(proc, &emitted, ctx, |a| format!("$bitNot({a})")),
 
     // Comparison & logic
-    NativeEquals => check_binary(proc, &emitted, ctx, |a, b| format!("$eq({a}, {b})")),
+    NativeEquals => check_binary(proc, &emitted, ctx, |a, b| {
+      if can_use_strict_js_eq(&args[0], &args[1]) {
+        format!("(({a}) === ({b}))")
+      } else {
+        format!("$eq({a}, {b})")
+      }
+    }),
     Identical => check_binary(proc, &emitted, ctx, |a, b| format!("(({a}) === ({b}))")),
     NativeLessThan => check_binary(proc, &emitted, ctx, |a, b| format!("({a} < {b})")),
     NativeGreaterThan => check_binary(proc, &emitted, ctx, |a, b| format!("({a} > {b})")),
@@ -660,10 +805,22 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     NativeCompare => check_binary(proc, &emitted, ctx, |a, b| format!("$compare({a}, {b})")),
 
     // Strings
-    NativeStrConcat => check_binary(proc, &emitted, ctx, |a, b| format!("$strConcat2({a}, {b})")),
+    NativeStrConcat => check_binary(proc, &emitted, ctx, |a, b| {
+      if is_string_type(&args[0].ty) && is_string_type(&args[1].ty) {
+        format!("(({a}) + ({b}))")
+      } else {
+        format!("$strConcat2({a}, {b})")
+      }
+    }),
     NativeStr => match emitted.as_slice() {
       [] => "\"\"".to_owned(),
-      [a] => format!("$toStr({a})"),
+      [a] => {
+        if is_string_type(&args[0].ty) {
+          format!("({a})")
+        } else {
+          format!("$toStr({a})")
+        }
+      }
       xs => format!("((...$xs) => $toStr($xs[0]))({})", xs.join(", ")),
     },
     TurnString => check_unary(proc, &emitted, ctx, |a| format!("$turnStr({a})")),
@@ -743,7 +900,18 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
       }
     },
     NativeListContains => check_binary(proc, &emitted, ctx, |xs, idx| format!("$listContains({xs}, {idx})")),
-    NativeListIncludes => check_binary(proc, &emitted, ctx, |xs, item| format!("$listIncludes({xs}, {item})")),
+    NativeListIncludes => check_binary(proc, &emitted, ctx, |xs, item| {
+      let prim_item = is_primitive_js_key_type(&args[1].ty)
+        || matches!(
+          CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref(),
+          CalcitTypeAnnotation::List(el) if is_primitive_js_key_type(el)
+        );
+      if prim_item {
+        format!("(({xs}).includes({item}))")
+      } else {
+        format!("$listIncludes({xs}, {item})")
+      }
+    }),
     NativeListFoldl => check_ternary(proc, &emitted, ctx, |xs, init, f| format!("$listFoldl({xs}, {init}, {f})")),
     NativeListFoldlShortcut => {
       if emitted.len() != 4 {
@@ -768,14 +936,34 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
       }
       if emitted.is_empty() {
         "new Map()".to_owned()
+      } else if args.as_chunks::<2>().0.iter().all(|kv| is_primitive_js_key_type(&kv[0].ty)) {
+        let pairs: Vec<String> = emitted
+          .as_chunks::<2>()
+          .0
+          .iter()
+          .map(|kv| format!("[{}, {}]", kv[0], kv[1]))
+          .collect();
+        format!("new Map([{}])", pairs.join(", "))
       } else {
         format!("$mapAssoc(new Map(), {})", emitted.join(", "))
       }
     }
     NativeMapCount => check_unary(proc, &emitted, ctx, |m| format!("({m}).size")),
     NativeMapEmpty => check_unary(proc, &emitted, ctx, |m| format!("(({m}).size === 0)")),
-    NativeMapGet => check_binary(proc, &emitted, ctx, |m, k| format!("$mapGet({m}, {k})")),
-    NativeMapContains => check_binary(proc, &emitted, ctx, |m, k| format!("$mapHas({m}, {k})")),
+    NativeMapGet => check_binary(proc, &emitted, ctx, |m, k| {
+      if is_primitive_map_key(&args[0], &args[1]) {
+        format!("$mapGetPrim({m}, {k})")
+      } else {
+        format!("$mapGet({m}, {k})")
+      }
+    }),
+    NativeMapContains => check_binary(proc, &emitted, ctx, |m, k| {
+      if is_primitive_map_key(&args[0], &args[1]) {
+        format!("(({m}).has({k}))")
+      } else {
+        format!("$mapHas({m}, {k})")
+      }
+    }),
     NativeMapIncludes => check_binary(proc, &emitted, ctx, |m, v| format!("$mapIncludes({m}, {v})")),
     NativeMapAssoc => {
       if emitted.len() < 3 || emitted.len().is_multiple_of(2) {
@@ -785,14 +973,22 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
         ));
         return "undefined".to_owned();
       }
-      format!("$mapAssoc({})", emitted.join(", "))
+      if args[1..].as_chunks::<2>().0.iter().all(|kv| is_primitive_map_key(&args[0], &kv[0])) {
+        format!("$mapAssocPrim({})", emitted.join(", "))
+      } else {
+        format!("$mapAssoc({})", emitted.join(", "))
+      }
     }
     NativeMapDissoc => {
       if emitted.len() < 2 {
         ctx.push_error(format!("proc `{proc}` expects at least 2 arguments, got {}", emitted.len()));
         return "undefined".to_owned();
       }
-      format!("$mapDissoc({})", emitted.join(", "))
+      if args[1..].iter().all(|k| is_primitive_map_key(&args[0], k)) {
+        format!("$mapDissocPrim({})", emitted.join(", "))
+      } else {
+        format!("$mapDissoc({})", emitted.join(", "))
+      }
     }
     NativeMerge => check_binary(proc, &emitted, ctx, |a, b| format!("$mapMerge({a}, {b})")),
     NativeMapKeys => check_unary(proc, &emitted, ctx, |m| format!("new Set(({m}).keys())")),
@@ -810,13 +1006,26 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     Set => {
       if emitted.is_empty() {
         "new Set()".to_owned()
+      } else if args.iter().all(|e| is_primitive_js_key_type(&e.ty)) {
+        format!("new Set([{}])", emitted.join(", "))
       } else {
         format!("$setInclude(new Set(), {})", emitted.join(", "))
       }
     }
     NativeSetCount => check_unary(proc, &emitted, ctx, |s| format!("({s}).size")),
     NativeSetEmpty => check_unary(proc, &emitted, ctx, |s| format!("(({s}).size === 0)")),
-    NativeSetIncludes => check_binary(proc, &emitted, ctx, |s, x| format!("$setHas({s}, {x})")),
+    NativeSetIncludes => check_binary(proc, &emitted, ctx, |s, x| {
+      let prim_elem = is_primitive_js_key_type(&args[1].ty)
+        || matches!(
+          CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref(),
+          CalcitTypeAnnotation::Set(el) if is_primitive_js_key_type(el)
+        );
+      if prim_elem {
+        format!("(({s}).has({x}))")
+      } else {
+        format!("$setHas({s}, {x})")
+      }
+    }),
     NativeInclude => {
       if emitted.len() < 2 {
         ctx.push_error(format!("proc `{proc}` expects at least 2 arguments, got {}", emitted.len()));

@@ -3031,14 +3031,14 @@ fn devirtualizes_concrete_trait_and_method_calls_while_preserving_dyn_and_native
     "expected dynamic dispatch preserved for Dyn trait in greet_dyn:\n{greet_dyn_js}"
   );
 
-  // Concrete `Option` dot-methods bypass `$callMethod`.
+  // Concrete `Option` dot-methods bypass `$callMethod` and inline directly without `$optionUnwrapOr`.
   let unwrap_opt_js = extract_js_function_block(&js, "export function unwrap_opt(");
   assert!(
-    !unwrap_opt_js.contains("$callMethod("),
-    "unexpected $callMethod in unwrap_opt:\n{unwrap_opt_js}"
+    !unwrap_opt_js.contains("$callMethod(") && !unwrap_opt_js.contains("$optionUnwrapOr(") && !unwrap_opt_js.contains("$assertBool("),
+    "unexpected generic helper in unwrap_opt:\n{unwrap_opt_js}"
   );
   assert!(
-    unwrap_opt_js.contains(".tag === \"some\"") && unwrap_opt_js.contains("$optionUnwrapOr("),
+    unwrap_opt_js.contains(".tag === \"some\"") && unwrap_opt_js.contains("(opt).fields[0]"),
     "expected direct Option fast paths in unwrap_opt:\n{unwrap_opt_js}"
   );
 
@@ -3313,5 +3313,319 @@ fn emits_monomorphic_struct_field_reads_and_updates_matching_native_semantics() 
   assert_eq!(native_res, Calcit::Number(155.0));
   if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
     assert_eq!(stdout, "155");
+  }
+}
+
+#[test]
+fn optimizes_local_non_escaping_option_and_result_fast_paths_with_native_parity() {
+  let snapshot_text = r#"
+{} (:about |Wave 2 Option/Result fast-path test) (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn |demo.optfast/main!) (:reload-fn |demo.optfast/main!) (:mode :native) (:version |0.0.1) (:modules $ [])
+  :files $ {}
+    |demo.optfast $ %{} 'FileEntry
+      :defs $ {}
+        '*calls $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *calls 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'bump! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump! ()
+            let
+                n $ &+ @*calls 1
+              reset! *calls n
+              , n
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'opt-match-direct $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn opt-match-direct (opt d)
+            match opt
+              (:some v) (&+ v 10)
+              (:none) d
+          :examples $ []
+          :schema $ quote $ Fn (Option Number) Number (-> Number)
+        'res-match-direct $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn res-match-direct (res d)
+            match res
+              (:ok v) (&+ v 1)
+              (:err _e) d
+          :examples $ []
+          :schema $ quote $ Fn (Result Number String) Number (-> Number)
+        'map-lookup-match $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn map-lookup-match (m k d)
+            match (&map:get m k)
+              (:some v) (&+ v 2)
+              (:none) d
+          :examples $ []
+          :schema $ quote $ Fn (Map Tag Number) Tag Number (-> Number)
+        'map-lookup-unwrap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn map-lookup-unwrap (m k d)
+            .unwrap-or (&map:get m k) d
+          :examples $ []
+          :schema $ quote $ Fn (Map Tag Number) Tag Number (-> Number)
+        'list-first-inline $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn list-first-inline (xs d)
+            let
+                h $ match (.first xs)
+                  (:some v) v
+                  (:none) d
+                t $ match (.last xs)
+                  (:some v) v
+                  (:none) d
+              &+ h t
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> Number)
+        'opt-chained-combinators $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn opt-chained-combinators (opt d)
+            .unwrap-or-else (.map opt (fn (x) (&* x 3))) (fn () d)
+          :examples $ []
+          :schema $ quote $ Fn (Option Number) Number (-> Number)
+        'res-fold-inline $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn res-fold-inline (res)
+            .fold res (fn (_e) 0) (fn (v) (&+ v 5))
+          :examples $ []
+          :schema $ quote $ Fn (Result Number String) (-> Number)
+        'eager-fallback-unwrap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn eager-fallback-unwrap (opt)
+            .unwrap-or opt (bump!)
+          :examples $ []
+          :schema $ quote $ Fn (Option Number) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            reset! *calls 0
+            let
+                m $ {} (:a 4) (:b 8)
+                xs $ [] 3 9
+                empty-xs $ []
+                a $ opt-match-direct (Option :some 5) 0
+                b $ opt-match-direct (Option :none) 7
+                c $ res-match-direct (Result :ok 6) 0
+                d $ res-match-direct (Result :err |bad) 2
+                e $ map-lookup-match m :a 0
+                f $ map-lookup-match m :missing 3
+                g $ map-lookup-unwrap m :b 1
+                h $ list-first-inline xs 0
+                i $ list-first-inline empty-xs 1
+                j $ opt-chained-combinators (Option :some 4) 0
+                k $ opt-chained-combinators (Option :none) 5
+                l $ res-fold-inline (Result :ok 10)
+                n $ eager-fallback-unwrap (Option :some 20)
+                calls @*calls
+              &+ a (&+ b (&+ c (&+ d (&+ e (&+ f (&+ g (&+ h (&+ i (&+ j (&+ k (&+ l (&+ n calls))))))))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.optfast
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.optfast",
+    &[
+      "*calls",
+      "bump!",
+      "opt-match-direct",
+      "res-match-direct",
+      "map-lookup-match",
+      "map-lookup-unwrap",
+      "list-first-inline",
+      "opt-chained-combinators",
+      "res-fold-inline",
+      "eager-fallback-unwrap",
+      "main!",
+    ],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit Option/Result optimized typed JS");
+
+  // Exhaustive Option/Result match emits direct `if/else` without `switch` or `fields.length`.
+  let opt_match_js = extract_js_function_block(&js, "export function opt_match_direct(");
+  assert!(
+    opt_match_js.contains("if ((opt).tag === \"some\")")
+      && !opt_match_js.contains("switch (")
+      && !opt_match_js.contains(".fields.length"),
+    "expected direct Option if/else in opt_match_direct:\n{opt_match_js}"
+  );
+  let res_match_js = extract_js_function_block(&js, "export function res_match_direct(");
+  assert!(
+    res_match_js.contains("if ((res).tag === \"ok\")")
+      && !res_match_js.contains("switch (")
+      && !res_match_js.contains(".fields.length"),
+    "expected direct Result if/else in res_match_direct:\n{res_match_js}"
+  );
+
+  // Non-escaping map:get match & unwrap-or eliminate `$mapGet` / `$some`.
+  let map_match_js = extract_js_function_block(&js, "export function map_lookup_match(");
+  assert!(
+    map_match_js.contains("(m).has(k)") && map_match_js.contains("(m).get(k)") && !map_match_js.contains("$mapGet"),
+    "expected fused map lookup in map_lookup_match:\n{map_match_js}"
+  );
+  let map_unwrap_js = extract_js_function_block(&js, "export function map_lookup_unwrap(");
+  assert!(
+    map_unwrap_js.contains("(m).has(k) ? (m).get(k) : (d)")
+      && !map_unwrap_js.contains("$mapGet")
+      && !map_unwrap_js.contains("$optionUnwrapOr"),
+    "expected fused map unwrap-or in map_lookup_unwrap:\n{map_unwrap_js}"
+  );
+
+  // Non-escaping list .first / .last inline match avoids IIFE and `$listFirst`/`$listLast`.
+  let list_first_js = extract_js_function_block(&js, "export function list_first_inline(");
+  assert!(
+    list_first_js.contains("(xs).length > 0 ? (xs)[0]")
+      && list_first_js.contains("(xs)[(xs).length - 1]")
+      && !list_first_js.contains("$listFirst")
+      && !list_first_js.contains("$listLast")
+      && !list_first_js.contains("(() =>"),
+    "expected inline list first/last without IIFE in list_first_inline:\n{list_first_js}"
+  );
+
+  // Chained Option `.map` + `.unwrap-or-else` and Result `.fold` eliminate closures and helpers.
+  let chained_js = extract_js_function_block(&js, "export function opt_chained_combinators(");
+  assert!(
+    chained_js.contains("if ((opt).tag === \"some\")")
+      && !chained_js.contains("$optionMap")
+      && !chained_js.contains("$optionUnwrapOrElse")
+      && !chained_js.contains("=>"),
+    "expected fused Option combinators without closures in opt_chained_combinators:\n{chained_js}"
+  );
+  let res_fold_js = extract_js_function_block(&js, "export function res_fold_inline(");
+  assert!(
+    res_fold_js.contains("if ((res).tag === \"ok\")") && !res_fold_js.contains("$resultFold") && !res_fold_js.contains("=>"),
+    "expected inline Result fold in res_fold_inline:\n{res_fold_js}"
+  );
+
+  // Side-effectful fallback in `.unwrap-or` MUST remain eager (`$optionUnwrapOr`) so `bump!` still runs.
+  let eager_js = extract_js_function_block(&js, "export function eager_fallback_unwrap(");
+  assert!(
+    eager_js.contains("$optionUnwrapOr(opt, bump$bang())"),
+    "expected eager evaluation preserved for side-effectful fallback:\n{eager_js}"
+  );
+
+  // Native vs JS runtime parity:
+  // a=15, b=7, c=7, d=2, e=6, f=3, g=8, h=12, i=2, j=12, k=5, l=15, n=20, calls=1 => 115
+  let native_res = run_native_zero_arg_fn("demo.optfast", "main!");
+  assert_eq!(native_res, Calcit::Number(115.0));
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    assert_eq!(stdout, "115");
+  }
+}
+
+#[test]
+fn optimizes_scalar_and_collection_hot_paths_while_preserving_nan_and_structural_keys() {
+  let snapshot_text = r#"
+{} (:about |Wave 2 scalar and collection fast-path test) (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn |demo.scalaropt/main!) (:reload-fn |demo.scalaropt/main!) (:mode :native) (:version |0.0.1) (:modules $ [])
+  :files $ {}
+    |demo.scalaropt $ %{} 'FileEntry
+      :defs $ {}
+        'scalar-hot $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn scalar-hot (s t n)
+            let
+                c1 $ if (&= s |ok) 1 0
+                c2 $ if (&= t :ready) 2 0
+                c3 $ if (&= n 0) 4 0
+                joined $ &str:concat s |!
+                c4 $ if (.empty? joined) 0 8
+              &+ c1 (&+ c2 (&+ c3 c4))
+          :examples $ []
+          :schema $ quote $ Fn String Tag Number (-> Number)
+        'nan-eq-check $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn nan-eq-check (a b)
+            &= a b
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Bool)
+        'prim-coll-hot $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn prim-coll-hot (xs m st)
+            let
+                n1 $ .len xs
+                n2 $ if (.includes? xs 3) 10 0
+                n3 $ if (&map:contains? m :k) 20 0
+                m2 $ &map:assoc m :z 99
+                m3 $ &map:dissoc m2 :k
+                n4 $ if (.includes? st 7) 30 0
+                n5 $ .len m3
+              &+ n1 (&+ n2 (&+ n3 (&+ n4 n5)))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (Map Tag Number) (Set Number) (-> Number)
+        'struct-key-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn struct-key-map (m k)
+            if (&map:contains? m k) 1 0
+          :examples $ []
+          :schema $ quote $ Fn (Map (List Number) Number) (List Number) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                s-res $ scalar-hot |ok :ready 0
+                nan-val $ &/ 0 0
+                nan-same $ if (nan-eq-check nan-val nan-val) 100 0
+                zero-same $ if (nan-eq-check -0 0) 200 0
+                c-res $ prim-coll-hot ([] 1 2 3) ({} (:k 5)) (#{} 7 8)
+                sk-map $ &map:assoc ({}) ([] 1 2) 42
+                sk-res $ struct-key-map sk-map ([] 1 2)
+              &+ s-res (&+ nan-same (&+ zero-same (&+ c-res sk-res)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.scalaropt
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.scalaropt",
+    &["scalar-hot", "nan-eq-check", "prim-coll-hot", "struct-key-map", "main!"],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit scalar/collection optimized typed JS");
+
+  // Typed scalar equality & string concat emit `===` and `+`, with no `$eq` / `$strConcat2` / `$assertBool`.
+  let scalar_js = extract_js_function_block(&js, "export function scalar_hot(");
+  assert!(
+    scalar_js.contains("((s) === (\"ok\"))")
+      && scalar_js.contains("((t) === (Symbol.for(\":ready\")))")
+      && scalar_js.contains("((n) === (0))")
+      && scalar_js.contains("((s) + (\"!\"))")
+      && !scalar_js.contains("$eq(")
+      && !scalar_js.contains("$strConcat2(")
+      && !scalar_js.contains("$callMethod(")
+      && !scalar_js.contains("$assertBool("),
+    "expected scalar fast paths in scalar_hot:\n{scalar_js}"
+  );
+
+  // Two arbitrary Numbers preserve `$eq` so `(= NaN NaN)` stays `true`.
+  let nan_js = extract_js_function_block(&js, "export function nan_eq_check(");
+  assert!(
+    nan_js.contains("$eq(a, b)"),
+    "expected $eq preserved for general Number == Number in nan_eq_check:\n{nan_js}"
+  );
+
+  // Primitive-key collection hot paths bypass `$callMethod`, `$listIncludes`, `$mapHas`, `$mapAssoc`, `$mapDissoc`, `$setHas`.
+  let coll_js = extract_js_function_block(&js, "export function prim_coll_hot(");
+  assert!(
+    coll_js.contains("(xs).length")
+      && coll_js.contains("(xs).includes(3)")
+      && coll_js.contains("(m).has(Symbol.for(\":k\"))")
+      && coll_js.contains("$mapAssocPrim(")
+      && coll_js.contains("$mapDissocPrim(")
+      && coll_js.contains("(st).has(7)")
+      && coll_js.contains("(m3).size")
+      && !coll_js.contains("$callMethod(")
+      && !coll_js.contains("$listIncludes(")
+      && !coll_js.contains("$mapHas(")
+      && !coll_js.contains("$setHas("),
+    "expected primitive collection fast paths in prim_coll_hot:\n{coll_js}"
+  );
+
+  // Non-primitive structural map keys MUST keep `$mapHas` so structural equality works.
+  let sk_js = extract_js_function_block(&js, "export function struct_key_map(");
+  assert!(
+    sk_js.contains("$mapHas(m, k)"),
+    "expected structural key fallback $mapHas in struct_key_map:\n{sk_js}"
+  );
+
+  // Native vs JS runtime parity:
+  // s-res=15, nan-same=100, zero-same=200, c-res=3+10+20+30+1=64, sk-res=1 => 380
+  let native_res = run_native_zero_arg_fn("demo.scalaropt", "main!");
+  assert_eq!(native_res, Calcit::Number(380.0));
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    assert_eq!(stdout, "380");
   }
 }
