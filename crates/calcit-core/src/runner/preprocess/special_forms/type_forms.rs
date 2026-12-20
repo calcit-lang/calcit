@@ -537,22 +537,35 @@ fn js_host_source_label(processed_target: &Calcit) -> Option<String> {
   }
 }
 
-fn is_js_coerce_migration_target(ty: &CalcitTypeAnnotation, file_ns: &str) -> bool {
-  fn inner(ty: &CalcitTypeAnnotation, depth: usize) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsCoerceMigrationTarget {
+  /// Target resolves to bare `JsObject` (including `JsNullish JsObject` and
+  /// `deftype` aliases expanding to it). `js-cast` rejects bare `JsObject`
+  /// with `E_JS_FFI_CONTRACT`, so advise declaring an `:external-object` trait
+  /// or narrowing via `JsValue`.
+  BareJsObject,
+  /// Target is already a declared `:external-object` trait (or host value type)
+  /// or `Fn` signature, where `js-cast` at a `:features :js-ffi` boundary applies.
+  DirectJsCast,
+}
+
+fn classify_js_coerce_migration_target(ty: &CalcitTypeAnnotation, file_ns: &str) -> Option<JsCoerceMigrationTarget> {
+  fn inner(ty: &CalcitTypeAnnotation, file_ns: &str, depth: usize) -> Option<JsCoerceMigrationTarget> {
     if depth > 8 {
-      return false;
+      return None;
     }
-    let expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(ty.clone()));
-    match expanded.as_ref() {
-      CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::JsObject => true,
-      CalcitTypeAnnotation::Nullable(wrapped) => inner(wrapped.as_ref(), depth + 1),
-      _ => is_host_value_type(expanded.as_ref()),
+    let resolved = resolve_program_trait_refs_for_body(resolve_namespace_type_refs_for_body(Arc::new(ty.clone()), file_ns));
+    let expanded = CalcitTypeAnnotation::expand_schema_alias(&resolved);
+    let resolved_expanded = resolve_program_trait_refs_for_body(resolve_namespace_type_refs_for_body(expanded, file_ns));
+    match resolved_expanded.as_ref() {
+      CalcitTypeAnnotation::JsObject => Some(JsCoerceMigrationTarget::BareJsObject),
+      CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => Some(JsCoerceMigrationTarget::DirectJsCast),
+      CalcitTypeAnnotation::Nullable(wrapped) => inner(wrapped.as_ref(), file_ns, depth + 1),
+      other if is_host_value_type(other) => Some(JsCoerceMigrationTarget::DirectJsCast),
+      _ => None,
     }
   }
-  let resolved = resolve_program_trait_refs_for_body(resolve_namespace_type_refs_for_body(Arc::new(ty.clone()), file_ns));
-  let expanded = CalcitTypeAnnotation::expand_schema_alias(&resolved);
-  let resolved_expanded = resolve_program_trait_refs_for_body(resolve_namespace_type_refs_for_body(expanded, file_ns));
-  inner(resolved_expanded.as_ref(), 0)
+  inner(ty, file_ns, 0)
 }
 
 fn warn_js_host_unsafe_coerce(
@@ -569,14 +582,20 @@ fn warn_js_host_unsafe_coerce(
   let Some(source_label) = js_host_source_label(processed_target) else {
     return;
   };
-  if !is_js_coerce_migration_target(coerced_type, ctx.file_ns) {
+  let Some(target_kind) = classify_js_coerce_migration_target(coerced_type, ctx.file_ns) else {
     return;
-  }
+  };
   let location = resolve_advisory_location(ctx.file_ns, Some(raw_target), Some(raw_type_form), ctx);
-  let message = format!(
-    "`unsafe-coerce` on JS host binding `{source_label}` targeting `{}` is legacy; use `js-cast` at a `:features :js-ffi` boundary instead",
-    coerced_type.to_brief_string()
-  );
+  let message = match target_kind {
+    JsCoerceMigrationTarget::BareJsObject => format!(
+      "`unsafe-coerce` on JS host binding `{source_label}` targeting `{}` is legacy; `js-cast` rejects bare `JsObject`, so declare an `:external-object` trait (`deftrait ... :ffi {{:kind :external-object ...}}` or `defexternal`) and use `js-cast` / `try-js-cast` to that trait at a `:features :js-ffi` boundary, or narrow via `JsValue` (`js-value:as-*`)",
+      coerced_type.to_brief_string()
+    ),
+    JsCoerceMigrationTarget::DirectJsCast => format!(
+      "`unsafe-coerce` on JS host binding `{source_label}` targeting `{}` is legacy; use `js-cast` at a `:features :js-ffi` boundary instead",
+      coerced_type.to_brief_string()
+    ),
+  };
   push_advisory(LocatedWarning::new_with_detail(
     message,
     location,
