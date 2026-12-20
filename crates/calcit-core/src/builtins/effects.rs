@@ -16,7 +16,7 @@ use crate::{
 const MAX_SECURE_RANDOM_BYTES: usize = 65_536;
 const MAX_WAIT_MILLISECONDS: f64 = u32::MAX as f64;
 
-#[derive(Clone, Debug, Copy)]
+#[derive(Clone, Debug, Copy, PartialEq, Eq)]
 pub enum CliRunningMode {
   Eval,
   Js,
@@ -86,6 +86,10 @@ pub fn monotonic_time_ms(_xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
 pub fn modify_cli_running_mode(mode: CliRunningMode) -> Result<(), String> {
   *CLI_RUNNING_MODE.write().expect("set mode") = mode;
   Ok(())
+}
+
+pub fn current_cli_running_mode() -> CliRunningMode {
+  *CLI_RUNNING_MODE.read().expect("read mode")
 }
 
 pub fn calcit_running_mode(_xs: &[Calcit]) -> Result<Calcit, CalcitErr> {

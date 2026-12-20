@@ -433,6 +433,8 @@ pub(crate) fn run_cli() -> Result<(), String> {
     *prgm = program::extract_program_data(&loaded.snapshot)?;
   }
   program::register_program_source(&loaded.snapshot);
+  calcit::disk_cache::configure_preprocess_cache_for_snapshot(&loaded.snapshot, &loaded.project_namespaces, None);
+  let _disk_cache_flusher = calcit::disk_cache::DiskPreprocessCacheFlusher::new();
 
   let check_warnings: &RefCell<Vec<LocatedWarning>> = &RefCell::new(vec![]);
 
