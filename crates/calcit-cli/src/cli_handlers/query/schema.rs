@@ -245,6 +245,20 @@ pub(super) fn format_query_schema_oneline(cirru: &Cirru) -> Result<String, Strin
   }
 }
 
+/// Format a definition's schema annotation into a compact single-line canonical Cirru string.
+/// Returns `None` when the schema is omitted (the missing-schema `Dynamic` singleton).
+pub(crate) fn format_definition_schema_oneline(schema: &Arc<CalcitTypeAnnotation>) -> Option<String> {
+  let cirru = definition_schema_cirru(schema, true).ok()??;
+  format_query_schema_oneline(&cirru).ok()
+}
+
+/// Format a special builtin's schema into a compact single-line canonical Cirru string when known.
+pub(crate) fn lookup_special_builtin_schema_oneline(namespace: &str, definition: &str) -> Option<String> {
+  let meta = lookup_special_builtin_query_meta(namespace, definition).ok()??;
+  let cirru = query_schema_cirru(meta.schema.as_ref(), true).ok()??;
+  format_query_schema_oneline(&cirru).ok()
+}
+
 pub(super) fn format_query_schema(annotation: &CalcitTypeAnnotation, wrapped: bool) -> String {
   format_schema_display(query_schema_cirru(annotation, wrapped))
 }

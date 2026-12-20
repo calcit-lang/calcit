@@ -76,6 +76,9 @@ fn warning_diagnostic(warning: &LocatedWarning) -> CheckDiagnostic {
     expected: warning.expected().map(str::to_owned),
     actual: warning.actual().map(str::to_owned),
     provenance: Vec::new(),
+    snippet: None,
+    caller: None,
+    callee: None,
   }
 }
 
@@ -117,6 +120,9 @@ fn error_diagnostic(error: &CalcitErr, fallback: &str) -> CheckDiagnostic {
     expected: error.provenance.first().map(|item| item.r#type.clone()),
     actual: error.provenance.first().map(|item| item.output_type.clone()),
     provenance: error.provenance.as_ref().clone(),
+    snippet: None,
+    caller: None,
+    callee: None,
   }
 }
 
@@ -208,6 +214,9 @@ fn check_definitions_inner(
           expected: None,
           actual: None,
           provenance: Vec::new(),
+          snippet: None,
+          caller: None,
+          callee: None,
         });
         continue;
       };

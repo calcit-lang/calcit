@@ -15,6 +15,9 @@ fn diagnostic(message: &str, definition: &str) -> CheckDiagnostic {
     expected: None,
     actual: None,
     provenance: Vec::new(),
+    snippet: None,
+    caller: None,
+    callee: None,
   }
 }
 
@@ -87,6 +90,7 @@ fn compact_check_data_omits_passed_and_keeps_failure_paths_and_blockers() {
     status: "failed",
     scope: "all-defs",
     root_cause_only: false,
+    include_schemas: false,
     suppressed_downstream: None,
     entries: vec!["app.main/main!".to_owned()],
     summary: CheckSummary {
@@ -117,6 +121,7 @@ fn compact_check_data_omits_passed_and_keeps_failure_paths_and_blockers() {
         diagnostics: vec![],
       },
     ],
+    schemas: Vec::new(),
     advisories: vec![advisory],
   };
 
@@ -173,6 +178,7 @@ fn root_cause_filter_suppresses_downstream_and_groups_repeated_diagnostics() {
     status: "failed",
     scope: "all-defs",
     root_cause_only: false,
+    include_schemas: false,
     suppressed_downstream: None,
     entries: vec!["app.main/main!".to_owned()],
     summary: CheckSummary {
@@ -215,6 +221,7 @@ fn root_cause_filter_suppresses_downstream_and_groups_repeated_diagnostics() {
         diagnostics: vec![cascade_diag],
       },
     ],
+    schemas: Vec::new(),
     advisories: vec![],
   };
 

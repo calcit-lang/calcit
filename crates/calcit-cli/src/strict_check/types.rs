@@ -8,6 +8,12 @@ use serde::Serialize;
 
 pub(super) type DefinitionGraph = BTreeMap<String, BTreeSet<String>>;
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(super) struct SchemaContextEntry {
+  pub(super) symbol: String,
+  pub(super) schema: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct CheckDiagnostic {
   pub(super) severity: &'static str,
@@ -19,6 +25,12 @@ pub(super) struct CheckDiagnostic {
   pub(super) expected: Option<String>,
   pub(super) actual: Option<String>,
   pub(super) provenance: Vec<calcit_core::calcit::CalcitErrProvenance>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) snippet: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) caller: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) callee: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -61,6 +73,8 @@ pub(super) struct CheckData {
   pub(super) scope: &'static str,
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   pub(super) root_cause_only: bool,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  pub(super) include_schemas: bool,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(super) suppressed_downstream: Option<usize>,
   pub(super) entries: Vec<String>,
@@ -68,6 +82,8 @@ pub(super) struct CheckData {
   #[serde(skip_serializing_if = "Vec::is_empty")]
   pub(super) root_cause_groups: Vec<RootCauseGroup>,
   pub(super) definitions: Vec<DefinitionResult>,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  pub(super) schemas: Vec<SchemaContextEntry>,
   /// Non-failing diagnostics such as `W_OPEN_FAMILY`; they never change `status`.
   pub(super) advisories: Vec<CheckDiagnostic>,
 }
@@ -83,6 +99,12 @@ pub(super) struct CompactCheckDiagnostic {
   pub(super) path: Vec<u16>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(super) hint: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) snippet: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) caller: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) callee: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -104,6 +126,8 @@ pub(super) struct CompactCheckData {
   pub(super) failures_only: bool,
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   pub(super) root_cause_only: bool,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  pub(super) include_schemas: bool,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(super) suppressed_downstream: Option<usize>,
   pub(super) entries: Vec<String>,
@@ -111,6 +135,8 @@ pub(super) struct CompactCheckData {
   #[serde(skip_serializing_if = "Vec::is_empty")]
   pub(super) root_cause_groups: Vec<RootCauseGroup>,
   pub(super) definitions: Vec<CompactDefinitionResult>,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  pub(super) schemas: Vec<SchemaContextEntry>,
   pub(super) advisories: Vec<CompactCheckDiagnostic>,
 }
 

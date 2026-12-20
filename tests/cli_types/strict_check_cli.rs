@@ -4416,6 +4416,267 @@ fn check_only_root_cause_only_filters_downstream_and_groups_repeated_errors() {
 }
 
 #[test]
+fn check_only_include_schemas_attaches_snippets_and_deduplicated_caller_callee_schemas() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::write(
+    &snapshot,
+    r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!) (:target :browser) (:modules $ []) (:type-slots $ {})
+  :files $ {}
+    |demo.util $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:schema nil) (:code $ quote (ns demo.util))
+      :defs $ {}
+        |scale $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number Number (-> Number)))
+          :code $ quote
+            defn scale (x factor)
+              * x factor
+    |demo.main $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:schema nil) (:code $ quote (ns demo.main (:require (demo.util :as util))))
+      :defs $ {}
+        |clean-helper $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn clean-helper (x)
+              + x 1
+        |format-count $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number String (-> String)))
+          :code $ quote
+            defn format-count (n label)
+              str label |: n
+        |broken-add-a $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn broken-add-a (x)
+              + x |oops
+        |broken-add-b $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn broken-add-b (x)
+              + x |bad
+        |broken-helper-call $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> String)))
+          :code $ quote
+            defn broken-helper-call (x)
+              format-count |not-a-num |items
+        |broken-aliased-call $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn broken-aliased-call (x)
+              util/scale x |bad
+        |broken-arity-call $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn (-> Number)))
+          :code $ quote
+            defn broken-arity-call ()
+              &list:nth ([] 1)
+        |blocked-downstream $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn blocked-downstream (x)
+              + (broken-add-a x) (broken-add-b x)
+        |main! $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn (-> Unit)))
+          :code $ quote
+            defn main! ()
+              let ((_ (clean-helper 1)) (_2 (blocked-downstream 2)) (_3 (broken-helper-call 3)) (_4 (broken-aliased-call 4)) (_5 (broken-arity-call)))
+                , &unit
+"#,
+  )
+  .expect("write include-schemas snapshot");
+
+  // Without --include-schemas, output stays 100% backward-compatible with zero schema-context fields.
+  let baseline_out = run_calcit(&snapshot, &["--check-only", "--all-defs", "--root-cause-only", "--format", "json"]);
+  assert!(!baseline_out.status.success(), "baseline check must fail");
+  let baseline_report: serde_json::Value = serde_json::from_slice(&baseline_out.stdout).expect("parse baseline JSON");
+  assert!(baseline_report["data"].get("include_schemas").is_none());
+  assert!(baseline_report["data"].get("schemas").is_none());
+  for def in baseline_report["data"]["definitions"].as_array().expect("definitions") {
+    for diag in def["diagnostics"].as_array().expect("diagnostics") {
+      assert!(diag.get("snippet").is_none(), "unexpected snippet without flag: {diag}");
+      assert!(diag.get("caller").is_none(), "unexpected caller without flag: {diag}");
+      assert!(diag.get("callee").is_none(), "unexpected callee without flag: {diag}");
+    }
+  }
+
+  // With --root-cause-only --include-schemas (direct and --summary-only), verify JSON output.
+  let mut reference_schemas: Option<serde_json::Value> = None;
+  for summary_flags in [vec![], vec!["--summary-only"]] {
+    let mut args = vec!["--check-only", "--all-defs"];
+    args.extend(summary_flags.iter().copied());
+    args.extend(["--root-cause-only", "--include-schemas", "--format", "json"]);
+
+    let json_out = run_calcit(&snapshot, &args);
+    assert!(!json_out.status.success(), "{args:?} must fail");
+    let report: serde_json::Value = serde_json::from_slice(&json_out.stdout).expect("parse include-schemas JSON");
+    assert_eq!(report["data"]["root_cause_only"], true, "{args:?}: {report}");
+    assert_eq!(report["data"]["include_schemas"], true, "{args:?}: {report}");
+
+    let schemas = report["data"]["schemas"].as_array().expect("schemas array");
+    assert!(!schemas.is_empty(), "expected non-empty schemas: {report}");
+
+    let schema_symbols: Vec<&str> = schemas
+      .iter()
+      .map(|entry| entry["symbol"].as_str().expect("schema symbol"))
+      .collect();
+    // Deduplicated and deterministically sorted.
+    let mut sorted_unique = schema_symbols.clone();
+    sorted_unique.sort();
+    sorted_unique.dedup();
+    assert_eq!(
+      schema_symbols, sorted_unique,
+      "schemas must be sorted and deduplicated: {schemas:?}"
+    );
+
+    let schema_map: std::collections::BTreeMap<&str, &str> = schemas
+      .iter()
+      .map(|entry| (entry["symbol"].as_str().expect("symbol"), entry["schema"].as_str().expect("schema")))
+      .collect();
+
+    assert_eq!(schema_map.get("demo.main/broken-add-a"), Some(&"Fn Number $ -> Number"));
+    assert_eq!(schema_map.get("demo.main/broken-add-b"), Some(&"Fn Number $ -> Number"));
+    assert_eq!(schema_map.get("demo.main/broken-helper-call"), Some(&"Fn Number $ -> String"));
+    assert_eq!(schema_map.get("demo.main/broken-aliased-call"), Some(&"Fn Number $ -> Number"));
+    assert_eq!(schema_map.get("demo.main/broken-arity-call"), Some(&"Fn $ -> Number"));
+    assert_eq!(schema_map.get("demo.main/format-count"), Some(&"Fn Number String $ -> String"));
+    assert_eq!(schema_map.get("demo.util/scale"), Some(&"Fn Number Number $ -> Number"));
+    assert!(
+      schema_map.contains_key("calcit.core/&list:nth"),
+      "expected calcit.core/&list:nth schema in {schema_map:?}"
+    );
+    assert!(
+      schema_map.contains_key("calcit.core/+") || schema_map.contains_key("calcit.core/&+"),
+      "expected core addition schema in {schema_map:?}"
+    );
+    assert!(
+      !schema_map.contains_key("demo.main/blocked-downstream"),
+      "suppressed downstream definition should not be in root-cause schemas: {schema_map:?}"
+    );
+    assert!(
+      !schema_map.contains_key("demo.main/clean-helper"),
+      "clean definition should not be in schemas: {schema_map:?}"
+    );
+
+    let defs = report["data"]["definitions"].as_array().expect("definitions");
+    assert_eq!(defs.len(), 5, "expected 5 root-cause definitions: {defs:?}");
+    for def in defs {
+      let def_name = def["definition"].as_str().expect("definition");
+      let diags = def["diagnostics"].as_array().expect("diagnostics");
+      assert!(!diags.is_empty(), "expected diagnostics for {def_name}");
+      for diag in diags {
+        let snippet = diag["snippet"].as_str().expect("call-site snippet");
+        assert!(snippet.contains("<--"), "snippet should mark offending node: {snippet}");
+        let caller = diag["caller"].as_str().expect("caller");
+        assert_eq!(caller, def_name, "caller should match enclosing definition");
+        assert!(schema_map.contains_key(caller), "caller {caller} missing from schemas");
+        let callee = diag["callee"].as_str().expect("callee");
+        if def_name == "demo.main/broken-helper-call" {
+          assert_eq!(callee, "demo.main/format-count");
+        } else if def_name == "demo.main/broken-aliased-call" {
+          assert_eq!(callee, "demo.util/scale");
+        } else if def_name == "demo.main/broken-arity-call" {
+          assert_eq!(callee, "calcit.core/&list:nth");
+        } else {
+          assert!(
+            callee == "calcit.core/+" || callee == "calcit.core/&+",
+            "unexpected callee: {callee}"
+          );
+        }
+        assert!(schema_map.contains_key(callee), "callee {callee} missing from schemas");
+      }
+    }
+
+    if let Some(prev) = &reference_schemas {
+      assert_eq!(prev, &report["data"]["schemas"], "summary-only should preserve schemas table");
+    } else {
+      reference_schemas = Some(report["data"]["schemas"].clone());
+    }
+  }
+
+  // Also works without --root-cause-only.
+  let full_inc_out = run_calcit(&snapshot, &["--check-only", "--all-defs", "--include-schemas", "--format", "json"]);
+  assert!(!full_inc_out.status.success(), "full --include-schemas must fail");
+  let full_inc_report: serde_json::Value = serde_json::from_slice(&full_inc_out.stdout).expect("parse full include-schemas JSON");
+  assert_eq!(full_inc_report["data"]["include_schemas"], true);
+  assert!(full_inc_report["data"].get("root_cause_only").is_none());
+  assert!(!full_inc_report["data"]["schemas"].as_array().expect("schemas").is_empty());
+
+  // EDN format parses as a single document and matches JSON schemas semantically.
+  let edn_out = run_calcit(
+    &snapshot,
+    &[
+      "--check-only",
+      "--all-defs",
+      "--root-cause-only",
+      "--include-schemas",
+      "--format",
+      "edn",
+    ],
+  );
+  assert!(!edn_out.status.success(), "EDN --include-schemas must fail");
+  let edn_text = String::from_utf8_lossy(&edn_out.stdout);
+  let parsed_edn = cirru_edn::parse(&edn_text).expect("EDN --include-schemas must parse as a single document");
+  let cirru_edn::Edn::Map(root_map) = parsed_edn else {
+    panic!("expected map EDN envelope: {edn_text}");
+  };
+  let Some(cirru_edn::Edn::Map(data_map)) = root_map.get(&cirru_edn::Edn::tag("data")) else {
+    panic!("expected :data map in EDN envelope: {edn_text}");
+  };
+  assert_eq!(
+    data_map.get(&cirru_edn::Edn::tag("include-schemas")),
+    Some(&cirru_edn::Edn::Bool(true))
+  );
+  let Some(cirru_edn::Edn::List(edn_schemas)) = data_map.get(&cirru_edn::Edn::tag("schemas")) else {
+    panic!("expected :schemas list in EDN: {edn_text}");
+  };
+  let expected_schemas = reference_schemas.as_ref().expect("reference schemas").as_array().unwrap();
+  assert_eq!(edn_schemas.len(), expected_schemas.len(), "EDN and JSON schema counts must match");
+  for (edn_entry, json_entry) in edn_schemas.iter().zip(expected_schemas.iter()) {
+    let cirru_edn::Edn::Map(entry_map) = edn_entry else {
+      panic!("expected schema entry map in EDN: {edn_entry:?}");
+    };
+    assert_eq!(
+      entry_map.get(&cirru_edn::Edn::tag("symbol")),
+      Some(&cirru_edn::Edn::str(json_entry["symbol"].as_str().unwrap()))
+    );
+    assert_eq!(
+      entry_map.get(&cirru_edn::Edn::tag("schema")),
+      Some(&cirru_edn::Edn::str(json_entry["schema"].as_str().unwrap()))
+    );
+  }
+  assert!(edn_text.contains(":snippet"), "expected :snippet in EDN diagnostics: {edn_text}");
+  assert!(edn_text.contains(":caller"), "expected :caller in EDN diagnostics: {edn_text}");
+  assert!(edn_text.contains(":callee"), "expected :callee in EDN diagnostics: {edn_text}");
+
+  // Human output (both direct and --summary-only).
+  for human_args in [
+    vec!["--check-only", "--all-defs", "--root-cause-only", "--include-schemas"],
+    vec![
+      "--check-only",
+      "--all-defs",
+      "--summary-only",
+      "--root-cause-only",
+      "--include-schemas",
+    ],
+  ] {
+    let human_out = run_calcit(&snapshot, &human_args);
+    assert!(!human_out.status.success(), "{human_args:?} must fail");
+    let human = String::from_utf8_lossy(&human_out.stdout);
+    assert!(human.contains("- include-schemas: true"), "{human_args:?}:\n{human}");
+    assert!(human.contains("## Schemas"), "{human_args:?}:\n{human}");
+    assert!(human.contains("demo.main/format-count"), "{human_args:?}:\n{human}");
+    assert!(human.contains("Fn Number String $ -> String"), "{human_args:?}:\n{human}");
+  }
+
+  // Invalid --include-schemas flag combinations are rejected clearly.
+  for bad_args in [
+    vec!["--include-schemas"],
+    vec!["--check-only", "--include-schemas"],
+    vec!["--check-only", "--ns", "demo.main", "--include-schemas"],
+  ] {
+    let rejected = run_calcit(&snapshot, &bad_args);
+    assert!(!rejected.status.success(), "{bad_args:?} must be rejected");
+    assert!(
+      String::from_utf8_lossy(&rejected.stderr).contains("--include-schemas"),
+      "{bad_args:?}: {}",
+      String::from_utf8_lossy(&rejected.stderr)
+    );
+  }
+}
+
+#[test]
 fn retired_dynamic_path_helpers_and_pairs_map_report_removal_errors() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();

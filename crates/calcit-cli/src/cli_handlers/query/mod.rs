@@ -29,6 +29,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+pub(crate) use schema::{format_definition_schema_oneline, lookup_special_builtin_schema_oneline};
 pub(crate) use search::resolve_path_expression;
 pub(crate) use type_query::{find_preprocessed_node_at_path, infer_type_at_target};
 pub use type_query::{

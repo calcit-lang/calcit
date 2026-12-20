@@ -4,6 +4,7 @@ use calcit_core::program;
 
 use super::types::{
   CheckData, CompactCheckData, CompactCheckDiagnostic, CompactDefinitionResult, DefinitionResult, RootCauseGroup, RootCauseLocation,
+  SchemaContextEntry,
 };
 
 fn print_root_cause_groups(groups: &[RootCauseGroup]) {
@@ -38,13 +39,23 @@ fn print_root_cause_groups(groups: &[RootCauseGroup]) {
   }
 }
 
-fn render_diagnostic_snippet(definition: &str, path: &[u16]) -> Option<String> {
+pub(super) fn render_diagnostic_snippet(definition: &str, path: &[u16]) -> Option<String> {
   if path.is_empty() {
     return None;
   }
   let (ns, def) = definition.split_once('/')?;
   let code = program::lookup_def_cirru(ns, def)?;
   calcit_core::data::cirru_snippet::render_cirru_coord_snippet(&code, path)
+}
+
+fn print_schemas_section(schemas: &[SchemaContextEntry]) {
+  if schemas.is_empty() {
+    return;
+  }
+  println!("\n## Schemas\n");
+  for entry in schemas {
+    println!("- `{}`: `{}`", entry.symbol, entry.schema);
+  }
 }
 
 pub(super) fn print_human(data: &CheckData) {
@@ -56,6 +67,9 @@ pub(super) fn print_human(data: &CheckData) {
       "- root-cause-only: true (suppressed {} downstream blocked/cascaded definition(s); rerun without --root-cause-only to see them)",
       data.suppressed_downstream.unwrap_or(0)
     );
+  }
+  if data.include_schemas {
+    println!("- include-schemas: true");
   }
   println!(
     "- entries: {}",
@@ -86,8 +100,18 @@ pub(super) fn print_human(data: &CheckData) {
       let code = diagnostic.code.as_deref().unwrap_or("unclassified");
       println!("- {} `{code}`", diagnostic.severity);
       println!("\n```text\n{}\n```", diagnostic.message);
-      if let Some(snippet) = render_diagnostic_snippet(&diagnostic.definition, &diagnostic.path) {
+      if let Some(snippet) = diagnostic
+        .snippet
+        .clone()
+        .or_else(|| render_diagnostic_snippet(&diagnostic.definition, &diagnostic.path))
+      {
         println!("\n```cirru\n{snippet}\n```");
+      }
+      if let Some(caller) = &diagnostic.caller {
+        println!("\n- caller: `{caller}`");
+      }
+      if let Some(callee) = &diagnostic.callee {
+        println!("- callee: `{callee}`");
       }
       if let Some(expected) = &diagnostic.expected {
         println!("\n- expected: `{expected}`");
@@ -100,6 +124,7 @@ pub(super) fn print_human(data: &CheckData) {
       }
     }
   }
+  print_schemas_section(&data.schemas);
   if data.root_cause_only && (data.suppressed_downstream.unwrap_or(0) > 0 || !data.definitions.is_empty()) {
     println!("\n- next: rerun without `--root-cause-only` to see full dependency chains and downstream diagnostics.");
   }
@@ -196,6 +221,9 @@ pub(super) fn compact_check_data(data: &CheckData, failures_only: bool) -> Compa
           definition: (diag.definition != result.definition).then(|| diag.definition.clone()),
           path: diag.path.clone(),
           hint: compact_hint(diag.hint.as_deref()),
+          snippet: diag.snippet.clone(),
+          caller: diag.caller.clone(),
+          callee: diag.callee.clone(),
         })
         .collect(),
     })
@@ -211,6 +239,9 @@ pub(super) fn compact_check_data(data: &CheckData, failures_only: bool) -> Compa
       definition: Some(advisory.definition.clone()),
       path: advisory.path.clone(),
       hint: compact_hint(advisory.hint.as_deref()),
+      snippet: advisory.snippet.clone(),
+      caller: advisory.caller.clone(),
+      callee: advisory.callee.clone(),
     })
     .collect();
 
@@ -220,11 +251,13 @@ pub(super) fn compact_check_data(data: &CheckData, failures_only: bool) -> Compa
     summary_only: true,
     failures_only,
     root_cause_only: data.root_cause_only,
+    include_schemas: data.include_schemas,
     suppressed_downstream: data.suppressed_downstream,
     entries: data.entries.clone(),
     summary: data.summary.clone(),
     root_cause_groups: data.root_cause_groups.clone(),
     definitions,
+    schemas: data.schemas.clone(),
     advisories,
   }
 }
@@ -259,6 +292,16 @@ pub(super) fn format_compact_diagnostic(diag: &CompactCheckDiagnostic) -> String
   if let Some(hint) = diag.hint.as_deref().map(condense_compact_text).filter(|text| !text.is_empty()) {
     line.push_str(&format!(" (hint: {hint})"));
   }
+  if diag.caller.is_some() || diag.callee.is_some() {
+    let mut refs = Vec::new();
+    if let Some(caller) = &diag.caller {
+      refs.push(format!("caller: `{caller}`"));
+    }
+    if let Some(callee) = &diag.callee {
+      refs.push(format!("callee: `{callee}`"));
+    }
+    line.push_str(&format!(" [{}]", refs.join(", ")));
+  }
   line
 }
 
@@ -275,6 +318,9 @@ pub(super) fn print_human_compact(data: &CompactCheckData) {
       "- root-cause-only: true (suppressed {} downstream blocked/cascaded definition(s); rerun without --root-cause-only to see them)",
       data.suppressed_downstream.unwrap_or(0)
     );
+  }
+  if data.include_schemas {
+    println!("- include-schemas: true");
   }
   println!(
     "- entries: {}",
@@ -306,10 +352,16 @@ pub(super) fn print_human_compact(data: &CompactCheckData) {
           result.status.to_uppercase(),
           format_compact_diagnostic(&result.diagnostics[0])
         );
+        if let Some(snippet) = &result.diagnostics[0].snippet {
+          println!("\n```cirru\n{snippet}\n```");
+        }
       } else {
         println!("- `{}` (**{}**)", result.definition, result.status.to_uppercase());
         for diagnostic in &result.diagnostics {
           println!("  - {}", format_compact_diagnostic(diagnostic));
+          if let Some(snippet) = &diagnostic.snippet {
+            println!("\n```cirru\n{snippet}\n```");
+          }
         }
       }
     }
@@ -328,6 +380,8 @@ pub(super) fn print_human_compact(data: &CompactCheckData) {
       println!("- `{}` — blocked by {blockers}", result.definition);
     }
   }
+
+  print_schemas_section(&data.schemas);
 
   if !data.definitions.is_empty() {
     if data.root_cause_only && data.failures_only {
