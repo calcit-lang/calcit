@@ -3268,3 +3268,100 @@ fn perceus_union_and_recursive_datashape_codecs_zero_leak() {
     "zero leaks across union and recursive DataShapeGraph codecs"
   );
 }
+
+#[test]
+fn perceus_nominal_struct_update_and_variadic_hof_zero_leak() {
+  let snapshot_cirru = r#"
+{} (:about "|Nominal struct update (present + missing field) and variadic HOF callbacks on WASM") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.parity/main!) (:mode :native) (:reload-fn 'demo.parity/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.parity
+    %{} 'FileEntry
+      :defs $ {}
+        'BoxedLabel $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct BoxedLabel (:label String) (:count Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                item $ BoxedLabel :label |hello :count 3
+                updated-label $ update item :label (fn (s) (&str:concat s |!))
+                updated-count $ update item :count (fn (n) (&+ n 4))
+                skipped $ update item :missing (fn (s) (raise |should-not-run))
+                sum-plus $ foldl ([] 1 2 3) 0 +
+                mapped-plus $ map ([] 4 5) +
+                folded-conj $ foldl ([] 1 2) ([]) conj
+                folded-concat $ foldl ([] ([] 1) ([] 2)) ([]) concat
+                mapped-str $ map ([] |a |b) str
+              &+
+                if (&= (:label updated-label) |hello!) 1 0
+                &+
+                  if (&= (:count updated-count) 7) 2 0
+                  &+
+                    if (&= (:label skipped) |hello) 4 0
+                    &+
+                      if (&= sum-plus 6) 8 0
+                      &+
+                        if (&= mapped-plus ([] 4 5)) 16 0
+                        &+
+                          if (&= folded-conj ([] 1 2)) 32 0
+                          &+
+                            if (&= folded-concat ([] 1 2)) 64 0
+                            if (&= mapped-str ([] |a |b)) 128 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.parity
+"#;
+  let edn = cirru_edn::parse(snapshot_cirru).expect("parse snapshot");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["demo.parity".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for def in ["BoxedLabel", "main!"] {
+    preprocess::ensure_ns_def_compiled("demo.parity", def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess demo.parity/{def} failed: {e}"));
+  }
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let typed = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to Typed Core IR");
+  let prepared = prepare_typed_program_for_perceus(&typed).expect("prepare typed program for perceus");
+  let perceus = lower_perceus_program(&prepared);
+  verify_perceus_program(&perceus).expect("Perceus IR verification must succeed");
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.parity".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit nominal struct update and variadic hof wasm");
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(
+    metrics.result, 255.0,
+    "all 8 nominal struct update and variadic HOF checks must pass"
+  );
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "zero leaks across nominal struct update and variadic HOF callbacks"
+  );
+}

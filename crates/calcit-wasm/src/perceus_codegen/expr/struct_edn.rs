@@ -1059,7 +1059,144 @@ impl<'a> FnCodegen<'a> {
       return Ok(());
     }
 
-    self.emit_call_method(expr_ty, None, coll_expr, "update", &[key_expr.clone(), fn_expr.clone()])
+    if let Ok(s_layout) = self.resolve_struct_layout(None, coll_eff.as_ref(), None) {
+      let s_layout = s_layout.clone();
+      let key_eff = self.effective_type(key_expr);
+      let key_vt = wasm_val_type(key_eff.as_ref());
+      let key_is_heap = effective_ownership(key_expr.ownership, key_eff.as_ref()).is_heap_managed() && key_vt == ValType::I32;
+
+      self.emit_expr(coll_expr)?;
+      let src_tmp = self.alloc_set(ValType::I32);
+      self.emit_expr(key_expr)?;
+      let k_tmp = self.alloc_set(key_vt);
+      self.emit_expr(fn_expr)?;
+      let fn_tmp = self.alloc_set(ValType::I32);
+
+      let out_tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalGet(src_tmp));
+      self.emit(Instruction::LocalSet(out_tmp));
+
+      let static_key_tag: Option<EdnTag> = match &key_expr.kind {
+        PerceusExprKind::Literal(TypedLiteral::Tag(tag)) => Some(tag.clone()),
+        PerceusExprKind::Literal(TypedLiteral::Str(s)) => Some(EdnTag::new(s.as_ref())),
+        _ => None,
+      };
+      let fn_arg_vt = fn_sig.arg_types.first().map(|t| wasm_val_type(t.as_ref()));
+      let fn_ret_is_never = matches!(fn_sig.return_type.as_ref(), CalcitTypeAnnotation::Never);
+      let fn_ret_vt = wasm_val_type(fn_sig.return_type.as_ref());
+
+      let emit_update_field = |this: &mut Self, f_idx: usize| {
+        let target_fld = &s_layout.fields[f_idx];
+        let old_v = this.alloc_local(target_fld.val_type);
+        this.emit(Instruction::LocalGet(src_tmp));
+        this.emit_load_slot(s_layout.field_offset(f_idx), target_fld.val_type);
+        this.emit(Instruction::LocalSet(old_v));
+        if target_fld.ownership.is_heap_managed() {
+          this.emit_dup_ptr(old_v);
+        }
+
+        let sig_idx = this.intern_sig(vec![ValType::I32, target_fld.val_type], vec![fn_ret_vt]);
+        this.emit(Instruction::LocalGet(fn_tmp));
+        this.emit(Instruction::LocalGet(old_v));
+        this.emit(Instruction::LocalGet(fn_tmp));
+        this.emit(Instruction::I32Load(mem_i32(8)));
+        this.emit(Instruction::CallIndirect {
+          type_index: sig_idx,
+          table_index: 0,
+        });
+        if fn_ret_is_never {
+          this.emit(Instruction::Drop);
+          this.emit(Instruction::Unreachable);
+          return;
+        }
+        let new_v = this.alloc_set(fn_ret_vt);
+
+        let dst_ptr = this.emit_alloc_header(s_layout.total_bytes, s_layout.kind_and_size);
+        for (i, fld) in s_layout.fields.iter().enumerate() {
+          let offset = s_layout.field_offset(i);
+          if i == f_idx {
+            this.emit(Instruction::LocalGet(dst_ptr));
+            this.emit(Instruction::LocalGet(new_v));
+            this.emit_store_slot(offset, fld.val_type);
+          } else {
+            this.emit(Instruction::LocalGet(dst_ptr));
+            this.emit(Instruction::LocalGet(src_tmp));
+            this.emit_load_slot(offset, fld.val_type);
+            if fld.ownership.is_heap_managed() {
+              let copy_tmp = this.alloc_local(ValType::I32);
+              this.emit(Instruction::LocalTee(copy_tmp));
+              this.emit(Instruction::Call(FN_RC_DUP));
+              this.emit(Instruction::LocalGet(copy_tmp));
+            }
+            this.emit_store_slot(offset, fld.val_type);
+          }
+        }
+        this.emit_drop_ptr(src_tmp);
+        this.emit(Instruction::LocalGet(dst_ptr));
+        this.emit(Instruction::LocalSet(out_tmp));
+      };
+
+      if let Some(tag) = static_key_tag {
+        if let Some(f_idx) = s_layout.resolve_field_index(&tag, None) {
+          let target_fld = &s_layout.fields[f_idx];
+          if fn_arg_vt.is_none_or(|vt| vt == target_fld.val_type) && (fn_ret_is_never || fn_ret_vt == target_fld.val_type) {
+            emit_update_field(self, f_idx);
+          } else {
+            self.emit_drop_ptr(fn_tmp);
+          }
+        } else {
+          self.emit_drop_ptr(fn_tmp);
+        }
+      } else if matches!(key_eff.as_ref(), CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::String) {
+        self.emit(Instruction::Block(BlockType::Empty));
+        self.block_depth += 1;
+        for (f_idx, field) in s_layout.fields.iter().enumerate() {
+          if matches!(key_eff.as_ref(), CalcitTypeAnnotation::Tag) {
+            self.emit(Instruction::LocalGet(k_tmp));
+            self.emit(Instruction::I32Const(s_layout.field_tag_ids[f_idx]));
+            self.emit(Instruction::I32Eq);
+          } else {
+            let (f_addr, f_len) = self.registry.lookup_string(field.tag.ref_str().as_bytes());
+            self.emit(Instruction::I32Const(f_addr));
+            self.emit(Instruction::I32Const(f_len));
+            self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+            let f_str = self.alloc_local(ValType::I32);
+            self.emit(Instruction::LocalTee(f_str));
+            self.emit(Instruction::LocalGet(k_tmp));
+            self.emit(Instruction::Call(FN_STR_EQ_BORROW));
+            let eq_tmp = self.alloc_set(ValType::I32);
+            self.emit_drop_ptr(f_str);
+            self.emit(Instruction::LocalGet(eq_tmp));
+          }
+          self.emit(Instruction::If(BlockType::Empty));
+          self.block_depth += 1;
+          if fn_arg_vt.is_none_or(|vt| vt == field.val_type) && (fn_ret_is_never || fn_ret_vt == field.val_type) {
+            emit_update_field(self, f_idx);
+          } else {
+            self.emit_drop_ptr(fn_tmp);
+          }
+          self.emit(Instruction::Br(1));
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+        }
+        self.emit_drop_ptr(fn_tmp);
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+      } else {
+        self.emit_drop_ptr(fn_tmp);
+      }
+
+      if key_is_heap {
+        self.emit_drop_ptr(k_tmp);
+      }
+      self.emit(Instruction::LocalGet(out_tmp));
+      return Ok(());
+    }
+
+    Err(PerceusCodegenError::new(
+      self.owner,
+      format!("unsupported `update` receiver type `{coll_eff:?}` in Perceus RC WASM backend"),
+    ))
   }
 
   pub(in crate::perceus_codegen) fn emit_decode_map_as(
