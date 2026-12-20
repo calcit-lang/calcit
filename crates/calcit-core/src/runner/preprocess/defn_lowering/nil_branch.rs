@@ -6,9 +6,19 @@ use super::super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in super::super) enum ImplicitNilBranch {
   /// `if` / `when` / `case` without a final branch.
-  MissingElse,
+  /// `nested_list_head_cond` is true when the condition is itself a nested list call
+  /// whose head is a list (e.g. `((or a b) None)`), a common symptom of extra Cirru
+  /// indentation merging the condition and then-branch into one expression.
+  MissingElse { nested_list_head_cond: bool },
   /// One branch is `nil` while the other carries a concrete value.
   NilJoin,
+}
+
+fn is_nested_list_head_condition(cond_expr: Option<&Calcit>) -> bool {
+  matches!(
+    cond_expr,
+    Some(Calcit::List(cond_items)) if matches!(cond_items.first(), Some(Calcit::List(_)))
+  )
 }
 
 /// Choose the stricter implicit-nil branch candidate, preferring `MissingElse` over `NilJoin`.
@@ -17,8 +27,8 @@ fn prefer_implicit_nil_branch(
   candidate: Option<(ImplicitNilBranch, Option<NodeLocation>)>,
 ) -> Option<(ImplicitNilBranch, Option<NodeLocation>)> {
   match (current, candidate) {
-    (Some(existing @ (ImplicitNilBranch::MissingElse, _)), _) => Some(existing),
-    (_, Some(next @ (ImplicitNilBranch::MissingElse, _))) => Some(next),
+    (Some(existing @ (ImplicitNilBranch::MissingElse { .. }, _)), _) => Some(existing),
+    (_, Some(next @ (ImplicitNilBranch::MissingElse { .. }, _))) => Some(next),
     (Some(existing), _) => Some(existing),
     (None, next) => next,
   }
@@ -75,6 +85,7 @@ pub(in super::super) fn find_implicit_nil_branch(
   };
   match items.first() {
     Some(Calcit::Syntax(CalcitSyntax::If, _)) => {
+      let nested_list_head_cond = is_nested_list_head_condition(items.get(1));
       let true_expr = items.get(2)?;
       // Prefer a coordinate written in this namespace; a branch produced wholly by a
       // library macro is not something the caller can edit.
@@ -91,16 +102,17 @@ pub(in super::super) fn find_implicit_nil_branch(
       let Some(false_expr) = items.get(3) else {
         if let Some((kind, inner_location)) = find_implicit_nil_branch(true_expr, scope_types) {
           return match kind {
-            ImplicitNilBranch::MissingElse => Some((ImplicitNilBranch::MissingElse, inner_location)),
+            ImplicitNilBranch::MissingElse { .. } => Some((kind, inner_location)),
             // An outer 2-arg `if` yields `&unit` when false even if its taken
             // branch is a nil join, so report the outer missing-else branch.
-            ImplicitNilBranch::NilJoin => Some((ImplicitNilBranch::MissingElse, location())),
+            ImplicitNilBranch::NilJoin => Some((ImplicitNilBranch::MissingElse { nested_list_head_cond }, location())),
           };
         }
         // Any 2-arg `if` whose taken branch is not proven `Unit` / `Never` /
         // diverging / tail `recur` can mix `&unit` with another value (even
         // when the taken branch type is unresolved, e.g. `(if inner 1 :other)`).
-        return (!branch_definitely_unit_or_control(true_expr, scope_types)).then(|| (ImplicitNilBranch::MissingElse, location()));
+        return (!branch_definitely_unit_or_control(true_expr, scope_types))
+          .then(|| (ImplicitNilBranch::MissingElse { nested_list_head_cond }, location()));
       };
       if let Some(inner) = prefer_implicit_nil_branch(
         find_implicit_nil_branch(true_expr, scope_types),
@@ -241,21 +253,31 @@ pub(in super::super) fn check_value_position_nil_branch(
     return Ok(());
   }
   let reason = match kind {
-    ImplicitNilBranch::MissingElse => {
+    ImplicitNilBranch::MissingElse { .. } => {
       if matches!(policy, NilBranchPolicy::AllowNilJoinOnly) {
-        "an `if` / `when` without an else yields `&unit` (not `nil`) when its condition is false"
+        "an `if` / `when` without an else (got 2 arguments; `if` expects 3: `if <cond> <then> <else>`) yields `&unit` (not `nil`) when its condition is false"
       } else {
-        "an `if` / `when` without an else yields Unit when its condition is false"
+        "an `if` / `when` without an else (got 2 arguments; `if` expects 3: `if <cond> <then> <else>`) yields Unit when its condition is false"
       }
     }
     ImplicitNilBranch::NilJoin => "one branch is `nil` while another carries a value",
+  };
+  let nesting_hint = if matches!(
+    kind,
+    ImplicitNilBranch::MissingElse {
+      nested_list_head_cond: true
+    }
+  ) {
+    " Hint: the condition is a nested list call `((...) ...)`, which in Cirru is often caused by extra indentation (e.g. 4 spaces instead of 2) merging the condition and then-branch into one expression."
+  } else {
+    ""
   };
   let guidance = if matches!(policy, NilBranchPolicy::AllowNilJoinOnly) {
     "Use `if cond val nil` at a `JsNullish` boundary, return `Option :some value` / `Option :none`, or add an explicit else value; keep the form in statement position if its result is unused"
   } else {
     "Return `Option :some value` / `Option :none`, or add an explicit else value; keep the form in statement position if its result is unused"
   };
-  let message = format!("{reason}, and it is used as a value ({context}) in {file_ns}. {guidance}");
+  let message = format!("{reason}, and it is used as a value ({context}) in {file_ns}. {guidance}{nesting_hint}");
   if strict_types_enabled() {
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,

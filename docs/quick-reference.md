@@ -116,7 +116,7 @@ let
     , -1
 ```
 
-- **早返回组合与桥接**：`let?` 串联 `Result<T, E>`、`let-some?` 串联 `Option<T>`；`Option` 提供 `.filter` / `.or` / `.or-else` / `.zip` / `option:flatten` / `.ok-or` / `.ok-or-else` / `.unwrap-or-else` / `.fold`，`Result` 提供 `.ok` / `.err` / `.unwrap` / `.unwrap-err` / `.unwrap-or-else` / `.or` / `.or-else` / `.fold`。
+- **早返回组合与桥接**：`let?` 串联 `Result<T, E>`、`let-some?` 串联 `Option<T>`；`Option` 提供 `.filter` / `.or` / `.or-else` / `.zip` / `.flatten` / `.ok-or` / `.ok-or-else` / `.unwrap-or-else` / `.fold`，`Result` 提供 `.ok` / `.err` / `.unwrap` / `.unwrap-err` / `.unwrap-or-else` / `.or` / `.or-else` / `.fold` / `.flatten`。
 
 - **Trait 与顶层名义声明**：`defstruct`、`defenum`、`defunion` 必须声明在命名空间顶层，通过 `(:impls TraitA TraitB)` 配对顶层 `defimpl`；`deftype` 声明零开销类型别名且可直接用于 `fn-type`。
 
@@ -124,10 +124,10 @@ let
 
 | 容器 | 构造 | 读取与判定 | 纯函数更新 / 转换 |
 | --- | --- | --- | --- |
-| **`List<T>`** | `[] 1 2`、`range 5` | `.get i`、`.first`、`.last`、`.len`、`.contains-index? i`、`.includes? v` | `.append v`、`prepend`、`assoc`、`.concat`、`.map`、`.filter`、`filter-map`、`find-map`、`partition`、`.fold`、`zip`、`zip-with`、`enumerate`、`take-while`、`drop-while`、`index-by` |
-| **`Map<K,V>`** | `{} (:a 1)` | `.get k`、`.contains-key? k`、`.contains-value? v` | `assoc`、`dissoc`、`merge`、`map-values`、`map-keys`、`filter-values`、`filter-keys`、`filter-map-kv`、`map-list-kv`、`keys`（`get-in`/`assoc-in`/`update-in`/`dissoc-in`/`pairs-map` 与 `apply` 已于 `0.65.0` 移除） |
-| **`Set<T>`** | `#{} :a :b` | `.includes? v`、`.len`、`.empty?`、`subset?`、`destruct-set` | `.include v`、`.exclude v`、`union`、`intersection`、`difference`、`&set:filter` |
-| **`String`** | `\|abc`、`"\|a b"` | `.len`、`&str:utf8-byte-count`、`.includes? sub`、`.find-index sub` | `str`、`.trim`、`.split`、`split-once`、`rsplit-once`、`str-repeat`、`.strip-prefix`、`.strip-suffix`、`.pad-left`、`.pad-right`、`&str:slice`、`&str:replace`、`.parse-float` |
+| **`List<T>`** | `[] 1 2`、`range 5` | `.get i`、`.first`、`.last`、`.len`、`.contains-index? i`、`.includes? v` | `.append v`、`prepend`、`assoc`、`.concat`、`.map`、`.filter`、`filter-map`、`.find-map`、`.partition`、`.chunks`、`.zip`、`.unzip`、`.enumerate`、`.frequencies`、`.distinct`、`.take-while`、`.drop-while`、`.fold`、`zip-with`、`index-by` |
+| **`Map<K,V>`** | `{} (:a 1)` | `.get k`、`.contains-key? k`、`.contains-value? v` | `assoc`、`dissoc`、`merge`、`.merge-with`、`.map-values`、`.map-keys`、`.filter-values`、`.filter-keys`、`.pick`、`.omit`、`filter-map-kv`、`map-list-kv`、`keys`（`get-in`/`assoc-in`/`update-in`/`dissoc-in`/`pairs-map` 与 `apply` 已于 `0.65.0` 移除） |
+| **`Set<T>`** | `#{} :a :b` | `.includes? v`、`.len`、`.empty?`、`.subset?`、`.superset?`、`.disjoint?`、`destruct-set` | `.include v`、`.exclude v`、`union`、`intersection`、`difference`、`.symmetric-difference`、`&set:filter` |
+| **`String`** | `\|abc`、`"\|a b"` | `.len`、`&str:utf8-byte-count`、`.includes? sub`、`.find-index sub` | `str`、`.trim`、`.split`、`.split-once`、`rsplit-once`、`.repeat`、`.strip-prefix`、`.strip-suffix`、`.pad-left`、`.pad-right`、`&str:slice`、`&str:replace`、`.parse-float` |
 | **`Ref<T>`** | `ref v`、`defref` | `deref r`、`ref? r` | `swap! r f`、`reset! r v`（Native/JS 允许闭包/`Any`/`(Dyn Trait)`；WASM/WASI 与 `--static-core` 要求无环 `RefSafe`） |
 
 ```cirru

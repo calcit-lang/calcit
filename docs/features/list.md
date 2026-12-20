@@ -43,7 +43,7 @@ leads_to:
 - **受检读取**：`xs .get 0`、`xs .first`、`xs .last`（均返回 `Option<T>`）、`xs .len`
 - **判定**：`xs .contains-index? i`（检查下标越界）、`xs .includes? val`（检查成员存在）
 - **更新拼接**：`xs .append v`、`prepend xs v`、`assoc xs i v`、`dissoc xs i`、`xs .concat ys`
-- **转换聚合**：`.map`、`.filter`、`.fold`、`fold-while`、`zip-with`、`group-by`、`&list:sort-by`
+- **转换聚合**：`.map`、`.filter`、`.find-map`、`.partition`、`.chunks`、`.zip`、`.unzip`、`.enumerate`、`.frequencies`、`.distinct`、`.take-while`、`.drop-while`、`.fold`、`fold-while`、`zip-with`、`group-by`、`&list:sort-by`
 
 ## 1. 构造、受检读取与成员判定
 
@@ -129,9 +129,9 @@ let
   assert= ([] 5 4 3 2 1) desc
 ```
 
-## 5. `zip-with`、字符串连接与集合互转
+## 5. `zip-with`、组合辅助方法与集合互转
 
-`zip-with` 按位置组合两个列表（对同长度同构 `Tuple` 保留定长元组类型）：
+`List` 提供 `.chunks`、`.zip`、`.unzip`、`.enumerate`、`.find-map`、`.partition`、`.frequencies`、`.distinct`、`.take-while`、`.drop-while` 等组合方法；`zip-with` 按位置组合两个列表（对同长度同构 `Tuple` 保留定长元组类型）：
 
 ```cirru
 let
@@ -139,9 +139,24 @@ let
     v2 $ assert-type ([] 10 20 30) (Tuple Number Number Number)
     sum-vec $ zip-with v1 v2 &+
     dedup $ &list:to-set $ [] :x :y :x :z
+    paired $ .zip ([] 1 2) ([] :a :b)
   assert= ([] 11 22 33) sum-vec
   assert= |a,b,c $ join-string ([] |a |b |c) |,
   assert= (#{} :x :y :z) dedup
+  assert= ([] ([] 1 2) ([] 3 4) ([] 5)) (.chunks ([] 1 2 3 4 5) 2)
+  assert= ([] ([] 1 2) ([] :a :b)) (.unzip paired)
+  assert= ([] ([] 0 :a) ([] 1 :b)) (.enumerate ([] :a :b))
+  assert= (Some 20)
+    .find-map ([] 1 2 3) $ fn (x)
+      if (> x 1) (Some (&* x 10)) None
+  assert= ([] ([] 2 4) ([] 1 3))
+    .partition ([] 1 2 3 4) $ fn (x) (= 0 (&number:rem x 2))
+  assert= ({} (:a 2) (:b 1)) (.frequencies ([] :a :b :a))
+  assert= ([] :a :b :c) (.distinct ([] :a :b :a :c))
+  assert= ([] 1 2)
+    .take-while ([] 1 2 3 1) $ fn (x) (< x 3)
+  assert= ([] 3 1)
+    .drop-while ([] 1 2 3 1) $ fn (x) (< x 3)
 ```
 
 ## 复杂度与限制

@@ -204,7 +204,14 @@ calcit query def 'calcit.core/&map:get' --format edn
 
 默认 Markdown 输出以一个方法列表展示数量、来源、证明状态及可用的参数和返回类型，不按首选、兼容或未归类分组。展示顺序不表示调用优先级，也不改变方法分派或结构化输出。
 
-例如 `query type "quote $ List Number" --format edn` 会列出 `.append` 与 `.len` 等方法及其类型契约。
+例如 `query type` 支持直接传入裸 `calcit.core` 名义类型、项目名义类型或参数化类型写法（无需外层 `::` 或 `quote`），列出可用方法及其类型契约：
+
+```bash
+calcit query type Option --format edn
+calcit query type Result --format edn
+calcit query type 'Option Number' --format edn
+calcit query type 'List Number' --format edn
+```
 
 命名整理的已实现入口与未来目标必须区分：用 `calcit docs read api-roles.md '逐族命名决策'`
 查看整组契约，或把章节改成 `谓词与成员查询`、`集合长度、组合与遍历` 缩小输出。
@@ -341,7 +348,8 @@ calcit query search hello --source core
 calcit query search hello --source deps
 calcit query search hello --source all
 
-# Limit to one definition
+# Limit to one namespace or definition (`--ns` is an alias for `--filter`; do not pass both)
+calcit query search hello --ns app.main
 calcit query search hello --filter app.main/main!
 
 # Stable paths and matched trees in one Cirru EDN envelope
@@ -354,7 +362,8 @@ calcit query search hello --filter app.main/main! --format edn
 # Search structural expressions (Cirru pattern)
 calcit query search-expr "fn (x)"
 
-# Limit to one definition
+# Limit to one namespace or definition (`--ns` is an alias for `--filter`; do not pass both)
+calcit query search-expr "fn (x)" --ns app.main
 calcit query search-expr "fn (x)" --filter app.main/main!
 
 # `--json` decodes the pattern; `--format edn` controls result encoding independently

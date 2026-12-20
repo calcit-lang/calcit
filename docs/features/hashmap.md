@@ -21,8 +21,8 @@ parent: core/features
 
 - **构造**：`{} (:a 1) (:b 2)`、`foldl pairs ({}) $ fn (acc pair) ...`
 - **读取与判定**：`m .get k`（返回 `Option<V>`）、`m .contains-key? k`、`m .contains-value? v`
-- **不可变更新**：`assoc m k v`、`dissoc m k`、`merge m1 m2`、`update m k f`
-- **保类型转换**：`filter-map-kv`（返回新 `Map`）、`map-list-kv`（返回 `List<U>`）、`keys`、`distinct-values`、`to-pairs`
+- **不可变更新**：`assoc m k v`、`dissoc m k`、`merge m1 m2`、`m1 .merge-with m2 f`、`update m k f`
+- **保类型转换**：`.map-values`、`.filter-values`、`.map-keys`、`.filter-keys`、`.pick`、`.omit`、`filter-map-kv`（返回新 `Map`）、`map-list-kv`（返回 `List<U>`）、`keys`、`distinct-values`、`to-pairs`
 
 ## 1. 构造、单键读取与默认值终点
 
@@ -65,9 +65,10 @@ let
   assert= (Some 6) next-workers
 ```
 
-## 3. 保类型键值转换（`filter-map-kv` 与 `map-list-kv`）
+## 3. 保类型键值转换与子集投影
 
-- 结果仍为 `Map<K2, V2>` 时使用 `filter-map-kv`（回调返回 `MapEntryDecision :keep k2 v2` 或 `MapEntryDecision :drop`，旧 `map-kv` 已移除）。
+- 常见单维转换与合并可直接使用 `Map` 方法：`.map-values`、`.filter-values`、`.map-keys`、`.filter-keys`、`.merge-with`、`.pick`、`.omit`。
+- 同时改写键与值并过滤时使用 `filter-map-kv`（回调返回 `MapEntryDecision :keep k2 v2` 或 `MapEntryDecision :drop`，旧 `map-kv` 已移除）。
 - 结果收集为 `List<U>` 时使用 `map-list-kv`（迭代顺序不作语义承诺，展示时请 `sort`）。
 
 ```cirru
@@ -80,10 +81,22 @@ let
     lines $ sort $ map-list-kv passed
       fn (name score)
         str (to-string name) |= score
+    boosted $ .map-values scores $ fn (v) (&+ v 1)
+    high $ .filter-values scores $ fn (v) (>= v 85)
+    no-bob $ .filter-keys scores $ fn (k) (not= k :bob)
+    str-keys $ .map-keys ({} (:a 1)) to-string
+    merged $ .merge-with ({} (:a 1) (:b 2)) ({} (:b 3) (:c 4)) &+
   assert=
     {} (:alice 97) (:carol 90)
     , passed
   assert= ([] |alice=97 |carol=90) lines
+  assert= ({} (:alice 93) (:bob 59) (:carol 86)) boosted
+  assert= ({} (:alice 92) (:carol 85)) high
+  assert= ({} (:alice 92) (:carol 85)) no-bob
+  assert= ({} (|a 1)) str-keys
+  assert= ({} (:a 1) (:b 5) (:c 4)) merged
+  assert= ({} (:alice 92) (:carol 85)) (.pick scores $ [] :alice :carol :missing)
+  assert= ({} (:alice 92) (:carol 85)) (.omit scores $ [] :bob)
 ```
 
 ## 4. 键值对构造与词频统计
