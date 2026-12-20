@@ -433,6 +433,52 @@
                     , &unit
                 run!
               :tags $ #{} :closed-wire :unit
+            %{} 'TestEntry (:name |plain-map-unknown-fields-parity)
+              :code $ quote $ let
+                  run! $ fn ()
+                    fn-type $ Fn (-> Unit) (:open :host)
+                    assert=
+                      Result :ok $ Person :name |Ada :age 3
+                      try-decode-map-as
+                        {} (:name |Ada) (:age 3)
+                        , test-edn.main/Person
+                    assert=
+                      Result :ok $ Person :name |Ada :age 3
+                      try-decode-map-as
+                        {} (|name |Ada) (|age 3)
+                        , test-edn.main/Person
+                    assert= true $ .err? $ try-decode-map-as
+                      {} (:name |Ada) (:age 3) (:extra 1)
+                      , test-edn.main/Person
+                    assert= true $ .err? $ try-decode-map-as
+                      {} (|name |Ada) (|age 3) (|extra 1)
+                      , test-edn.main/Person
+                    let
+                        dup-map $ assoc
+                          assoc
+                            assoc
+                              assert-type ({}) (Map AttrScalar AttrScalar)
+                              , :name |Ada
+                            , |name |Bob
+                          , :age 3
+                      assert= true $ .err? $ try-decode-map-as dup-map test-edn.main/Person
+                    assert= true $ .err? $ try-decode-map-as
+                      {} $ :members $ []
+                        {} (:name |Ada) (:age 3) (:extra 1)
+                      , test-edn.main/Team
+                    assert=
+                      Result :ok $ Person :name |Ada :age 3
+                      try-decode-map-as
+                        .unwrap $ edn:parse "|{} (:name |Ada) (:age 3) (:extra 1)"
+                        , test-edn.main/Person
+                    assert=
+                      Result :ok $ Person :name |Ada :age 3
+                      try-decode-map-as
+                        .unwrap $ json:parse "|{\"name\":\"Ada\",\"age\":3,\"extra\":1}"
+                        , test-edn.main/Person
+                    , &unit
+                run!
+              :tags $ #{} :closed-wire :unit
         'test-symbol $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-symbol () (log-title "|Testing symbol to edn")
             assert= (&extract-code-into-edn 'aa)
