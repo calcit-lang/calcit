@@ -1,18 +1,6 @@
 use super::*;
 
-thread_local! {
-  /// Lexical capability permissions of the current function being preprocessed.
-  /// Invocation metadata such as async stays on the owning callable.
-  pub(super) static CURRENT_FN_FEATURES: RefCell<Option<Arc<HashSet<EdnTag>>>> = const { RefCell::new(None) };
-  /// Lexical `(:open ...)` boundary reason of the current function being preprocessed.
-  pub(super) static CURRENT_FN_OPEN_REASON: RefCell<Option<calcit::FnOpenReason>> = const { RefCell::new(None) };
-  /// Source expressions in tail position of a function whose declared result is
-  /// `JsNullish`. Other expressions in that function remain business code.
-  pub(super) static HOST_NULLISH_RETURN_FORMS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
-  /// One entry per form being preprocessed, innermost last.
-  pub(super) static HOST_SINK_FRAMES: RefCell<Vec<HostSinkFrameState>> = const { RefCell::new(Vec::new()) };
-}
-
+#[derive(Clone)]
 pub(super) struct HostSinkFrameState {
   /// The form hands its arguments to a JS host.
   pub(super) is_sink: bool,
@@ -63,8 +51,8 @@ impl HostSinkFrame {
     };
     let is_sink = xs.first().is_some_and(is_host_sink_head) || is_postfix_native_call(xs) || is_host_property_write(xs);
     let head_is_local = matches!(xs.first(), Some(Calcit::Symbol { sym, .. }) if scope_defs.contains(sym));
-    HOST_SINK_FRAMES.with(|frames| {
-      frames.borrow_mut().push(HostSinkFrameState {
+    session::with_session(|s| {
+      s.lexical.host_sink_frames.borrow_mut().push(HostSinkFrameState {
         is_sink,
         arg_host_nullish: false,
         form: expr.to_owned(),
@@ -77,8 +65,8 @@ impl HostSinkFrame {
   /// Marks the innermost form as a host sink once its head resolves to an
   /// external-object method, which the raw head cannot show.
   pub(super) fn mark_current_sink() {
-    HOST_SINK_FRAMES.with(|frames| {
-      if let Some(top) = frames.borrow_mut().last_mut() {
+    session::with_session(|s| {
+      if let Some(top) = s.lexical.host_sink_frames.borrow_mut().last_mut() {
         top.is_sink = true;
       }
     });
@@ -87,8 +75,8 @@ impl HostSinkFrame {
   /// Records whether the argument about to be preprocessed fills a parameter
   /// the callee declares as `JsNullish`, where nil is the declared absence.
   pub(super) fn set_current_arg_host_nullish(host_nullish: bool) {
-    HOST_SINK_FRAMES.with(|frames| {
-      if let Some(top) = frames.borrow_mut().last_mut() {
+    session::with_session(|s| {
+      if let Some(top) = s.lexical.host_sink_frames.borrow_mut().last_mut() {
         top.arg_host_nullish = host_nullish;
       }
     });
@@ -97,8 +85,8 @@ impl HostSinkFrame {
 
 impl Drop for HostSinkFrame {
   fn drop(&mut self) {
-    HOST_SINK_FRAMES.with(|frames| {
-      frames.borrow_mut().pop();
+    session::with_session(|s| {
+      s.lexical.host_sink_frames.borrow_mut().pop();
     });
   }
 }
@@ -162,8 +150,8 @@ pub(super) fn is_js_nullish_param(expected: &Arc<CalcitTypeAnnotation>) -> bool 
 /// The innermost frame is the form itself. An ordinary call in between, such
 /// as `str`, consumes the value, so the form is no longer at the boundary.
 pub(super) fn current_form_feeds_host() -> bool {
-  HOST_SINK_FRAMES.with(|frames| {
-    let frames = frames.borrow();
+  session::with_session(|s| {
+    let frames = s.lexical.host_sink_frames.borrow();
     let Some((current, ancestors)) = frames.split_last() else {
       return false;
     };
@@ -214,8 +202,9 @@ pub(super) fn list_ptr(form: &Calcit) -> Option<usize> {
 /// Whether the source form `form`, while it is being preprocessed, has a head
 /// that is the core form of its name rather than a local or project binding.
 pub(super) fn source_form_head_is_core(form: &Calcit) -> Option<bool> {
-  HOST_SINK_FRAMES.with(|frames| {
-    frames
+  session::with_session(|s| {
+    s.lexical
+      .host_sink_frames
       .borrow()
       .iter()
       .rev()
@@ -234,8 +223,10 @@ pub(super) fn contains_form_ptr(form: &Calcit, ptr: usize) -> bool {
 }
 
 pub(super) fn current_form_is_host_nullish_return() -> bool {
-  let source_form = HOST_SINK_FRAMES.with(|frames| frames.borrow().last().map(HostSinkFrameState::source_ptr));
-  source_form.is_some_and(|source| HOST_NULLISH_RETURN_FORMS.with(|forms| forms.borrow().contains(&source)))
+  session::with_session(|s| {
+    let source_form = s.lexical.host_sink_frames.borrow().last().map(HostSinkFrameState::source_ptr);
+    source_form.is_some_and(|source| s.lexical.host_nullish_return_forms.borrow().contains(&source))
+  })
 }
 
 pub(super) struct HostNullishReturnScope {
@@ -245,21 +236,15 @@ pub(super) struct HostNullishReturnScope {
 impl HostNullishReturnScope {
   pub(super) fn enter(forms: HashSet<usize>) -> Self {
     Self {
-      previous: HOST_NULLISH_RETURN_FORMS.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), forms)),
+      previous: session::with_session(|s| std::mem::replace(&mut *s.lexical.host_nullish_return_forms.borrow_mut(), forms)),
     }
   }
 }
 
 impl Drop for HostNullishReturnScope {
   fn drop(&mut self) {
-    HOST_NULLISH_RETURN_FORMS.with(|cell| *cell.borrow_mut() = std::mem::take(&mut self.previous));
+    session::with_session(|s| *s.lexical.host_nullish_return_forms.borrow_mut() = std::mem::take(&mut self.previous));
   }
-}
-
-thread_local! {
-  /// Local names this definition may reassign with `set!`. `None` means the
-  /// definition is unknown, so every local counts as assignable.
-  pub(super) static ASSIGNABLE_LOCALS: RefCell<Option<HashSet<Arc<str>>>> = const { RefCell::new(None) };
 }
 
 /// Calcit values are immutable, so only a `set!` can make a predicate fact
@@ -279,7 +264,7 @@ impl AssignableLocalsScope {
       names
     });
     Self {
-      previous: ASSIGNABLE_LOCALS.with(|cell| cell.replace(names)),
+      previous: session::with_session(|s| s.lexical.assignable_locals.replace(names)),
     }
   }
 }
@@ -323,7 +308,7 @@ pub(super) fn mentions_assignment(expr: &Calcit) -> bool {
 
 impl Drop for AssignableLocalsScope {
   fn drop(&mut self) {
-    ASSIGNABLE_LOCALS.with(|cell| *cell.borrow_mut() = self.previous.take());
+    session::with_session(|s| *s.lexical.assignable_locals.borrow_mut() = self.previous.take());
   }
 }
 
@@ -352,8 +337,8 @@ pub(super) fn note_local_assignment(expr: &Calcit) {
     && items.first().is_some_and(is_local_assignment)
     && let Some(name) = items.get(1).and_then(assignment_target_name)
   {
-    ASSIGNABLE_LOCALS.with(|cell| {
-      if let Some(names) = cell.borrow_mut().as_mut() {
+    session::with_session(|s| {
+      if let Some(names) = s.lexical.assignable_locals.borrow_mut().as_mut() {
         names.insert(name);
       }
     });
@@ -361,7 +346,7 @@ pub(super) fn note_local_assignment(expr: &Calcit) {
 }
 
 pub(super) fn has_assignable_refinements(scope_types: &ScopeTypes) -> bool {
-  ASSIGNABLE_LOCALS.with(|cell| match cell.borrow().as_ref() {
+  session::with_session(|s| match s.lexical.assignable_locals.borrow().as_ref() {
     Some(names) => scope_types.refined_names().any(|name| names.contains(name)),
     None => scope_types.has_refinements(),
   })
@@ -369,7 +354,7 @@ pub(super) fn has_assignable_refinements(scope_types: &ScopeTypes) -> bool {
 
 /// Effects revoke only the refinements of locals that a `set!` may rewrite.
 pub(super) fn invalidate_assignable_refinements(scope_types: &mut ScopeTypes) {
-  ASSIGNABLE_LOCALS.with(|cell| match cell.borrow().as_ref() {
+  session::with_session(|s| match s.lexical.assignable_locals.borrow().as_ref() {
     Some(names) => scope_types.invalidate_refinements_where(|name| names.contains(name)),
     None => scope_types.invalidate_refinements(),
   });
@@ -464,7 +449,7 @@ pub(super) fn lexical_function_features(features: Arc<HashSet<EdnTag>>) -> Arc<H
 
 impl Drop for FunctionFeaturesScope {
   fn drop(&mut self) {
-    CURRENT_FN_FEATURES.with(|cell| *cell.borrow_mut() = self.previous.take());
+    session::with_session(|s| *s.lexical.current_fn_features.borrow_mut() = self.previous.take());
   }
 }
 
@@ -475,17 +460,27 @@ pub(super) struct FunctionOpenReasonScope {
 
 impl Drop for FunctionOpenReasonScope {
   fn drop(&mut self) {
-    CURRENT_FN_OPEN_REASON.with(|cell| *cell.borrow_mut() = self.previous.take());
+    session::with_session(|s| *s.lexical.current_fn_open_reason.borrow_mut() = self.previous.take());
   }
 }
 
 pub(super) fn current_function_allows_runtime_type_predicates() -> bool {
   !static_core::static_core_mode()
-    && CURRENT_FN_OPEN_REASON.with(|cell| matches!(*cell.borrow(), Some(calcit::FnOpenReason::Reflect | calcit::FnOpenReason::Decode)))
+    && session::with_session(|s| {
+      matches!(
+        *s.lexical.current_fn_open_reason.borrow(),
+        Some(calcit::FnOpenReason::Reflect | calcit::FnOpenReason::Decode)
+      )
+    })
 }
 
 pub(super) fn current_function_allows_nil_literal() -> bool {
   !static_core::static_core_mode()
     && (js_ffi::current_function_has_js_ffi_feature()
-      || CURRENT_FN_OPEN_REASON.with(|cell| matches!(*cell.borrow(), Some(calcit::FnOpenReason::Host | calcit::FnOpenReason::Reflect))))
+      || session::with_session(|s| {
+        matches!(
+          *s.lexical.current_fn_open_reason.borrow(),
+          Some(calcit::FnOpenReason::Host | calcit::FnOpenReason::Reflect)
+        )
+      }))
 }

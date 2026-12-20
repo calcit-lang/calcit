@@ -318,7 +318,7 @@ fn expected_signature_for_redundant_hint(
   let Some(tail) = tail_expected else {
     return expected.clone();
   };
-  let Some(enclosing) = CURRENT_FN_FEATURES.with(|cell| cell.borrow().clone()) else {
+  let Some(enclosing) = session::with_session(|s| s.lexical.current_fn_features.borrow().clone()) else {
     return expected.clone();
   };
   let qualified = resolve_namespace_type_refs_for_body(tail.annotation.clone(), file_ns);
@@ -630,7 +630,7 @@ pub(super) fn infer_zero_arg_helper_schema(
   } else {
     // Compatibility mode retains its previous open contract, while
     // strict mode still rejects an unproved boundary.
-    CURRENT_FN_FEATURES.with(|cell| (*cell.borrow_mut()).clone_from(prev_features));
+    session::with_session(|s| (*s.lexical.current_fn_features.borrow_mut()).clone_from(prev_features));
     reject_strict_whole_dynamic_public_schema(
       head,
       ctx.file_ns,

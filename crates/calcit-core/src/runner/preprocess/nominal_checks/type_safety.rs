@@ -137,29 +137,29 @@ pub(in super::super) fn reject_opaque_native_async_capability_construction(
   ))
 }
 
-thread_local! {
-  static PERCEUS_REF_SAFE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// Scoped RAII guard enabling strict `RefSafe` cycle-freedom checks on `Ref<T>`
 /// during preprocessing (e.g. for `calcit wasm/wasi --perceus`).
 pub struct PerceusRefSafeModeGuard(());
 
 impl PerceusRefSafeModeGuard {
   pub fn enabled() -> Self {
-    PERCEUS_REF_SAFE_DEPTH.with(|depth| depth.set(depth.get() + 1));
+    session::with_session(|s| s.flags.perceus_ref_safe_depth.set(s.flags.perceus_ref_safe_depth.get() + 1));
     Self(())
   }
 }
 
 impl Drop for PerceusRefSafeModeGuard {
   fn drop(&mut self) {
-    PERCEUS_REF_SAFE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    session::with_session(|s| {
+      s.flags
+        .perceus_ref_safe_depth
+        .set(s.flags.perceus_ref_safe_depth.get().saturating_sub(1))
+    });
   }
 }
 
 pub fn perceus_ref_safe_mode() -> bool {
-  PERCEUS_REF_SAFE_DEPTH.with(|depth| depth.get() > 0)
+  session::with_session(|s| s.flags.perceus_ref_safe_depth.get() > 0)
 }
 
 fn check_ref_safe_in_annotation(ty: &CalcitTypeAnnotation) -> Option<(String, String)> {

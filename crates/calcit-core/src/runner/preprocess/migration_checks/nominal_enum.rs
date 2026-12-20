@@ -432,7 +432,7 @@ pub(in crate::runner::preprocess) fn option_check_location(value: &Calcit) -> Op
 /// (`if`, `when`, `or`, `and`) never see it as absent. Only project
 /// namespaces are checked, like `E_NIL_LITERAL_FORBIDDEN`.
 fn report_option_nil_check(what: String, location: NodeLocation) {
-  if IN_GENERATED_SPECIALIZATION.with(Cell::get) {
+  if session::with_session(|s| s.flags.in_generated_specialization.get()) {
     return;
   }
   push_coded_advisory(

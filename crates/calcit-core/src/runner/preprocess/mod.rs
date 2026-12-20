@@ -34,6 +34,7 @@ mod recursive_inputs;
 mod redundant_hint;
 mod schema_validation;
 mod scope_types;
+mod session;
 mod source_replay;
 mod source_traits;
 mod special_forms;
@@ -674,8 +675,8 @@ fn ensure_ns_def_preprocessed(
   let def = raw_def;
 
   if !calcit::is_bundled_core_ns(ns) {
-    VISITED_DEFS_TRACE.with(|trace| {
-      if let Some(set) = trace.borrow_mut().as_mut() {
+    session::with_session(|s| {
+      if let Some(set) = s.audit.visited_defs_trace.borrow_mut().as_mut() {
         set.insert(format!("{ns}/{def}"));
       }
     });
@@ -730,8 +731,8 @@ fn ensure_ns_def_preprocessed(
       // do not borrow or demand runtime proofs from compile-time helpers.
       let is_macro =
         matches!(&code, Calcit::List(forms) if matches!(forms.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "defmacro"));
-      let audit_this_def = REQUIRE_ASSERTION_PROOF.with(Cell::get) && !is_macro && !skips_default_proof(ns);
-      let single_pass = audit_this_def && SINGLE_PASS_PROOF_MODE.with(Cell::get);
+      let audit_this_def = session::with_session(|s| s.audit.require_assertion_proof.get()) && !is_macro && !skips_default_proof(ns);
+      let single_pass = audit_this_def && session::with_session(|s| s.audit.single_pass_proof_mode.get());
       let advisories_before = single_pass.then(advisories_len);
       let warnings_before = check_warnings.borrow().len();
 
@@ -1095,8 +1096,16 @@ fn preprocess_expr_recovering_proof(
   call_stack: &CallStackList,
 ) -> Result<Calcit, CalcitErr> {
   let scope_before = scope_types.clone();
-  let expressions_before = SOURCE_EXPRESSION_TRACE.with(|trace| trace.borrow().as_ref().map(|trace| trace.expressions.len()));
-  let usages_before = RESOLVED_SOURCE_USAGE_TRACE.with(|trace| trace.borrow().as_ref().map(Vec::len));
+  let (expressions_before, usages_before) = session::with_session(|s| {
+    (
+      s.audit
+        .source_expression_trace
+        .borrow()
+        .as_ref()
+        .map(|trace| trace.expressions.len()),
+      s.audit.resolved_source_usage_trace.borrow().as_ref().map(Vec::len),
+    )
+  });
   let gensym_before = builtins::meta::current_gensym_index(file_ns);
   let audit_error = match runner::with_stack_guard_suspended(|| {
     preprocess_expr_unguarded(expr, scope_defs, scope_types, file_ns, check_warnings, call_stack)
@@ -1111,15 +1120,15 @@ fn preprocess_expr_recovering_proof(
   *scope_types = scope_before;
   builtins::meta::set_gensym_index(file_ns, gensym_before);
   if let Some(len) = expressions_before {
-    SOURCE_EXPRESSION_TRACE.with(|trace| {
-      if let Some(trace) = trace.borrow_mut().as_mut() {
+    session::with_session(|s| {
+      if let Some(trace) = s.audit.source_expression_trace.borrow_mut().as_mut() {
         trace.expressions.truncate(len);
       }
     });
   }
   if let Some(len) = usages_before {
-    RESOLVED_SOURCE_USAGE_TRACE.with(|trace| {
-      if let Some(trace) = trace.borrow_mut().as_mut() {
+    session::with_session(|s| {
+      if let Some(trace) = s.audit.resolved_source_usage_trace.borrow_mut().as_mut() {
         trace.truncate(len);
       }
     });
@@ -1130,8 +1139,8 @@ fn preprocess_expr_recovering_proof(
     runner::with_stack_guard_suspended(|| preprocess_expr_unguarded(expr, scope_defs, scope_types, file_ns, check_warnings, call_stack))
   });
   check_warnings.borrow_mut().truncate(warnings_before);
-  PROOF_ERROR_COLLECTOR.with(|collector| {
-    let mut collector = collector.borrow_mut();
+  session::with_session(|s| {
+    let mut collector = s.audit.proof_error_collector.borrow_mut();
     let collector = collector.as_mut().expect("recovery requires an active collector");
     match ordinary {
       Ok(processed) => {
@@ -1628,8 +1637,8 @@ fn preprocess_expr_unguarded(
             call_stack,
           )?)
         };
-        let source_location = SOURCE_EXPRESSION_TRACE.with(|trace| {
-          let trace = trace.borrow();
+        let source_location = session::with_session(|s| {
+          let trace = s.audit.source_expression_trace.borrow();
           let trace = trace.as_ref()?;
           trace.reader_locations.get(&(Arc::as_ptr(xs) as usize)).cloned().or_else(|| {
             matches!(xs.first(), Some(Calcit::Symbol { .. } | Calcit::Import { .. } | Calcit::Method(..)))
@@ -1639,8 +1648,8 @@ fn preprocess_expr_unguarded(
         });
         if let Some(location) = source_location {
           let inferred_type = resolve_type_value(&processed, scope_types);
-          SOURCE_EXPRESSION_TRACE.with(|trace| {
-            if let Some(trace) = trace.borrow_mut().as_mut() {
+          session::with_session(|s| {
+            if let Some(trace) = s.audit.source_expression_trace.borrow_mut().as_mut() {
               trace.expressions.push(SourceExpressionEvidence {
                 location,
                 processed: processed.clone(),

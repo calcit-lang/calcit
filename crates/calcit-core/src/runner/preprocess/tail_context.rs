@@ -10,9 +10,9 @@
 //! one (always deeper) never receives it.
 
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
+use super::session;
 use crate::calcit::CalcitTypeAnnotation;
 
 /// An expected type and how to name its position in a diagnostic.
@@ -29,29 +29,24 @@ pub(super) struct Expected {
   pub(super) callback: Option<Arc<super::ExpectedFunctionContext>>,
 }
 
-thread_local! {
-  static DEPTH: Cell<usize> = const { Cell::new(0) };
-  static TAIL: RefCell<Option<(usize, Expected)>> = const { RefCell::new(None) };
-}
-
 /// Marks one `preprocess_expr` level for the duration of the guard.
 pub(super) struct DepthGuard;
 
 impl DepthGuard {
   pub(super) fn enter() -> Self {
-    DEPTH.with(|depth| depth.set(depth.get() + 1));
+    session::with_session(|s| s.tail.depth.set(s.tail.depth.get() + 1));
     Self
   }
 }
 
 impl Drop for DepthGuard {
   fn drop(&mut self) {
-    DEPTH.with(|depth| depth.set(depth.get() - 1));
+    session::with_session(|s| s.tail.depth.set(s.tail.depth.get() - 1));
   }
 }
 
 fn current_depth() -> usize {
-  DEPTH.with(Cell::get)
+  session::with_session(|s| s.tail.depth.get())
 }
 
 /// Offers `expected` to the form preprocessed next by the current handler,
@@ -64,7 +59,7 @@ impl TailScope {
   pub(super) fn offer(expected: Option<Expected>) -> Self {
     let next = expected.map(|expected| (current_depth() + 1, expected));
     Self {
-      previous: TAIL.with(|cell| cell.replace(next)),
+      previous: session::with_session(|s| s.tail.expected.replace(next)),
     }
   }
 }
@@ -79,15 +74,15 @@ impl TailScope {
 
 impl Drop for TailScope {
   fn drop(&mut self) {
-    TAIL.with(|cell| *cell.borrow_mut() = self.previous.take());
+    session::with_session(|s| *s.tail.expected.borrow_mut() = self.previous.take());
   }
 }
 
 /// The type offered to the form handled at the current depth, if any.
 pub(super) fn take_for_current() -> Option<Expected> {
   let depth = current_depth();
-  TAIL.with(|cell| {
-    let mut cell = cell.borrow_mut();
+  session::with_session(|s| {
+    let mut cell = s.tail.expected.borrow_mut();
     if cell.as_ref().is_some_and(|(target, _)| *target == depth) {
       cell.take().map(|(_, expected)| expected)
     } else {
@@ -99,8 +94,9 @@ pub(super) fn take_for_current() -> Option<Expected> {
 /// The offer for the form handled at the current depth, left in place.
 pub(super) fn peek_for_current() -> Option<Expected> {
   let depth = current_depth();
-  TAIL.with(|cell| {
-    cell
+  session::with_session(|s| {
+    s.tail
+      .expected
       .borrow()
       .as_ref()
       .filter(|(target, _)| *target == depth)
@@ -111,8 +107,9 @@ pub(super) fn peek_for_current() -> Option<Expected> {
 /// Whether the form handled at the current depth has an offer satisfying `test`.
 pub(super) fn current_offer_is(test: impl FnOnce(&Arc<CalcitTypeAnnotation>) -> bool) -> bool {
   let depth = current_depth();
-  TAIL.with(|cell| {
-    cell
+  session::with_session(|s| {
+    s.tail
+      .expected
       .borrow()
       .as_ref()
       .is_some_and(|(target, expected)| *target == depth && test(&expected.annotation))

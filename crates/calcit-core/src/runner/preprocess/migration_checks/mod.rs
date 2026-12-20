@@ -9,7 +9,7 @@ mod option_erasure;
 use super::*;
 
 pub(super) use defimpl_context::{
-  DEFIMPL_METHOD_CONTEXT, DefimplContextScope, macro_name_is_external_object, reject_legacy_defimpl_name,
+  DefimplContextScope, DefimplMethodContext, macro_name_is_external_object, reject_legacy_defimpl_name,
   reject_legacy_trait_method_tag_syntax, resolve_defimpl_method_context, trait_definition_is_external_object,
   warn_on_method_name_conflict,
 };
@@ -41,7 +41,7 @@ fn is_user_location_in_ns(location: &NodeLocation, file_ns: &str) -> bool {
 }
 
 fn project_advisory_location(file_ns: &str, location: Option<NodeLocation>) -> Option<NodeLocation> {
-  if IN_LET_LAMBDA_RECHECK.with(Cell::get)
+  if session::with_session(|s| s.flags.in_let_lambda_recheck.get())
     || in_case_body_verification()
     || is_core_or_replay_ns(file_ns)
     || !should_emit_project_source_lint(file_ns)

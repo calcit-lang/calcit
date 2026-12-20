@@ -59,7 +59,7 @@ impl SourceExpressionEvidence {
 }
 
 pub(super) fn record_generic_source_local(local: &Calcit, scope: &ScopeTypes) {
-  if !matches!(local, Calcit::Local(_)) || !SOURCE_EXPRESSION_TRACE.with(|trace| trace.borrow().is_some()) {
+  if !matches!(local, Calcit::Local(_)) || !session::with_session(|s| s.audit.source_expression_trace.borrow().is_some()) {
     return;
   }
   let Some(annotation) =
@@ -68,8 +68,8 @@ pub(super) fn record_generic_source_local(local: &Calcit, scope: &ScopeTypes) {
     return;
   };
   let Some(location) = local.get_location() else { return };
-  SOURCE_EXPRESSION_TRACE.with(|trace| {
-    if let Some(trace) = trace.borrow_mut().as_mut() {
+  session::with_session(|s| {
+    if let Some(trace) = s.audit.source_expression_trace.borrow_mut().as_mut() {
       trace.expressions.push(SourceExpressionEvidence {
         location,
         processed: local.clone(),
@@ -80,7 +80,7 @@ pub(super) fn record_generic_source_local(local: &Calcit, scope: &ScopeTypes) {
   });
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct SourceExpressionTrace {
   pub(super) expressions: Vec<SourceExpressionEvidence>,
   // Identity belongs to the reader tree kept alive for the whole trace, not
@@ -88,7 +88,7 @@ pub(super) struct SourceExpressionTrace {
   pub(super) reader_locations: HashMap<usize, NodeLocation>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ProofErrorCollector {
   /// `ns/def` whose own forms may recover; dependencies compiled on demand
   /// keep failing fast so they are never cached as proven after a recovery.
@@ -99,43 +99,19 @@ pub(super) struct ProofErrorCollector {
   pub(super) hard_failure: bool,
 }
 
-thread_local! {
-  pub(super) static CONTEXTUAL_GENERIC_TYPING: Cell<bool> = const { Cell::new(false) };
-  pub(super) static REQUIRE_ASSERTION_PROOF: Cell<bool> = const { Cell::new(false) };
-  /// Set by the default preflight proof: dependencies outside the project
-  /// (core and modules) compile ordinarily, since a user cannot fix them.
-  pub(super) static PROOF_PROJECT_ONLY: Cell<bool> = const { Cell::new(false) };
-  /// Active during `run_default_proof_pass`: when a single definition's proof
-  /// pass takes a type-inference branch that differs from ordinary compilation,
-  /// `ensure_ns_def_compiled` immediately re-compiles only that definition in
-  /// ordinary mode so the cached AST and ordinary checks stay exact without
-  /// rolling back the entire program.
-  pub(super) static SINGLE_PASS_PROOF_MODE: Cell<bool> = const { Cell::new(false) };
-  /// Per-definition flag set when proof-mode inference took a branch
-  /// (`unsafe-coerce` or unannotated/Dynamic callee return recovery) that
-  /// differs from ordinary compilation. Saved/restored per definition frame.
-  pub(super) static AUDIT_CURRENT_DEF_DIVERGED: Cell<bool> = const { Cell::new(false) };
-  /// Dependencies already re-proved within the current outer assertion audit.
-  /// Reset with the compiled-program checkpoint so no audit result outlives it.
-  pub(super) static AUDIT_PROVEN_DEFS: RefCell<HashSet<(Arc<str>, Arc<str>)>> = RefCell::new(HashSet::new());
-  pub(super) static RESOLVED_SOURCE_USAGE_TRACE: RefCell<Option<Vec<ResolvedSourceUsage>>> = const { RefCell::new(None) };
-  pub(super) static SOURCE_EXPRESSION_TRACE: RefCell<Option<SourceExpressionTrace>> = const { RefCell::new(None) };
-  /// Proof-only errors recovered during an opted-in assertion audit. `None`
-  /// keeps the default fail-fast behavior.
-  pub(super) static PROOF_ERROR_COLLECTOR: RefCell<Option<ProofErrorCollector>> = const { RefCell::new(None) };
-  /// Active while verifying a function body against an individual `:cases` clause.
-  pub(super) static IN_CASE_BODY_VERIFICATION: Cell<bool> = const { Cell::new(false) };
-  /// Records every non-core `ns/def` entered during `ensure_ns_def_preprocessed` (#3260).
-  pub(super) static VISITED_DEFS_TRACE: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
-  /// Scoped configuration for checking unreachable `:features :js-ffi` definitions on demand (#3260).
-  pub(super) static ISOLATED_JS_FFI_SCOPE: RefCell<Option<IsolatedJsFfiScopeConfig>> = const { RefCell::new(None) };
-  #[cfg(test)]
-  pub(super) static TEST_DENY_MIGRATION_WARNINGS: Cell<bool> = const { Cell::new(false) };
-  #[cfg(test)]
-  pub(super) static TEST_STRICT_TYPES: Cell<bool> = const { Cell::new(false) };
-  #[cfg(test)]
-  pub(super) static TEST_PROJECT_NAMESPACES: RefCell<HashSet<Arc<str>>> = RefCell::new(HashSet::new());
+/// Zero-sized compatibility handle for `REQUIRE_ASSERTION_PROOF` backed by
+/// [`session::PreprocessSession`], keeping sibling callers such as
+/// `checked_call_contract.rs` working without a separate `thread_local!`.
+pub(super) struct RequireAssertionProofHandle;
+
+impl RequireAssertionProofHandle {
+  #[inline]
+  pub(super) fn with<R>(&self, f: impl FnOnce(&Cell<bool>) -> R) -> R {
+    session::with_session(|s| f(&s.audit.require_assertion_proof))
+  }
 }
+
+pub(super) const REQUIRE_ASSERTION_PROOF: RequireAssertionProofHandle = RequireAssertionProofHandle;
 
 pub(super) type CompiledDefTargetMap = HashMap<(Arc<str>, Arc<str>), (usize, Option<crate::snapshot::SnapshotTarget>)>;
 
@@ -206,13 +182,15 @@ impl Drop for AdvisoryStateCheckpoint {
 }
 
 /// Committable checkpoint over compiled definitions, targets, type-slot
-/// declarations, and advisory state. Dropping without calling [`Self::commit`]
-/// rolls back every captured store to its exact pre-pass state.
+/// declarations, advisory state, and preprocess session state. Dropping
+/// without calling [`Self::commit`] rolls back every captured store to its
+/// exact pre-pass state.
 pub struct CompiledProgramCheckpointGuard {
   compiled: Option<program::CompiledProgramCheckpoint>,
   targets: Option<CompiledDefTargetsCheckpoint>,
   slots: Option<calcit::TypeSlotDeclarationsCheckpoint>,
   advisories: Option<AdvisoryStateCheckpoint>,
+  session: Option<session::SessionCheckpoint>,
 }
 
 impl CompiledProgramCheckpointGuard {
@@ -222,6 +200,7 @@ impl CompiledProgramCheckpointGuard {
       targets: Some(CompiledDefTargetsCheckpoint::capture()),
       slots: Some(calcit::checkpoint_type_slot_declarations()),
       advisories: Some(AdvisoryStateCheckpoint::capture()),
+      session: Some(session::PreprocessSession::checkpoint()),
     }
   }
 
@@ -238,6 +217,9 @@ impl CompiledProgramCheckpointGuard {
     if let Some(advisories) = self.advisories.take() {
       advisories.commit();
     }
+    if let Some(session) = self.session.take() {
+      session.commit();
+    }
   }
 }
 
@@ -247,15 +229,15 @@ pub fn with_visited_defs_trace<R>(f: impl FnOnce() -> R) -> (R, HashSet<String>)
   struct Guard(Option<HashSet<String>>);
   impl Drop for Guard {
     fn drop(&mut self) {
-      VISITED_DEFS_TRACE.with(|cell| {
-        *cell.borrow_mut() = self.0.take();
+      session::with_session(|s| {
+        *s.audit.visited_defs_trace.borrow_mut() = self.0.take();
       });
     }
   }
-  let previous = VISITED_DEFS_TRACE.with(|cell| cell.borrow_mut().replace(HashSet::new()));
+  let previous = session::with_session(|s| s.audit.visited_defs_trace.borrow_mut().replace(HashSet::new()));
   let _guard = Guard(previous);
   let out = f();
-  let visited = VISITED_DEFS_TRACE.with(|cell| cell.borrow().clone().unwrap_or_default());
+  let visited = session::with_session(|s| s.audit.visited_defs_trace.borrow().clone().unwrap_or_default());
   (out, visited)
 }
 
@@ -289,8 +271,8 @@ impl IsolatedJsFfiDefGuard {
     if static_core::static_core_mode() || calcit::is_bundled_core_ns(ns) {
       return None;
     }
-    ISOLATED_JS_FFI_SCOPE.with(|cell| {
-      let borrow = cell.borrow();
+    session::with_session(|s| {
+      let borrow = s.audit.isolated_js_ffi_scope.borrow();
       let config = borrow.as_ref()?;
       if matches!(
         config.base_target,
@@ -381,13 +363,13 @@ pub fn with_isolated_js_ffi_scope<R>(config: Option<IsolatedJsFfiScopeConfig>, f
   struct Guard(Option<IsolatedJsFfiScopeConfig>);
   impl Drop for Guard {
     fn drop(&mut self) {
-      ISOLATED_JS_FFI_SCOPE.with(|cell| {
-        *cell.borrow_mut() = self.0.take();
+      session::with_session(|s| {
+        *s.audit.isolated_js_ffi_scope.borrow_mut() = self.0.take();
       });
     }
   }
-  let previous = ISOLATED_JS_FFI_SCOPE.with(|cell| {
-    let mut slot = cell.borrow_mut();
+  let previous = session::with_session(|s| {
+    let mut slot = s.audit.isolated_js_ffi_scope.borrow_mut();
     std::mem::replace(&mut *slot, config)
   });
   let _guard = Guard(previous);
@@ -403,15 +385,15 @@ pub fn with_assertion_proof<R>(f: impl FnOnce() -> R) -> R {
   struct ClearAuditProven;
   impl Drop for ClearAuditProven {
     fn drop(&mut self) {
-      AUDIT_PROVEN_DEFS.with(|proven| proven.borrow_mut().clear());
+      session::with_session(|s| s.audit.audit_proven_defs.borrow_mut().clear());
     }
   }
-  let outer = !REQUIRE_ASSERTION_PROOF.with(Cell::get);
+  let outer = !session::with_session(|s| s.audit.require_assertion_proof.get());
   let _compiled_checkpoint = outer.then(program::checkpoint_compiled_program);
   let _targets_checkpoint = outer.then(CompiledDefTargetsCheckpoint::capture);
   let _slot_checkpoint = outer.then(calcit::checkpoint_type_slot_declarations);
   let _audit_proven = outer.then(|| {
-    AUDIT_PROVEN_DEFS.with(|proven| proven.borrow_mut().clear());
+    session::with_session(|s| s.audit.audit_proven_defs.borrow_mut().clear());
     ClearAuditProven
   });
   with_assertion_proof_policy(true, f)
@@ -439,10 +421,10 @@ pub fn with_default_proof<R>(f: impl FnOnce() -> R) -> R {
   struct Restore(bool);
   impl Drop for Restore {
     fn drop(&mut self) {
-      PROOF_PROJECT_ONLY.with(|enabled| enabled.set(self.0));
+      session::with_session(|s| s.audit.proof_project_only.set(self.0));
     }
   }
-  let _restore = Restore(PROOF_PROJECT_ONLY.with(|enabled| enabled.replace(true)));
+  let _restore = Restore(session::with_session(|s| s.audit.proof_project_only.replace(true)));
   with_assertion_proof(f)
 }
 
@@ -461,12 +443,12 @@ pub fn default_proof_enabled() -> bool {
 
 /// Under the default proof, a dependency outside the project keeps ordinary checking.
 pub(super) fn skips_default_proof(ns: &str) -> bool {
-  PROOF_PROJECT_ONLY.with(Cell::get) && !should_emit_project_source_lint(ns)
+  session::with_session(|s| s.audit.proof_project_only.get()) && !should_emit_project_source_lint(ns)
 }
 
 #[inline]
 pub(super) fn mark_audit_inference_diverged() {
-  AUDIT_CURRENT_DEF_DIVERGED.with(|diverged| diverged.set(true));
+  session::with_session(|s| s.audit.audit_current_def_diverged.set(true));
 }
 
 pub(super) struct CurrentDefDivergenceGuard {
@@ -476,20 +458,20 @@ pub(super) struct CurrentDefDivergenceGuard {
 
 impl CurrentDefDivergenceGuard {
   pub(super) fn enter() -> Self {
-    let previous = AUDIT_CURRENT_DEF_DIVERGED.with(|diverged| diverged.replace(false));
+    let previous = session::with_session(|s| s.audit.audit_current_def_diverged.replace(false));
     Self { previous, finished: false }
   }
 
   pub(super) fn finish(mut self) -> bool {
     self.finished = true;
-    AUDIT_CURRENT_DEF_DIVERGED.with(|diverged| diverged.replace(self.previous))
+    session::with_session(|s| s.audit.audit_current_def_diverged.replace(self.previous))
   }
 }
 
 impl Drop for CurrentDefDivergenceGuard {
   fn drop(&mut self) {
     if !self.finished {
-      AUDIT_CURRENT_DEF_DIVERGED.with(|diverged| diverged.set(self.previous));
+      session::with_session(|s| s.audit.audit_current_def_diverged.set(self.previous));
     }
   }
 }
@@ -525,26 +507,30 @@ pub fn run_default_proof_pass<R>(check_warnings: &RefCell<Vec<LocatedWarning>>, 
   }
   impl Drop for Restore {
     fn drop(&mut self) {
-      PROOF_PROJECT_ONLY.with(|enabled| enabled.set(self.prev_project_only));
-      REQUIRE_ASSERTION_PROOF.with(|enabled| enabled.set(self.prev_require_proof));
-      SINGLE_PASS_PROOF_MODE.with(|enabled| enabled.set(self.prev_single_pass));
-      AUDIT_CURRENT_DEF_DIVERGED.with(|diverged| diverged.set(self.prev_diverged));
-      if self.outer {
-        AUDIT_PROVEN_DEFS.with(|proven| proven.borrow_mut().clear());
-      }
+      session::with_session(|s| {
+        s.audit.proof_project_only.set(self.prev_project_only);
+        s.audit.require_assertion_proof.set(self.prev_require_proof);
+        s.audit.single_pass_proof_mode.set(self.prev_single_pass);
+        s.audit.audit_current_def_diverged.set(self.prev_diverged);
+        if self.outer {
+          s.audit.audit_proven_defs.borrow_mut().clear();
+        }
+      });
     }
   }
-  let outer = !REQUIRE_ASSERTION_PROOF.with(Cell::get);
-  if outer {
-    AUDIT_PROVEN_DEFS.with(|proven| proven.borrow_mut().clear());
-  }
-  let _restore = Restore {
-    prev_project_only: PROOF_PROJECT_ONLY.with(|enabled| enabled.replace(true)),
-    prev_require_proof: REQUIRE_ASSERTION_PROOF.with(|enabled| enabled.replace(true)),
-    prev_single_pass: SINGLE_PASS_PROOF_MODE.with(|enabled| enabled.replace(true)),
-    prev_diverged: AUDIT_CURRENT_DEF_DIVERGED.with(|diverged| diverged.replace(false)),
-    outer,
-  };
+  let _restore = session::with_session(|s| {
+    let outer = !s.audit.require_assertion_proof.get();
+    if outer {
+      s.audit.audit_proven_defs.borrow_mut().clear();
+    }
+    Restore {
+      prev_project_only: s.audit.proof_project_only.replace(true),
+      prev_require_proof: s.audit.require_assertion_proof.replace(true),
+      prev_single_pass: s.audit.single_pass_proof_mode.replace(true),
+      prev_diverged: s.audit.audit_current_def_diverged.replace(false),
+      outer,
+    }
+  });
   let start = check_warnings.borrow().len();
   let result = f();
   let had_raw_warnings = check_warnings.borrow().len() > start;
@@ -567,7 +553,7 @@ pub fn check_with_default_proof<R>(check_warnings: &RefCell<Vec<LocatedWarning>>
 /// production, not the runtime expression. Drop those recorded after `start`
 /// while an assertion audit is active; ordinary checking keeps every warning.
 pub fn drop_macro_owned_proof_warnings(check_warnings: &RefCell<Vec<LocatedWarning>>, start: usize) {
-  if !REQUIRE_ASSERTION_PROOF.with(Cell::get) {
+  if !session::with_session(|s| s.audit.require_assertion_proof.get()) {
     return;
   }
   let mut warnings = check_warnings.borrow_mut();
@@ -610,25 +596,27 @@ pub(super) fn compiled_def_is_reusable(ns: &str, def: &str) -> bool {
     return false;
   };
   compiled_def_target_matches(ns, def, &compiled)
-    && (!REQUIRE_ASSERTION_PROOF.with(Cell::get)
+    && (!session::with_session(|s| s.audit.require_assertion_proof.get())
       || skips_default_proof(ns)
-      || AUDIT_PROVEN_DEFS.with(|proven| proven.borrow().contains(&(Arc::from(ns), Arc::from(def)))))
+      || session::with_session(|s| s.audit.audit_proven_defs.borrow().contains(&(Arc::from(ns), Arc::from(def)))))
 }
 
 pub(super) fn mark_audit_proven(ns: &str, def: &str) {
-  if REQUIRE_ASSERTION_PROOF.with(Cell::get) {
-    AUDIT_PROVEN_DEFS.with(|proven| proven.borrow_mut().insert((Arc::from(ns), Arc::from(def))));
-  }
+  session::with_session(|s| {
+    if s.audit.require_assertion_proof.get() {
+      s.audit.audit_proven_defs.borrow_mut().insert((Arc::from(ns), Arc::from(def)));
+    }
+  });
 }
 
 pub(super) fn with_assertion_proof_policy<R>(enabled: bool, f: impl FnOnce() -> R) -> R {
   struct Restore(bool);
   impl Drop for Restore {
     fn drop(&mut self) {
-      REQUIRE_ASSERTION_PROOF.with(|enabled| enabled.set(self.0));
+      session::with_session(|s| s.audit.require_assertion_proof.set(self.0));
     }
   }
-  let _restore = Restore(REQUIRE_ASSERTION_PROOF.with(|current| current.replace(enabled)));
+  let _restore = Restore(session::with_session(|s| s.audit.require_assertion_proof.replace(enabled)));
   f()
 }
 
@@ -727,8 +715,8 @@ pub(super) fn trace_source_expressions_with_locations(
   call_stack: &CallStackList,
   reader_locations: HashMap<usize, NodeLocation>,
 ) -> Result<(Calcit, Vec<SourceExpressionEvidence>), CalcitErr> {
-  let previous = SOURCE_EXPRESSION_TRACE.with(|trace| {
-    trace.replace(Some(SourceExpressionTrace {
+  let previous = session::with_session(|s| {
+    s.audit.source_expression_trace.replace(Some(SourceExpressionTrace {
       expressions: vec![],
       reader_locations,
     }))
@@ -747,7 +735,7 @@ pub(super) fn trace_source_expressions_with_locations(
       }
     })
   });
-  let expressions = SOURCE_EXPRESSION_TRACE.with(|trace| trace.replace(previous).unwrap_or_default().expressions);
+  let expressions = session::with_session(|s| s.audit.source_expression_trace.replace(previous).unwrap_or_default().expressions);
   result.map(|processed| (processed, expressions))
 }
 
@@ -802,7 +790,7 @@ pub fn trace_source_usages(
   check_warnings: &RefCell<Vec<LocatedWarning>>,
   call_stack: &CallStackList,
 ) -> Result<Vec<ResolvedSourceUsage>, CalcitErr> {
-  let previous = RESOLVED_SOURCE_USAGE_TRACE.with(|trace| trace.replace(Some(Vec::new())));
+  let previous = session::with_session(|s| s.audit.resolved_source_usage_trace.replace(Some(Vec::new())));
   debug_assert!(previous.is_none(), "resolved source usage traces must not be nested");
   let _assignable_locals = AssignableLocalsScope::enter(ns, code);
   let mut scope_types = ScopeTypes::new();
@@ -811,14 +799,14 @@ pub fn trace_source_usages(
       preprocess_expr(code, &HashSet::new(), &mut scope_types, ns, check_warnings, call_stack)
     })
   });
-  let usages = RESOLVED_SOURCE_USAGE_TRACE.with(|trace| trace.replace(previous).unwrap_or_default());
+  let usages = session::with_session(|s| s.audit.resolved_source_usage_trace.replace(previous).unwrap_or_default());
   result.map(|_| usages)
 }
 
 pub(super) fn retain_resolved_source_usage(value: Calcit, source: &Calcit, call_stack: &CallStackList) -> Calcit {
   if let Calcit::Import(import) = &value {
-    RESOLVED_SOURCE_USAGE_TRACE.with(|trace| {
-      if let Some(usages) = trace.borrow_mut().as_mut() {
+    session::with_session(|s| {
+      if let Some(usages) = s.audit.resolved_source_usage_trace.borrow_mut().as_mut() {
         let macro_origin = call_stack
           .0
           .iter()
@@ -845,8 +833,8 @@ pub fn set_project_namespaces(namespaces: &HashSet<String>) {
     target.extend(namespaces.iter().map(|ns| Arc::from(ns.as_str())));
   }
   #[cfg(test)]
-  TEST_PROJECT_NAMESPACES.with(|target| {
-    let mut target = target.borrow_mut();
+  session::with_session(|s| {
+    let mut target = s.audit.test_project_namespaces.borrow_mut();
     target.clear();
     target.extend(namespaces.iter().map(|ns| Arc::from(ns.as_str())));
   });
@@ -864,7 +852,7 @@ pub fn project_namespaces() -> HashSet<String> {
       .collect()
   }
   #[cfg(test)]
-  TEST_PROJECT_NAMESPACES.with(|target| target.borrow().iter().map(|ns| ns.to_string()).collect())
+  session::with_session(|s| s.audit.test_project_namespaces.borrow().iter().map(|ns| ns.to_string()).collect())
 }
 
 /// Return true when `file_ns` belongs to the explicitly configured project namespaces.
@@ -875,8 +863,8 @@ pub fn is_project_namespace(file_ns: &str) -> bool {
     !namespaces.is_empty() && namespaces.contains(file_ns)
   }
   #[cfg(test)]
-  TEST_PROJECT_NAMESPACES.with(|namespaces| {
-    let namespaces = namespaces.borrow();
+  session::with_session(|s| {
+    let namespaces = s.audit.test_project_namespaces.borrow();
     !namespaces.is_empty() && namespaces.contains(file_ns)
   })
 }
@@ -950,7 +938,7 @@ pub(super) fn should_emit_project_source_lint(file_ns: &str) -> bool {
     namespace_is_project_source(&namespaces, file_ns)
   }
   #[cfg(test)]
-  TEST_PROJECT_NAMESPACES.with(|namespaces| namespace_is_project_source(&namespaces.borrow(), file_ns))
+  session::with_session(|s| namespace_is_project_source(&s.audit.test_project_namespaces.borrow(), file_ns))
 }
 
 pub(super) fn namespace_is_project_source(namespaces: &HashSet<Arc<str>>, file_ns: &str) -> bool {
@@ -959,11 +947,6 @@ pub(super) fn namespace_is_project_source(namespaces: &HashSet<Arc<str>>, file_n
 
 pub(super) fn format_inspect_type_coord(coord: &[u16]) -> String {
   format!("@{}", coord.iter().map(u16::to_string).collect::<Vec<_>>().join("."))
-}
-
-thread_local! {
-  pub(super) static PREPROCESS_COMPILE_GUARD: RefCell<HashSet<(Arc<str>, Arc<str>)>> = RefCell::new(HashSet::new());
-  pub(super) static PREPROCESS_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
 pub fn set_verbose_preprocess(enabled: bool) {
@@ -984,9 +967,10 @@ impl PreprocessTrace {
     if !VERBOSE_PREPROCESS.load(Ordering::Relaxed) {
       return None;
     }
-    PREPROCESS_DEPTH.with(|depth| {
-      eprintln!("[verbose] preprocess enter depth={} {ns}/{def}", depth.get());
-      depth.set(depth.get() + 1);
+    session::with_session(|s| {
+      let depth = s.flags.preprocess_depth.get();
+      eprintln!("[verbose] preprocess enter depth={depth} {ns}/{def}");
+      s.flags.preprocess_depth.set(depth + 1);
     });
     Some(Self {
       ns: Arc::from(ns),
@@ -997,7 +981,7 @@ impl PreprocessTrace {
 
 impl Drop for PreprocessTrace {
   fn drop(&mut self) {
-    PREPROCESS_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    session::with_session(|s| s.flags.preprocess_depth.set(s.flags.preprocess_depth.get().saturating_sub(1)));
     eprintln!("[verbose] preprocess leave {}/{}", self.ns, self.def);
   }
 }
@@ -1008,14 +992,14 @@ pub(super) fn with_preprocess_compile_guard<T>(
   f: impl FnOnce() -> Result<T, CalcitErr>,
 ) -> Result<Option<T>, CalcitErr> {
   let key = (Arc::from(ns), Arc::from(def));
-  let inserted = PREPROCESS_COMPILE_GUARD.with(|guard| guard.borrow_mut().insert(key.clone()));
+  let inserted = session::with_session(|s| s.flags.preprocess_compile_guard.borrow_mut().insert(key.clone()));
   if !inserted {
     return Ok(None);
   }
 
   let result = f();
-  PREPROCESS_COMPILE_GUARD.with(|guard| {
-    guard.borrow_mut().remove(&key);
+  session::with_session(|s| {
+    s.flags.preprocess_compile_guard.borrow_mut().remove(&key);
   });
   result.map(Some)
 }
@@ -1029,12 +1013,12 @@ pub fn dynamic_method_report_context() -> impl Drop {
   impl Drop for Restore {
     fn drop(&mut self) {
       set_strict_types(self.strict);
-      CONTEXTUAL_GENERIC_TYPING.set(self.contextual);
+      session::with_session(|s| s.audit.contextual_generic_typing.set(self.contextual));
     }
   }
   let restore = Restore {
     strict: strict_types_enabled(),
-    contextual: CONTEXTUAL_GENERIC_TYPING.replace(true),
+    contextual: session::with_session(|s| s.audit.contextual_generic_typing.replace(true)),
   };
   set_strict_types(false);
   restore
@@ -1044,28 +1028,28 @@ pub fn set_deny_migration_warnings(enabled: bool) {
   #[cfg(not(test))]
   DENY_MIGRATION_WARNINGS.store(enabled, Ordering::SeqCst);
   #[cfg(test)]
-  TEST_DENY_MIGRATION_WARNINGS.with(|deny| deny.set(enabled));
+  session::with_session(|s| s.audit.test_deny_migration_warnings.set(enabled));
 }
 
 pub fn is_deny_migration_warnings_enabled() -> bool {
   #[cfg(not(test))]
   return DENY_MIGRATION_WARNINGS.load(Ordering::Relaxed);
   #[cfg(test)]
-  TEST_DENY_MIGRATION_WARNINGS.with(Cell::get)
+  session::with_session(|s| s.audit.test_deny_migration_warnings.get())
 }
 
 pub fn set_strict_types(enabled: bool) {
   #[cfg(not(test))]
   STRICT_TYPES.store(enabled, Ordering::SeqCst);
   #[cfg(test)]
-  TEST_STRICT_TYPES.with(|strict| strict.set(enabled));
+  session::with_session(|s| s.audit.test_strict_types.set(enabled));
 }
 
 pub(super) fn strict_types_enabled() -> bool {
   #[cfg(not(test))]
   return STRICT_TYPES.load(Ordering::Relaxed);
   #[cfg(test)]
-  TEST_STRICT_TYPES.with(Cell::get)
+  session::with_session(|s| s.audit.test_strict_types.get())
 }
 
 pub fn is_strict_types_enabled() -> bool {
@@ -1080,27 +1064,27 @@ pub fn with_proof_error_collection<R>(ns: &str, def: &str, f: impl FnOnce() -> R
   struct Restore(Option<ProofErrorCollector>);
   impl Drop for Restore {
     fn drop(&mut self) {
-      PROOF_ERROR_COLLECTOR.with(|collector| collector.replace(self.0.take()));
+      session::with_session(|s| s.audit.proof_error_collector.replace(self.0.take()));
     }
   }
-  let restore = Restore(PROOF_ERROR_COLLECTOR.with(|collector| {
-    collector.replace(Some(ProofErrorCollector {
+  let restore = Restore(session::with_session(|s| {
+    s.audit.proof_error_collector.replace(Some(ProofErrorCollector {
       owner: format!("{ns}/{def}"),
       ..ProofErrorCollector::default()
     }))
   }));
   let result = f();
-  let collected = PROOF_ERROR_COLLECTOR.with(|collector| collector.borrow_mut().take().unwrap_or_default());
+  let collected = session::with_session(|s| s.audit.proof_error_collector.borrow_mut().take().unwrap_or_default());
   drop(restore);
   (result, collected.errors)
 }
 
 pub(super) fn proof_error_recovery_active() -> bool {
-  REQUIRE_ASSERTION_PROOF.with(Cell::get)
-    && PROOF_ERROR_COLLECTOR.with(|collector| {
-      collector.borrow().as_ref().is_some_and(|collector| {
+  session::with_session(|s| {
+    s.audit.require_assertion_proof.get()
+      && s.audit.proof_error_collector.borrow().as_ref().is_some_and(|collector| {
         !collector.hard_failure
           && builtins::meta::CURRENT_COMPILING_DEF.with(|current| current.borrow().as_deref() == Some(collector.owner.as_str()))
       })
-    })
+  })
 }

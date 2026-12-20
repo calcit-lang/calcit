@@ -1942,15 +1942,17 @@ fn pending_imported_nominal_definition_is_not_marked_complete() {
   struct GuardReset;
   impl Drop for GuardReset {
     fn drop(&mut self) {
-      crate::runner::preprocess::PREPROCESS_COMPILE_GUARD.with(|guard| {
-        guard
+      crate::runner::preprocess::session::with_session(|s| {
+        s.flags
+          .preprocess_compile_guard
           .borrow_mut()
           .retain(|(ns, def)| !(ns.as_ref() == "tests.pending-nominal" && def.as_ref() == "PendingWidget"));
       });
     }
   }
-  crate::runner::preprocess::PREPROCESS_COMPILE_GUARD.with(|guard| {
-    guard
+  crate::runner::preprocess::session::with_session(|s| {
+    s.flags
+      .preprocess_compile_guard
       .borrow_mut()
       .insert((Arc::from("tests.pending-nominal"), Arc::from("PendingWidget")));
   });

@@ -277,8 +277,13 @@ pub fn preprocess_defn(
       let initial_warnings = ctx.check_warnings.borrow().len();
       let initial_advisories = advisories_len();
       let mut initial_trace = replay::TraceCheckpoint::capture();
-      let initial_proof_errors =
-        PROOF_ERROR_COLLECTOR.with(|collector| collector.borrow().as_ref().map(|collector| collector.errors.len()));
+      let initial_proof_errors = session::with_session(|s| {
+        s.audit
+          .proof_error_collector
+          .borrow()
+          .as_ref()
+          .map(|collector| collector.errors.len())
+      });
 
       // The declared result is what the last body form is expected to produce
       // (#2637, #2733).

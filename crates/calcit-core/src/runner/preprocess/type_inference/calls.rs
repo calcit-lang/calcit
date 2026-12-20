@@ -1,5 +1,4 @@
 use crate::calcit::type_annotation::code_resolves_to_nominal_type_def;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -379,21 +378,17 @@ pub(crate) fn infer_return_type_from_compiled_callable(
   None
 }
 
-thread_local! {
-  static INFERRED_CALLABLE_IMPL_RETURNS: RefCell<HashSet<(String, String)>> = RefCell::new(HashSet::new());
-}
-
 pub(super) fn with_callable_return_inference<R>(ns: &str, def: &str, infer: impl FnOnce() -> Option<R>) -> Option<R> {
   let key = (ns.to_owned(), def.to_owned());
-  let entered = INFERRED_CALLABLE_IMPL_RETURNS.with(|definitions| definitions.borrow_mut().insert(key.clone()));
+  let entered = super::super::session::with_session(|s| s.caches.inferred_callable_impl_returns.borrow_mut().insert(key.clone()));
   if !entered {
     return None;
   }
   struct Restore((String, String));
   impl Drop for Restore {
     fn drop(&mut self) {
-      INFERRED_CALLABLE_IMPL_RETURNS.with(|definitions| {
-        definitions.borrow_mut().remove(&self.0);
+      super::super::session::with_session(|s| {
+        s.caches.inferred_callable_impl_returns.borrow_mut().remove(&self.0);
       });
     }
   }
@@ -737,20 +732,16 @@ pub(super) fn infer_macro_call_return_type(
   Some(expected.substitute_type_vars(&bindings))
 }
 
-thread_local! {
-  static INFERRED_DEFINITIONS: RefCell<HashSet<(String, String)>> = RefCell::new(HashSet::new());
-}
-
 pub(super) fn infer_definition_value_type(ns: &str, def: &str) -> Option<Arc<CalcitTypeAnnotation>> {
   let key = (ns.to_owned(), def.to_owned());
-  let entered = INFERRED_DEFINITIONS.with(|definitions| definitions.borrow_mut().insert(key.clone()));
+  let entered = super::super::session::with_session(|s| s.caches.inferred_definitions.borrow_mut().insert(key.clone()));
   if !entered {
     return Some(calcit::DYNAMIC_TYPE.clone());
   }
 
   let inferred = infer_definition_value_type_inner(ns, def);
-  INFERRED_DEFINITIONS.with(|definitions| {
-    definitions.borrow_mut().remove(&key);
+  super::super::session::with_session(|s| {
+    s.caches.inferred_definitions.borrow_mut().remove(&key);
   });
   inferred
 }

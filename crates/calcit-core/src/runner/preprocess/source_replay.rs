@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::session;
 use crate::calcit::{Calcit, CalcitList, CalcitMacro};
 
 #[derive(Clone)]
@@ -71,14 +72,10 @@ struct Plan {
 }
 
 #[derive(Clone)]
-struct Active {
+pub(super) struct Active {
   plan: Rc<RefCell<Plan>>,
   frame: usize,
   parent_macro: Option<usize>,
-}
-
-thread_local! {
-  static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
 }
 
 /// Restore the enclosing lexical compilation even on error or unwinding.
@@ -89,7 +86,7 @@ pub(super) struct Scope {
 
 impl Drop for Scope {
   fn drop(&mut self) {
-    ACTIVE.with(|active| *active.borrow_mut() = self.previous.take());
+    session::with_session(|s| *s.evidence.source_replay_active.borrow_mut() = self.previous.take());
   }
 }
 
@@ -101,7 +98,7 @@ pub(super) struct Assertion {
 
 impl Assertion {
   pub fn at_source(source: &Arc<CalcitList>) -> Self {
-    let Some(active) = ACTIVE.with(|active| active.borrow().clone()) else {
+    let Some(active) = session::with_session(|s| s.evidence.source_replay_active.borrow().clone()) else {
       return Self {
         site: None,
         required: false,
@@ -139,13 +136,13 @@ impl Assertion {
 impl Scope {
   pub fn pause_definition() -> Self {
     Self {
-      previous: ACTIVE.with(|active| active.borrow_mut().take()),
+      previous: session::with_session(|s| s.evidence.source_replay_active.borrow_mut().take()),
       macro_entry: None,
     }
   }
 
   pub fn enter_function(parameters: &Arc<CalcitList>, needs_constraints: bool) -> Self {
-    let previous = ACTIVE.with(|active| active.borrow().clone());
+    let previous = session::with_session(|s| s.evidence.source_replay_active.borrow().clone());
     let next = if let Some(enclosing) = previous.as_ref() {
       let mut plan = enclosing.plan.borrow_mut();
       let frame = {
@@ -189,7 +186,7 @@ impl Scope {
     } else {
       None
     };
-    ACTIVE.with(|active| *active.borrow_mut() = next);
+    session::with_session(|s| *s.evidence.source_replay_active.borrow_mut() = next);
     Self {
       previous,
       macro_entry: None,
@@ -199,7 +196,7 @@ impl Scope {
   /// Reuse a resolved static callee, not a new value with a fresh runtime ID.
   /// Expression heads still preprocess normally to recheck their obligations.
   pub fn retained_static_callee(source: &Arc<CalcitList>) -> Option<(Arc<str>, Arc<CalcitMacro>)> {
-    let active = ACTIVE.with(|active| active.borrow().clone())?;
+    let active = session::with_session(|s| s.evidence.source_replay_active.borrow().clone())?;
     let plan = active.plan.borrow();
     let frame = &plan.frames[active.frame];
     let site = SourceSite {
@@ -217,7 +214,7 @@ impl Scope {
   }
 
   pub fn enter_macro(source: &Arc<CalcitList>, macro_id: &Arc<str>, definition: &Arc<CalcitMacro>) -> (Self, Option<Expansion>) {
-    let previous = ACTIVE.with(|active| active.borrow().clone());
+    let previous = session::with_session(|s| s.evidence.source_replay_active.borrow().clone());
     let Some(enclosing) = previous.as_ref() else {
       return (
         Self {
@@ -259,7 +256,7 @@ impl Scope {
     };
     let macro_entry = Some((enclosing.plan.clone(), enclosing.frame, occurrence));
     drop(plan);
-    ACTIVE.with(|active| *active.borrow_mut() = Some(next));
+    session::with_session(|s| *s.evidence.source_replay_active.borrow_mut() = Some(next));
     (Self { previous, macro_entry }, expansion)
   }
 
@@ -299,7 +296,7 @@ impl Scope {
   }
 
   pub fn rewind_function() {
-    if let Some(active) = ACTIVE.with(|active| active.borrow().clone()) {
+    if let Some(active) = session::with_session(|s| s.evidence.source_replay_active.borrow().clone()) {
       active.plan.borrow_mut().frames[active.frame].visits.clear();
     }
   }
@@ -325,25 +322,28 @@ mod tests {
 
   #[test]
   fn restores_lexical_plan_after_definition_pause_rewind_and_unwind() {
-    assert!(ACTIVE.with(|active| active.borrow().is_none()));
+    assert!(session::with_session(|s| s.evidence.source_replay_active.borrow().is_none()));
     let parameters = Arc::new(CalcitList::default());
     let root = Scope::enter_function(&parameters, true);
-    let initial = ACTIVE.with(|active| active.borrow().clone()).expect("root plan");
+    let initial = session::with_session(|s| s.evidence.source_replay_active.borrow().clone()).expect("root plan");
     {
       let _paused = Scope::pause_definition();
-      assert!(ACTIVE.with(|active| active.borrow().is_none()));
+      assert!(session::with_session(|s| s.evidence.source_replay_active.borrow().is_none()));
       let _unrelated = Scope::enter_function(&parameters, false);
-      assert!(ACTIVE.with(|active| active.borrow().is_none()));
+      assert!(session::with_session(|s| s.evidence.source_replay_active.borrow().is_none()));
     }
-    assert!(ACTIVE.with(|active| Rc::ptr_eq(&active.borrow().as_ref().unwrap().plan, &initial.plan)));
+    assert!(session::with_session(|s| Rc::ptr_eq(
+      &s.evidence.source_replay_active.borrow().as_ref().unwrap().plan,
+      &initial.plan
+    )));
     let child_frame = {
       let _child = Scope::enter_function(&parameters, false);
-      ACTIVE.with(|active| active.borrow().as_ref().unwrap().frame)
+      session::with_session(|s| s.evidence.source_replay_active.borrow().as_ref().unwrap().frame)
     };
     Scope::rewind_function();
     {
       let _child = Scope::enter_function(&parameters, false);
-      let replay = ACTIVE.with(|active| active.borrow().clone()).expect("replay plan");
+      let replay = session::with_session(|s| s.evidence.source_replay_active.borrow().clone()).expect("replay plan");
       assert!(Rc::ptr_eq(&replay.plan, &initial.plan));
       assert_eq!(
         replay.frame, child_frame,
@@ -352,16 +352,19 @@ mod tests {
     }
     let unwound = catch_unwind(AssertUnwindSafe(|| {
       let _nested = Scope::enter_function(&parameters, false);
-      assert_ne!(ACTIVE.with(|active| active.borrow().as_ref().unwrap().frame), initial.frame);
+      assert_ne!(
+        session::with_session(|s| s.evidence.source_replay_active.borrow().as_ref().unwrap().frame),
+        initial.frame
+      );
       panic!("abort nested compilation");
     }));
     assert!(unwound.is_err());
-    let restored = ACTIVE.with(|active| active.borrow().clone()).expect("enclosing plan after unwind");
+    let restored = session::with_session(|s| s.evidence.source_replay_active.borrow().clone()).expect("enclosing plan after unwind");
     assert!(Rc::ptr_eq(&restored.plan, &initial.plan));
     assert_eq!(restored.frame, initial.frame);
     drop(root);
     assert!(
-      ACTIVE.with(|active| active.borrow().is_none()),
+      session::with_session(|s| s.evidence.source_replay_active.borrow().is_none()),
       "compilations must not share a stale plan"
     );
   }

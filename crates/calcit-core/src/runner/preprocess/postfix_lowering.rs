@@ -254,7 +254,7 @@ pub(super) fn try_preprocess_postfix_access_or_method(
             // from the processed arguments so the callable gate sees the lambda.
             let method_context = if contextual_args.iter().skip(1).any(|arg| {
               matches!(arg, Calcit::Symbol { sym, .. } if scope_types.get(sym).is_some_and(|current| {
-                DEFERRED_LET_LAMBDAS.with(|stack| stack.borrow().iter().any(|entry| entry.sym == *sym && !Arc::ptr_eq(&entry.placeholder, current)))
+                session::with_session(|s| s.flags.deferred_let_lambdas.borrow().iter().any(|entry| entry.sym == *sym && !Arc::ptr_eq(&entry.placeholder, current)))
               }))
             }) {
               expected_method_argument_types(type_info.as_ref(), method_name.as_ref(), &processed_args, scope_types).or(method_context)

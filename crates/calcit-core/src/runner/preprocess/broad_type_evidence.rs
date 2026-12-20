@@ -10,10 +10,10 @@
 //! call, or with a call whose type is itself broad or unknown, keeps the
 //! original note: only a complete, unambiguous set of calls names a type.
 
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use super::session;
 use crate::calcit::{CalcitTypeAnnotation, LocatedWarning};
 use crate::snapshot::SchemaSlotStep;
 
@@ -30,11 +30,6 @@ static PENDING: Mutex<Vec<PendingBroadType>> = Mutex::new(Vec::new());
 /// Per slot, the display of each concrete type passed, or `None` for a call
 /// whose type proves no particular definition.
 static EVIDENCE: LazyLock<Mutex<HashMap<SlotKey, BTreeSet<Option<String>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-thread_local! {
-  /// The function and slot prefix whose parameters the current call fills.
-  static CALL_OWNER: RefCell<Option<SlotKey>> = const { RefCell::new(None) };
-}
 
 pub(super) struct BroadTypeEvidenceCheckpoint {
   pending_len: usize,
@@ -89,21 +84,21 @@ impl CallOwnerScope {
     }
     let owner = (Arc::from(ns), Arc::from(def), prefix);
     Some(Self {
-      previous: CALL_OWNER.with(|cell| cell.borrow_mut().replace(owner)),
+      previous: session::with_session(|s| s.audit.broad_type_call_owner.borrow_mut().replace(owner)),
     })
   }
 }
 
 impl Drop for CallOwnerScope {
   fn drop(&mut self) {
-    CALL_OWNER.with(|cell| *cell.borrow_mut() = self.previous.take());
+    session::with_session(|s| *s.audit.broad_type_call_owner.borrow_mut() = self.previous.take());
   }
 }
 
 /// Claims the owner set for the call about to be checked, so that calls
 /// checked while inferring its arguments do not record under it.
 pub(super) fn take_call_owner() -> Option<SlotKey> {
-  CALL_OWNER.with(|cell| cell.borrow_mut().take())
+  session::with_session(|s| s.audit.broad_type_call_owner.borrow_mut().take())
 }
 
 /// The position of `param` among the parameters of the `defn` (or `defcomp`) `ns/def`,

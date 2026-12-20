@@ -15,7 +15,7 @@ pub use self::codec_forms::{preprocess_decode_map_as, preprocess_encode_map_as, 
 
 pub use self::let_form::preprocess_core_let;
 pub(super) use self::let_form::{
-  DEFERRED_LET_LAMBDAS, deferred_let_lambda_index, has_deferred_let_lambda, let_lambda_call_note, recheck_let_lambda_call,
+  DeferredLetLambda, deferred_let_lambda_index, has_deferred_let_lambda, let_lambda_call_note, recheck_let_lambda_call,
   reports_let_lambda_recheck, resolve_deferred_let_lambda,
 };
 

@@ -83,20 +83,20 @@ pub(super) fn is_local_assignment(head: &Calcit) -> bool {
 }
 
 pub(super) fn in_case_body_verification() -> bool {
-  IN_CASE_BODY_VERIFICATION.with(Cell::get)
+  session::with_session(|s| s.flags.in_case_body_verification.get())
 }
 
 pub(super) struct CaseBodyVerificationScope(pub(super) bool);
 
 impl CaseBodyVerificationScope {
   pub(super) fn enter() -> Self {
-    let previous = IN_CASE_BODY_VERIFICATION.with(|flag| flag.replace(true));
+    let previous = session::with_session(|s| s.flags.in_case_body_verification.replace(true));
     Self(previous)
   }
 }
 
 impl Drop for CaseBodyVerificationScope {
   fn drop(&mut self) {
-    IN_CASE_BODY_VERIFICATION.with(|flag| flag.set(self.0));
+    session::with_session(|s| s.flags.in_case_body_verification.set(self.0));
   }
 }

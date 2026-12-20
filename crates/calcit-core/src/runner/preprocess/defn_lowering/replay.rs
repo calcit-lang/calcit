@@ -107,24 +107,34 @@ pub(super) struct TraceCheckpoint {
 
 impl TraceCheckpoint {
   pub(super) fn capture() -> Self {
+    let (expressions, usages) = session::with_session(|s| {
+      (
+        s.audit
+          .source_expression_trace
+          .borrow()
+          .as_ref()
+          .map(|trace| trace.expressions.len()),
+        s.audit.resolved_source_usage_trace.borrow().as_ref().map(Vec::len),
+      )
+    });
     Self {
-      expressions: SOURCE_EXPRESSION_TRACE.with(|trace| trace.borrow().as_ref().map(|trace| trace.expressions.len())),
-      usages: RESOLVED_SOURCE_USAGE_TRACE.with(|trace| trace.borrow().as_ref().map(Vec::len)),
+      expressions,
+      usages,
       rewrites: post_lowering::Scope::checkpoint(),
     }
   }
 
   pub(super) fn rollback(&mut self) {
     if let Some(len) = self.expressions {
-      SOURCE_EXPRESSION_TRACE.with(|trace| {
-        if let Some(trace) = trace.borrow_mut().as_mut() {
+      session::with_session(|s| {
+        if let Some(trace) = s.audit.source_expression_trace.borrow_mut().as_mut() {
           trace.expressions.truncate(len);
         }
       });
     }
     if let Some(len) = self.usages {
-      RESOLVED_SOURCE_USAGE_TRACE.with(|trace| {
-        if let Some(trace) = trace.borrow_mut().as_mut() {
+      session::with_session(|s| {
+        if let Some(trace) = s.audit.resolved_source_usage_trace.borrow_mut().as_mut() {
           trace.truncate(len);
         }
       });
@@ -181,8 +191,8 @@ where
   rollback_body_advisories(initial_advisories, info.at_ns.as_ref(), info.at_def.as_ref());
   initial_trace.rollback();
   if let Some(len) = initial_proof_errors {
-    PROOF_ERROR_COLLECTOR.with(|collector| {
-      if let Some(collector) = collector.borrow_mut().as_mut() {
+    session::with_session(|s| {
+      if let Some(collector) = s.audit.proof_error_collector.borrow_mut().as_mut() {
         collector.errors.truncate(len);
       }
     });
@@ -417,17 +427,23 @@ pub(super) fn verify_redundant_hint_without_body_hint(
   struct HintedFeatureRestore(Option<Arc<HashSet<EdnTag>>>);
   impl Drop for HintedFeatureRestore {
     fn drop(&mut self) {
-      CURRENT_FN_FEATURES.with(|cell| *cell.borrow_mut() = self.0.take());
+      session::with_session(|s| *s.lexical.current_fn_features.borrow_mut() = self.0.take());
     }
   }
 
   let verified = redundant_hint::with_suppressed(|| {
     let mut trace_checkpoint = TraceCheckpoint::capture();
     let advisories_before = advisories_len();
-    let proof_errors_before =
-      PROOF_ERROR_COLLECTOR.with(|collector| collector.borrow().as_ref().map(|collector| collector.errors.len()));
+    let proof_errors_before = session::with_session(|s| {
+      s.audit
+        .proof_error_collector
+        .borrow()
+        .as_ref()
+        .map(|collector| collector.errors.len())
+    });
 
-    let hinted_features = CURRENT_FN_FEATURES.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), prev_features.clone()));
+    let hinted_features =
+      session::with_session(|s| std::mem::replace(&mut *s.lexical.current_fn_features.borrow_mut(), prev_features.clone()));
     let _restore_hinted_features = HintedFeatureRestore(hinted_features);
     let (_outer_prev_features, _unhinted_feature_scope, _unhinted_open_reason_scope) = super::params::enter_defn_feature_scopes(
       def_schema,
@@ -589,8 +605,9 @@ pub(super) fn verify_redundant_hint_without_body_hint(
     })()
     .unwrap_or(false);
 
-    let new_proof_errors = PROOF_ERROR_COLLECTOR.with(|collector| {
-      collector
+    let new_proof_errors = session::with_session(|s| {
+      s.audit
+        .proof_error_collector
         .borrow()
         .as_ref()
         .zip(proof_errors_before)
@@ -604,8 +621,8 @@ pub(super) fn verify_redundant_hint_without_body_hint(
       .any(is_blocking_advisory);
 
     if let Some(len) = proof_errors_before {
-      PROOF_ERROR_COLLECTOR.with(|collector| {
-        if let Some(collector) = collector.borrow_mut().as_mut() {
+      session::with_session(|s| {
+        if let Some(collector) = s.audit.proof_error_collector.borrow_mut().as_mut() {
           collector.errors.truncate(len);
         }
       });

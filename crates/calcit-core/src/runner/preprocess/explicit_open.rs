@@ -10,10 +10,10 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-type BindingKey = (Arc<str>, Arc<str>, Arc<str>);
+pub(super) type BindingKey = (Arc<str>, Arc<str>, Arc<str>);
 
 #[derive(Clone)]
-struct LocalContract {
+pub(super) struct LocalContract {
   explicitly_open: bool,
   annotation: Arc<CalcitTypeAnnotation>,
   static_callee: Option<Calcit>,
@@ -41,7 +41,7 @@ pub(super) struct LetLambda {
 pub(super) struct ScopeLocals(HashMap<BindingKey, LocalContract>);
 
 pub(super) fn capture_scope_locals() -> ScopeLocals {
-  ScopeLocals(EXPLICIT_OPEN_LOCALS.with(|marks| marks.borrow().clone()))
+  ScopeLocals(session::with_session(|s| s.evidence.explicit_open_locals.borrow().clone()))
 }
 
 /// Run `f` with the captured records in place, restoring the caller's records
@@ -51,17 +51,13 @@ pub(super) fn with_scope_locals<R>(locals: &ScopeLocals, f: impl FnOnce() -> R) 
   impl Drop for Restore {
     fn drop(&mut self) {
       if let Some(previous) = self.0.take() {
-        EXPLICIT_OPEN_LOCALS.with(|marks| *marks.borrow_mut() = previous);
+        session::with_session(|s| *s.evidence.explicit_open_locals.borrow_mut() = previous);
       }
     }
   }
-  let previous = EXPLICIT_OPEN_LOCALS.with(|marks| std::mem::replace(&mut *marks.borrow_mut(), locals.0.clone()));
+  let previous = session::with_session(|s| std::mem::replace(&mut *s.evidence.explicit_open_locals.borrow_mut(), locals.0.clone()));
   let _restore = Restore(Some(previous));
   f()
-}
-
-thread_local! {
-  static EXPLICIT_OPEN_LOCALS: RefCell<HashMap<BindingKey, LocalContract>> = RefCell::new(HashMap::new());
 }
 
 fn binding_key(local: &CalcitLocal) -> BindingKey {
@@ -91,7 +87,7 @@ impl ExplicitOpenScope {
       let_lambda: None,
       identity_revoked: Arc::new(AtomicBool::new(false)),
     };
-    let previous = EXPLICIT_OPEN_LOCALS.with(|marks| marks.borrow_mut().insert(key.clone(), contract));
+    let previous = session::with_session(|s| s.evidence.explicit_open_locals.borrow_mut().insert(key.clone(), contract));
     self.0.push((key, previous));
   }
 }
@@ -99,15 +95,21 @@ impl ExplicitOpenScope {
 /// The original lexical contract, before branch evidence refines a reference.
 /// Reuse the binding record so shadowing and unwinding restore both together.
 pub(super) fn binding_contract(local: &CalcitLocal) -> Option<Arc<CalcitTypeAnnotation>> {
-  EXPLICIT_OPEN_LOCALS.with(|marks| marks.borrow().get(&binding_key(local)).map(|contract| contract.annotation.clone()))
+  session::with_session(|s| {
+    s.evidence
+      .explicit_open_locals
+      .borrow()
+      .get(&binding_key(local))
+      .map(|contract| contract.annotation.clone())
+  })
 }
 
 /// Preserve an independently resolved function value, not a matching schema.
 /// Reuse the lexical binding record so parameters and shadowing clear identity.
 pub(super) fn retain_static_callee(local: &Calcit, value: Option<Calcit>) {
   let Calcit::Local(local) = local else { return };
-  EXPLICIT_OPEN_LOCALS.with(|marks| {
-    if let Some(contract) = marks.borrow_mut().get_mut(&binding_key(local)) {
+  session::with_session(|s| {
+    if let Some(contract) = s.evidence.explicit_open_locals.borrow_mut().get_mut(&binding_key(local)) {
       contract.static_callee = value.filter(|value| matches!(value, Calcit::Fn { .. }));
     }
   });
@@ -117,8 +119,8 @@ pub(super) fn retain_static_callee(local: &Calcit, value: Option<Calcit>) {
 /// bindings replace the record like any other contract.
 pub(super) fn retain_let_lambda(local: &Calcit, lambda: LetLambda) {
   let Calcit::Local(local) = local else { return };
-  EXPLICIT_OPEN_LOCALS.with(|marks| {
-    if let Some(contract) = marks.borrow_mut().get_mut(&binding_key(local)) {
+  session::with_session(|s| {
+    if let Some(contract) = s.evidence.explicit_open_locals.borrow_mut().get_mut(&binding_key(local)) {
       contract.let_lambda = Some(Arc::new(lambda));
     }
   });
@@ -127,8 +129,9 @@ pub(super) fn retain_let_lambda(local: &Calcit, lambda: LetLambda) {
 /// The lambda a call head refers to, while the reference keeps the binding's
 /// original contract.
 pub(super) fn let_lambda(local: &CalcitLocal, types: &ScopeTypes) -> Option<Arc<LetLambda>> {
-  EXPLICIT_OPEN_LOCALS.with(|marks| {
-    marks
+  session::with_session(|s| {
+    s.evidence
+      .explicit_open_locals
       .borrow()
       .get(&binding_key(local))
       .filter(|contract| {
@@ -143,8 +146,9 @@ pub(super) fn let_lambda(local: &CalcitLocal, types: &ScopeTypes) -> Option<Arc<
 /// Return identity only while both the binding and its reference retain the
 /// original contract; an explicit replacement contract must stand on its own.
 pub(super) fn static_callee(local: &CalcitLocal, types: &ScopeTypes) -> Option<Calcit> {
-  EXPLICIT_OPEN_LOCALS.with(|marks| {
-    marks
+  session::with_session(|s| {
+    s.evidence
+      .explicit_open_locals
       .borrow()
       .get(&binding_key(local))
       .filter(|contract| {
@@ -159,8 +163,8 @@ pub(super) fn static_callee(local: &CalcitLocal, types: &ScopeTypes) -> Option<C
 /// An implementation-specific contextual proof requires a stable callee.
 pub(super) fn note_callee_use(head: &Calcit) {
   let Calcit::Local(local) = head else { return };
-  EXPLICIT_OPEN_LOCALS.with(|marks| {
-    if let Some(contract) = marks.borrow_mut().get_mut(&binding_key(local)) {
+  session::with_session(|s| {
+    if let Some(contract) = s.evidence.explicit_open_locals.borrow_mut().get_mut(&binding_key(local)) {
       contract.callee_used = true;
     }
   });
@@ -170,8 +174,8 @@ pub(super) fn note_callee_use(head: &Calcit) {
 /// in captured callbacks or subsequent loop iterations merely because the
 /// replacement has the same open function signature.
 pub(super) fn invalidate_static_callee(local: &CalcitLocal) -> bool {
-  EXPLICIT_OPEN_LOCALS.with(|marks| {
-    let mut marks = marks.borrow_mut();
+  session::with_session(|s| {
+    let mut marks = s.evidence.explicit_open_locals.borrow_mut();
     let Some(contract) = marks.get_mut(&binding_key(local)) else {
       return false;
     };
@@ -184,8 +188,8 @@ pub(super) fn invalidate_static_callee(local: &CalcitLocal) -> bool {
 
 impl Drop for ExplicitOpenScope {
   fn drop(&mut self) {
-    EXPLICIT_OPEN_LOCALS.with(|marks| {
-      let mut marks = marks.borrow_mut();
+    session::with_session(|s| {
+      let mut marks = s.evidence.explicit_open_locals.borrow_mut();
       for (key, previous) in self.0.drain(..).rev() {
         match previous {
           Some(previous) => {
@@ -204,14 +208,21 @@ impl Drop for ExplicitOpenScope {
 /// function bodies are skipped: they bind their own parameters and produce a
 /// callable rather than the open value itself.
 pub(super) fn reads_explicitly_open_local(value: &Calcit) -> bool {
-  let any_marked = EXPLICIT_OPEN_LOCALS.with(|marks| marks.borrow().values().any(|contract| contract.explicitly_open));
+  let any_marked = session::with_session(|s| {
+    s.evidence
+      .explicit_open_locals
+      .borrow()
+      .values()
+      .any(|contract| contract.explicitly_open)
+  });
   any_marked && reads_marked_local(value)
 }
 
 fn reads_marked_local(value: &Calcit) -> bool {
   match value {
-    Calcit::Local(local) => EXPLICIT_OPEN_LOCALS.with(|marks| {
-      marks
+    Calcit::Local(local) => session::with_session(|s| {
+      s.evidence
+        .explicit_open_locals
         .borrow()
         .get(&binding_key(local))
         .is_some_and(|contract| contract.explicitly_open)
