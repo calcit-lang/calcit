@@ -102,7 +102,7 @@ fn compact_agent_contract_is_versioned_bounded_and_embedded_in_the_full_guide() 
 
   assert_eq!(AGENT_MUTATION_CONTRACT_VERSION, 1);
   assert_eq!(contract, repeated);
-  assert_eq!(contract.digest, "md5:5cd00964a95e0bbcaf9f87409839cfc2");
+  assert_eq!(contract.digest, "md5:5191ab4f225ab93a43c06dfa2cfcbf20");
   assert!(contract.content.lines().count() <= 40, "contract should stay cheap to reload");
   assert!(contract.content.len() <= 5_000, "contract should stay compact");
   assert!(embedded.contains(&contract.content));
@@ -112,6 +112,7 @@ fn compact_agent_contract_is_versioned_bounded_and_embedded_in_the_full_guide() 
     "绝不能用文本 patch",
     "deps.cirru :calcit-version",
     "写锁串行执行",
+    "edit apply",
     "scoped_revision",
     "修改前展示真实 subtree",
     "先用视图读程序",
@@ -1056,7 +1057,11 @@ fn search_results_identify_matching_section_and_format_read_command() {
 #[test]
 fn diagnostic_codes_index_parses_all_codes_with_explicit_guidance_and_existing_docs() {
   let records = load_diagnostic_code_records();
-  assert_eq!(records.len(), 99, "expected all 99 diagnostic codes from docs/diagnostic-codes.md");
+  assert_eq!(
+    records.len(),
+    106,
+    "expected all 106 diagnostic codes from docs/diagnostic-codes.md"
+  );
 
   let docs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
   for record in &records {

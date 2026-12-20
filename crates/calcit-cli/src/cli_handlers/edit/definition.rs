@@ -205,21 +205,24 @@ pub(crate) fn validate_definition_shape(
   Ok(())
 }
 
-pub(super) fn handle_def(opts: &EditDefCommand, snapshot_file: &str) -> Result<(), String> {
-  let (namespace, definition) = parse_target(&opts.target)?;
-
-  let raw = read_code_input(&opts.file, &opts.code)?.ok_or(ERR_CODE_INPUT_REQUIRED)?;
-
-  let syntax_tree = decode_mutation_syntax_input(&raw, opts.input_format)?;
+/// Apply a definition creation or overwrite in memory without saving to disk.
+/// Returns `Ok(true)` if an existing definition was updated, or `Ok(false)` if created.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_def_in_memory(
+  snapshot: &mut Snapshot,
+  snapshot_file: &str,
+  namespace: &str,
+  definition: &str,
+  syntax_tree: Cirru,
+  overwrite: bool,
+  allow_unknown_head: bool,
+  emit_advice: bool,
+) -> Result<bool, String> {
   let derived_macro_schema = snapshot::conservative_macro_schema(&syntax_tree, &format!("definition '{namespace}/{definition}'"))?;
   snapshot::validate_defexternal_shorthand(&syntax_tree, &format!("{namespace}/{definition}"))?;
 
-  let mut snapshot = load_snapshot(snapshot_file)?;
+  check_ns_editable(snapshot, namespace)?;
 
-  // Check if namespace can be edited
-  check_ns_editable(&snapshot, namespace)?;
-
-  // Check if namespace exists
   let file_data = snapshot
     .files
     .get(namespace)
@@ -237,26 +240,23 @@ pub(super) fn handle_def(opts: &EditDefCommand, snapshot_file: &str) -> Result<(
   };
   validate_definition_shape(
     snapshot_file,
-    &snapshot,
+    snapshot,
     namespace,
     resolved_definition,
     &syntax_tree,
-    opts.allow_unknown_head,
+    allow_unknown_head,
   )?;
-  let existing_edit_advice = previous_entry
-    .as_ref()
-    .and_then(|entry| format_existing_definition_advice(namespace, resolved_definition, &entry.code, &syntax_tree));
 
-  if opts.overwrite
-    && let Some(advice) = existing_edit_advice.as_deref()
-  {
-    print_cli_warning_block(advice);
-  }
-
-  if exists && !opts.overwrite {
+  if emit_advice {
+    let existing_edit_advice = previous_entry
+      .as_ref()
+      .and_then(|entry| format_existing_definition_advice(namespace, resolved_definition, &entry.code, &syntax_tree));
     if let Some(advice) = existing_edit_advice.as_deref() {
       print_cli_warning_block(advice);
     }
+  }
+
+  if exists && !overwrite {
     return Err(format!(
       "Definition '{resolved_definition}' already exists in namespace '{namespace}'.\n\
        Use --overwrite to replace it. For full-definition rewrites, prefer: calcit edit def {namespace}/{resolved_definition} --overwrite --file <file>"
@@ -274,8 +274,31 @@ pub(super) fn handle_def(opts: &EditDefCommand, snapshot_file: &str) -> Result<(
     .defs
     .insert(resolved_definition.to_string(), code_entry);
 
+  Ok(exists)
+}
+
+pub(super) fn handle_def(opts: &EditDefCommand, snapshot_file: &str) -> Result<(), String> {
+  let (namespace, definition) = parse_target(&opts.target)?;
+
+  let raw = read_code_input(&opts.file, &opts.code)?.ok_or(ERR_CODE_INPUT_REQUIRED)?;
+
+  let syntax_tree = decode_mutation_syntax_input(&raw, opts.input_format)?;
+
+  let mut snapshot = load_snapshot(snapshot_file)?;
+  let exists = apply_def_in_memory(
+    &mut snapshot,
+    snapshot_file,
+    namespace,
+    definition,
+    syntax_tree,
+    opts.overwrite,
+    opts.allow_unknown_head,
+    true,
+  )?;
+
   save_snapshot(&snapshot, snapshot_file)?;
 
+  let resolved_definition = definition;
   let action_label = if exists { "Updated" } else { "Created" };
 
   println!(
@@ -651,13 +674,9 @@ pub(super) fn handle_split_def(opts: &EditSplitDefCommand, snapshot_file: &str) 
   Ok(())
 }
 
-pub(super) fn handle_rm_def(opts: &EditRmDefCommand, snapshot_file: &str) -> Result<(), String> {
-  let (namespace, definition) = parse_target(&opts.target)?;
-
-  let mut snapshot = load_snapshot(snapshot_file)?;
-
-  // Check if namespace can be edited
-  check_ns_editable(&snapshot, namespace)?;
+/// Remove a definition from the in-memory Snapshot without saving to disk.
+pub(super) fn apply_rm_def_in_memory(snapshot: &mut Snapshot, namespace: &str, definition: &str) -> Result<String, String> {
+  check_ns_editable(snapshot, namespace)?;
 
   let file_data = snapshot
     .files
@@ -670,6 +689,15 @@ pub(super) fn handle_rm_def(opts: &EditRmDefCommand, snapshot_file: &str) -> Res
     .defs
     .remove(resolved_definition.as_str())
     .expect("resolved definition exists");
+
+  Ok(resolved_definition)
+}
+
+pub(super) fn handle_rm_def(opts: &EditRmDefCommand, snapshot_file: &str) -> Result<(), String> {
+  let (namespace, definition) = parse_target(&opts.target)?;
+
+  let mut snapshot = load_snapshot(snapshot_file)?;
+  let resolved_definition = apply_rm_def_in_memory(&mut snapshot, namespace, definition)?;
 
   save_snapshot(&snapshot, snapshot_file)?;
 
@@ -778,13 +806,17 @@ fn defimpl_edit_baseline(snapshot_file: &str, snapshot: &Snapshot, namespace: &s
   Ok(None)
 }
 
-pub(super) fn handle_mv_def(opts: &EditMvDefCommand, snapshot_file: &str) -> Result<(), String> {
-  let (source_ns, source_def) = parse_target(&opts.source)?;
-  let (target_ns, target_def) = parse_target(&opts.target)?;
-
-  let mut snapshot = load_snapshot(snapshot_file)?;
-  check_ns_editable(&snapshot, source_ns)?;
-  check_ns_editable(&snapshot, target_ns)?;
+/// Move or rename a definition in the in-memory Snapshot without saving to disk.
+pub(super) fn apply_mv_def_in_memory(
+  snapshot: &mut Snapshot,
+  snapshot_file: &str,
+  source_ns: &str,
+  source_def: &str,
+  target_ns: &str,
+  target_def: &str,
+) -> Result<String, String> {
+  check_ns_editable(snapshot, source_ns)?;
+  check_ns_editable(snapshot, target_ns)?;
 
   let source_file = snapshot
     .files
@@ -805,8 +837,8 @@ pub(super) fn handle_mv_def(opts: &EditMvDefCommand, snapshot_file: &str) -> Res
   }
 
   let code = &source_file.defs[resolved_source_def.as_str()].code;
-  let before = defimpl_edit_baseline(snapshot_file, &snapshot, source_ns, code)?;
-  let (renamed_code, _) = rename_definition_declaration(snapshot_file, &snapshot, source_ns, code, &resolved_source_def, target_def)?;
+  let before = defimpl_edit_baseline(snapshot_file, snapshot, source_ns, code)?;
+  let (renamed_code, _) = rename_definition_declaration(snapshot_file, snapshot, source_ns, code, &resolved_source_def, target_def)?;
   let mut entry = snapshot
     .files
     .get_mut(source_ns)
@@ -826,12 +858,21 @@ pub(super) fn handle_mv_def(opts: &EditMvDefCommand, snapshot_file: &str) -> Res
     check_defimpl_destination(
       snapshot_file,
       &before,
-      &snapshot,
+      snapshot,
       source_ns,
       target_ns,
       &snapshot.files[target_ns].defs[target_def].code,
     )?;
   }
+  Ok(resolved_source_def)
+}
+
+pub(super) fn handle_mv_def(opts: &EditMvDefCommand, snapshot_file: &str) -> Result<(), String> {
+  let (source_ns, source_def) = parse_target(&opts.source)?;
+  let (target_ns, target_def) = parse_target(&opts.target)?;
+
+  let mut snapshot = load_snapshot(snapshot_file)?;
+  let resolved_source_def = apply_mv_def_in_memory(&mut snapshot, snapshot_file, source_ns, source_def, target_ns, target_def)?;
   save_snapshot(&snapshot, snapshot_file)?;
 
   println!(

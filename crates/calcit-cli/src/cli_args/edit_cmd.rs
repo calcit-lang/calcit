@@ -56,6 +56,8 @@ pub enum EditSubcommand {
   Merge(EditMergeCommand),
   /// apply multiple existing edit/tree/config commands against one staged snapshot
   Transaction(EditTransactionCommand),
+  /// apply a batch of structured edit/tree operations atomically in memory
+  Apply(EditApplyCommand),
   /// validate a definition-graph architecture plan and preview scaffold work
   Scaffold(EditScaffoldCommand),
   /// add or update a definition
@@ -131,6 +133,71 @@ pub struct EditTransactionCommand {
   #[argh(option, long = "expect-revision")]
   pub expect_revision: Option<String>,
   /// validate and preview the transaction without replacing the snapshot
+  #[argh(switch, long = "dry-run")]
+  pub dry_run: bool,
+  /// output format: human (default), edn (primary structured data), or json (interoperability)
+  #[argh(option, default = "String::from(\"human\")")]
+  pub format: String,
+}
+
+/// Batch transport format for `calcit edit apply`.
+#[derive(PartialEq, Eq, Debug, Clone, Copy, Default)]
+pub enum BatchInputFormat {
+  /// Auto-detect JSON (`[...]` / `{...}`) vs Cirru EDN.
+  #[default]
+  Auto,
+  /// Cirru EDN batch specification.
+  Edn,
+  /// JSON batch specification.
+  Json,
+}
+
+impl std::fmt::Display for BatchInputFormat {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(match self {
+      Self::Auto => "auto",
+      Self::Edn => "edn",
+      Self::Json => "json",
+    })
+  }
+}
+
+impl std::str::FromStr for BatchInputFormat {
+  type Err = String;
+
+  fn from_str(raw: &str) -> Result<Self, Self::Err> {
+    match raw {
+      "auto" => Ok(Self::Auto),
+      "edn" | "cirru" | "cirru-edn" => Ok(Self::Edn),
+      "json" => Ok(Self::Json),
+      other => Err(format!("Unknown batch input format `{other}`. Expected `edn`, `json`, or `auto`.")),
+    }
+  }
+}
+
+#[derive(FromArgs, PartialEq, Debug, Clone)]
+#[argh(subcommand, name = "apply")]
+/// apply a transactional batch of structured edit/tree operations atomically in memory
+pub struct EditApplyCommand {
+  /// read batch operations from a Cirru EDN or JSON file
+  #[argh(option)]
+  pub file: Option<String>,
+  /// batch operations as inline Cirru EDN or JSON
+  #[argh(option, long = "ops")]
+  pub ops: Option<String>,
+  /// alias for --ops: batch operations as inline Cirru EDN or JSON
+  #[argh(option, long = "code")]
+  pub code: Option<String>,
+  /// batch input format: edn, json, or auto (default: auto)
+  #[argh(option, long = "input-format", default = "BatchInputFormat::Auto")]
+  pub input_format: BatchInputFormat,
+  /// require the snapshot content to match this revision before applying
+  #[argh(option, long = "expected-revision")]
+  pub expected_revision: Option<String>,
+  /// alias for --expected-revision
+  #[argh(option, long = "expect-revision")]
+  pub expect_revision: Option<String>,
+  /// validate and preview all operations in memory without writing the snapshot
   #[argh(switch, long = "dry-run")]
   pub dry_run: bool,
   /// output format: human (default), edn (primary structured data), or json (interoperability)
