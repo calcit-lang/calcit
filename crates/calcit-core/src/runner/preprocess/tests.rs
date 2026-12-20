@@ -13410,3 +13410,303 @@ fn retired_hint_fn_alias_fails_with_e_removed_syntax_while_preserving_locals_and
   )
   .expect("quoted hint-fn symbol/form must remain valid");
 }
+
+#[test]
+fn cond_exhaustiveness_rejects_missing_true_and_else_aliases_while_allowing_true_fallbacks() {
+  let _guard = lock_preprocess_test_state();
+
+  let compile_def = |ns: &str, defs_edn: &str, check_def: &str| {
+    let raw = format!(
+      r#"{{}} (:package |cond-exhaustiveness-test)
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn '{ns}/{check_def}) (:mode :native) (:reload-fn '{ns}/{check_def}) (:target :native)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    '{ns} $ %{{}} 'FileEntry
+      :defs $ {{}}
+{defs_edn}
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns {ns}
+"#
+    );
+    let mut snap = crate::load_core_snapshot().expect("embedded core");
+    let parsed = cirru_edn::parse(&raw).expect("parse snapshot");
+    let app = crate::snapshot::load_snapshot_data(&parsed, "cond-test.cirru").expect("load snapshot");
+    for (k, v) in app.files {
+      snap.files.insert(k, v);
+    }
+    let project_ns: HashSet<String> = HashSet::from([ns.to_owned()]);
+    set_project_namespaces(&project_ns);
+    {
+      let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+      *data = program::extract_program_data(&snap).expect("extract program data");
+    }
+    let warnings = RefCell::new(vec![]);
+    ensure_ns_def_compiled(ns, check_def, &warnings, &CallStackList::default())
+  };
+
+  let missing_true = compile_def(
+    "cond-trap.missing",
+    r#"        'pick $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pick (flag)
+            cond
+              flag 1
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> Number)"#,
+    "pick",
+  )
+  .expect_err("cond without final true must fail");
+  assert_eq!(missing_true.code(), Some("E_MATCH_NOT_EXHAUSTIVE"), "err: {missing_true}");
+  assert!(missing_true.msg.contains("final `true` branch"), "err: {missing_true}");
+
+  let keyword_else = compile_def(
+    "cond-trap.tag-else",
+    r#"        'pick $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pick (flag)
+            cond
+              flag 1
+              :else 0
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> Number)"#,
+    "pick",
+  )
+  .expect_err("cond with :else instead of true must fail");
+  assert_eq!(keyword_else.code(), Some("E_MATCH_NOT_EXHAUSTIVE"), "err: {keyword_else}");
+  assert!(
+    keyword_else.msg.contains("not `:else`"),
+    "expected explicit :else guidance: {keyword_else}"
+  );
+  assert!(
+    keyword_else
+      .hint
+      .as_deref()
+      .unwrap_or_default()
+      .contains("Replace `:else` with `true`"),
+    "expected explicit :else hint: {:?}",
+    keyword_else.hint
+  );
+
+  let sym_else = compile_def(
+    "cond-trap.sym-else",
+    r#"        'pick $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pick (flag)
+            cond
+              flag 1
+              else 0
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> Number)"#,
+    "pick",
+  )
+  .expect_err("cond with symbol else instead of true must fail");
+  assert_eq!(sym_else.code(), Some("E_MATCH_NOT_EXHAUSTIVE"), "err: {sym_else}");
+  assert!(sym_else.msg.contains("not `else`"), "expected explicit else guidance: {sym_else}");
+
+  compile_def(
+    "cond-trap.valid-value",
+    r#"        'pick $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pick (flag)
+            cond
+              flag 1
+              true 0
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> Number)"#,
+    "pick",
+  )
+  .expect("cond with final true fallback in value position must pass");
+
+  compile_def(
+    "cond-trap.valid-unit",
+    r#"        'log-flag $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn log-flag (flag)
+            cond
+              flag (println |yes)
+              true &unit
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> Unit)"#,
+    "log-flag",
+  )
+  .expect("cond with final true &unit in Unit position must pass");
+}
+
+#[test]
+fn bare_js_object_type_alias_still_triggers_untyped_access_and_nullable_deref_gates() {
+  let _guard = lock_preprocess_test_state();
+  let _strict = StrictTypesGuard::new(true);
+
+  let raw = r#"{} (:package |js-alias-test)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'js-alias.app/read-raw) (:mode :js) (:reload-fn 'js-alias.app/read-raw) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'js-alias.app $ %{} 'FileEntry
+      :defs $ {}
+        'RawHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype RawHost JsObject
+          :examples $ []
+        'MaybeRaw $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype MaybeRaw (JsNullish JsObject)
+          :examples $ []
+        'read-raw $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-raw (x)
+            .-value x
+          :examples $ []
+          :schema $ quote $ Fn RawHost (-> Dynamic) (:features :js-ffi) (:open :host)
+        'deref-maybe $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn deref-maybe (x)
+            .-value x
+          :examples $ []
+          :schema $ quote $ Fn MaybeRaw (-> Dynamic) (:features :js-ffi) (:open :host)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns js-alias.app
+"#;
+
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  let parsed = cirru_edn::parse(raw).expect("parse snapshot");
+  let app = crate::snapshot::load_snapshot_data(&parsed, "js-alias.cirru").expect("load snapshot");
+  for (k, v) in app.files {
+    snap.files.insert(k, v);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["js-alias.app".to_owned()]);
+  set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+
+  let warnings = RefCell::new(vec![]);
+  let raw_err = ensure_ns_def_compiled("js-alias.app", "read-raw", &warnings, &CallStackList::default())
+    .expect_err("type alias to bare JsObject must still fail untyped static field access");
+  assert_eq!(raw_err.code(), Some("E_JS_FFI_CONTRACT"), "err: {raw_err}");
+  assert!(raw_err.msg.contains(".-value"), "err: {raw_err}");
+
+  let warnings = RefCell::new(vec![]);
+  let nullable_err = ensure_ns_def_compiled("js-alias.app", "deref-maybe", &warnings, &CallStackList::default())
+    .expect_err("type alias to JsNullish JsObject must still fail raw dereference");
+  assert_eq!(nullable_err.code(), Some("E_JS_FFI_CONTRACT"), "err: {nullable_err}");
+  assert!(nullable_err.msg.contains("JsNullish"), "err: {nullable_err}");
+}
+
+#[test]
+fn runtime_type_predicate_boundary_policy_enforces_open_reason_and_deny_flag() {
+  let _guard = lock_preprocess_test_state();
+  let _deny = DenyMigrationWarningsGuard::new(false);
+
+  let raw = r#"{} (:package |runtime-pred-policy)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'pred.app/plain) (:mode :native) (:reload-fn 'pred.app/plain) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'pred.app $ %{} 'FileEntry
+      :defs $ {}
+        'plain $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn plain (x)
+            number? x
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Bool)
+        'open-host $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn open-host (x)
+            tag? x
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Bool) (:open :host)
+        'open-decode $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn open-decode (x)
+            tag? x
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Bool) (:open :decode)
+        'open-reflect $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn open-reflect (x)
+            number? x
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Bool) (:open :reflect)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns pred.app
+"#;
+
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  let parsed = cirru_edn::parse(raw).expect("parse snapshot");
+  let app = crate::snapshot::load_snapshot_data(&parsed, "pred-policy.cirru").expect("load snapshot");
+  for (k, v) in app.files {
+    snap.files.insert(k, v);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["pred.app".to_owned()]);
+  set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+
+  // Plain function: E_RUNTIME_TYPE_PREDICATE (blocking advisory).
+  take_advisories();
+  let warnings = RefCell::new(vec![]);
+  let _ = ensure_ns_def_compiled("pred.app", "plain", &warnings, &CallStackList::default());
+  let (blocking, notes) = split_blocking_advisories(take_advisories());
+  assert!(
+    blocking
+      .iter()
+      .any(|w| w.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR)),
+    "plain function must emit blocking E_RUNTIME_TYPE_PREDICATE: blocking={blocking:?}, notes={notes:?}"
+  );
+
+  // (:open :host) is NOT :reflect/:decode, so it must still emit blocking E_RUNTIME_TYPE_PREDICATE.
+  take_advisories();
+  let warnings = RefCell::new(vec![]);
+  let _ = ensure_ns_def_compiled("pred.app", "open-host", &warnings, &CallStackList::default());
+  let (blocking, notes) = split_blocking_advisories(take_advisories());
+  assert!(
+    blocking
+      .iter()
+      .any(|w| w.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR)),
+    "(:open :host) must still emit blocking E_RUNTIME_TYPE_PREDICATE: blocking={blocking:?}, notes={notes:?}"
+  );
+
+  // (:open :decode) downgrades to W_RUNTIME_TYPE_PREDICATE (note by default, blocking when denied).
+  take_advisories();
+  let warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled("pred.app", "open-decode", &warnings, &CallStackList::default()).expect("open-decode compiles");
+  let decode_advisories = take_advisories();
+  let (blocking, notes) = split_blocking_advisories(decode_advisories.clone());
+  assert!(blocking.is_empty(), "open-decode should not block by default: {blocking:?}");
+  assert!(
+    notes
+      .iter()
+      .any(|w| w.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING)),
+    "open-decode should emit W_RUNTIME_TYPE_PREDICATE note: {notes:?}"
+  );
+  set_deny_migration_warnings(true);
+  let (blocking_denied, notes_denied) = split_blocking_advisories(decode_advisories);
+  assert!(
+    blocking_denied
+      .iter()
+      .any(|w| w.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING)),
+    "open-decode W_RUNTIME_TYPE_PREDICATE must block when --deny-migration-warnings is enabled: blocking={blocking_denied:?}, notes={notes_denied:?}"
+  );
+
+  // (:open :reflect) also downgrades to W_RUNTIME_TYPE_PREDICATE and blocks when denied.
+  set_deny_migration_warnings(false);
+  take_advisories();
+  let warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled("pred.app", "open-reflect", &warnings, &CallStackList::default()).expect("open-reflect compiles");
+  let reflect_advisories = take_advisories();
+  let (blocking, notes) = split_blocking_advisories(reflect_advisories.clone());
+  assert!(blocking.is_empty(), "open-reflect should not block by default: {blocking:?}");
+  assert!(
+    notes
+      .iter()
+      .any(|w| w.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING)),
+    "open-reflect should emit W_RUNTIME_TYPE_PREDICATE note: {notes:?}"
+  );
+  set_deny_migration_warnings(true);
+  let (blocking_denied, _) = split_blocking_advisories(reflect_advisories);
+  assert!(
+    blocking_denied
+      .iter()
+      .any(|w| w.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING)),
+    "open-reflect W_RUNTIME_TYPE_PREDICATE must block when denied"
+  );
+}
