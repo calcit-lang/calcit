@@ -263,3 +263,82 @@ fn query_type_help_replaces_legacy_type_syntax_example() {
   assert!(help.contains("--compact"), "help should document --compact:\n{help}");
   assert!(help.contains("--filter"), "help should document --filter:\n{help}");
 }
+
+#[test]
+fn query_type_resolves_bare_core_types_and_parameterized_expressions() {
+  // 1. Bare Option --compact in human, edn, and json
+  let option_human = run_query_type(Some("calcit/test.cirru"), &["Option", "--compact"]);
+  let option_human_text = String::from_utf8(option_human.stdout).expect("utf-8");
+  assert!(option_human_text.contains("- Kind: `enum`"), "{option_human_text}");
+  assert!(option_human_text.contains("| `.unwrap-or` |"), "{option_human_text}");
+
+  let (_, option_edn) = query_type_edn(Some("calcit/test.cirru"), &["Option", "--compact"]);
+  let option_edn_data = edn_map_get(&option_edn, "data").expect(":data");
+  assert_eq!(edn_map_get(option_edn_data, "kind"), Some(&Edn::str("enum")));
+  assert_eq!(
+    edn_map_get(option_edn_data, "resolved-from"),
+    Some(&Edn::str("resolved core nominal definition"))
+  );
+
+  let (_, option_json) = query_type_json(Some("calcit/test.cirru"), &["Option", "--compact"]);
+  assert_eq!(option_json["data"]["kind"], "enum");
+  assert_eq!(option_json["data"]["shape"]["generics"], serde_json::json!(["T"]));
+
+  // 2. Bare Result --compact
+  let (_, result_json) = query_type_json(Some("calcit/test.cirru"), &["Result", "--compact"]);
+  assert_eq!(result_json["data"]["kind"], "enum");
+  assert_eq!(result_json["data"]["shape"]["generics"], serde_json::json!(["T", "E"]));
+
+  // 3. Parameterized Option Number --compact and Result String Number --compact
+  let (_, opt_num_json) = query_type_json(Some("calcit/test.cirru"), &["Option Number", "--compact"]);
+  assert_eq!(opt_num_json["data"]["kind"], "enum");
+  assert_eq!(opt_num_json["data"]["canonical_type"], "calcit.core/Option Number");
+  assert_eq!(
+    opt_num_json["data"]["shape"]["variants"],
+    serde_json::json!([
+      { "tag": ":some", "payload_types": ["Number"] },
+      { "tag": ":none", "payload_types": [] },
+    ])
+  );
+
+  let (_, res_str_num_json) = query_type_json(Some("calcit/test.cirru"), &["Result String Number", "--compact"]);
+  assert_eq!(res_str_num_json["data"]["kind"], "enum");
+  assert_eq!(res_str_num_json["data"]["canonical_type"], "calcit.core/Result String Number");
+  assert_eq!(
+    res_str_num_json["data"]["shape"]["variants"],
+    serde_json::json!([
+      { "tag": ":ok", "payload_types": ["String"] },
+      { "tag": ":err", "payload_types": ["Number"] },
+    ])
+  );
+
+  // 4. Bare FsPath --compact
+  let (_, fspath_json) = query_type_json(Some("calcit/test.cirru"), &["FsPath", "--compact"]);
+  assert_eq!(fspath_json["data"]["kind"], "struct");
+  let fspath_methods: Vec<&str> = fspath_json["data"]["methods"]
+    .as_array()
+    .expect("FsPath methods")
+    .iter()
+    .filter_map(|m| m["name"].as_str())
+    .collect();
+  assert!(fspath_methods.contains(&".read-text"), "{fspath_methods:?}");
+
+  // 5. Unknown bare type and unknown parameterized type fail cleanly
+  let unknown = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none", "calcit/test.cirru", "query", "type", "Banana"])
+    .output()
+    .expect("unknown query type should run");
+  assert!(!unknown.status.success(), "unknown type must fail");
+  let unknown_stderr = String::from_utf8_lossy(&unknown.stderr);
+  assert!(unknown_stderr.contains("Unknown type `Banana`"), "{unknown_stderr}");
+
+  let suggestion = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none", "calcit/test-traits.cirru", "query", "type", "numberpair"])
+    .output()
+    .expect("case-insensitive suggestion query type should run");
+  assert!(!suggestion.status.success(), "wrong-case type must fail");
+  let suggestion_stderr = String::from_utf8_lossy(&suggestion.stderr);
+  assert!(suggestion_stderr.contains("`test-traits.assoc/NumberPair`"), "{suggestion_stderr}");
+}
