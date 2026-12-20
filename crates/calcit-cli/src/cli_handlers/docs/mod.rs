@@ -5,6 +5,7 @@
 
 mod agents;
 mod check_md;
+mod error;
 mod format_md;
 mod frontmatter;
 mod loader;
@@ -29,13 +30,15 @@ use agents::{AGENT_MUTATION_CONTRACT_VERSION, extract_agent_mutation_contract, l
 #[cfg(test)]
 use check_md::{CirruCheckMode, collect_check_md_module_paths, extract_cirru_blocks, handle_check_md, run_edn_parse_only};
 #[cfg(test)]
+use error::{build_card, guidance_for_stem, load_diagnostic_code_records, lookup_diagnostic_card, suggest_diagnostic_codes};
+#[cfg(test)]
 use format_md::{format_markdown_cirru_blocks, handle_format_md};
 #[cfg(test)]
 use frontmatter::{GuideDocFrontmatter, GuideDocScope, parse_doc_frontmatter, validate_doc_frontmatter};
 #[cfg(test)]
 use loader::{
-  TEST_EMBEDDED_DOCS_OVERRIDE, TEST_HOME_OVERRIDE, TestEmbeddedDocsState, collect_docs_for_query, list_doc_scopes_for_project,
-  load_module_docs_for_project, load_module_docs_from_dir,
+  TEST_EMBEDDED_DOCS_OVERRIDE, TEST_HOME_OVERRIDE, TestEmbeddedDocsState, collect_all_docs_for_project, collect_docs_for_query,
+  list_doc_scopes_for_project, load_module_docs_for_project, load_module_docs_from_dir,
 };
 #[cfg(test)]
 use search::{collect_search_results, find_doc_by_query, format_docs_read_command, score_doc_query, score_doc_shape};
@@ -49,8 +52,11 @@ pub fn handle_docs_command(cmd: &DocsCommand) -> Result<(), String> {
       opts.context,
       opts.filename.as_deref(),
       opts.module.as_deref(),
+      opts.all,
       opts.summary,
+      &opts.format,
     ),
+    DocsSubcommand::Error(opts) => error::handle_error(opts.code.as_deref(), opts.list, opts.category.as_deref(), &opts.format),
     DocsSubcommand::List(opts) => read::handle_list(opts.module.as_deref()),
     DocsSubcommand::Sections(opts) => read::handle_sections(&opts.filename, opts.module.as_deref(), opts.with_lines),
     DocsSubcommand::Read(opts) if opts.start.is_some() || opts.lines.is_some() => {

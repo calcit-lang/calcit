@@ -470,7 +470,22 @@ fn render_docs_explanation(cmd: &DocsCommand) -> Option<String> {
   Some(match &cmd.subcommand {
     DocsSubcommand::Scopes(_) => "lists available documentation scopes".to_string(),
     DocsSubcommand::RemoteLibs(_) => "searches remote library documentation".to_string(),
-    DocsSubcommand::Search(opts) => format!("searches documentation for `{}`", opts.keyword),
+    DocsSubcommand::Search(opts) => {
+      if opts.all {
+        format!("searches all documentation scopes for `{}`", opts.keyword)
+      } else {
+        format!("searches documentation for `{}`", opts.keyword)
+      }
+    }
+    DocsSubcommand::Error(opts) => {
+      if opts.list {
+        "lists diagnostic codes".to_string()
+      } else if let Some(code) = &opts.code {
+        format!("looks up diagnostic code `{code}`")
+      } else {
+        "looks up diagnostic code guidance".to_string()
+      }
+    }
     DocsSubcommand::List(opts) => {
       let mut desc = "lists available documentation files".to_string();
       if let Some(module) = &opts.module {
@@ -659,7 +674,17 @@ fn push_docs(tokens: &mut Vec<String>, cmd: &DocsCommand) {
       pos "keyword" => &opts.keyword,
       value "context" => opts.context; default "5",
       opt "filename" => opts.filename.as_deref(); default "none",
-      opt "module" => opts.module.as_deref(); default "none"
+      opt "module" => opts.module.as_deref(); default "none",
+      switch "all" => opts.all,
+      switch "summary" => opts.summary,
+      value "format" => &opts.format; default "human"
+    ),
+    DocsSubcommand::Error(opts) => echo_items!(
+      tokens,
+      opt "code" => opts.code.as_deref(); default "none",
+      switch "list" => opts.list,
+      opt "category" => opts.category.as_deref(); default "none",
+      value "format" => &opts.format; default "human"
     ),
     DocsSubcommand::List(opts) => echo_items!(tokens, opt "module" => opts.module.as_deref(); default "none"),
     DocsSubcommand::Sections(opts) => echo_items!(
@@ -1084,6 +1109,7 @@ fn docs_name(subcommand: &DocsSubcommand) -> &'static str {
     DocsSubcommand::Scopes(_) => "scopes",
     DocsSubcommand::RemoteLibs(_) => "remote-libs",
     DocsSubcommand::Search(_) => "search",
+    DocsSubcommand::Error(_) => "error",
     DocsSubcommand::List(_) => "list",
     DocsSubcommand::Sections(_) => "sections",
     DocsSubcommand::Read(_) => "read",

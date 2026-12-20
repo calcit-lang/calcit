@@ -60,6 +60,22 @@ pub(super) enum GuideDocScope {
   Module(String),
 }
 
+impl GuideDocScope {
+  pub(super) fn label(&self) -> &str {
+    match self {
+      GuideDocScope::Core => "calcit",
+      GuideDocScope::Module(name) => name.as_str(),
+    }
+  }
+
+  pub(super) fn module_name(&self) -> Option<&str> {
+    match self {
+      GuideDocScope::Core => None,
+      GuideDocScope::Module(name) => Some(name.as_str()),
+    }
+  }
+}
+
 impl GuideDoc {
   pub(super) fn display_title(&self) -> String {
     let base_title = self.frontmatter.title.as_deref().unwrap_or(&self.filename);

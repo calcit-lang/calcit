@@ -19,6 +19,8 @@ pub enum DocsSubcommand {
   RemoteLibs(DocsRemoteLibsCommand),
   /// search calcit guidebook or installed module docs by keyword
   Search(DocsSearchCommand),
+  /// look up a concise quick-fix card for a diagnostic code
+  Error(DocsErrorCommand),
   /// list available files in calcit guidebook or one installed module
   List(DocsListCommand),
   /// list markdown section headings in one file
@@ -62,9 +64,33 @@ pub struct DocsSearchCommand {
   /// search docs for a specific installed module (e.g. respo.calcit)
   #[argh(option)]
   pub module: Option<String>,
+  /// search across the bundled calcit guidebook and all installed module docs
+  #[argh(switch, long = "all")]
+  pub all: bool,
   /// show only document title and summary (no content snippets)
   #[argh(switch, long = "summary")]
   pub summary: bool,
+  /// output format: human (default), edn, or json
+  #[argh(option, default = "String::from(\"human\")")]
+  pub format: String,
+}
+
+#[derive(FromArgs, PartialEq, Debug, Clone)]
+#[argh(subcommand, name = "error")]
+/// look up a concise quick-fix card for a diagnostic code
+pub struct DocsErrorCommand {
+  /// diagnostic code to look up (e.g. E_CALL_ARGUMENT_UNPROVEN); omit when using --list
+  #[argh(positional)]
+  pub code: Option<String>,
+  /// list all diagnostic codes (optionally filtered by --category)
+  #[argh(switch, long = "list")]
+  pub list: bool,
+  /// filter --list output by category (type, boundary, effect, syntax, backend, cli)
+  #[argh(option)]
+  pub category: Option<String>,
+  /// output format: human (default), edn, or json
+  #[argh(option, default = "String::from(\"human\")")]
+  pub format: String,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
