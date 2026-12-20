@@ -91,6 +91,7 @@ pub(super) fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContex
     } else {
       let saved_js_imports = ctx.js_module_imports.clone();
       let saved_ext_imports = ctx.external_imports.clone();
+      let saved_ext_impl_imports = ctx.external_impl_method_imports.clone();
       let saved_side_effects = ctx.side_effect_imports.clone();
       let saved_self_aliases = ctx.self_aliases.clone();
       let saved_err_len = ctx.errors.len();
@@ -102,6 +103,7 @@ pub(super) fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContex
       if ctx.errors.len() > saved_err_len {
         ctx.js_module_imports = saved_js_imports;
         ctx.external_imports = saved_ext_imports;
+        ctx.external_impl_method_imports = saved_ext_impl_imports;
         ctx.side_effect_imports = saved_side_effects;
         ctx.self_aliases = saved_self_aliases;
         ctx.errors.truncate(saved_err_len);
@@ -276,13 +278,52 @@ pub(super) fn format_calcit_defn_source(ns: &str, def_name: &str, typed_fn: &Typ
   format!("defn {def_name} ({})\n", params.join(" "))
 }
 
+fn emit_impl_lambda_fn(method_fn_ident: &str, typed_fn: &TypedFn, ctx: &mut EmitContext<'_>, out: &mut String) {
+  let (params_str, param_names, recur_target) = format_fn_params(typed_fn);
+  let has_recur = body_has_recur(&typed_fn.body);
+  let prev_recur = ctx.recur_params.take();
+  if has_recur {
+    ctx.recur_params = Some(recur_target);
+  }
+  let async_kw = if typed_fn.is_async { "async " } else { "" };
+  let _ = writeln!(out, "export {async_kw}function {method_fn_ident}({params_str}) {{");
+  let prev_scope = ctx.in_scope.clone();
+  let mut bound: HashSet<String> = param_names.into_iter().collect();
+  ctx.in_scope.extend(bound.iter().cloned());
+  if has_recur {
+    out.push_str("  while (true) {\n");
+    emit_body_return(&typed_fn.body, 4, &mut bound, ctx, out);
+    out.push_str("  }\n");
+  } else {
+    emit_body_return(&typed_fn.body, 2, &mut bound, ctx, out);
+  }
+  out.push_str("}\n");
+  ctx.in_scope = prev_scope;
+  ctx.recur_params = prev_recur;
+}
+
 pub(super) fn emit_impl_def(def: &TypedDef, js_name: &str, impl_def: &TypedImplDef, ctx: &mut EmitContext<'_>, out: &mut String) {
-  let mut sorted_methods: Vec<(&str, String)> = impl_def
+  let mut raw_methods: Vec<(&str, &TypedExpr)> = impl_def
     .methods
     .iter()
-    .map(|(method_tag, method_expr)| (method_tag.ref_str(), emit_expr(method_expr, ctx)))
+    .map(|(method_tag, method_expr)| (method_tag.ref_str(), method_expr))
     .collect();
-  sorted_methods.sort_by(|a, b| a.0.cmp(b.0));
+  raw_methods.sort_by(|a, b| a.0.cmp(b.0));
+
+  let mut sorted_methods: Vec<(&str, String)> = Vec::with_capacity(raw_methods.len());
+  for (method_name, method_expr) in raw_methods {
+    let val_js = if let TypedExprKind::Lambda(typed_fn) = &method_expr.kind {
+      // Hoist inline `defimpl` lambdas as named `export function` declarations so
+      // statically devirtualized trait/method calls invoke them directly without
+      // runtime vtable lookup or TDZ hazards, while preserving function identity.
+      let method_fn_ident = ctx.define_impl_method_ident(&def.ns, &def.name, method_name);
+      emit_impl_lambda_fn(&method_fn_ident, typed_fn, ctx, out);
+      method_fn_ident
+    } else {
+      emit_expr(method_expr, ctx)
+    };
+    sorted_methods.push((method_name, val_js));
+  }
   let method_entries: Vec<String> = sorted_methods
     .iter()
     .map(|(name, val)| format!("{}: {val}", js_obj_literal_key(name)))

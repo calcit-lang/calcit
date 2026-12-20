@@ -43,8 +43,9 @@ mod tests;
 use defs::emit_module_definitions;
 #[cfg(test)]
 use init_order::topo_sort_module_value_defs;
-use mangle::{js_string, mangle_local_sym, mangle_qualified_ident};
+use mangle::{js_string, mangle_impl_method_ident, mangle_local_sym, mangle_qualified_ident, mangle_qualified_impl_method_ident};
 pub use mangle::{mangle_file_stem, mangle_ident};
+use nominal::DevirtIndex;
 use preamble::{
   CORE_SHIM_EXPORTS, RUNTIME_PREAMBLE, append_filtered_core_shim_exports, collect_used_runtime_helpers, shared_runtime_mjs,
 };
@@ -152,10 +153,12 @@ pub fn emit_typed_modules_to_js(
 }
 
 type ExternalImports = BTreeMap<Arc<str>, BTreeSet<Arc<str>>>;
+type ExternalImplMethodImports = BTreeMap<Arc<str>, BTreeSet<(Arc<str>, Arc<str>)>>;
 
 struct SingleModuleEmitResult {
   emitted_defs: HashSet<Arc<str>>,
   external_imports: ExternalImports,
+  external_impl_method_imports: ExternalImplMethodImports,
   outcome: Result<EmittedJsModule, Vec<String>>,
 }
 
@@ -177,11 +180,13 @@ fn emit_single_typed_js_module(
   let mut body = String::new();
   let emitted_defs = emit_module_definitions(module, &mut ctx, &mut body);
   let external_imports = ctx.external_imports.clone();
+  let external_impl_method_imports = ctx.external_impl_method_imports.clone();
 
   if !ctx.errors.is_empty() {
     return SingleModuleEmitResult {
       emitted_defs,
       external_imports,
+      external_impl_method_imports,
       outcome: Err(ctx.errors),
     };
   }
@@ -204,27 +209,40 @@ fn emit_single_typed_js_module(
   for line in &ctx.js_module_imports {
     let _ = writeln!(out, "{line}");
   }
-  for (dep_ns, dep_defs) in &ctx.external_imports {
-    let imports: Vec<String> = dep_defs
-      .iter()
-      .map(|def| {
+  let all_dep_namespaces: BTreeSet<Arc<str>> = ctx
+    .external_imports
+    .keys()
+    .chain(ctx.external_impl_method_imports.keys())
+    .cloned()
+    .collect();
+  for dep_ns in &all_dep_namespaces {
+    let mut imports: Vec<String> = Vec::new();
+    if let Some(dep_defs) = ctx.external_imports.get(dep_ns) {
+      for def in dep_defs {
         let local_ident = mangle_ident(def);
         let qualified_ident = mangle_qualified_ident(dep_ns, def);
-        format!("{local_ident} as {qualified_ident}")
-      })
-      .collect();
+        imports.push(format!("{local_ident} as {qualified_ident}"));
+      }
+    }
+    if let Some(impl_methods) = ctx.external_impl_method_imports.get(dep_ns) {
+      for (impl_def, method) in impl_methods {
+        let local_ident = mangle_impl_method_ident(impl_def, method);
+        let qualified_ident = mangle_qualified_impl_method_ident(dep_ns, impl_def, method);
+        imports.push(format!("{local_ident} as {qualified_ident}"));
+      }
+    }
     let dep_file = format!("./{}.mjs", mangle_file_stem(dep_ns));
     let _ = writeln!(out, "import {{ {} }} from {};", imports.join(", "), js_string(&dep_file));
   }
   for dep_ns in &ctx.side_effect_imports {
-    if !ctx.external_imports.contains_key(dep_ns) {
+    if !all_dep_namespaces.contains(dep_ns) {
       let dep_file = format!("./{}.mjs", mangle_file_stem(dep_ns));
       let _ = writeln!(out, "import {};", js_string(&dep_file));
     }
   }
   if !used_runtime_helpers.is_empty()
     || !ctx.js_module_imports.is_empty()
-    || !ctx.external_imports.is_empty()
+    || !all_dep_namespaces.is_empty()
     || !ctx.side_effect_imports.is_empty()
   {
     out.push('\n');
@@ -247,6 +265,7 @@ fn emit_single_typed_js_module(
   SingleModuleEmitResult {
     emitted_defs,
     external_imports,
+    external_impl_method_imports,
     outcome: Ok(EmittedJsModule {
       js_code: out,
       source_map_json,
@@ -269,6 +288,7 @@ fn emit_typed_modules_to_js_internal(
   let mut module_errors: BTreeMap<Arc<str>, Vec<String>> = BTreeMap::new();
   let mut emitted_by_ns: BTreeMap<Arc<str>, HashSet<Arc<str>>> = BTreeMap::new();
   let mut imports_by_ns: BTreeMap<Arc<str>, ExternalImports> = BTreeMap::new();
+  let mut impl_imports_by_ns: BTreeMap<Arc<str>, ExternalImplMethodImports> = BTreeMap::new();
 
   for (ns, module) in &program.modules {
     let emitted = emit_single_typed_js_module(
@@ -283,6 +303,7 @@ fn emit_typed_modules_to_js_internal(
     );
     emitted_by_ns.insert(ns.clone(), emitted.emitted_defs);
     imports_by_ns.insert(ns.clone(), emitted.external_imports);
+    impl_imports_by_ns.insert(ns.clone(), emitted.external_impl_method_imports);
     match emitted.outcome {
       Ok(emitted_mod) => {
         results.insert(ns.clone(), emitted_mod);
@@ -311,6 +332,7 @@ fn emit_typed_modules_to_js_internal(
           );
           emitted_by_ns.insert(ns.clone(), emitted.emitted_defs);
           imports_by_ns.insert(ns.clone(), emitted.external_imports);
+          impl_imports_by_ns.insert(ns.clone(), emitted.external_impl_method_imports);
           match emitted.outcome {
             Ok(emitted_mod) => {
               module_errors.remove(&ns);
@@ -338,6 +360,22 @@ fn emit_typed_modules_to_js_internal(
           if !dep_emitted.contains(dep_def) {
             all_errors.push(format!(
               "{ns}: imports `{dep_ns}/{dep_def}` which was omitted by JavaScript target validation"
+            ));
+          }
+        }
+      }
+    }
+  }
+  for (ns, ext_impl_imports) in &impl_imports_by_ns {
+    for (dep_ns, impl_methods) in ext_impl_imports {
+      if dep_ns.as_ref() == CORE_NS {
+        continue;
+      }
+      if let Some(dep_emitted) = emitted_by_ns.get(dep_ns) {
+        for (impl_def, _) in impl_methods {
+          if !dep_emitted.contains(impl_def) {
+            all_errors.push(format!(
+              "{ns}: imports `{dep_ns}/{impl_def}` which was omitted by JavaScript target validation"
             ));
           }
         }
@@ -791,7 +829,9 @@ pub(super) struct EmitContext<'a> {
   current_owner: String,
   js_module_imports: BTreeSet<String>,
   external_imports: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
+  external_impl_method_imports: ExternalImplMethodImports,
   side_effect_imports: BTreeSet<Arc<str>>,
+  devirt: DevirtIndex,
   errors: Vec<String>,
   tmp_counter: usize,
   /// Active tail-recursion parameter metadata for the innermost `TypedFn` loop, if any.
@@ -826,7 +866,9 @@ impl<'a> EmitContext<'a> {
       current_owner: String::new(),
       js_module_imports: BTreeSet::new(),
       external_imports: BTreeMap::new(),
+      external_impl_method_imports: BTreeMap::new(),
       side_effect_imports: BTreeSet::new(),
+      devirt: DevirtIndex::build(program),
       errors: Vec::new(),
       tmp_counter: 0,
       recur_params: None,
@@ -887,6 +929,48 @@ impl<'a> EmitContext<'a> {
 
   fn push_error(&mut self, msg: impl Into<String>) {
     self.errors.push(format!("{}: {}", self.current_owner, msg.into()));
+  }
+
+  fn is_def_guaranteed_emitted(&self, ns: &Arc<str>, def: &Arc<str>) -> bool {
+    if !self.program.modules.get(ns).is_some_and(|m| m.defs.contains_key(def)) {
+      return false;
+    }
+    if self
+      .skipped_unreachable_defs
+      .is_some_and(|skipped| skipped.contains(&(ns.clone(), def.clone())))
+    {
+      return false;
+    }
+    self
+      .reachable_defs
+      .is_none_or(|reached| reached.contains(&(ns.clone(), def.clone())))
+  }
+
+  fn define_impl_method_ident(&self, ns: &Arc<str>, impl_def: &Arc<str>, method: &str) -> String {
+    if self.current_module_only.is_some() || !self.multi_module {
+      mangle_impl_method_ident(impl_def, method)
+    } else {
+      mangle_qualified_impl_method_ident(ns, impl_def, method)
+    }
+  }
+
+  fn ref_impl_method_ident(&mut self, ns: &Arc<str>, impl_def: &Arc<str>, method: &str) -> String {
+    if let Some(current_ns) = &self.current_module_only {
+      if current_ns.as_ref() == ns.as_ref() {
+        mangle_impl_method_ident(impl_def, method)
+      } else {
+        self
+          .external_impl_method_imports
+          .entry(ns.clone())
+          .or_default()
+          .insert((impl_def.clone(), Arc::from(method)));
+        mangle_qualified_impl_method_ident(ns, impl_def, method)
+      }
+    } else if self.multi_module {
+      mangle_qualified_impl_method_ident(ns, impl_def, method)
+    } else {
+      mangle_impl_method_ident(impl_def, method)
+    }
   }
 
   fn top_level_ident(&mut self, ns: &Arc<str>, def: &Arc<str>) -> String {

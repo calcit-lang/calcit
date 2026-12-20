@@ -1,11 +1,13 @@
 //! Nominal type IDs, structural comparison keys, and runtime struct/enum/trait/impl metadata emitters.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use calcit_core::calcit::{CORE_NS, CalcitEnumDef, CalcitStructDef, CalcitTrait};
-use calcit_core::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral};
+use calcit_core::calcit::{CORE_NS, CalcitEnumDef, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation};
+use calcit_core::typed_ir::{TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedLiteral, TypedProgram};
 
 use super::EmitContext;
+use super::defs::infer_impl_target_type_id;
 use super::expr::emit_literal;
 use super::mangle::js_string;
 use super::procs::{emit_call_proc, emit_core_global_ref};
@@ -387,4 +389,300 @@ pub(super) fn emit_enum_def_js(e: &CalcitEnumDef, fallback_ns: Option<&str>, fal
     variants.join(", ")
   );
   if register { format!("$regEnumDef({obj})") } else { obj }
+}
+
+/// Resolve a statically known concrete nominal `defstruct` definition from a type annotation.
+///
+/// Returns `None` for open/polymorphic/host types (`DynTrait`, `TraitSet`, `TypeVar`, `Union`,
+/// `Dynamic`, `JsObject`, etc.).
+pub(super) fn concrete_nominal_struct_def(
+  program: &TypedProgram,
+  current_ns: &Arc<str>,
+  ty: &Arc<CalcitTypeAnnotation>,
+) -> Option<Arc<CalcitStructDef>> {
+  use CalcitTypeAnnotation as T;
+  // Check qualified/current-ns `TypeRef` against `program.modules` BEFORE `expand_schema_alias`,
+  // because `expand_schema_alias` may expand a `TypeRef` into an unqualified `T::Struct`
+  // lacking `definition_ref`.
+  if let T::TypeRef(name, _) = ty.as_ref() {
+    let stripped = name.trim_start_matches('\'');
+    if let Some((ns, def_name)) = stripped.split_once('/') {
+      if let Some(def) = program.modules.get(ns).and_then(|m| m.defs.get(def_name))
+        && let TypedDefKind::StructDef(s) = &def.kind
+      {
+        return Some(s.clone());
+      }
+    } else if let Some(def) = program.modules.get(current_ns.as_ref()).and_then(|m| m.defs.get(stripped))
+      && let TypedDefKind::StructDef(s) = &def.kind
+    {
+      return Some(s.clone());
+    }
+  }
+  let expanded = T::expand_schema_alias(ty);
+  match expanded.as_ref() {
+    T::Struct(s, _) => {
+      if s.definition_ref.is_some() {
+        return Some(s.clone());
+      }
+      if let T::TypeRef(name, _) = ty.as_ref()
+        && let Some((ns, def_name)) = name.trim_start_matches('\'').split_once('/')
+      {
+        return Some(Arc::new(s.as_ref().clone().with_definition_ref(ns, def_name)));
+      }
+      Some(s.clone())
+    }
+    T::TypeRef(name, _) => {
+      let stripped = name.trim_start_matches('\'');
+      if let Some((ns, def_name)) = stripped.split_once('/')
+        && let Some(def) = program.modules.get(ns).and_then(|m| m.defs.get(def_name))
+        && let TypedDefKind::StructDef(s) = &def.kind
+      {
+        return Some(s.clone());
+      }
+      if let Some(mut s) = expanded.resolve_to_struct() {
+        if s.definition_ref.is_none()
+          && let Some((ns, def_name)) = stripped.split_once('/')
+        {
+          s = s.with_definition_ref(ns, def_name);
+        }
+        return Some(Arc::new(s));
+      }
+      None
+    }
+    _ => None,
+  }
+}
+
+/// Resolve a statically proven concrete nominal type ID (`"<ns>/<Name>"`) from a type annotation.
+///
+/// Only concrete nominal structs and enums with a qualified definition identity match;
+/// existential `DynTrait`, `TraitSet`, `TypeVar`, `Union`, `Dynamic`, `Any`, `Nullable`, and
+/// `JsObject` always return `None` so dynamic dispatch and FFI boundaries remain untouched.
+pub(super) fn concrete_nominal_type_id(program: &TypedProgram, ty: &Arc<CalcitTypeAnnotation>) -> Option<String> {
+  use CalcitTypeAnnotation as T;
+  if let T::TypeRef(name, _) = ty.as_ref() {
+    let stripped = name.trim_start_matches('\'');
+    if matches!(stripped, "Option" | "calcit.core/Option") {
+      return Some("calcit.core/Option".to_owned());
+    }
+    if matches!(stripped, "Result" | "calcit.core/Result") {
+      return Some("calcit.core/Result".to_owned());
+    }
+    if let Some((ns, def_name)) = stripped.split_once('/')
+      && let Some(def) = program.modules.get(ns).and_then(|m| m.defs.get(def_name))
+    {
+      match &def.kind {
+        TypedDefKind::StructDef(s) => return Some(struct_id(s, Some(ns), Some(def_name))),
+        TypedDefKind::EnumDef(e) => return Some(enum_id(e, Some(ns), Some(def_name))),
+        _ => {}
+      }
+    }
+  }
+  let expanded = T::expand_schema_alias(ty);
+  match expanded.as_ref() {
+    T::Struct(s, _) if s.definition_ref.is_some() => Some(struct_id(s, None, None)),
+    T::Enum(e, _) => {
+      if e.definition_ref().is_some() {
+        let id = enum_id(e, None, None);
+        if id != "AnonymousEnum" {
+          return Some(id);
+        }
+      } else if e.name().ref_str() == "Option" {
+        return Some("calcit.core/Option".to_owned());
+      } else if e.name().ref_str() == "Result" {
+        return Some("calcit.core/Result".to_owned());
+      }
+      None
+    }
+    T::TypeRef(name, _) => {
+      if let Some(s) = expanded.resolve_to_struct()
+        && s.definition_ref.is_some()
+      {
+        return Some(struct_id(&s, None, None));
+      }
+      if let Some(e) = expanded.resolve_to_enum()
+        && e.definition_ref().is_some()
+      {
+        let id = enum_id(&e, None, None);
+        if id != "AnonymousEnum" {
+          return Some(id);
+        }
+      }
+      let stripped = name.trim_start_matches('\'');
+      if matches!(stripped, "Option" | "calcit.core/Option") {
+        return Some("calcit.core/Option".to_owned());
+      }
+      if matches!(stripped, "Result" | "calcit.core/Result") {
+        return Some("calcit.core/Result".to_owned());
+      }
+      if let Some((ns, def_name)) = stripped.split_once('/')
+        && let Some(def) = program.modules.get(ns).and_then(|m| m.defs.get(def_name))
+      {
+        match &def.kind {
+          TypedDefKind::StructDef(s) => return Some(struct_id(s, Some(ns), Some(def_name))),
+          TypedDefKind::EnumDef(e) => return Some(enum_id(e, Some(ns), Some(def_name))),
+          _ => {}
+        }
+      }
+      None
+    }
+    _ => None,
+  }
+}
+
+/// Returns `true` when `ty` is a concrete built-in non-nominal type that is guaranteed
+/// at runtime never to be a `dyn` wrapper or nominal `__struct`/`__enum` object.
+pub(super) fn is_concrete_non_nominal_primitive(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  use CalcitTypeAnnotation as T;
+  matches!(
+    T::expand_schema_alias(ty).as_ref(),
+    T::Unit
+      | T::Nil
+      | T::Bool
+      | T::Number
+      | T::Numeric(_)
+      | T::String
+      | T::Symbol
+      | T::Tag
+      | T::Buffer
+      | T::List(_)
+      | T::Set(_)
+      | T::Map(_, _)
+  )
+}
+
+/// Static devirtualization target for a concrete `defimpl` method.
+#[derive(Clone, Debug)]
+pub(super) enum DevirtTarget {
+  /// Direct call to an existing hoisted top-level function referenced by the `defimpl`.
+  GlobalFn { ns: Arc<str>, def: Arc<str> },
+  /// Direct call to the hoisted helper function emitted alongside `defimpl` for an inline lambda.
+  ImplLambda {
+    impl_ns: Arc<str>,
+    impl_def: Arc<str>,
+    method: Arc<str>,
+  },
+}
+
+/// Result of looking up a trait method or dot-method in [`DevirtIndex`].
+#[derive(Clone, Debug)]
+pub(super) enum DevirtResolution {
+  /// Exactly one `defimpl` matched and can be called directly.
+  Unique(DevirtTarget),
+  /// No matching `defimpl` exists in the program (safe to try built-in fast paths).
+  NotFound,
+  /// Multiple impls matched (ambiguous) or the method expression is not directly callable;
+  /// must fall back to dynamic runtime dispatch (`$traitCall` / `$callMethod`).
+  DynamicFallback,
+}
+
+struct ImplEntry {
+  trait_label: String,
+  methods: BTreeMap<String, Option<DevirtTarget>>,
+}
+
+/// Program-wide index of `TypedDefKind::ImplDef` definitions keyed by concrete nominal type ID,
+/// used to devirtualize statically proven `TraitCall` and `CallMethod` sites in JS codegen.
+pub(super) struct DevirtIndex {
+  by_type: HashMap<String, Vec<ImplEntry>>,
+}
+
+impl DevirtIndex {
+  pub(super) fn build(program: &TypedProgram) -> Self {
+    let mut by_type: HashMap<String, Vec<ImplEntry>> = HashMap::new();
+    for (ns, module) in &program.modules {
+      for (def_name, def) in &module.defs {
+        let TypedDefKind::ImplDef(impl_def) = &def.kind else {
+          continue;
+        };
+        let Some(qualified_type) = infer_impl_target_type_id(program, def, impl_def) else {
+          continue;
+        };
+        let trait_label = impl_def
+          .origin
+          .as_ref()
+          .map(|t| trait_id(t, &def.ns, t.name.ref_str()))
+          .unwrap_or_else(|| impl_def.name.ref_str().to_owned());
+
+        let mut methods = BTreeMap::new();
+        for (method_tag, method_expr) in &impl_def.methods {
+          let target = match &method_expr.kind {
+            TypedExprKind::GlobalRef {
+              ns: fn_ns, def: fn_def, ..
+            } => {
+              let is_hoisted_js_fn = program.modules.get(fn_ns).and_then(|m| m.defs.get(fn_def)).is_some_and(|d| {
+                matches!(
+                  &d.kind,
+                  TypedDefKind::Function(f) if !matches!(f.export_kind, TypedExportKind::WasmImport { .. })
+                )
+              });
+              if is_hoisted_js_fn {
+                Some(DevirtTarget::GlobalFn {
+                  ns: fn_ns.clone(),
+                  def: fn_def.clone(),
+                })
+              } else {
+                None
+              }
+            }
+            TypedExprKind::Lambda(_) => Some(DevirtTarget::ImplLambda {
+              impl_ns: ns.clone(),
+              impl_def: def_name.clone(),
+              method: Arc::from(method_tag.ref_str()),
+            }),
+            _ => None,
+          };
+          methods.insert(method_tag.ref_str().to_owned(), target);
+        }
+
+        by_type.entry(qualified_type).or_default().push(ImplEntry { trait_label, methods });
+      }
+    }
+    Self { by_type }
+  }
+
+  /// Resolve `(&trait-call Trait :method receiver ...)` for a concrete nominal receiver type.
+  pub(super) fn resolve_trait_method(&self, type_id: &str, trait_id: &str, method: &str) -> DevirtResolution {
+    let Some(entries) = self.by_type.get(type_id) else {
+      return DevirtResolution::NotFound;
+    };
+    let mut matched: Option<&ImplEntry> = None;
+    for entry in entries {
+      if entry.trait_label == trait_id {
+        if matched.is_some() {
+          return DevirtResolution::DynamicFallback;
+        }
+        matched = Some(entry);
+      }
+    }
+    let Some(entry) = matched else {
+      return DevirtResolution::NotFound;
+    };
+    match entry.methods.get(method) {
+      Some(Some(target)) => DevirtResolution::Unique(target.clone()),
+      _ => DevirtResolution::DynamicFallback,
+    }
+  }
+
+  /// Resolve `(.method receiver ...)` for a concrete nominal receiver type.
+  pub(super) fn resolve_nominal_method(&self, type_id: &str, method: &str) -> DevirtResolution {
+    let Some(entries) = self.by_type.get(type_id) else {
+      return DevirtResolution::NotFound;
+    };
+    let mut matched: Option<&Option<DevirtTarget>> = None;
+    for entry in entries {
+      if let Some(target_opt) = entry.methods.get(method) {
+        if matched.is_some() {
+          // Ambiguous method across multiple impls: let runtime `$callMethod` report it.
+          return DevirtResolution::DynamicFallback;
+        }
+        matched = Some(target_opt);
+      }
+    }
+    match matched {
+      None => DevirtResolution::NotFound,
+      Some(Some(target)) => DevirtResolution::Unique(target.clone()),
+      Some(None) => DevirtResolution::DynamicFallback,
+    }
+  }
 }

@@ -53,6 +53,19 @@ pub(super) fn mangle_qualified_ident(ns: &str, def: &str) -> String {
   format!("{}__{}", mangle_ns_prefix(ns), mangle_ident(def))
 }
 
+/// Deterministically mangle a hoisted helper function name for an inline `defimpl` lambda method.
+///
+/// Uses the `$impl$` separator, which `mangle_ident` can never produce for user identifiers
+/// (since literal `$` is escaped to `$dlr`), preventing any collision with top-level defs or locals.
+pub(super) fn mangle_impl_method_ident(impl_def: &str, method: &str) -> String {
+  format!("{}$impl${}", mangle_ident(impl_def), mangle_ident(method))
+}
+
+/// Qualified variant of [`mangle_impl_method_ident`] for cross-module imports and single-bundle output.
+pub(super) fn mangle_qualified_impl_method_ident(ns: &str, impl_def: &str, method: &str) -> String {
+  format!("{}$impl${}", mangle_qualified_ident(ns, impl_def), mangle_ident(method))
+}
+
 pub(super) fn mangle_ns_prefix(ns: &str) -> String {
   if ns.is_empty() {
     return "_".to_owned();
