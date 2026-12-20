@@ -395,3 +395,87 @@ defn struct-callback-branches (flag)
     super::super::set_strict_types(false);
   });
 }
+
+#[test]
+fn e_match_shape_on_enum_type_pattern_lists_valid_variant_tags() {
+  let code = r#"
+ns tests.control_flow_match
+
+defenum Shape (:circle Number) (:rect Number Number) (:empty)
+
+defn bad-result (r)
+  fn-type $ Fn (Result Number String) (-> Number)
+  match r
+    (Ok n) n
+    (:err _e) 0
+
+defn bad-option (opt)
+  fn-type $ Fn (Option Number) (-> Number)
+  match opt
+    (Some n) n
+    (:none) 0
+
+defn bad-custom-enum (s)
+  fn-type $ Fn Shape (-> Number)
+  match s
+    (Circle r) r
+    _ 0
+
+defn bad-option-bare-symbol (opt)
+  fn-type $ Fn (Option Number) (-> Number)
+  match opt
+    (:some n) n
+    None 0
+
+defn bad-non-enum (n)
+  fn-type $ Fn Number (-> Number)
+  match n
+    (Number x) x
+    _ 0
+"#;
+  run_control_flow_case(code, |ns| {
+    compile_def(ns, "Shape").expect("Shape compiles");
+
+    let res_err = compile_def(ns, "bad-result").expect_err("type pattern on Result must fail");
+    assert_eq!(res_err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {res_err:?}");
+    assert!(
+      res_err.msg.contains("use a tag pattern matching one of its variants: :err, :ok"),
+      "Result E_MATCH_SHAPE should list :err, :ok variants, got: {}",
+      res_err.msg
+    );
+
+    let opt_err = compile_def(ns, "bad-option").expect_err("type pattern on Option must fail");
+    assert_eq!(opt_err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {opt_err:?}");
+    assert!(
+      opt_err.msg.contains("use a tag pattern matching one of its variants: :none, :some"),
+      "Option E_MATCH_SHAPE should list :none, :some variants, got: {}",
+      opt_err.msg
+    );
+
+    let custom_err = compile_def(ns, "bad-custom-enum").expect_err("type pattern on custom defenum must fail");
+    assert_eq!(custom_err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {custom_err:?}");
+    assert!(
+      custom_err
+        .msg
+        .contains("use a tag pattern matching one of its variants: :circle, :empty, :rect"),
+      "custom enum E_MATCH_SHAPE should list :circle, :empty, :rect variants, got: {}",
+      custom_err.msg
+    );
+
+    let bare_sym_err = compile_def(ns, "bad-option-bare-symbol").expect_err("bare symbol pattern on Option must fail");
+    assert_eq!(bare_sym_err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {bare_sym_err:?}");
+    assert!(
+      bare_sym_err.msg.contains("valid variants: :none, :some"),
+      "bare symbol E_MATCH_SHAPE on Option should list :none, :some variants, got: {}",
+      bare_sym_err.msg
+    );
+
+    let non_enum_err = compile_def(ns, "bad-non-enum").expect_err("type pattern on Number must fail");
+    assert_eq!(non_enum_err.code.as_deref(), Some("E_MATCH_SHAPE"), "got: {non_enum_err:?}");
+    assert!(
+      !non_enum_err.msg.contains("variants:"),
+      "non-enum E_MATCH_SHAPE must not mention enum variants, got: {}",
+      non_enum_err.msg
+    );
+  });
+}
