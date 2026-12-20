@@ -2754,7 +2754,7 @@ calcit calcit.cirru fix --workflow strict --apply --expect-revision '<已审阅 
 ```bash
 calcit calcit.cirru --check-only --keep-going --format edn
 calcit calcit.cirru --entry '<entry-name>' --check-only
-calcit calcit.cirru fix --workflow strict --verify --format edn
+calcit calcit.cirru fix --workflow strict --verify --summary-only --format edn
 calcit calcit.cirru test --list
 calcit calcit.cirru test --require-match
 calcit calcit.cirru analyze check-examples --ns '<namespace>' --def '<definition>'

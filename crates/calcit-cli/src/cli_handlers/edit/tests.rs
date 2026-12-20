@@ -133,7 +133,36 @@ fn format_advisories_cover_dynamic_debt() {
 
   assert!(!advisories.contains("W_LEGACY_ANY"), "advisories: {advisories}");
   assert!(advisories.contains("W_DYNAMIC_TYPE_DEBT"), "advisories: {advisories}");
+  assert!(advisories.contains("weak-type debt"), "advisories: {advisories}");
   assert!(advisories.contains("analyze weak-types"), "advisories: {advisories}");
+}
+
+#[test]
+fn format_advisories_report_accurate_category_breakdown() {
+  let missing_schema_edn = cirru_edn::parse(
+    "{} (:package |mini) (:version |0.0.1)\n  :entries $ {}\n    :default $ {} (:description |) (:init-fn 'mini/main!) (:mode :native) (:reload-fn 'mini/reload!)\n      :modules $ []\n      :type-slots $ {}\n  :files $ {}\n    |mini $ %{} :FileEntry\n      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns mini)) (:examples $ []) (:schema nil)\n      :defs $ {}\n        |main! $ %{} :CodeEntry (:doc |) (:code $ quote (defn main! () 1)) (:examples $ []) (:schema nil)",
+  )
+  .expect("missing-schema fixture should parse");
+  let missing_snapshot = calcit_core::snapshot::load_snapshot_data(&missing_schema_edn, "calcit.cirru").expect("load");
+  let missing_advisory = collect_format_advisories("calcit.cirru", &missing_snapshot).join("\n");
+  assert!(missing_advisory.contains("(missing-schema: 1)"), "advisory: {missing_advisory}");
+  assert!(!missing_advisory.contains("unbound type-slot"), "advisory: {missing_advisory}");
+  assert!(missing_advisory.contains("--only schema-dynamic "), "advisory: {missing_advisory}");
+
+  let mixed_edn = cirru_edn::parse(
+    "{} (:package |mini) (:version |0.0.1)\n  :entries $ {}\n    :default $ {} (:description |) (:init-fn 'mini/main!) (:mode :native) (:reload-fn 'mini/reload!)\n      :modules $ []\n      :type-slots $ {}\n  :files $ {}\n    |mini $ %{} :FileEntry\n      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns mini)) (:examples $ []) (:schema nil)\n      :defs $ {}\n        |dyn-fn $ %{} :CodeEntry (:doc |) (:code $ quote (defn dyn-fn (x) x)) (:examples $ []) (:schema $ quote $ Fn Dynamic (-> Dynamic))\n        |slot-fn $ %{} :CodeEntry (:doc |) (:code $ quote (defn slot-fn (x) x)) (:examples $ []) (:schema $ quote $ Fn *AppState (-> *AppState))",
+  )
+  .expect("mixed fixture should parse");
+  let mixed_snapshot = calcit_core::snapshot::load_snapshot_data(&mixed_edn, "calcit.cirru").expect("load");
+  let mixed_advisory = collect_format_advisories("calcit.cirru", &mixed_snapshot).join("\n");
+  assert!(
+    mixed_advisory.contains("(schema-dynamic: 2, unresolved-type-slot: 2)"),
+    "advisory: {mixed_advisory}"
+  );
+  assert!(
+    mixed_advisory.contains("--only schema-dynamic,unresolved-type-slot "),
+    "advisory: {mixed_advisory}"
+  );
 }
 
 #[test]

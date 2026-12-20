@@ -6,10 +6,15 @@ use crate::{
 };
 
 use cirru_edn::EdnTag;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::traits::trait_requires_error;
 use super::type_of;
+
+fn trace_dyn_method_enabled() -> bool {
+  static ENABLED: OnceLock<bool> = OnceLock::new();
+  *ENABLED.get_or_init(|| std::env::var_os("CALCIT_TRACE_DYN_METHOD").is_some_and(|v| v == "1"))
+}
 
 pub fn invoke_method(name: &str, method_args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
   invoke_method_with_warning(name, method_args, call_stack, true)
@@ -29,7 +34,7 @@ pub(crate) fn invoke_method_with_warning(
     ));
   }
   let v0 = &method_args[0];
-  if warn_dynamic {
+  if warn_dynamic && trace_dyn_method_enabled() {
     let value_type = type_of(std::slice::from_ref(v0))
       .map(|t| t.lisp_str())
       .unwrap_or_else(|_| "<unknown>".to_string());

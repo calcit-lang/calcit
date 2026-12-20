@@ -294,9 +294,21 @@ fn resolve_query_cursor_references(cmd: &mut QueryCommand, input_path: &str) -> 
     }
     QuerySubcommand::Usages(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
     QuerySubcommand::Search(opts) => {
+      if opts.filter.is_some() && opts.ns.is_some() {
+        return Err("Pass either `--filter` or `--ns` (alias for `--filter`), not both.".to_owned());
+      }
+      if opts.filter.is_none() {
+        opts.filter = opts.ns.take();
+      }
       resolve_search_cursor_references(input_path, &mut opts.filter, &mut opts.start_path)?;
     }
     QuerySubcommand::SearchExpr(opts) => {
+      if opts.filter.is_some() && opts.ns.is_some() {
+        return Err("Pass either `--filter` or `--ns` (alias for `--filter`), not both.".to_owned());
+      }
+      if opts.filter.is_none() {
+        opts.filter = opts.ns.take();
+      }
       resolve_search_cursor_references(input_path, &mut opts.filter, &mut opts.start_path)?;
     }
     QuerySubcommand::Schema(opts) => {
@@ -443,7 +455,7 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
     }
     QuerySubcommand::Search(opts) => {
       let common_opts = SearchCommonOpts {
-        filter: opts.filter.as_deref(),
+        filter: opts.effective_filter()?,
         loose: !opts.exact,
         regex: opts.regex,
         max_depth: opts.max_depth,
@@ -460,7 +472,7 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
     }
     QuerySubcommand::SearchExpr(opts) => {
       let common_opts = SearchCommonOpts {
-        filter: opts.filter.as_deref(),
+        filter: opts.effective_filter()?,
         loose: !opts.exact,
         regex: false,
         max_depth: opts.max_depth,

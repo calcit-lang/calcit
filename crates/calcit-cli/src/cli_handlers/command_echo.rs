@@ -212,7 +212,7 @@ fn render_query_explanation(cmd: &QueryCommand) -> Option<String> {
   Some(match &cmd.subcommand {
     QuerySubcommand::Search(opts) => {
       let mut desc = format!("searches for `{}` in AST leaf nodes", opts.pattern);
-      if let Some(filter) = &opts.filter {
+      if let Some(filter) = opts.filter.as_deref().or(opts.ns.as_deref()) {
         desc.push_str(&format!(", filtered by definitions matching `{filter}`"));
       }
       if opts.exact {
@@ -236,7 +236,7 @@ fn render_query_explanation(cmd: &QueryCommand) -> Option<String> {
     }
     QuerySubcommand::SearchExpr(opts) => {
       let mut desc = format!("searches for Cirru expression `{}` in definitions", opts.pattern);
-      if let Some(filter) = &opts.filter {
+      if let Some(filter) = opts.filter.as_deref().or(opts.ns.as_deref()) {
         desc.push_str(&format!(", filtered by `{filter}`"));
       }
       if opts.json {
@@ -673,7 +673,7 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
     QuerySubcommand::Search(opts) => echo_items!(
       tokens,
       pos "pattern" => &opts.pattern,
-      opt "filter" => opts.filter.as_deref(); default "none",
+      opt "filter" => opts.filter.as_deref().or(opts.ns.as_deref()); default "none",
       switch "exact" => opts.exact,
       switch "regex" => opts.regex,
       value "max-depth" => opts.max_depth; default "0",
@@ -689,7 +689,7 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
     QuerySubcommand::SearchExpr(opts) => echo_items!(
       tokens,
       pos "pattern" => &opts.pattern,
-      opt "filter" => opts.filter.as_deref(); default "none",
+      opt "filter" => opts.filter.as_deref().or(opts.ns.as_deref()); default "none",
       switch "exact" => opts.exact,
       value "max-depth" => opts.max_depth; default "0",
       opt "start-path" => opts.start_path.as_deref(); default "none",

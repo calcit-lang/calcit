@@ -259,3 +259,54 @@ fn parses_strict_typed_ir_flag() {
   let default_cmd = ToplevelCalcit::from_args(&["calcit"], &["app.cirru"]).expect("parse default");
   assert!(!default_cmd.strict_typed_ir);
 }
+
+#[test]
+fn parses_query_search_ns_alias_and_rejects_filter_conflict() {
+  let via_ns = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "query", "search", "foo", "--ns", "app.main"])
+    .expect("parse query search --ns");
+  let Some(CalcitCommand::Query(QueryCommand {
+    subcommand: QuerySubcommand::Search(search_ns),
+  })) = via_ns.subcommand
+  else {
+    panic!("expected query search subcommand");
+  };
+  assert_eq!(search_ns.ns.as_deref(), Some("app.main"));
+  assert_eq!(search_ns.filter, None);
+  assert_eq!(search_ns.effective_filter().expect("effective filter"), Some("app.main"));
+
+  let via_filter = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "query", "search", "foo", "--filter", "app.main"])
+    .expect("parse query search --filter");
+  let Some(CalcitCommand::Query(QueryCommand {
+    subcommand: QuerySubcommand::Search(search_filter),
+  })) = via_filter.subcommand
+  else {
+    panic!("expected query search subcommand");
+  };
+  assert_eq!(search_filter.effective_filter().expect("effective filter"), Some("app.main"));
+
+  let both = ToplevelCalcit::from_args(
+    &["calcit"],
+    &["app.cirru", "query", "search", "foo", "--filter", "app.main", "--ns", "app.other"],
+  )
+  .expect("argh parses both flags before conflict check");
+  let Some(CalcitCommand::Query(QueryCommand {
+    subcommand: QuerySubcommand::Search(search_both),
+  })) = both.subcommand
+  else {
+    panic!("expected query search subcommand");
+  };
+  let err = search_both
+    .effective_filter()
+    .expect_err("passing both --filter and --ns must fail");
+  assert!(err.contains("--filter") && err.contains("--ns"), "{err}");
+
+  let expr_via_ns = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "query", "search-expr", "+ 1", "--ns", "app.main"])
+    .expect("parse query search-expr --ns");
+  let Some(CalcitCommand::Query(QueryCommand {
+    subcommand: QuerySubcommand::SearchExpr(search_expr),
+  })) = expr_via_ns.subcommand
+  else {
+    panic!("expected query search-expr subcommand");
+  };
+  assert_eq!(search_expr.effective_filter().expect("effective filter"), Some("app.main"));
+}

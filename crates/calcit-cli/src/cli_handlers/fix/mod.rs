@@ -727,7 +727,7 @@ pub fn handle_fix_command(
       let macro_diagnostics = summarize_macro_diagnostics(crate::injection::take_captured_macro_diagnostics());
       let summary = serde_json::json!({
         "schema_version": 1, "command": "fix", "revision": revision,
-        "data": {"workflow": {"status": if workflow_failed { "failed" } else { "passed" },
+        "data": {"summary_only": true, "workflow": {"status": if workflow_failed { "failed" } else { "passed" },
           "preflight": preflight.summary(), "verification": {"results": scopes}, "pending_fixes": fixes,
           "macro_diagnostics": macro_diagnostics}},
         "diagnostics": boundary_diagnostics

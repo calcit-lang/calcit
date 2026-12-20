@@ -1068,3 +1068,89 @@ fn weak_types_distinguishes_reviewed_js_null_boundaries_in_edn_and_json() {
   assert!(edn_text.contains("code-nil:assert-type"), "{edn_text}");
   assert!(edn_text.contains("intentional-js-ffi"), "{edn_text}");
 }
+
+#[test]
+fn test_runner_json_omits_stale_warn_dyn_method_stderr_and_query_search_accepts_ns() {
+  let directory = tempfile::tempdir().expect("isolated test workspace");
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::write(
+    &snapshot,
+    r#"{} (:package |app) (:version |0.0.1)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |app.main $ %{} :FileEntry
+      :defs $ {}
+        |unwrap-option $ %{} :CodeEntry (:doc |)
+          :code $ quote
+            defn unwrap-option (x) (.unwrap x)
+          :examples $ []
+          :tests $ []
+            {} (:name |unwrap-some) (:tags $ #{})
+              :code $ quote
+                assert= 42 $ unwrap-option (Option :some 42)
+          :schema $ quote $ Fn (Option Number) (-> Number)
+        |main! $ %{} :CodeEntry (:doc |)
+          :code $ quote
+            defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        |reload! $ %{} :CodeEntry (:doc |)
+          :code $ quote
+            defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote (ns app.main)
+        :examples $ []
+        :schema nil
+"#,
+  )
+  .expect("write snapshot");
+
+  let test_output = run_in(None, &snapshot, &["test", "--require-match", "--format", "json"]);
+  let test_json = assert_json_document(&test_output, "calcit test --format json");
+  assert_eq!(test_json["passed"], 1, "{test_json}");
+  assert!(
+    !stderr(&test_output).contains("[warn-dyn-method]"),
+    "stderr must not contain stale [warn-dyn-method] noise: {}",
+    stderr(&test_output)
+  );
+
+  let via_ns = assert_json_document(
+    &run_in(
+      None,
+      &snapshot,
+      &["query", "search", "unwrap-option", "--ns", "app.main", "--format", "json"],
+    ),
+    "query search --ns --format json",
+  );
+  let via_filter = assert_json_document(
+    &run_in(
+      None,
+      &snapshot,
+      &["query", "search", "unwrap-option", "--filter", "app.main", "--format", "json"],
+    ),
+    "query search --filter --format json",
+  );
+  assert_eq!(via_ns["data"], via_filter["data"]);
+
+  let conflict = run_in(
+    None,
+    &snapshot,
+    &[
+      "query",
+      "search",
+      "unwrap-option",
+      "--filter",
+      "app.main",
+      "--ns",
+      "app.main",
+      "--format",
+      "json",
+    ],
+  );
+  assert!(!conflict.status.success(), "passing both --filter and --ns must fail");
+}
