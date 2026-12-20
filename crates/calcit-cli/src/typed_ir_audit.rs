@@ -120,6 +120,7 @@ struct PerceusErrorEntry {
 #[derive(Debug, Clone, Serialize)]
 struct PerceusSection {
   verified: bool,
+  error_count: usize,
   functions_analyzed: usize,
   total_dups: usize,
   total_drops: usize,
@@ -130,11 +131,32 @@ struct PerceusSection {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct TypedIrBlockerCounts {
+  dynamic: usize,
+  opaque: usize,
+  js_ffi: usize,
+  unauthorized_js_ffi: usize,
+  wasm_import: usize,
+  core_lint_errors: usize,
+  core_lint_blocking_errors: usize,
+  perceus_errors: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TypedIrSummarySection {
+  total_definitions: usize,
+  portable_ready_definitions: usize,
+  js_target_ready_definitions: usize,
+  blockers: TypedIrBlockerCounts,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct TypedIrReport {
   status: &'static str,
   portable_ready: bool,
   js_target_ready: bool,
   namespaces: Vec<String>,
+  summary: TypedIrSummarySection,
   audit: TypedIrAuditSection,
   js_target: JsTargetReadinessSection,
   core_lint: CoreLintSection,
@@ -243,6 +265,7 @@ impl TypedIrReport {
   #[allow(clippy::too_many_arguments)]
   fn from_results(
     namespaces: Vec<String>,
+    analyzed_defs: &BTreeSet<(String, String)>,
     audit: TypedIrAudit,
     js_audit: TypedIrAudit,
     wasm_import_expressions: Vec<String>,
@@ -297,10 +320,74 @@ impl TypedIrReport {
       &wasm_import_expressions,
     );
 
+    let perceus_error_count = perceus_errors.len();
     let perceus_verified = perceus_errors.is_empty();
     let portable_ready = clean && core_lint_verified && perceus_verified;
     let js_target_ready = js_audit_clean && js_blocking_lint_error_count == 0 && perceus_verified;
     let status = if portable_ready { "passed" } else { "failed" };
+
+    let mut portable_blocked_defs = BTreeSet::new();
+    let mut js_blocked_defs = BTreeSet::new();
+    let record_owner = |set: &mut BTreeSet<String>, raw_owner: &str| {
+      let owner = extract_audit_owner(raw_owner);
+      if let Some((ns, def)) = resolve_owner_def(owner, analyzed_defs) {
+        set.insert(format!("{ns}/{def}"));
+      } else if !owner.is_empty() {
+        set.insert(owner.to_owned());
+      }
+    };
+
+    for site in &audit.dynamic_expressions {
+      record_owner(&mut portable_blocked_defs, site);
+    }
+    for site in &audit.opaque_expressions {
+      record_owner(&mut portable_blocked_defs, site);
+    }
+    for site in &audit.js_host_boundary_expressions {
+      record_owner(&mut portable_blocked_defs, site);
+    }
+    for err in &lint_errors {
+      record_owner(&mut portable_blocked_defs, &err.owner);
+      if err.kind == CoreLintErrorKind::JsHostBoundary && is_unauthorized_js_lint_owner(&err.owner, &unauthorized_js_owners) {
+        record_owner(&mut js_blocked_defs, &err.owner);
+      }
+    }
+    for err in &perceus_errors {
+      record_owner(&mut portable_blocked_defs, &err.owner);
+      record_owner(&mut js_blocked_defs, &err.owner);
+    }
+    for site in &js_audit.dynamic_expressions {
+      record_owner(&mut js_blocked_defs, site);
+    }
+    for site in &js_audit.opaque_expressions {
+      record_owner(&mut js_blocked_defs, site);
+    }
+    for site in &js_audit.js_host_boundary_expressions {
+      record_owner(&mut js_blocked_defs, site);
+    }
+    for site in &wasm_import_expressions {
+      record_owner(&mut js_blocked_defs, site);
+    }
+    for err in &js_lint_errors {
+      record_owner(&mut js_blocked_defs, &err.owner);
+    }
+
+    let total_definitions = audit.definitions;
+    let summary = TypedIrSummarySection {
+      total_definitions,
+      portable_ready_definitions: total_definitions.saturating_sub(portable_blocked_defs.len()),
+      js_target_ready_definitions: total_definitions.saturating_sub(js_blocked_defs.len()),
+      blockers: TypedIrBlockerCounts {
+        dynamic: audit.dynamic_expressions.len(),
+        opaque: audit.opaque_expressions.len(),
+        js_ffi: audit.js_host_boundary_expressions.len(),
+        unauthorized_js_ffi: js_audit.js_host_boundary_expressions.len(),
+        wasm_import: wasm_import_expressions.len(),
+        core_lint_errors: error_count,
+        core_lint_blocking_errors: blocking_error_count,
+        perceus_errors: perceus_error_count,
+      },
+    };
 
     let lint_entries: Vec<CoreLintErrorEntry> = lint_errors
       .into_iter()
@@ -323,6 +410,7 @@ impl TypedIrReport {
       portable_ready,
       js_target_ready,
       namespaces,
+      summary,
       audit: TypedIrAuditSection {
         clean,
         definitions: audit.definitions,
@@ -358,6 +446,7 @@ impl TypedIrReport {
       optimization,
       perceus: PerceusSection {
         verified: perceus_verified,
+        error_count: perceus_error_count,
         functions_analyzed: stats.functions_analyzed,
         total_dups: stats.total_dups,
         total_drops: stats.total_drops,
@@ -377,6 +466,24 @@ impl TypedIrReport {
 
   fn is_clean(&self) -> bool {
     self.portable_ready
+  }
+
+  /// Return a copy of the report with per-definition detail arrays cleared while
+  /// preserving every aggregate readiness and blocker metric.
+  fn summary_view(&self) -> Self {
+    let mut compact = self.clone();
+    compact.audit.dynamic_expressions.clear();
+    compact.audit.opaque_expressions.clear();
+    compact.audit.js_host_boundary_expressions.clear();
+    compact.audit.findings.clear();
+    compact.js_target.dynamic_expressions.clear();
+    compact.js_target.opaque_expressions.clear();
+    compact.js_target.unauthorized_js_host_boundary_expressions.clear();
+    compact.js_target.wasm_import_expressions.clear();
+    compact.js_target.findings.clear();
+    compact.core_lint.errors.clear();
+    compact.perceus.errors.clear();
+    compact
   }
 }
 
@@ -499,6 +606,58 @@ fn print_human(report: &TypedIrReport, revision: &str) {
   }
 }
 
+fn print_human_summary(report: &TypedIrReport, revision: &str) {
+  println!("# Typed Core IR & Perceus RC Summary");
+  println!();
+  println!("- revision: {revision}");
+  println!("- namespaces: {}", report.namespaces.join(", "));
+  println!("- status: {}", report.status);
+  println!(
+    "- portable ready: {} ({}/{} definitions)",
+    report.portable_ready, report.summary.portable_ready_definitions, report.summary.total_definitions
+  );
+  println!(
+    "- js target ready: {} ({}/{} definitions)",
+    report.js_target_ready, report.summary.js_target_ready_definitions, report.summary.total_definitions
+  );
+  println!();
+  println!("## Blocker Counts");
+  println!("- dynamic: {}", report.summary.blockers.dynamic);
+  println!("- opaque: {}", report.summary.blockers.opaque);
+  println!(
+    "- js-ffi: {} (allowed: {}, unauthorized: {})",
+    report.summary.blockers.js_ffi, report.js_target.allowed_js_host_boundary_count, report.summary.blockers.unauthorized_js_ffi
+  );
+  println!("- wasm-import: {}", report.summary.blockers.wasm_import);
+  println!(
+    "- core lint errors: {} (blocking: {}, js host boundary: {})",
+    report.summary.blockers.core_lint_errors,
+    report.summary.blockers.core_lint_blocking_errors,
+    report.core_lint.js_host_boundary_count
+  );
+  println!("- perceus errors: {}", report.summary.blockers.perceus_errors);
+  println!();
+  println!("## Optimization & Perceus RC Reuse");
+  println!(
+    "- optimization: folded constants={}, eliminated branches={}, eliminated pure lets={}",
+    report.optimization.folded_constants, report.optimization.eliminated_branches, report.optimization.eliminated_pure_lets
+  );
+  println!(
+    "- perceus verified: {} (functions={}, dups={}, drops={}, reuses={}, scalar elided={}, borrowed params={})",
+    report.perceus.verified,
+    report.perceus.functions_analyzed,
+    report.perceus.total_dups,
+    report.perceus.total_drops,
+    report.perceus.total_reuses,
+    report.perceus.scalar_elided_ops,
+    report.perceus.borrowed_params
+  );
+  if !report.portable_ready || !report.js_target_ready {
+    println!();
+    println!("- next: rerun without `--summary-only` (or scope with `--ns <namespace>`) for per-definition findings and remedies.");
+  }
+}
+
 /// Lower selected namespaces through Typed Core IR, Core Lint, and Perceus RC
 /// analysis, then print the audit and verification summary in human, EDN, or JSON format.
 pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_namespaces: &HashSet<String>) -> Result<(), String> {
@@ -536,7 +695,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
   let mut opt_stats = TypedIrOptStats::default();
   let mut perceus_stats = PerceusStats::default();
   let mut perceus_errors: Vec<calcit_core::perceus_rc::PerceusVerifyError> = Vec::new();
-  let mut seen_defs: HashSet<(String, String)> = HashSet::new();
+  let mut seen_defs: BTreeSet<(String, String)> = BTreeSet::new();
 
   let extend_unique = |dst: &mut Vec<String>, src: Vec<String>| {
     for item in src {
@@ -639,6 +798,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
 
   let report = TypedIrReport::from_results(
     target_namespaces.into_iter().collect(),
+    &seen_defs,
     audit,
     js_audit,
     wasm_import_expressions,
@@ -651,26 +811,41 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
   );
 
   match output_format {
-    StructuredOutputFormat::Human => print_human(&report, &revision),
+    StructuredOutputFormat::Human => {
+      if options.summary_only {
+        print_human_summary(&report, &revision);
+      } else {
+        print_human(&report, &revision);
+      }
+    }
     StructuredOutputFormat::Edn | StructuredOutputFormat::Json => {
+      let summary_report;
+      let output_report = if options.summary_only {
+        summary_report = report.summary_view();
+        &summary_report
+      } else {
+        &report
+      };
       let envelope = serde_json::json!({
         "schema_version": TYPED_IR_AUDIT_SCHEMA_VERSION,
         "command": "analyze.typed-ir",
         "revision": revision,
         "data": {
-          "status": report.status,
-          "portable_ready": report.portable_ready,
-          "js_target_ready": report.js_target_ready,
+          "status": output_report.status,
+          "portable_ready": output_report.portable_ready,
+          "js_target_ready": output_report.js_target_ready,
           "filters": {
             "ns": options.ns,
             "strict": options.strict,
+            "summary_only": options.summary_only,
           },
-          "namespaces": report.namespaces,
-          "audit": report.audit,
-          "js_target": report.js_target,
-          "core_lint": report.core_lint,
-          "optimization": report.optimization,
-          "perceus": report.perceus,
+          "namespaces": output_report.namespaces,
+          "summary": output_report.summary,
+          "audit": output_report.audit,
+          "js_target": output_report.js_target,
+          "core_lint": output_report.core_lint,
+          "optimization": output_report.optimization,
+          "perceus": output_report.perceus,
         },
         "diagnostics": [],
       });
@@ -681,40 +856,47 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
   if options.strict && !report.is_clean() {
     return Err(format!(
       "Typed Core IR strict audit failed: {} static-core finding(s), {} Core Lint error(s), {} Perceus verification error(s) (js_target_ready: {}).",
-      report.audit.findings_count,
-      report.core_lint.error_count,
-      report.perceus.errors.len(),
-      report.js_target_ready,
+      report.audit.findings_count, report.core_lint.error_count, report.perceus.error_count, report.js_target_ready,
     ));
   }
 
   Ok(())
 }
 
-fn lint_owner_in_entry_defs(owner: &str, entry_defs: &BTreeSet<(String, String)>) -> bool {
-  let Some((ns, rest)) = owner.split_once('/') else {
-    return false;
-  };
-  if entry_defs.contains(&(ns.to_owned(), rest.to_owned())) {
-    return true;
+fn resolve_owner_def(owner: &str, defs: &BTreeSet<(String, String)>) -> Option<(String, String)> {
+  let (ns, rest) = owner.split_once('/')?;
+  let exact = (ns.to_owned(), rest.to_owned());
+  if defs.contains(&exact) {
+    return Some(exact);
   }
   let mut base = rest;
   while let Some(stripped) = base.strip_suffix("/<lambda>") {
     base = stripped;
-    if entry_defs.contains(&(ns.to_owned(), base.to_owned())) {
-      return true;
+    let candidate = (ns.to_owned(), base.to_owned());
+    if defs.contains(&candidate) {
+      return Some(candidate);
     }
   }
-  let matches_dotted_prefix = |candidate: &str| {
-    entry_defs
+  let find_dotted_prefix = |candidate: &str| {
+    defs
       .range((ns.to_owned(), String::new())..=(ns.to_owned(), candidate.to_owned()))
-      .any(|(e_ns, e_def)| e_ns == ns && candidate.strip_prefix(e_def.as_str()).is_some_and(|suffix| suffix.starts_with('.')))
+      .rev()
+      .find(|(e_ns, e_def)| e_ns == ns && candidate.strip_prefix(e_def.as_str()).is_some_and(|suffix| suffix.starts_with('.')))
+      .cloned()
   };
-  if matches_dotted_prefix(base) {
-    return true;
+  if let Some(found) = find_dotted_prefix(base) {
+    return Some(found);
   }
   let def_part = base.split('/').next().unwrap_or(base);
-  entry_defs.contains(&(ns.to_owned(), def_part.to_owned())) || matches_dotted_prefix(def_part)
+  let candidate = (ns.to_owned(), def_part.to_owned());
+  if defs.contains(&candidate) {
+    return Some(candidate);
+  }
+  find_dotted_prefix(def_part)
+}
+
+fn lint_owner_in_entry_defs(owner: &str, entry_defs: &BTreeSet<(String, String)>) -> bool {
+  resolve_owner_def(owner, entry_defs).is_some()
 }
 
 #[cfg(test)]
@@ -785,8 +967,25 @@ mod tests {
       location_inherited: false,
     }];
 
+    let analyzed_defs: BTreeSet<(String, String)> = [
+      ("demo.app", "legacy-op"),
+      ("demo.app", "adapter"),
+      ("demo.app", "unauth"),
+      ("demo.app", "MyImpl"),
+      ("demo.app", "host-fetch"),
+      ("demo.app", "pure-fn"),
+    ]
+    .into_iter()
+    .map(|(ns, def)| (ns.to_owned(), def.to_owned()))
+    .collect();
+    let static_audit = TypedIrAudit {
+      definitions: analyzed_defs.len(),
+      ..static_audit
+    };
+
     let report = TypedIrReport::from_results(
       vec!["demo.app".to_owned()],
+      &analyzed_defs,
       static_audit,
       js_audit,
       vec!["demo.app/host-fetch".to_owned()],
@@ -800,6 +999,33 @@ mod tests {
       },
       vec![],
     );
+
+    assert_eq!(report.summary.total_definitions, 6);
+    assert_eq!(report.summary.portable_ready_definitions, 2);
+    assert_eq!(report.summary.js_target_ready_definitions, 2);
+    assert_eq!(report.summary.blockers.dynamic, 0);
+    assert_eq!(report.summary.blockers.opaque, 1);
+    assert_eq!(report.summary.blockers.js_ffi, 3);
+    assert_eq!(report.summary.blockers.unauthorized_js_ffi, 2);
+    assert_eq!(report.summary.blockers.wasm_import, 1);
+    assert_eq!(report.summary.blockers.core_lint_errors, 4);
+    assert_eq!(report.summary.blockers.core_lint_blocking_errors, 3);
+    assert_eq!(report.summary.blockers.perceus_errors, 0);
+
+    let compact = report.summary_view();
+    assert_eq!(compact.summary.total_definitions, 6);
+    assert_eq!(compact.summary.portable_ready_definitions, 2);
+    assert_eq!(compact.summary.js_target_ready_definitions, 2);
+    assert!(compact.audit.dynamic_expressions.is_empty());
+    assert!(compact.audit.opaque_expressions.is_empty());
+    assert!(compact.audit.js_host_boundary_expressions.is_empty());
+    assert!(compact.audit.findings.is_empty());
+    assert!(compact.js_target.findings.is_empty());
+    assert!(compact.js_target.wasm_import_expressions.is_empty());
+    assert!(compact.core_lint.errors.is_empty());
+    assert!(compact.perceus.errors.is_empty());
+    assert_eq!(compact.core_lint.error_count, 4);
+    assert_eq!(compact.perceus.borrowed_params, 3);
 
     assert_eq!(report.perceus.borrowed_params, 3);
 

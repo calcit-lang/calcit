@@ -37,6 +37,9 @@ pub struct TypedIrCommand {
   /// exit non-zero if any static-core IR finding or Perceus verification error exists
   #[argh(switch)]
   pub strict: bool,
+  /// emit aggregate counts and readiness metrics without per-definition details
+  #[argh(switch, long = "summary-only")]
+  pub summary_only: bool,
   /// output format: human (default), edn (primary structured data), or json (interoperability)
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,

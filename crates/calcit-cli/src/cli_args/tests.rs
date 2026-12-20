@@ -289,6 +289,35 @@ fn parses_strict_typed_ir_flag() {
 }
 
 #[test]
+fn parses_analyze_typed_ir_summary_only_flag() {
+  let cmd = ToplevelCalcit::from_args(
+    &["calcit"],
+    &[
+      "app.cirru",
+      "analyze",
+      "typed-ir",
+      "--ns",
+      "app.domain",
+      "--strict",
+      "--summary-only",
+      "--format",
+      "edn",
+    ],
+  )
+  .expect("parse analyze typed-ir --summary-only");
+  let Some(CalcitCommand::Analyze(AnalyzeCommand {
+    subcommand: AnalyzeSubcommand::TypedIr(typed_ir),
+  })) = cmd.subcommand
+  else {
+    panic!("expected analyze typed-ir subcommand");
+  };
+  assert_eq!(typed_ir.ns.as_deref(), Some("app.domain"));
+  assert!(typed_ir.strict);
+  assert!(typed_ir.summary_only);
+  assert_eq!(typed_ir.format, "edn");
+}
+
+#[test]
 fn parses_query_search_ns_alias_and_rejects_filter_conflict() {
   let via_ns = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "query", "search", "foo", "--ns", "app.main"])
     .expect("parse query search --ns");

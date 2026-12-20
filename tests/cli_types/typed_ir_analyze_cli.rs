@@ -766,3 +766,273 @@ fn analyze_typed_ir_reports_optimization_stats_and_preserves_impure_bindings() {
   assert!(human_stdout.contains("- eliminated branches:"));
   assert!(human_stdout.contains("- eliminated pure lets:"));
 }
+
+#[test]
+fn analyze_typed_ir_summary_only_passes_strict_with_edn_json_parity_and_human_digest() {
+  let home = tempfile::tempdir().expect("create temp home");
+  let snapshot = repo_root().join("examples/wasmcloud-http/calcit.cirru");
+
+  let json_out = run_calcit(
+    home.path(),
+    &snapshot,
+    &[
+      "analyze",
+      "typed-ir",
+      "--ns",
+      "app.main",
+      "--strict",
+      "--summary-only",
+      "--format",
+      "json",
+    ],
+  );
+  let json_stdout = String::from_utf8_lossy(&json_out.stdout);
+  let json_stderr = String::from_utf8_lossy(&json_out.stderr);
+  assert!(
+    json_out.status.success(),
+    "expected --strict --summary-only JSON run to succeed:\nstdout:\n{json_stdout}\nstderr:\n{json_stderr}"
+  );
+
+  let json_doc: serde_json::Value =
+    serde_json::from_str(json_stdout.trim()).expect("JSON stdout should parse as a single JSON document");
+  assert_eq!(json_doc["schema_version"], 1);
+  assert_eq!(json_doc["command"], "analyze.typed-ir");
+  assert_eq!(json_doc["data"]["status"], "passed");
+  assert_eq!(json_doc["data"]["portable_ready"], true);
+  assert_eq!(json_doc["data"]["js_target_ready"], true);
+  assert_eq!(json_doc["data"]["filters"]["ns"], "app.main");
+  assert_eq!(json_doc["data"]["filters"]["strict"], true);
+  assert_eq!(json_doc["data"]["filters"]["summary_only"], true);
+
+  let total_defs = json_doc["data"]["summary"]["total_definitions"].as_u64().unwrap_or(0);
+  assert!(total_defs >= 8, "expected >= 8 total definitions, got: {total_defs}");
+  assert_eq!(json_doc["data"]["summary"]["portable_ready_definitions"], total_defs);
+  assert_eq!(json_doc["data"]["summary"]["js_target_ready_definitions"], total_defs);
+  assert_eq!(json_doc["data"]["summary"]["blockers"]["dynamic"], 0);
+  assert_eq!(json_doc["data"]["summary"]["blockers"]["opaque"], 0);
+  assert_eq!(json_doc["data"]["summary"]["blockers"]["js_ffi"], 0);
+  assert_eq!(json_doc["data"]["summary"]["blockers"]["unauthorized_js_ffi"], 0);
+  assert_eq!(json_doc["data"]["summary"]["blockers"]["wasm_import"], 0);
+  assert_eq!(json_doc["data"]["summary"]["blockers"]["core_lint_errors"], 0);
+  assert_eq!(json_doc["data"]["summary"]["blockers"]["core_lint_blocking_errors"], 0);
+  assert_eq!(json_doc["data"]["summary"]["blockers"]["perceus_errors"], 0);
+  assert_eq!(json_doc["data"]["perceus"]["verified"], true);
+  assert_eq!(json_doc["data"]["perceus"]["error_count"], 0);
+  assert!(json_doc["data"]["perceus"]["functions_analyzed"].as_u64().unwrap_or(0) >= 1);
+
+  let edn_out = run_calcit(
+    home.path(),
+    &snapshot,
+    &[
+      "analyze",
+      "typed-ir",
+      "--ns",
+      "app.main",
+      "--strict",
+      "--summary-only",
+      "--format",
+      "edn",
+    ],
+  );
+  let edn_stdout = String::from_utf8_lossy(&edn_out.stdout);
+  assert!(edn_out.status.success(), "expected --strict --summary-only EDN run to succeed");
+  let edn_doc = cirru_edn::parse(edn_stdout.trim()).expect("EDN stdout should parse as a single Cirru EDN document");
+  assert_eq!(
+    edn_doc,
+    json_envelope_as_edn(&json_doc),
+    "summary-only EDN and JSON envelopes must be semantically equivalent"
+  );
+
+  let human_out = run_calcit(
+    home.path(),
+    &snapshot,
+    &["analyze", "typed-ir", "--ns", "app.main", "--strict", "--summary-only"],
+  );
+  let human_stdout = String::from_utf8_lossy(&human_out.stdout);
+  assert!(human_out.status.success(), "expected --strict --summary-only human run to succeed");
+  assert!(human_stdout.contains("# Typed Core IR & Perceus RC Summary"));
+  assert!(human_stdout.contains(&format!("- portable ready: true ({total_defs}/{total_defs} definitions)")));
+  assert!(human_stdout.contains(&format!("- js target ready: true ({total_defs}/{total_defs} definitions)")));
+  assert!(human_stdout.contains("## Blocker Counts"));
+  assert!(human_stdout.contains("## Optimization & Perceus RC Reuse"));
+  assert!(!human_stdout.contains("rerun without `--summary-only`"));
+}
+
+#[test]
+fn analyze_typed_ir_summary_only_omits_details_preserves_counts_and_strict_exit_code() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let snapshot = r#"{} (:package |typed-ir-summary-dynamic-cli)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.bad/main!) (:mode :native) (:reload-fn 'demo.bad/main!)
+      :feature-policy $ {} (:dynamic :allow)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.bad
+    %{} 'FileEntry
+      :defs $ {}
+        'bad-dyn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-dyn (x) x
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Dynamic)
+        'pure-ok $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pure-ok (x) (&+ x 1)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (pure-ok 1)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.bad
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write temp snapshot");
+
+  let json_out = run_calcit(
+    root.path(),
+    &snapshot_path,
+    &["analyze", "typed-ir", "--summary-only", "--format", "json"],
+  );
+  let json_stdout = String::from_utf8_lossy(&json_out.stdout);
+  assert!(json_out.status.success(), "non-strict --summary-only should exit 0");
+  let json_doc: serde_json::Value = serde_json::from_str(json_stdout.trim()).expect("parse JSON");
+  assert_eq!(json_doc["data"]["status"], "failed");
+  assert_eq!(json_doc["data"]["portable_ready"], false);
+  assert_eq!(json_doc["data"]["js_target_ready"], false);
+  assert_eq!(json_doc["data"]["filters"]["summary_only"], true);
+  assert_eq!(json_doc["data"]["summary"]["total_definitions"], 3);
+  assert_eq!(json_doc["data"]["summary"]["portable_ready_definitions"], 2);
+  assert_eq!(json_doc["data"]["summary"]["js_target_ready_definitions"], 2);
+  assert!(json_doc["data"]["summary"]["blockers"]["dynamic"].as_u64().unwrap_or(0) >= 1);
+  assert!(json_doc["data"]["summary"]["blockers"]["core_lint_errors"].as_u64().unwrap_or(0) >= 1);
+  assert_eq!(json_doc["data"]["audit"]["dynamic_expressions"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["audit"]["opaque_expressions"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["audit"]["js_host_boundary_expressions"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["audit"]["findings"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["js_target"]["dynamic_expressions"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["js_target"]["findings"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["core_lint"]["errors"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["perceus"]["errors"], serde_json::json!([]));
+  assert!(json_doc["data"]["audit"]["findings_count"].as_u64().unwrap_or(0) >= 1);
+  assert!(json_doc["data"]["core_lint"]["error_count"].as_u64().unwrap_or(0) >= 1);
+
+  let edn_out = run_calcit(
+    root.path(),
+    &snapshot_path,
+    &["analyze", "typed-ir", "--summary-only", "--format", "edn"],
+  );
+  let edn_stdout = String::from_utf8_lossy(&edn_out.stdout);
+  assert!(edn_out.status.success(), "non-strict --summary-only EDN should exit 0");
+  let edn_doc = cirru_edn::parse(edn_stdout.trim()).expect("parse EDN");
+  assert_eq!(
+    edn_doc,
+    json_envelope_as_edn(&json_doc),
+    "failing summary-only EDN and JSON envelopes must be semantically equivalent"
+  );
+
+  let human_out = run_calcit(root.path(), &snapshot_path, &["analyze", "typed-ir", "--summary-only"]);
+  let human_stdout = String::from_utf8_lossy(&human_out.stdout);
+  assert!(human_out.status.success(), "non-strict --summary-only human should exit 0");
+  assert!(human_stdout.contains("- portable ready: false (2/3 definitions)"));
+  assert!(human_stdout.contains("- js target ready: false (2/3 definitions)"));
+  assert!(human_stdout.contains("rerun without `--summary-only`"));
+  assert!(
+    !human_stdout.contains("demo.bad/bad-dyn"),
+    "human --summary-only must omit per-definition details:\n{human_stdout}"
+  );
+
+  let strict_json = run_calcit(
+    root.path(),
+    &snapshot_path,
+    &["analyze", "typed-ir", "--strict", "--summary-only", "--format", "json"],
+  );
+  let strict_stdout = String::from_utf8_lossy(&strict_json.stdout);
+  let strict_stderr = String::from_utf8_lossy(&strict_json.stderr);
+  assert!(
+    !strict_json.status.success(),
+    "with --strict --summary-only, dynamic snapshot must exit non-zero:\nstdout:\n{strict_stdout}\nstderr:\n{strict_stderr}"
+  );
+  let strict_doc: serde_json::Value =
+    serde_json::from_str(strict_stdout.trim()).expect("--strict --summary-only must still emit single valid JSON");
+  assert_eq!(strict_doc["data"]["filters"]["strict"], true);
+  assert_eq!(strict_doc["data"]["filters"]["summary_only"], true);
+  assert_eq!(strict_doc["data"]["audit"]["findings"], serde_json::json!([]));
+  assert!(strict_stderr.contains("Typed Core IR strict audit failed"));
+}
+
+#[test]
+fn analyze_typed_ir_summary_only_distinguishes_portable_vs_js_target_ready_counts() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let snapshot = r#"{} (:package |typed-ir-summary-js-ffi-cli)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.ffi/main!) (:mode :js) (:reload-fn 'demo.ffi/main!) (:target :node)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.ffi
+    %{} 'FileEntry
+      :defs $ {}
+        'CanvasHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal CanvasHost (:target :node)
+            :width 'Number
+            .measure $ Fn CanvasHost (-> Number)
+          :examples $ []
+          :schema $ quote Trait
+        'read-canvas-width $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-canvas-width (raw)
+            match (try-js-cast raw CanvasHost)
+              (:some host) (&+ (.-width host) (.measure host))
+              (:none) 0
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> Number) (:features :js-ffi)
+        'pure-total $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pure-total (a b) (&+ a b)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (pure-total 10 20)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.ffi
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write temp snapshot");
+
+  let json_out = run_calcit(
+    root.path(),
+    &snapshot_path,
+    &["analyze", "typed-ir", "--summary-only", "--format", "json"],
+  );
+  let json_stdout = String::from_utf8_lossy(&json_out.stdout);
+  assert!(json_out.status.success());
+  let json_doc: serde_json::Value = serde_json::from_str(json_stdout.trim()).expect("parse JSON");
+  assert_eq!(json_doc["data"]["portable_ready"], false);
+  assert_eq!(json_doc["data"]["js_target_ready"], true);
+
+  let total = json_doc["data"]["summary"]["total_definitions"].as_u64().unwrap_or(0);
+  let portable_ready = json_doc["data"]["summary"]["portable_ready_definitions"].as_u64().unwrap_or(0);
+  let js_ready = json_doc["data"]["summary"]["js_target_ready_definitions"].as_u64().unwrap_or(0);
+  assert!(total >= 3, "expected >= 3 definitions, got: {total}");
+  assert_eq!(portable_ready, total - 1, "only read-canvas-width blocks portable static core");
+  assert_eq!(js_ready, total, "authorized :js-ffi adapter should be js-target-ready");
+  assert_eq!(json_doc["data"]["summary"]["blockers"]["dynamic"], 0);
+  assert_eq!(json_doc["data"]["summary"]["blockers"]["opaque"], 0);
+  assert_eq!(json_doc["data"]["summary"]["blockers"]["js_ffi"], 1);
+  assert_eq!(json_doc["data"]["summary"]["blockers"]["unauthorized_js_ffi"], 0);
+  assert_eq!(json_doc["data"]["audit"]["js_host_boundary_expressions"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["audit"]["findings"], serde_json::json!([]));
+
+  let strict_out = run_calcit(
+    root.path(),
+    &snapshot_path,
+    &["analyze", "typed-ir", "--strict", "--summary-only", "--format", "edn"],
+  );
+  assert!(
+    !strict_out.status.success(),
+    "authorized :js-ffi adapter must still fail --strict --summary-only because portable_ready is false"
+  );
+  let strict_edn = cirru_edn::parse(String::from_utf8_lossy(&strict_out.stdout).trim())
+    .expect("failing --strict --summary-only EDN should still parse");
+  assert!(matches!(strict_edn, Edn::Map(_)));
+}
