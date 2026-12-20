@@ -420,7 +420,8 @@ pub(super) fn emit_wire_composite_node(
           }
           _ => {
             f.instruction(&Instruction::LocalGet(7));
-            f.instruction(&Instruction::I32Store(mem_i32(16)));
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::I64Store(mem_f64(16)));
           }
         }
         f.instruction(&Instruction::LocalGet(9));
@@ -433,7 +434,8 @@ pub(super) fn emit_wire_composite_node(
           _ => {
             f.instruction(&Instruction::LocalGet(1));
             f.instruction(&Instruction::I32Load(mem_i32(8)));
-            f.instruction(&Instruction::I32Store(mem_i32(24)));
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::I64Store(mem_f64(24)));
           }
         }
 

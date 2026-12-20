@@ -261,7 +261,8 @@ pub(super) fn emit_decode_collection(
           _ => {
             f.instruction(&Instruction::LocalGet(2));
             f.instruction(&Instruction::I32Load(mem_i32(8)));
-            f.instruction(&Instruction::I32Store(mem_i32(16)));
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::I64Store(mem_f64(16)));
           }
         }
 
@@ -606,7 +607,8 @@ pub(super) fn emit_decode_collection(
           }
           _ => {
             f.instruction(&Instruction::LocalGet(12));
-            f.instruction(&Instruction::I32Store(mem_i32(16)));
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::I64Store(mem_f64(16)));
           }
         }
         f.instruction(&Instruction::LocalGet(13));
@@ -619,7 +621,8 @@ pub(super) fn emit_decode_collection(
           _ => {
             f.instruction(&Instruction::LocalGet(2));
             f.instruction(&Instruction::I32Load(mem_i32(8)));
-            f.instruction(&Instruction::I32Store(mem_i32(24)));
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::I64Store(mem_f64(24)));
           }
         }
 
