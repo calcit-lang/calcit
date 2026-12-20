@@ -132,14 +132,12 @@ fn entries_passed(
   init_result.is_ok() && matches!(reload_result, Some(Ok(()))) && check_warnings.borrow().is_empty()
 }
 
-/// One proof audit covers both entries, so shared dependencies are proved once.
-fn prove_entries(entries: &ProgramEntries, check_warnings: &RefCell<Vec<LocatedWarning>>) -> EntryResults {
-  runner::preprocess::check_with_default_proof(check_warnings, || compile_entries(entries, check_warnings))
-}
-
 /// The default proof preflight before a native run or JS codegen. A JS
 /// rejection also writes the build-error artifact, as a failed codegen does.
 pub(crate) fn run_entry_proof_preflight(entries: &ProgramEntries, js_emit_path: Option<&str>) -> Result<(), String> {
+  if js_emit_path.is_some() {
+    builtins::effects::modify_cli_running_mode(builtins::effects::CliRunningMode::Js)?;
+  }
   let preflight = if runner::preprocess::default_proof_enabled() {
     run_default_proof_preflight(entries)
   } else {
@@ -161,46 +159,81 @@ pub(crate) fn run_entry_proof_preflight(entries: &ProgramEntries, js_emit_path: 
   })
 }
 
-/// Native runs and JS codegen prove the entries before compiling them
-/// ordinarily (#2121). An ordinary failure is left to the run or codegen that
+/// Native runs and JS codegen prove the entries before running or emitting
+/// (#2121). When the single-pass proof compile succeeds cleanly without
+/// inference divergence, the compiled definitions are committed so the
+/// following run or codegen reuses them directly instead of compiling again.
+/// An ordinary failure rolls back and is left to the run or codegen that
 /// follows, which reports it as before (including JS build-error artifacts).
 fn run_default_proof_preflight(entries: &ProgramEntries) -> Result<(), String> {
-  runner::preprocess::with_restored_compiled_program(|| {
-    let check_warnings = RefCell::new(vec![]);
-    let (init_result, reload_result) = compile_entries(entries, &check_warnings);
-    if !entries_passed(&init_result, &reload_result, &check_warnings) {
-      // A native run starts from `init_fn` alone, so once it compiles a bare
-      // broad type must not slip through behind warnings or a failed
-      // `reload_fn` (#2504).
-      let (broad_type_errors, _) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
-      if init_result.is_ok() {
-        report_broad_type_errors(broad_type_errors)?;
-      }
-      return Ok(());
+  let checkpoint = runner::preprocess::CompiledProgramCheckpointGuard::capture();
+  let check_warnings = RefCell::new(vec![]);
+  let outcome = runner::preprocess::run_default_proof_pass(&check_warnings, || compile_entries(entries, &check_warnings));
+  let (proof_init, proof_reload) = outcome.result;
+  if proof_init.is_ok() && matches!(proof_reload, Some(Ok(()))) && !outcome.had_raw_warnings {
+    let (blocking, rest) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
+    report_broad_type_errors(blocking)?;
+    for advisory in rest {
+      runner::preprocess::push_advisory(advisory);
     }
-    // The ordinary entries are compiled now, so the check below only adds the audit.
-    check_entries(entries, false, true)
-  })
+    checkpoint.commit();
+    return Ok(());
+  }
+
+  let proof_warnings = std::mem::take(&mut *check_warnings.borrow_mut());
+  drop(checkpoint);
+
+  let ord_checkpoint = runner::preprocess::CompiledProgramCheckpointGuard::capture();
+  let (ord_init, ord_reload) = compile_entries(entries, &check_warnings);
+  if !entries_passed(&ord_init, &ord_reload, &check_warnings) {
+    // A native run starts from `init_fn` alone, so once it compiles a bare
+    // broad type must not slip through behind warnings or a failed
+    // `reload_fn` (#2504).
+    let (broad_type_errors, _) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
+    if ord_init.is_ok() {
+      report_broad_type_errors(broad_type_errors)?;
+    }
+    drop(ord_checkpoint);
+    return Ok(());
+  }
+
+  let (blocking, rest) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
+  if proof_init.is_err() || !matches!(proof_reload, Some(Ok(()))) || !proof_warnings.is_empty() {
+    drop(ord_checkpoint);
+    *check_warnings.borrow_mut() = proof_warnings;
+    return report_check_results(entries, proof_init, proof_reload, &check_warnings, blocking, vec![], false);
+  }
+
+  report_broad_type_errors(blocking)?;
+  for advisory in rest {
+    runner::preprocess::push_advisory(advisory);
+  }
+  ord_checkpoint.commit();
+  Ok(())
 }
 
 /// With the proof audit off, the entries still have to clear the blocking
 /// advisories (bare broad types, undeclared effects under an `:error`
 /// policy, ...) before a native run, as type errors do (#2723). Ordinary
-/// failures are left to the run, which reports them itself.
+/// failures roll back and are left to the run, which reports them itself;
+/// clean passes commit the compiled definitions for reuse.
 fn run_blocking_advisory_preflight(entries: &ProgramEntries) -> Result<(), String> {
-  runner::preprocess::with_restored_compiled_program(|| {
-    let check_warnings = RefCell::new(vec![]);
-    let (init_result, _reload_result) = compile_entries(entries, &check_warnings);
-    let (blocking, rest) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
-    // The run compiles again and queues the notes itself.
-    drop(rest);
-    // A native run compiles only `init_fn`, so warnings from `reload_fn`
-    // must not hide its blocking advisories.
-    if init_result.is_ok() {
-      report_broad_type_errors(blocking)?;
+  let checkpoint = runner::preprocess::CompiledProgramCheckpointGuard::capture();
+  let check_warnings = RefCell::new(vec![]);
+  let (init_result, reload_result) = compile_entries(entries, &check_warnings);
+  let (blocking, rest) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
+  // A native run compiles only `init_fn`, so warnings from `reload_fn`
+  // must not hide its blocking advisories.
+  if init_result.is_ok() {
+    report_broad_type_errors(blocking)?;
+  }
+  if entries_passed(&init_result, &reload_result, &check_warnings) {
+    for advisory in rest {
+      runner::preprocess::push_advisory(advisory);
     }
-    Ok(())
-  })
+    checkpoint.commit();
+  }
+  Ok(())
 }
 
 fn check_entries(entries: &ProgramEntries, emit_output: bool, prove: bool) -> Result<(), String> {
@@ -316,16 +349,63 @@ fn check_entries_before_banner(entries: &ProgramEntries, emit_output: bool, prov
     eprintln!("{}", "Check-only mode: validating code...".dimmed());
   }
 
-  let (mut init_result, mut reload_result) = compile_entries(entries, check_warnings);
-  let (broad_type_errors, advisories) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
-  // The proof audit runs only after the ordinary check passes, so ordinary
-  // rejections keep their own diagnostics and the audit adds the rest (#2121).
-  if prove && runner::preprocess::default_proof_enabled() && entries_passed(&init_result, &reload_result, check_warnings) {
-    (init_result, reload_result) = prove_entries(entries, check_warnings);
-    // The audit re-preprocesses the same code; its advisories repeat the ordinary ones.
-    drop(runner::preprocess::take_advisories());
-  }
+  let (init_result, reload_result, broad_type_errors, advisories) = if prove && runner::preprocess::default_proof_enabled() {
+    // Optimistically run the proof-enabled pass once. When it passes with no
+    // raw warnings and no proof-only inference divergence, its compiled output
+    // and diagnostics match running ordinary + proof audit back-to-back.
+    // Otherwise roll back and run the ordinary pass so ordinary rejections
+    // retain precedence (#2121).
+    let checkpoint = runner::preprocess::CompiledProgramCheckpointGuard::capture();
+    let outcome = runner::preprocess::run_default_proof_pass(check_warnings, || compile_entries(entries, check_warnings));
+    let (proof_init, proof_reload) = outcome.result;
+    if proof_init.is_ok() && matches!(proof_reload, Some(Ok(()))) && !outcome.had_raw_warnings {
+      checkpoint.commit();
+      let (broad_type_errors, advisories) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
+      (proof_init, proof_reload, broad_type_errors, advisories)
+    } else {
+      let proof_warnings = std::mem::take(&mut *check_warnings.borrow_mut());
+      drop(checkpoint);
+      let (ord_init, ord_reload) = compile_entries(entries, check_warnings);
+      let (broad_type_errors, advisories) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
+      if entries_passed(&ord_init, &ord_reload, check_warnings) {
+        if proof_init.is_ok() && matches!(proof_reload, Some(Ok(()))) && proof_warnings.is_empty() {
+          (ord_init, ord_reload, broad_type_errors, advisories)
+        } else {
+          *check_warnings.borrow_mut() = proof_warnings;
+          (proof_init, proof_reload, broad_type_errors, advisories)
+        }
+      } else {
+        (ord_init, ord_reload, broad_type_errors, advisories)
+      }
+    }
+  } else {
+    let (init_result, reload_result) = compile_entries(entries, check_warnings);
+    let (broad_type_errors, advisories) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
+    (init_result, reload_result, broad_type_errors, advisories)
+  };
 
+  report_check_results(
+    entries,
+    init_result,
+    reload_result,
+    check_warnings,
+    broad_type_errors,
+    advisories,
+    emit_output,
+  )?;
+
+  Ok(started_time)
+}
+
+fn report_check_results(
+  entries: &ProgramEntries,
+  init_result: Result<(), CalcitErr>,
+  reload_result: Option<Result<(), CalcitErr>>,
+  check_warnings: &RefCell<Vec<LocatedWarning>>,
+  broad_type_errors: Vec<LocatedWarning>,
+  advisories: Vec<LocatedWarning>,
+  emit_output: bool,
+) -> Result<(), String> {
   // preprocess init_fn
   match init_result {
     Ok(_) => {
@@ -377,7 +457,7 @@ fn check_entries_before_banner(entries: &ProgramEntries, emit_output: bool, prov
     LocatedWarning::print_list(&advisories);
   }
 
-  Ok(started_time)
+  Ok(())
 }
 
 fn validate_typed_js_check_only(entries: &ProgramEntries) -> Result<(), String> {

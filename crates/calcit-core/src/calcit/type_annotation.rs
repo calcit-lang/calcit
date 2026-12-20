@@ -214,16 +214,42 @@ pub fn clear_type_slots() {
   ENTRY_TYPE_SLOTS.with(|slots| slots.borrow_mut().clear());
 }
 
-/// Rebuild declarations during a source audit, then restore the ordinary registry.
-/// Entry bindings remain active throughout the audit.
-pub(crate) fn checkpoint_type_slot_declarations() -> impl Drop {
-  struct RestoreDeclarations(HashMap<Arc<str>, Option<Arc<CalcitTypeAnnotation>>>);
-  impl Drop for RestoreDeclarations {
-    fn drop(&mut self) {
-      TYPE_SLOTS.with(|slots| *slots.borrow_mut() = std::mem::take(&mut self.0));
+pub(crate) struct TypeSlotDeclarationsCheckpoint {
+  previous: HashMap<Arc<str>, Option<Arc<CalcitTypeAnnotation>>>,
+  committed: bool,
+}
+
+impl TypeSlotDeclarationsCheckpoint {
+  pub(crate) fn commit(mut self) {
+    let previous = std::mem::take(&mut self.previous);
+    if !previous.is_empty() {
+      TYPE_SLOTS.with(|slots| {
+        let mut slots = slots.borrow_mut();
+        for (name, value) in previous {
+          slots.entry(name).or_insert(value);
+        }
+      });
+    }
+    self.committed = true;
+  }
+}
+
+impl Drop for TypeSlotDeclarationsCheckpoint {
+  fn drop(&mut self) {
+    if !self.committed {
+      TYPE_SLOTS.with(|slots| *slots.borrow_mut() = std::mem::take(&mut self.previous));
     }
   }
-  RestoreDeclarations(TYPE_SLOTS.with(|slots| std::mem::take(&mut *slots.borrow_mut())))
+}
+
+/// Rebuild declarations during a source audit, then restore the ordinary registry
+/// unless [`TypeSlotDeclarationsCheckpoint::commit`] is called.
+/// Entry bindings remain active throughout the audit.
+pub(crate) fn checkpoint_type_slot_declarations() -> TypeSlotDeclarationsCheckpoint {
+  TypeSlotDeclarationsCheckpoint {
+    previous: TYPE_SLOTS.with(|slots| std::mem::take(&mut *slots.borrow_mut())),
+    committed: false,
+  }
 }
 
 fn truncate_type_form_preview(raw: &str) -> String {

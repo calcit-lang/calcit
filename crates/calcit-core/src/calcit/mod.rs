@@ -64,7 +64,6 @@ pub use sum_type::{CalcitEnumDef, EnumVariant};
 pub use symbol::{CalcitImport, CalcitSymbolInfo, ImportInfo};
 pub use syntax_name::{CalcitSyntax, FN_TYPE_SYNTAX_NAME, LEGACY_HINT_FN_SYNTAX_NAME, SyntaxTypeSignature};
 pub use thunk::{CalcitThunk, CalcitThunkInfo};
-pub(crate) use type_annotation::checkpoint_type_slot_declarations;
 #[cfg(test)]
 pub(crate) use type_annotation::set_def_code_lookup_hook_for_test;
 pub(crate) use type_annotation::type_alias_declaration;
@@ -74,6 +73,7 @@ pub use type_annotation::{
   SchemaKind, brief_type_of_value, clear_type_slots, configure_entry_type_slots, declared_type_form, entry_type_slots,
   install_entry_type_slots, register_type_slot, resolve_type_slot, value_matches_type_annotation, with_type_annotation_warning_context,
 };
+pub(crate) use type_annotation::{TypeSlotDeclarationsCheckpoint, checkpoint_type_slot_declarations};
 pub use type_id::{CanonicalTypeIdError, CompiledAnyTypeId, canonical_type_hash, canonical_type_key};
 pub use union_def::{CalcitUnionDef, UnionMemberKind};
 
