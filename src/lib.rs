@@ -8,8 +8,8 @@ pub use calcit_core::{
 pub use calcit_cli::{call_graph_diff, call_tree, cli_args, def_diff, detailed_snapshot, effects_graph, program_diff};
 pub use calcit_core::{
   Calcit, CalcitErr, CalcitFnTypeAnnotation, CalcitProc, CalcitSyntax, CalcitTypeAnnotation, JsNamespaceSource, ProcArity,
-  ProcTypeSignature, SyntaxTypeSignature, builtins, calcit, call_stack, data, ffi_boundary, js_ffi_source, program, project_state,
-  runner, snapshot, test_support, typed_ir, typed_ir_eval, typed_ir_lint, typed_ir_opt, util,
+  ProcTypeSignature, SyntaxTypeSignature, builtins, calcit, call_stack, data, disk_cache, ffi_boundary, js_ffi_source, program,
+  project_state, runner, snapshot, test_support, typed_ir, typed_ir_eval, typed_ir_lint, typed_ir_opt, util,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

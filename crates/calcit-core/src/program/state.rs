@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock};
 
@@ -37,6 +37,15 @@ pub fn configured_feature_policy(feature: &str) -> Option<snapshot::FeaturePolic
     .expect("read active feature policy")
     .get(feature)
     .copied()
+}
+
+pub fn active_feature_policy_snapshot() -> BTreeMap<String, snapshot::FeaturePolicy> {
+  ACTIVE_FEATURE_POLICY
+    .read()
+    .expect("read active feature policy")
+    .iter()
+    .map(|(k, v)| (k.clone(), *v))
+    .collect()
 }
 
 pub fn configure_entry_target(target: Option<snapshot::SnapshotTarget>) {
@@ -422,6 +431,7 @@ impl Drop for ProgramTestStateGuard {
   fn drop(&mut self) {
     invalidate_field_write_shapes();
     crate::runner::macro_cache::clear_entries();
+    crate::disk_cache::reset_preprocess_cache_state();
     *PROGRAM_RUNTIME_DATA_STATE.write().unwrap_or_else(|error| error.into_inner()) = std::mem::take(&mut self.runtime_data);
     PROGRAM_COMPILED_DATA_STATE
       .write()

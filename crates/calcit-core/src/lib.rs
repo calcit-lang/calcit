@@ -4,6 +4,7 @@ pub mod builtins;
 pub mod calcit;
 pub mod call_stack;
 pub mod codegen;
+pub mod disk_cache;
 pub mod ffi_boundary;
 pub mod js_ffi_source;
 pub mod perceus_rc;
@@ -541,18 +542,41 @@ pub struct JsNamespaceSource {
 
 /// Load a module and report every Snapshot file and request resolution visited through its transitive module graph.
 pub fn load_module_with_sources(path: &str, base_dir: &Path, module_folder: &Path) -> Result<LoadedModuleSnapshot, String> {
+  if let Some((cached, display_paths)) = disk_cache::load_cached_module_snapshot(path, base_dir, module_folder) {
+    if !quiet_tool_output() {
+      for display_path in display_paths {
+        println!("loading: {display_path}");
+      }
+    }
+    return Ok(cached);
+  }
+
   let mut loaded = HashSet::new();
   let mut resolutions = HashMap::new();
   let mut namespace_sources = HashMap::new();
-  let snapshot = load_module_recursive(path, base_dir, module_folder, &mut loaded, &mut resolutions, &mut namespace_sources)?;
-  Ok(LoadedModuleSnapshot {
+  let mut source_hashes = std::collections::BTreeMap::new();
+  let mut display_paths = Vec::new();
+  let snapshot = load_module_recursive(
+    path,
+    base_dir,
+    module_folder,
+    &mut loaded,
+    &mut resolutions,
+    &mut namespace_sources,
+    &mut source_hashes,
+    &mut display_paths,
+  )?;
+  let result = LoadedModuleSnapshot {
     snapshot,
     source_paths: loaded,
     module_resolutions: resolutions,
     namespace_sources,
-  })
+  };
+  disk_cache::store_cached_module_snapshot(path, base_dir, module_folder, &result, source_hashes, display_paths);
+  Ok(result)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_module_recursive(
   path: &str,
   base_dir: &Path,
@@ -560,6 +584,8 @@ fn load_module_recursive(
   loaded: &mut HashSet<PathBuf>,
   resolutions: &mut HashMap<String, PathBuf>,
   namespace_sources: &mut HashMap<String, JsNamespaceSource>,
+  source_hashes: &mut std::collections::BTreeMap<String, String>,
+  display_paths: &mut Vec<String>,
 ) -> Result<snapshot::Snapshot, String> {
   let candidates = resolve_module_snapshot_candidates(path, base_dir, module_folder);
   let mut last_error: Option<String> = None;
@@ -598,6 +624,7 @@ fn load_module_recursive(
       }
     };
 
+    let raw_hash = disk_cache::md5_hex(content.as_bytes());
     strip_shebang(&mut content);
     let data = match cirru_edn::parse(&content) {
       Ok(data) => data,
@@ -611,6 +638,9 @@ fn load_module_recursive(
       Ok(mut snapshot) => {
         if !loaded.insert(fullpath.clone()) {
           return Ok(snapshot);
+        }
+        if let Ok(canon) = fs::canonicalize(&fullpath) {
+          source_hashes.insert(canon.to_string_lossy().into_owned(), raw_hash);
         }
 
         let root = fullpath
@@ -641,11 +671,20 @@ fn load_module_recursive(
 
         let dependencies = snapshot.active_entry()?.modules.clone();
         for dependency in dependencies {
-          let dependency_snapshot =
-            load_module_recursive(&dependency, base_dir, module_folder, loaded, resolutions, namespace_sources)?;
+          let dependency_snapshot = load_module_recursive(
+            &dependency,
+            base_dir,
+            module_folder,
+            loaded,
+            resolutions,
+            namespace_sources,
+            source_hashes,
+            display_paths,
+          )?;
           merge_module_files(&mut snapshot, &dependency_snapshot, &dependency)?;
         }
 
+        display_paths.push(display_path.clone());
         if !quiet_tool_output() {
           println!("loading: {display_path}");
         }

@@ -138,6 +138,11 @@ pub fn register_type_slot(name: Arc<str>) -> Result<(), String> {
   })
 }
 
+/// Number of currently declared type slots in this thread's registry.
+pub(crate) fn declared_type_slots_len() -> usize {
+  TYPE_SLOTS.with(|slots| slots.borrow().len())
+}
+
 /// Replace entry-level type-slot bindings with a validated configuration map.
 /// Values are full `namespace/definition` paths, or `:dynamic` for an explicit opt-out.
 pub fn configure_entry_type_slots(bindings: &HashMap<String, String>) -> Result<(), String> {

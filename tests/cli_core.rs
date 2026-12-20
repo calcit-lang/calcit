@@ -6,6 +6,8 @@ mod cirru_parse_edn_cli;
 mod cli_stdout;
 #[path = "cli_core/deprecated_aliases_cli.rs"]
 mod deprecated_aliases_cli;
+#[path = "cli_core/disk_preprocess_cache_cli.rs"]
+mod disk_preprocess_cache_cli;
 #[path = "cli_core/encode_map_as_cli.rs"]
 mod encode_map_as_cli;
 #[path = "cli_core/ffi_evidence_cli.rs"]
