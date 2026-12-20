@@ -55,14 +55,20 @@ pub struct QuerySchemaCommand {
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "type")]
-/// inspect a type and list methods available through static dispatch metadata
+/// inspect a type, its traits/shape, or a trait's implementors and methods
 pub struct QueryTypeCommand {
-  /// builtin type annotation (e.g. 'Number or ":: 'List 'Number") or namespace/definition
+  /// type annotation (e.g. Number, "List Number"), core trait (e.g. Countable), or namespace/definition (e.g. calcit.core/Countable)
   #[argh(positional)]
   pub target: String,
   /// output format: Markdown-compatible human (default), edn, or json
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,
+  /// omit empty fields and verbose detail strings; print a compact table in human output
+  #[argh(switch)]
+  pub compact: bool,
+  /// case-insensitive substring filter on method names (e.g. map)
+  #[argh(option)]
+  pub filter: Option<String>,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]

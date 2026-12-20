@@ -73,7 +73,8 @@ pub use self::method_resolution::{
   static_method_descriptors,
 };
 pub use self::method_resolution::{
-  find_trait_field_type, resolve_runtime_method_callable, resolve_static_trait_callable, type_statically_implements_trait,
+  find_trait_field_type, resolve_runtime_method_callable, resolve_static_trait_callable, static_implemented_traits,
+  type_statically_implements_trait,
 };
 pub use self::nominal_checks::{PerceusRefSafeModeGuard, perceus_ref_safe_mode};
 pub(crate) use self::nominal_checks::{

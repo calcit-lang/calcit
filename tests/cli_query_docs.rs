@@ -6,5 +6,7 @@ mod docs_embedded_offline_cli;
 mod query_entry_cli;
 #[path = "cli_query_docs/query_type_at_cli.rs"]
 mod query_type_at_cli;
+#[path = "cli_query_docs/query_type_topology_cli.rs"]
+mod query_type_topology_cli;
 #[path = "cli_query_docs/query_usages_cli.rs"]
 mod query_usages_cli;

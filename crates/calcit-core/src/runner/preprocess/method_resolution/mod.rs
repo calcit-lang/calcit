@@ -29,7 +29,7 @@ pub(super) use dispatch::{
   is_builtin_method_candidate, is_dynamic_annotation, is_trait_annotation, reachable_dispatch_traits, resolve_core_impls,
   resolve_impl_method, resolve_trait_method, selected_trait_method, trait_list_for_receiver, trait_list_from_type,
 };
-pub use dispatch::{find_trait_field_type, type_statically_implements_trait};
+pub use dispatch::{find_trait_field_type, static_implemented_traits, type_statically_implements_trait};
 
 pub(super) use inlining::{
   build_inlined_call, bundled_predicate_guards, lower_static_struct_assoc, pick_callable_from_method_entry,
