@@ -37,13 +37,15 @@ fn owned_definition_context_restores_caller_evidence_and_permissions_on_unwind()
     let _form = tail_context::DepthGuard::enter();
     tail_context::peek_for_current().and_then(|expected| expected.callback)
   };
-  CURRENT_FN_FEATURES.with(|cell| *cell.borrow_mut() = Some(Arc::new(HashSet::from([EdnTag::from("js-ffi")]))));
-  HOST_NULLISH_RETURN_FORMS.with(|cell| *cell.borrow_mut() = HashSet::from([1usize]));
+  session::with_session(|s| {
+    *s.lexical.current_fn_features.borrow_mut() = Some(Arc::new(HashSet::from([EdnTag::from("js-ffi")])));
+    *s.lexical.host_nullish_return_forms.borrow_mut() = HashSet::from([1usize]);
+  });
   let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     let _owned = DefinitionContextScope::enter("tests.context", "owned", &Calcit::Nil);
     assert!(offered_callback().is_none());
-    assert!(CURRENT_FN_FEATURES.with(|cell| cell.borrow().is_none()));
-    assert!(HOST_NULLISH_RETURN_FORMS.with(|cell| cell.borrow().is_empty()));
+    assert!(session::with_session(|s| s.lexical.current_fn_features.borrow().is_none()));
+    assert!(session::with_session(|s| s.lexical.host_nullish_return_forms.borrow().is_empty()));
     panic!("exercise owned-context unwinding");
   }));
   assert!(result.is_err());
@@ -51,13 +53,14 @@ fn owned_definition_context_restores_caller_evidence_and_permissions_on_unwind()
   assert!(restored.member_inputs);
   assert!(restored.immediate);
   assert!(Arc::ptr_eq(&restored.signature, &signature));
-  assert!(CURRENT_FN_FEATURES.with(|cell| {
-    cell
+  assert!(session::with_session(|s| {
+    s.lexical
+      .current_fn_features
       .borrow()
       .as_ref()
       .is_some_and(|features| features.contains(&EdnTag::from("js-ffi")))
   }));
-  assert!(HOST_NULLISH_RETURN_FORMS.with(|cell| cell.borrow().contains(&1)));
+  assert!(session::with_session(|s| s.lexical.host_nullish_return_forms.borrow().contains(&1)));
 }
 
 #[test]
@@ -107,7 +110,7 @@ fn snapshot_source_trace_retains_unlocated_reader_heads_and_comment_indexes() {
   let duplicate = vec![call.clone(), call.clone()];
   assert!(unique_source_expression_at_path(&duplicate, ns, def, &[]).is_none());
   assert!(warnings.borrow().is_empty());
-  assert!(SOURCE_EXPRESSION_TRACE.with(|trace| trace.borrow().is_none()));
+  assert!(session::with_session(|s| s.audit.source_expression_trace.borrow().is_none()));
 }
 
 #[test]
@@ -832,8 +835,10 @@ fn reentrant_capture_recheck_discards_duplicate_body_warnings() {
   struct RestoreTraces(Option<SourceExpressionTrace>, Option<Vec<ResolvedSourceUsage>>);
   impl Drop for RestoreTraces {
     fn drop(&mut self) {
-      SOURCE_EXPRESSION_TRACE.with(|trace| trace.replace(self.0.take()));
-      RESOLVED_SOURCE_USAGE_TRACE.with(|trace| trace.replace(self.1.take()));
+      session::with_session(|s| {
+        s.audit.source_expression_trace.replace(self.0.take());
+        s.audit.resolved_source_usage_trace.replace(self.1.take());
+      });
     }
   }
   let mut trace = SourceExpressionTrace::default();
@@ -846,10 +851,12 @@ fn reentrant_capture_recheck_discards_duplicate_body_warnings() {
       );
     }
   }
-  let _traces = RestoreTraces(
-    SOURCE_EXPRESSION_TRACE.with(|cell| cell.replace(Some(trace))),
-    RESOLVED_SOURCE_USAGE_TRACE.with(|cell| cell.replace(Some(vec![]))),
-  );
+  let _traces = session::with_session(|s| {
+    RestoreTraces(
+      s.audit.source_expression_trace.replace(Some(trace)),
+      s.audit.resolved_source_usage_trace.replace(Some(vec![])),
+    )
+  });
   let warnings = RefCell::new(vec![LocatedWarning::new(
     "prior warning".to_owned(),
     NodeLocation::new(ns.into(), def.into(), Arc::new(vec![])),
@@ -914,14 +921,15 @@ fn reentrant_capture_recheck_discards_duplicate_body_warnings() {
     1,
     "unlocated body warnings must not be emitted twice: {warnings:?}"
   );
-  SOURCE_EXPRESSION_TRACE.with(|trace| {
-    let trace = trace.borrow();
+  session::with_session(|s| {
+    let trace = s.audit.source_expression_trace.borrow();
     let evidence = &trace.as_ref().expect("active query trace").expressions;
     unique_source_expression_at_path(evidence, ns, def, &[5]).expect("the replay's assignment has one original source identity");
   });
-  RESOLVED_SOURCE_USAGE_TRACE.with(|trace| {
+  session::with_session(|s| {
     assert_eq!(
-      trace
+      s.audit
+        .resolved_source_usage_trace
         .borrow()
         .as_ref()
         .unwrap()
@@ -2337,15 +2345,19 @@ struct ProjectNamespacesGuard {
 
 impl ProjectNamespacesGuard {
   fn new(namespaces: &[&str]) -> Self {
-    let previous = TEST_PROJECT_NAMESPACES
-      .with(|current| std::mem::replace(&mut *current.borrow_mut(), namespaces.iter().map(|ns| Arc::from(*ns)).collect()));
+    let previous = session::with_session(|s| {
+      std::mem::replace(
+        &mut *s.audit.test_project_namespaces.borrow_mut(),
+        namespaces.iter().map(|ns| Arc::from(*ns)).collect(),
+      )
+    });
     Self { previous }
   }
 }
 
 impl Drop for ProjectNamespacesGuard {
   fn drop(&mut self) {
-    TEST_PROJECT_NAMESPACES.with(|current| *current.borrow_mut() = std::mem::take(&mut self.previous));
+    session::with_session(|s| *s.audit.test_project_namespaces.borrow_mut() = std::mem::take(&mut self.previous));
   }
 }
 
@@ -2387,14 +2399,19 @@ impl CurrentFnFeaturesGuard {
   }
 
   fn with(feature: &str) -> Self {
-    let previous = CURRENT_FN_FEATURES.with(|cell| cell.borrow_mut().replace(Arc::new(HashSet::from([EdnTag::new(feature)]))));
+    let previous = session::with_session(|s| {
+      s.lexical
+        .current_fn_features
+        .borrow_mut()
+        .replace(Arc::new(HashSet::from([EdnTag::new(feature)])))
+    });
     Self { previous }
   }
 }
 
 impl Drop for CurrentFnFeaturesGuard {
   fn drop(&mut self) {
-    CURRENT_FN_FEATURES.with(|cell| *cell.borrow_mut() = self.previous.take());
+    session::with_session(|s| *s.lexical.current_fn_features.borrow_mut() = self.previous.take());
   }
 }
 
@@ -3363,17 +3380,26 @@ fn rejects_retired_any_type_alias_in_special_forms_while_keeping_any_box_and_dyn
 fn function_features_scope_restores_parent_after_unwinding() {
   let _guard = lock_preprocess_test_state();
   let _parent = CurrentFnFeaturesGuard::js_ffi();
-  let previous = CURRENT_FN_FEATURES.with(|cell| cell.borrow().clone());
+  let previous = session::with_session(|s| s.lexical.current_fn_features.borrow().clone());
   let panic = std::panic::catch_unwind(|| {
     let _scope = FunctionFeaturesScope {
-      previous: CURRENT_FN_FEATURES.with(|cell| cell.replace(Some(Arc::new(HashSet::new())))),
+      previous: session::with_session(|s| s.lexical.current_fn_features.replace(Some(Arc::new(HashSet::new())))),
     };
-    assert!(CURRENT_FN_FEATURES.with(|cell| cell.borrow().as_ref().unwrap().is_empty()));
+    assert!(session::with_session(|s| s
+      .lexical
+      .current_fn_features
+      .borrow()
+      .as_ref()
+      .unwrap()
+      .is_empty()));
     panic!("feature cleanup probe");
   });
   assert!(panic.is_err());
-  CURRENT_FN_FEATURES.with(|cell| {
-    assert!(Arc::ptr_eq(cell.borrow().as_ref().unwrap(), previous.as_ref().unwrap()));
+  session::with_session(|s| {
+    assert!(Arc::ptr_eq(
+      s.lexical.current_fn_features.borrow().as_ref().unwrap(),
+      previous.as_ref().unwrap()
+    ));
   });
 }
 

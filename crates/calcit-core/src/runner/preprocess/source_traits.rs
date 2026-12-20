@@ -2,7 +2,8 @@ use std::sync::Weak;
 
 use super::*;
 
-struct CachedSourceTrait {
+#[derive(Clone)]
+pub(super) struct CachedSourceTrait {
   code_weak: Weak<crate::calcit::CalcitList>,
   import_fp: u64,
   result: Option<CalcitTrait>,
@@ -40,15 +41,11 @@ pub(super) fn resolve_trait_def_from_source_code(code: &Calcit, file_ns: &str) -
 }
 
 pub fn lookup_source_backed_trait_def(ns: &str, def: &str) -> Option<CalcitTrait> {
-  thread_local! {
-    static ACTIVE_SOURCE_TRAITS: RefCell<Vec<(String, String)>> = const { RefCell::new(vec![]) };
-    static SOURCE_TRAIT_CACHE: RefCell<HashMap<usize, CachedSourceTrait>> = RefCell::new(HashMap::new());
-  }
   // A requires cycle is reported by the declaration check; resolution stops
   // at the repeated origin instead of recursing without bound.
   let key = (ns.to_owned(), def.to_owned());
-  let is_outer = ACTIVE_SOURCE_TRAITS.with(|active| {
-    let active = active.borrow();
+  let is_outer = session::with_session(|s| {
+    let active = s.caches.active_source_traits.borrow();
     if active.contains(&key) {
       return None;
     }
@@ -59,8 +56,8 @@ pub fn lookup_source_backed_trait_def(ns: &str, def: &str) -> Option<CalcitTrait
   if let Some(items) = cache_key {
     let ptr = Arc::as_ptr(items) as usize;
     let import_fp = ns_import_map_fingerprint(ns);
-    if let Some(hit) = SOURCE_TRAIT_CACHE.with(|cache| {
-      let cache = cache.borrow();
+    if let Some(hit) = session::with_session(|s| {
+      let cache = s.caches.source_trait_cache.borrow();
       cache.get(&ptr).and_then(|entry| {
         if entry.import_fp == import_fp && entry.code_weak.upgrade().is_some() {
           Some(entry.result.clone())
@@ -72,10 +69,10 @@ pub fn lookup_source_backed_trait_def(ns: &str, def: &str) -> Option<CalcitTrait
       return hit;
     }
   }
-  ACTIVE_SOURCE_TRAITS.with(|active| active.borrow_mut().push(key));
+  session::with_session(|s| s.caches.active_source_traits.borrow_mut().push(key));
   let resolved = resolve_trait_def_from_source_code(&code, ns);
-  ACTIVE_SOURCE_TRAITS.with(|active| {
-    active.borrow_mut().pop();
+  session::with_session(|s| {
+    s.caches.active_source_traits.borrow_mut().pop();
   });
   if let Some(items) = cache_key {
     // Only cache leaf traits (no `requires` parents) or traits whose parents
@@ -85,8 +82,8 @@ pub fn lookup_source_backed_trait_def(ns: &str, def: &str) -> Option<CalcitTrait
     if !has_requires {
       let ptr = Arc::as_ptr(items) as usize;
       let import_fp = ns_import_map_fingerprint(ns);
-      SOURCE_TRAIT_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
+      session::with_session(|s| {
+        let mut cache = s.caches.source_trait_cache.borrow_mut();
         if cache.len() >= 1024 {
           cache.retain(|_, entry| entry.code_weak.strong_count() > 0);
           if cache.len() >= 1024 {

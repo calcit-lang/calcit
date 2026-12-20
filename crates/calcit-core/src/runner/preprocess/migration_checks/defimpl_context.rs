@@ -50,10 +50,6 @@ pub(in crate::runner::preprocess) struct DefimplMethodContext {
   pub(in crate::runner::preprocess) methods: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
 }
 
-thread_local! {
-  pub(in crate::runner::preprocess) static DEFIMPL_METHOD_CONTEXT: RefCell<Option<Arc<DefimplMethodContext>>> = const { RefCell::new(None) };
-}
-
 pub(in crate::runner::preprocess) struct DefimplContextScope {
   previous: Option<Arc<DefimplMethodContext>>,
 }
@@ -61,14 +57,14 @@ pub(in crate::runner::preprocess) struct DefimplContextScope {
 impl DefimplContextScope {
   pub(in crate::runner::preprocess) fn enter(context: Option<Arc<DefimplMethodContext>>) -> Self {
     Self {
-      previous: DEFIMPL_METHOD_CONTEXT.with(|cell| cell.replace(context)),
+      previous: session::with_session(|s| s.flags.defimpl_method_context.replace(context)),
     }
   }
 }
 
 impl Drop for DefimplContextScope {
   fn drop(&mut self) {
-    DEFIMPL_METHOD_CONTEXT.with(|cell| *cell.borrow_mut() = self.previous.take());
+    session::with_session(|s| *s.flags.defimpl_method_context.borrow_mut() = self.previous.take());
   }
 }
 

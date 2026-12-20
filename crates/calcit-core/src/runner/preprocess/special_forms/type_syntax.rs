@@ -17,7 +17,7 @@ pub(super) fn should_emit_legacy_syntax_advisory(head_ns: &str, file_ns: &str) -
   head_ns != calcit::CORE_NS
     && !is_core_or_replay_ns(file_ns)
     && should_emit_project_source_lint(file_ns)
-    && !IN_LET_LAMBDA_RECHECK.with(Cell::get)
+    && !session::with_session(|s| s.flags.in_let_lambda_recheck.get())
     && !in_case_body_verification()
 }
 

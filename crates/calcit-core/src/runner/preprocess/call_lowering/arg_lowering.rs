@@ -417,8 +417,9 @@ fn try_preprocess_defimpl_method_pair(
   let Some(Calcit::Tag(method_tag)) = pair_items.get(1) else {
     return Ok(None);
   };
-  let Some(expected_fn) = DEFIMPL_METHOD_CONTEXT.with(|cell| {
-    cell
+  let Some(expected_fn) = session::with_session(|s| {
+    s.flags
+      .defimpl_method_context
       .borrow()
       .as_ref()
       .and_then(|defimpl_ctx| defimpl_ctx.methods.get(method_tag.ref_str()).cloned())

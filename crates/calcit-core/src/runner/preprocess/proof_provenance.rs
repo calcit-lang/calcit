@@ -2,12 +2,8 @@
 use super::*;
 use crate::calcit::CalcitErrProvenance;
 
-type BindingKey = (Arc<str>, Arc<str>, Arc<str>);
-type Evidence = Vec<CalcitErrProvenance>;
-
-thread_local! {
-  static BINDINGS: RefCell<HashMap<BindingKey, Evidence>> = RefCell::new(HashMap::new());
-}
+pub(super) type BindingKey = (Arc<str>, Arc<str>, Arc<str>);
+pub(super) type Evidence = Vec<CalcitErrProvenance>;
 
 /// Restore lexical bindings on success, rejection and unwinding.
 pub(super) struct BindingScope(Vec<(BindingKey, Option<Evidence>)>);
@@ -35,15 +31,15 @@ impl BindingScope {
   }
 
   fn install(&mut self, key: BindingKey, evidence: Evidence) {
-    let previous = BINDINGS.with(|bindings| bindings.borrow_mut().insert(key.clone(), evidence));
+    let previous = session::with_session(|s| s.evidence.proof_provenance_bindings.borrow_mut().insert(key.clone(), evidence));
     self.0.push((key, previous));
   }
 }
 
 impl Drop for BindingScope {
   fn drop(&mut self) {
-    BINDINGS.with(|bindings| {
-      let mut bindings = bindings.borrow_mut();
+    session::with_session(|s| {
+      let mut bindings = s.evidence.proof_provenance_bindings.borrow_mut();
       for (key, previous) in self.0.drain(..).rev() {
         if let Some(previous) = previous {
           bindings.insert(key, previous);
@@ -98,8 +94,9 @@ fn walk(
   match value {
     Calcit::Local(local) => {
       if follow_binding
-        && let Some(evidence) = BINDINGS.with(|bindings| {
-          bindings
+        && let Some(evidence) = session::with_session(|s| {
+          s.evidence
+            .proof_provenance_bindings
             .borrow()
             .get(&(local.info.at_ns.clone(), local.info.at_def.clone(), local.sym.clone()))
             .cloned()

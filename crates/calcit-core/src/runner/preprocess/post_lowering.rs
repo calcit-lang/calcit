@@ -94,10 +94,6 @@ pub(super) struct RewriteEvidence {
   location: Option<NodeLocation>,
 }
 
-thread_local! {
-  static FRAMES: RefCell<Vec<Vec<RewriteEvidence>>> = const { RefCell::new(Vec::new()) };
-}
-
 /// Whether the validation pass is switched on.
 pub(super) fn enabled() -> bool {
   static ON: LazyLock<bool> = LazyLock::new(|| std::env::var("CALCIT_LINT_CORE").is_ok_and(|value| value == "1"));
@@ -120,14 +116,14 @@ impl Scope {
   pub(super) fn enter() -> Self {
     let active = enabled();
     if active {
-      FRAMES.with(|frames| frames.borrow_mut().push(Vec::new()));
+      session::with_session(|s| s.evidence.post_lowering_frames.borrow_mut().push(Vec::new()));
     }
     Self { active }
   }
 
   pub(super) fn checkpoint() -> Option<Checkpoint> {
-    FRAMES.with(|frames| {
-      let frames = frames.borrow();
+    session::with_session(|s| {
+      let frames = s.evidence.post_lowering_frames.borrow();
       frames.last().map(|frame| Checkpoint {
         depth: frames.len(),
         len: frame.len(),
@@ -138,8 +134,8 @@ impl Scope {
   /// Drop evidence of a discarded traversal without touching its caller's frame.
   pub(super) fn rollback(checkpoint: Option<Checkpoint>) {
     if let Some(checkpoint) = checkpoint {
-      FRAMES.with(|frames| {
-        let mut frames = frames.borrow_mut();
+      session::with_session(|s| {
+        let mut frames = s.evidence.post_lowering_frames.borrow_mut();
         assert_eq!(frames.len(), checkpoint.depth, "rewrite rollback must stay in its definition frame");
         frames.last_mut().expect("checkpoint retains its frame").truncate(checkpoint.len);
       });
@@ -152,15 +148,15 @@ impl Scope {
       return Vec::new();
     }
     self.active = false;
-    FRAMES.with(|frames| frames.borrow_mut().pop().unwrap_or_default())
+    session::with_session(|s| s.evidence.post_lowering_frames.borrow_mut().pop().unwrap_or_default())
   }
 }
 
 impl Drop for Scope {
   fn drop(&mut self) {
     if self.active {
-      FRAMES.with(|frames| {
-        frames.borrow_mut().pop();
+      session::with_session(|s| {
+        s.evidence.post_lowering_frames.borrow_mut().pop();
       });
     }
   }
@@ -209,8 +205,8 @@ pub(super) fn record_rewrite_with_expected_type(
     after_evidence,
     location: source_location.or_else(|| find_calcit_location_matching(&before, |_| true)),
   };
-  FRAMES.with(|frames| {
-    if let Some(frame) = frames.borrow_mut().last_mut() {
+  session::with_session(|s| {
+    if let Some(frame) = s.evidence.post_lowering_frames.borrow_mut().last_mut() {
       frame.push(evidence);
     }
   });
@@ -839,16 +835,16 @@ mod tests {
       after_evidence: NodeTypeEvidence::Typed(number()),
       location: None,
     };
-    assert!(FRAMES.with(|frames| frames.borrow().is_empty()));
-    FRAMES.with(|frames| frames.borrow_mut().push(vec![evidence(1.0)]));
+    assert!(session::with_session(|s| s.evidence.post_lowering_frames.borrow().is_empty()));
+    session::with_session(|s| s.evidence.post_lowering_frames.borrow_mut().push(vec![evidence(1.0)]));
     let outer = Scope { active: true };
     let checkpoint = Scope::checkpoint();
-    FRAMES.with(|frames| frames.borrow_mut().last_mut().unwrap().push(evidence(2.0)));
-    FRAMES.with(|frames| frames.borrow_mut().push(vec![evidence(3.0)]));
+    session::with_session(|s| s.evidence.post_lowering_frames.borrow_mut().last_mut().unwrap().push(evidence(2.0)));
+    session::with_session(|s| s.evidence.post_lowering_frames.borrow_mut().push(vec![evidence(3.0)]));
     let nested = Scope { active: true };
     let nested_evidence = nested.finish();
     Scope::rollback(checkpoint);
-    FRAMES.with(|frames| frames.borrow_mut().last_mut().unwrap().push(evidence(4.0)));
+    session::with_session(|s| s.evidence.post_lowering_frames.borrow_mut().last_mut().unwrap().push(evidence(4.0)));
     let retained = outer.finish();
     assert_eq!(nested_evidence.len(), 1);
     assert_eq!(nested_evidence[0].after_form, Calcit::Number(3.0));

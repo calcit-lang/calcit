@@ -1327,8 +1327,9 @@ pub(super) fn body_contains_recur(expr: &Calcit) -> bool {
 
 pub(super) fn helper_body_has_recursive_edge(body: &Calcit) -> bool {
   let deps = program::collect_compiled_deps(body);
-  let cyclic = PREPROCESS_COMPILE_GUARD.with(|guard| {
-    guard
+  let cyclic = session::with_session(|s| {
+    s.flags
+      .preprocess_compile_guard
       .borrow()
       .iter()
       .any(|(ns, def)| program::lookup_def_id(ns, def).is_some_and(|id| deps.contains(&id)))

@@ -117,9 +117,9 @@ pub(super) fn preprocess_generated_specialization(
   call_stack: &CallStackList,
 ) -> Result<Calcit, CalcitErr> {
   let generated_warnings = RefCell::new(vec![]);
-  let outer = IN_GENERATED_SPECIALIZATION.with(|flag| flag.replace(true));
+  let outer = session::with_session(|s| s.flags.in_generated_specialization.replace(true));
   let result = preprocess_expr(expanded, scope_defs, scope_types, file_ns, &generated_warnings, call_stack);
-  IN_GENERATED_SPECIALIZATION.with(|flag| flag.set(outer));
+  session::with_session(|s| s.flags.in_generated_specialization.set(outer));
   result
 }
 
@@ -134,31 +134,22 @@ pub(super) struct OutsideGeneratedSpecialization {
 
 impl OutsideGeneratedSpecialization {
   pub(super) fn enter() -> Self {
-    Self {
-      outer_generated: IN_GENERATED_SPECIALIZATION.with(|flag| flag.replace(false)),
-      outer_recheck: IN_LET_LAMBDA_RECHECK.with(|flag| flag.replace(false)),
-      outer_case_verification: IN_CASE_BODY_VERIFICATION.with(|flag| flag.replace(false)),
-    }
+    session::with_session(|s| Self {
+      outer_generated: s.flags.in_generated_specialization.replace(false),
+      outer_recheck: s.flags.in_let_lambda_recheck.replace(false),
+      outer_case_verification: s.flags.in_case_body_verification.replace(false),
+    })
   }
 }
 
 impl Drop for OutsideGeneratedSpecialization {
   fn drop(&mut self) {
-    IN_GENERATED_SPECIALIZATION.with(|flag| flag.set(self.outer_generated));
-    IN_LET_LAMBDA_RECHECK.with(|flag| flag.set(self.outer_recheck));
-    IN_CASE_BODY_VERIFICATION.with(|flag| flag.set(self.outer_case_verification));
+    session::with_session(|s| {
+      s.flags.in_generated_specialization.set(self.outer_generated);
+      s.flags.in_let_lambda_recheck.set(self.outer_recheck);
+      s.flags.in_case_body_verification.set(self.outer_case_verification);
+    });
   }
-}
-
-thread_local! {
-  /// Set while a compiler-generated specialization is preprocessed. Its
-  /// synthetic guards (such as `nil?` on an Option) are not user code and
-  /// must not raise blocking diagnostics.
-  pub(super) static IN_GENERATED_SPECIALIZATION: Cell<bool> = const { Cell::new(false) };
-  /// Set while `recheck_let_lambda_call` re-preprocesses an already-checked lambda
-  /// body under one call's argument types (#1655). Suppresses body-level migration
-  /// advisories from leaking into global `ADVISORIES` for polymorphic lambdas.
-  pub(super) static IN_LET_LAMBDA_RECHECK: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(super) fn generated_optional_value(value: Calcit, file_ns: &str) -> Calcit {

@@ -344,8 +344,9 @@ pub(super) fn require_js_ffi_feature(
     return Ok(());
   }
 
-  let has_ffi = CURRENT_FN_FEATURES.with(|cell| {
-    cell
+  let has_ffi = session::with_session(|s| {
+    s.lexical
+      .current_fn_features
       .borrow()
       .as_ref()
       .is_some_and(|features| features.contains(&EdnTag::new("js-ffi")))
@@ -1041,8 +1042,9 @@ pub(super) fn current_function_has_erased_cache_feature() -> bool {
 const ERASED_CACHE_FEATURE: &str = "erased-cache";
 
 fn current_function_has_feature(name: &str) -> bool {
-  CURRENT_FN_FEATURES.with(|cell| {
-    cell
+  session::with_session(|s| {
+    s.lexical
+      .current_fn_features
       .borrow()
       .as_ref()
       .is_some_and(|features| features.iter().any(|feature| feature.ref_str() == name))
@@ -1149,8 +1151,12 @@ mod tests {
     assert_eq!(missing_feature_err.code.as_deref(), Some("E_JS_FFI_FEATURE_REQUIRED"));
     assert!(missing_feature_err.msg.contains("try-js-cast requires a lexical :js-ffi feature"));
 
-    let non_trait_err = CURRENT_FN_FEATURES.with(|cell| {
-      let prev = cell.replace(Some(Arc::new(HashSet::from([EdnTag::new("js-ffi")]))));
+    let non_trait_err = {
+      let prev = session::with_session(|s| {
+        s.lexical
+          .current_fn_features
+          .replace(Some(Arc::new(HashSet::from([EdnTag::new("js-ffi")]))))
+      });
       let result = preprocess_js_cast(
         CalcitSyntax::TryJsCast,
         "app.main",
@@ -1169,9 +1175,9 @@ mod tests {
         ),
         &mut ctx,
       );
-      cell.replace(prev);
+      session::with_session(|s| s.lexical.current_fn_features.replace(prev));
       result.expect_err("try-js-cast targeting primitive Number must fail")
-    });
+    };
     assert_eq!(non_trait_err.code.as_deref(), Some("E_JS_FFI_CONTRACT"));
     assert!(
       non_trait_err
@@ -1246,17 +1252,21 @@ mod tests {
     .expect_err("try-js without lexical :js-ffi must fail");
     assert_eq!(missing_feature_err.code.as_deref(), Some("E_JS_FFI_FEATURE_REQUIRED"));
 
-    let lowered = CURRENT_FN_FEATURES.with(|cell| {
-      let prev = cell.replace(Some(Arc::new(HashSet::from([EdnTag::new("js-ffi")]))));
+    let lowered = {
+      let prev = session::with_session(|s| {
+        s.lexical
+          .current_fn_features
+          .replace(Some(Arc::new(HashSet::from([EdnTag::new("js-ffi")]))))
+      });
       let result = preprocess_try_js(
         CalcitSyntax::TryJs,
         "app.main",
         &CalcitList::from(&[Calcit::Number(42.0)][..]),
         &mut ctx,
       );
-      cell.replace(prev);
+      session::with_session(|s| s.lexical.current_fn_features.replace(prev));
       result.expect("try-js with :js-ffi must preprocess")
-    });
+    };
     let inferred = super::super::type_inference::infer_static_type_from_expr(&lowered).expect("try-js static type");
     assert!(
       matches!(

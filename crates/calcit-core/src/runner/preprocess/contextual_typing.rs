@@ -94,10 +94,10 @@ impl DefinitionContextScope {
       _generated: OutsideGeneratedSpecialization::enter(),
       _tail: offer_callback(context),
       _features: FunctionFeaturesScope {
-        previous: CURRENT_FN_FEATURES.with(|cell| cell.replace(None)),
+        previous: session::with_session(|s| s.lexical.current_fn_features.replace(None)),
       },
       _open_reason: FunctionOpenReasonScope {
-        previous: CURRENT_FN_OPEN_REASON.with(|cell| cell.replace(None)),
+        previous: session::with_session(|s| s.lexical.current_fn_open_reason.replace(None)),
       },
       _host_nullish: HostNullishReturnScope::enter(HashSet::new()),
     }
@@ -589,7 +589,7 @@ pub(super) fn contextual_literal_type(expr: &Calcit, expected: &Arc<CalcitTypeAn
 
 /// Assertion audits and migration scans need the same generic callback bindings as strict checking.
 pub(super) fn contextual_generic_typing_enabled() -> bool {
-  strict_types_enabled() || REQUIRE_ASSERTION_PROOF.with(Cell::get) || CONTEXTUAL_GENERIC_TYPING.get()
+  strict_types_enabled() || session::with_session(|s| s.audit.require_assertion_proof.get() || s.audit.contextual_generic_typing.get())
 }
 
 pub(super) fn output_only_callback_generics(
@@ -689,8 +689,9 @@ pub(super) fn preprocess_immediate_call_context(
       let Some(index) = deferred_let_lambda_index(sym, scope_types) else {
         return Ok(None);
       };
-      let matches_call = DEFERRED_LET_LAMBDAS.with(|stack| {
-        let entry = &stack.borrow()[index];
+      let matches_call = session::with_session(|s| {
+        let stack = s.flags.deferred_let_lambdas.borrow();
+        let entry = &stack[index];
         entry.direct_call && entry.lambda.arity == xs.len() - 1
       });
       if !matches_call || matches!(xs.get(1), Some(Calcit::Method(..))) {

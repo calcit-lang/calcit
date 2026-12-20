@@ -1,10 +1,10 @@
 //! Body `hint-fn` declarations that repeat the signature a lambda already
 //! receives from its call context (#2636).
 
-use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
+use super::session;
 use crate::calcit::{CalcitFnTypeAnnotation, CalcitTypeAnnotation, NodeLocation};
 
 /// One redundant `hint-fn` form, by definition and source coordinate.
@@ -17,25 +17,21 @@ pub struct RedundantHintSite {
 
 static SITES: Mutex<BTreeSet<RedundantHintSite>> = Mutex::new(BTreeSet::new());
 
-thread_local! {
-  static SUPPRESSED: Cell<bool> = const { Cell::new(false) };
-}
-
 /// Run `f` without recording redundant hints (used for speculative replays
 /// and self-specialized fold retries).
 pub(super) fn with_suppressed<R>(f: impl FnOnce() -> R) -> R {
   struct Restore(bool);
   impl Drop for Restore {
     fn drop(&mut self) {
-      SUPPRESSED.with(|flag| flag.set(self.0));
+      session::with_session(|s| s.audit.redundant_hint_suppressed.set(self.0));
     }
   }
-  let _restore = Restore(SUPPRESSED.with(|flag| flag.replace(true)));
+  let _restore = Restore(session::with_session(|s| s.audit.redundant_hint_suppressed.replace(true)));
   f()
 }
 
 pub(super) fn is_suppressed() -> bool {
-  SUPPRESSED.with(Cell::get)
+  session::with_session(|s| s.audit.redundant_hint_suppressed.get())
 }
 
 /// How much of a written body hint the expected callback contract repeats.

@@ -281,8 +281,8 @@ pub(super) fn enter_defn_feature_scopes(
 ) -> (Option<Arc<HashSet<EdnTag>>>, FunctionFeaturesScope, FunctionOpenReasonScope) {
   // Set current function features for FFI permission checks during body preprocessing.
   // Save previous state for restoration after the function body is processed.
-  let prev_features = CURRENT_FN_FEATURES.with(|cell| {
-    let mut guard = cell.borrow_mut();
+  let prev_features = session::with_session(|s| {
+    let mut guard = s.lexical.current_fn_features.borrow_mut();
     let old = guard.take();
     let mut current = match def_schema {
       CalcitTypeAnnotation::Macro(signature) => Some(signature.features.clone()),
@@ -313,8 +313,8 @@ pub(super) fn enter_defn_feature_scopes(
   let feature_scope = FunctionFeaturesScope {
     previous: prev_features.clone(),
   };
-  let prev_open_reason = CURRENT_FN_OPEN_REASON.with(|cell| {
-    let mut guard = cell.borrow_mut();
+  let prev_open_reason = session::with_session(|s| {
+    let mut guard = s.lexical.current_fn_open_reason.borrow_mut();
     let old = guard.take();
     let own = effective_fn_schema.and_then(|fn_annot| fn_annot.open_reason.0);
     *guard = if !source_top_level_definition || generated_by_macro {

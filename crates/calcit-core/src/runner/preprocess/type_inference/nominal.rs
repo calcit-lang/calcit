@@ -425,8 +425,9 @@ pub(crate) fn resolve_program_value_for_preprocess(ns: &str, def: &str, def_id: 
   if program::lookup_compiled_def(ns, def).is_none() && program::has_def_code(ns, def) {
     super::super::ensure_ns_def_compiled(ns, def, &RefCell::new(vec![]), &call_stack).ok()?;
   }
-  let pending = super::super::PREPROCESS_COMPILE_GUARD.with(|guard| {
-    guard
+  let pending = super::super::session::with_session(|s| {
+    s.flags
+      .preprocess_compile_guard
       .borrow()
       .iter()
       .filter_map(|(namespace, definition)| program::lookup_def_id(namespace, definition))

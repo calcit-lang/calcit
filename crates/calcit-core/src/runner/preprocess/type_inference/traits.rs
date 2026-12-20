@@ -529,8 +529,8 @@ pub(super) fn definition_has_pending_impl_compilation(ns: &str, def: &str) -> bo
   if program::lookup_runtime_ready(ns, def).is_some() {
     return false;
   }
-  super::super::PREPROCESS_COMPILE_GUARD.with(|guard| {
-    let guard = guard.borrow();
+  super::super::session::with_session(|s| {
+    let guard = s.flags.preprocess_compile_guard.borrow();
     if guard
       .iter()
       .any(|(namespace, definition)| namespace.as_ref() == ns && definition.as_ref() == def)

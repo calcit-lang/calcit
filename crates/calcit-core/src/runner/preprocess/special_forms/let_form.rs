@@ -41,12 +41,6 @@ pub(in super::super) fn let_lambda_call_note(sym: &str, location: Option<NodeLoc
   }
 }
 
-thread_local! {
-  /// Lambdas whose bodies are being re-checked, to stop a body that calls its
-  /// own binding name from re-checking itself.
-  pub(in super::super) static RECHECKING_LET_LAMBDAS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
-}
-
 /// Re-check a `&let`-bound lambda body with the argument types of one call,
 /// like an immediately invoked lambda (#1655). Only diagnostics are kept; the
 /// call keeps the body compiled at the binding.
@@ -80,8 +74,8 @@ pub(in super::super) fn recheck_let_lambda_call(
     return Ok(());
   }
   let identity = Arc::as_ptr(&lambda) as usize;
-  let entered = RECHECKING_LET_LAMBDAS.with(|stack| {
-    let mut stack = stack.borrow_mut();
+  let entered = session::with_session(|s| {
+    let mut stack = s.flags.rechecking_let_lambdas.borrow_mut();
     if stack.contains(&identity) || stack.len() >= 4 {
       return false;
     }
@@ -94,8 +88,8 @@ pub(in super::super) fn recheck_let_lambda_call(
   struct Leave;
   impl Drop for Leave {
     fn drop(&mut self) {
-      RECHECKING_LET_LAMBDAS.with(|stack| {
-        stack.borrow_mut().pop();
+      session::with_session(|s| {
+        s.flags.rechecking_let_lambdas.borrow_mut().pop();
       });
     }
   }
@@ -109,21 +103,22 @@ pub(in super::super) fn recheck_let_lambda_call(
   let warnings = RefCell::new(vec![]);
   // The body was traced when it was bound; a re-check must not add a second
   // expression at the same source path.
-  let suspended_trace = SOURCE_EXPRESSION_TRACE.with(|trace| trace.replace(None));
+  let suspended_trace = session::with_session(|s| s.audit.source_expression_trace.replace(None));
   struct ResumeTrace {
     trace: Option<SourceExpressionTrace>,
     outer_recheck: bool,
   }
   impl Drop for ResumeTrace {
     fn drop(&mut self) {
-      IN_LET_LAMBDA_RECHECK.with(|flag| flag.set(self.outer_recheck));
-      let trace = self.trace.take();
-      SOURCE_EXPRESSION_TRACE.with(|current| current.replace(trace));
+      session::with_session(|s| {
+        s.flags.in_let_lambda_recheck.set(self.outer_recheck);
+        s.audit.source_expression_trace.replace(self.trace.take());
+      });
     }
   }
   let resume_trace = ResumeTrace {
     trace: suspended_trace,
-    outer_recheck: IN_LET_LAMBDA_RECHECK.with(|flag| flag.replace(true)),
+    outer_recheck: session::with_session(|s| s.flags.in_let_lambda_recheck.replace(true)),
   };
   let rechecked = explicit_open::with_scope_locals(&lambda.scope_locals, || {
     preprocess_expr(&lambda.form, &lambda.scope_defs, &mut types, file_ns, &warnings, call_stack)
@@ -156,6 +151,7 @@ pub(in super::super) fn recheck_let_lambda_call(
 }
 
 /// A `&let`-bound lambda literal used once, compiled at that use (#2637).
+#[derive(Clone)]
 pub(in super::super) struct DeferredLetLambda {
   // A macro receiving the function as a value may generate multiple distinct calls.
   pub(in super::super) direct_call: bool,
@@ -169,11 +165,7 @@ pub(in super::super) struct DeferredLetLambda {
   pub(in super::super) resolved: Option<(Calcit, Arc<CalcitTypeAnnotation>)>,
 }
 
-thread_local! {
-  pub(in super::super) static DEFERRED_LET_LAMBDAS: RefCell<Vec<DeferredLetLambda>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Owns one entry of `DEFERRED_LET_LAMBDAS`; dropping it, also on error, removes it.
+/// Owns one entry of `deferred_let_lambdas`; dropping it, also on error, removes it.
 pub(in super::super) struct DeferredLetLambdaGuard {
   pub(in super::super) index: usize,
 }
@@ -185,15 +177,15 @@ impl DeferredLetLambdaGuard {
     lambda: Arc<explicit_open::LetLambda>,
     direct_call: bool,
   ) -> Self {
-    let index = DEFERRED_LET_LAMBDAS.with(|stack| {
-      let mut stack = stack.borrow_mut();
+    let index = session::with_session(|s| {
+      let mut stack = s.flags.deferred_let_lambdas.borrow_mut();
       stack.push(DeferredLetLambda {
         direct_call,
         sym,
         placeholder,
         lambda,
-        features: CURRENT_FN_FEATURES.with(|cell| cell.borrow().clone()),
-        open_reason: CURRENT_FN_OPEN_REASON.with(|cell| *cell.borrow()),
+        features: s.lexical.current_fn_features.borrow().clone(),
+        open_reason: *s.lexical.current_fn_open_reason.borrow(),
         resolved: None,
       });
       stack.len() - 1
@@ -209,8 +201,8 @@ impl DeferredLetLambdaGuard {
     check_warnings: &RefCell<Vec<LocatedWarning>>,
     call_stack: &CallStackList,
   ) -> Result<(Calcit, Arc<CalcitTypeAnnotation>), CalcitErr> {
-    let (lambda, features, open_reason, resolved) = DEFERRED_LET_LAMBDAS.with(|stack| {
-      let mut stack = stack.borrow_mut();
+    let (lambda, features, open_reason, resolved) = session::with_session(|s| {
+      let mut stack = s.flags.deferred_let_lambdas.borrow_mut();
       let entry = &mut stack[self.index];
       (
         entry.lambda.clone(),
@@ -229,14 +221,15 @@ impl DeferredLetLambdaGuard {
 
 impl Drop for DeferredLetLambdaGuard {
   fn drop(&mut self) {
-    DEFERRED_LET_LAMBDAS.with(|stack| stack.borrow_mut().truncate(self.index));
+    session::with_session(|s| s.flags.deferred_let_lambdas.borrow_mut().truncate(self.index));
   }
 }
 
 pub(in super::super) fn deferred_let_lambda_index(sym: &str, scope_types: &ScopeTypes) -> Option<usize> {
   let current = scope_types.get(sym)?;
-  DEFERRED_LET_LAMBDAS.with(|stack| {
-    stack
+  session::with_session(|s| {
+    s.flags
+      .deferred_let_lambdas
       .borrow()
       .iter()
       .rposition(|entry| entry.sym.as_ref() == sym && Arc::ptr_eq(&entry.placeholder, current))
@@ -244,7 +237,7 @@ pub(in super::super) fn deferred_let_lambda_index(sym: &str, scope_types: &Scope
 }
 
 pub(in super::super) fn has_deferred_let_lambda(sym: &str, scope_types: &ScopeTypes) -> bool {
-  DEFERRED_LET_LAMBDAS.with(|stack| !stack.borrow().is_empty()) && deferred_let_lambda_index(sym, scope_types).is_some()
+  session::with_session(|s| !s.flags.deferred_let_lambdas.borrow().is_empty()) && deferred_let_lambda_index(sym, scope_types).is_some()
 }
 
 /// Compile the deferred lambda where its name is first resolved, with the
@@ -263,8 +256,9 @@ pub(in super::super) fn resolve_deferred_let_lambda(
   let Some(index) = deferred_let_lambda_index(sym, scope_types) else {
     return Ok(());
   };
-  let (lambda, features, open_reason, compiled) = DEFERRED_LET_LAMBDAS.with(|stack| {
-    let entry = &stack.borrow()[index];
+  let (lambda, features, open_reason, compiled) = session::with_session(|s| {
+    let stack = s.flags.deferred_let_lambdas.borrow();
+    let entry = &stack[index];
     (
       entry.lambda.clone(),
       entry.features.clone(),
@@ -277,8 +271,8 @@ pub(in super::super) fn resolve_deferred_let_lambda(
     return Ok(());
   }
   let (form, annotation) = compile_let_lambda(&lambda, features, open_reason, context, file_ns, check_warnings, call_stack)?;
-  DEFERRED_LET_LAMBDAS.with(|stack| {
-    if let Some(entry) = stack.borrow_mut().get_mut(index) {
+  session::with_session(|s| {
+    if let Some(entry) = s.flags.deferred_let_lambdas.borrow_mut().get_mut(index) {
       entry.resolved = Some((form, annotation.clone()));
     }
   });
@@ -297,10 +291,10 @@ pub(in super::super) fn compile_let_lambda(
 ) -> Result<(Calcit, Arc<CalcitTypeAnnotation>), CalcitErr> {
   let _context = offer_callback(context);
   let _features = FunctionFeaturesScope {
-    previous: CURRENT_FN_FEATURES.with(|cell| cell.replace(features)),
+    previous: session::with_session(|s| s.lexical.current_fn_features.replace(features)),
   };
   let _open_reason = FunctionOpenReasonScope {
-    previous: CURRENT_FN_OPEN_REASON.with(|cell| cell.replace(open_reason)),
+    previous: session::with_session(|s| s.lexical.current_fn_open_reason.replace(open_reason)),
   };
   let mut types = lambda.scope_types.clone();
   let form = explicit_open::with_scope_locals(&lambda.scope_locals, || {
@@ -312,7 +306,7 @@ pub(in super::super) fn compile_let_lambda(
 
 /// Mutable captures need the ordinary binding-time identity and refinement replay.
 fn captures_assignable_local(form: &Calcit, scope_defs: &HashSet<Arc<str>>) -> bool {
-  ASSIGNABLE_LOCALS.with(|cell| match cell.borrow().as_ref() {
+  session::with_session(|s| match s.lexical.assignable_locals.borrow().as_ref() {
     Some(names) => names
       .iter()
       .any(|name| scope_defs.contains(name) && symbol_uses(std::iter::once(form), name).0 > 0),

@@ -2,16 +2,9 @@
 //! Analyze existing core control flow; do not rewrite/evaluate source or trust
 //! macro names, user Bool contracts, or only one arm of a disjunction.
 
-use std::cell::RefCell;
-
 use super::*;
 
-type PreservesLocalsCacheMap = foldhash::HashMap<Arc<str>, foldhash::HashMap<Arc<str>, bool>>;
-
-thread_local! {
-  static KNOWN_IMPORT_PRESERVES_LOCALS_CACHE: RefCell<(u64, PreservesLocalsCacheMap)> =
-    RefCell::new((0, foldhash::HashMap::default()));
-}
+pub(super) type PreservesLocalsCacheMap = foldhash::HashMap<Arc<str>, foldhash::HashMap<Arc<str>, bool>>;
 
 pub(super) struct ConditionEvidence {
   pub when_true: ScopeTypes,
@@ -211,8 +204,8 @@ fn visit_sequence<'a, const EFFECTS_ONLY: bool, const PORTABLE: bool>(
 }
 
 fn lookup_cached_import_preserves_locals(epoch: u64, ns: &str, name: &str) -> Option<bool> {
-  KNOWN_IMPORT_PRESERVES_LOCALS_CACHE.with(|cache| {
-    let cache = cache.borrow();
+  session::with_session(|s| {
+    let cache = s.caches.known_import_preserves_locals_cache.borrow();
     if cache.0 != epoch {
       return None;
     }
@@ -221,8 +214,8 @@ fn lookup_cached_import_preserves_locals(epoch: u64, ns: &str, name: &str) -> Op
 }
 
 fn store_cached_import_preserves_locals(epoch: u64, ns: &str, name: &str, value: bool) {
-  KNOWN_IMPORT_PRESERVES_LOCALS_CACHE.with(|cache| {
-    let mut cache = cache.borrow_mut();
+  session::with_session(|s| {
+    let mut cache = s.caches.known_import_preserves_locals_cache.borrow_mut();
     if cache.0 != epoch {
       cache.0 = epoch;
       cache.1.clear();
