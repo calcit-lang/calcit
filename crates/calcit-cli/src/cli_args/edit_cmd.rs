@@ -200,6 +200,12 @@ pub struct EditApplyCommand {
   /// validate and preview all operations in memory without writing the snapshot
   #[argh(switch, long = "dry-run")]
   pub dry_run: bool,
+  /// verify the mutated in-memory snapshot with preprocess/type checking before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
+  /// run affected definition-attached `:tests` (implies `--verify`) before writing to disk
+  #[argh(switch, long = "verify-tests")]
+  pub verify_tests: bool,
   /// output format: human (default), edn (primary structured data), or json (interoperability)
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,

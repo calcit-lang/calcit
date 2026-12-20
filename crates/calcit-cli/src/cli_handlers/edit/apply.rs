@@ -20,6 +20,7 @@ use super::super::snapshot_scope;
 use super::super::structured_output::{StructuredOutputFormat, format_json_value_as_edn};
 use super::super::tree::{find_all_leaf_matches, verify_expected_node};
 use super::super::tree_mutation::TreeOperation;
+use super::apply_verify::{ApplyVerificationReport, ApplyVerifyDiagnostic, ApplyVerifyOptions, verify_staged_snapshot};
 use super::definition::{apply_def_in_memory, apply_mv_def_in_memory, apply_rm_def_in_memory};
 use super::metadata::{apply_schema_in_memory, parse_examples_input};
 use super::transaction::snapshot_content_revision;
@@ -181,6 +182,8 @@ pub(crate) struct ApplyReport {
   pub(crate) scoped_revision: Option<String>,
   pub(crate) applied_count: usize,
   pub(crate) operations: Vec<ApplyOperationReport>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(crate) verification: Option<ApplyVerificationReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -189,6 +192,9 @@ pub(crate) struct ApplyErrorPayload {
   pub(crate) command: &'static str,
   pub(crate) ok: bool,
   pub(crate) code: &'static str,
+  pub(crate) rolled_back: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(crate) dry_run: Option<bool>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) index: Option<usize>,
   #[serde(skip_serializing_if = "Option::is_none")]
@@ -199,6 +205,10 @@ pub(crate) struct ApplyErrorPayload {
   pub(crate) expected_revision: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) current_revision: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(crate) verification: Option<ApplyVerificationReport>,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  pub(crate) diagnostics: Vec<ApplyVerifyDiagnostic>,
   pub(crate) message: String,
 }
 
@@ -215,11 +225,15 @@ impl ApplyError {
         command: "edit.apply",
         ok: false,
         code: "E_REVISION_MISMATCH",
+        rolled_back: true,
+        dry_run: None,
         index: None,
         op: None,
         target: None,
         expected_revision: Some(expected.to_owned()),
         current_revision: Some(current.to_owned()),
+        verification: None,
+        diagnostics: Vec::new(),
         message,
       }),
     }
@@ -233,11 +247,15 @@ impl ApplyError {
         command: "edit.apply",
         ok: false,
         code: "E_APPLY_OP_FAILED",
+        rolled_back: true,
+        dry_run: None,
         index: Some(index),
         op: Some(op.to_owned()),
         target: Some(target),
         expected_revision: None,
         current_revision: None,
+        verification: None,
+        diagnostics: Vec::new(),
         message,
       }),
     }
@@ -250,11 +268,48 @@ impl ApplyError {
         command: "edit.apply",
         ok: false,
         code: "E_APPLY_PARSE_ERROR",
+        rolled_back: true,
+        dry_run: None,
         index,
         op: None,
         target: None,
         expected_revision: None,
         current_revision: None,
+        verification: None,
+        diagnostics: Vec::new(),
+        message,
+      }),
+    }
+  }
+
+  fn verify_failed(snapshot_file: &str, current_revision: String, dry_run: bool, verification: ApplyVerificationReport) -> Self {
+    let message = if dry_run {
+      format!(
+        "Dry-run verification failed ({} error(s), {} warning(s)); no changes were written.",
+        verification.error_count, verification.warning_count
+      )
+    } else {
+      format!(
+        "Verification failed ({} error(s), {} warning(s)); changes were rolled back and '{snapshot_file}' was not modified.",
+        verification.error_count, verification.warning_count
+      )
+    };
+    let diagnostics = verification.diagnostics.clone();
+    Self {
+      payload: Box::new(ApplyErrorPayload {
+        schema_version: 1,
+        command: "edit.apply",
+        ok: false,
+        code: "E_APPLY_VERIFY_FAILED",
+        rolled_back: true,
+        dry_run: Some(dry_run),
+        index: None,
+        op: None,
+        target: None,
+        expected_revision: None,
+        current_revision: Some(current_revision),
+        verification: Some(verification),
+        diagnostics,
         message,
       }),
     }
@@ -267,11 +322,15 @@ impl ApplyError {
         command: "edit.apply",
         ok: false,
         code,
+        rolled_back: true,
+        dry_run: None,
         index: None,
         op: None,
         target: None,
         expected_revision: None,
         current_revision: None,
+        verification: None,
+        diagnostics: Vec::new(),
         message,
       }),
     }
@@ -1185,6 +1244,7 @@ pub(crate) fn run_apply_batch(
   operations: &[ApplyOp],
   expected_revision: Option<&str>,
   dry_run: bool,
+  verify_options: ApplyVerifyOptions,
 ) -> Result<ApplyReport, ApplyError> {
   if operations.is_empty() {
     return Err(ApplyError::parse_error(
@@ -1244,6 +1304,17 @@ pub(crate) fn run_apply_batch(
   let new_revision = snapshot_content_revision(&rendered_content);
   let changed = original_content != rendered_content;
 
+  let verification = if verify_options.enabled() {
+    let report = verify_staged_snapshot(&staged, snapshot_file, &touched, verify_options)
+      .map_err(|err| ApplyError::generic("E_APPLY_VERIFY_FAILED", err))?;
+    if !report.passed() {
+      return Err(ApplyError::verify_failed(snapshot_file, previous_revision, dry_run, report));
+    }
+    Some(report)
+  } else {
+    None
+  };
+
   if !dry_run && changed {
     let current_content = fs::read_to_string(snapshot_file)
       .map_err(|err| ApplyError::generic("E_APPLY_IO_ERROR", format!("Failed to re-read snapshot '{snapshot_file}': {err}")))?;
@@ -1271,7 +1342,33 @@ pub(crate) fn run_apply_batch(
     scoped_revision,
     applied_count: reports.len(),
     operations: reports,
+    verification,
   })
+}
+
+fn print_human_verification(verification: &ApplyVerificationReport) {
+  println!(
+    "- verification ({}): **{}** ({} error(s), {} warning(s))",
+    verification.mode,
+    verification.status.to_uppercase(),
+    verification.error_count,
+    verification.warning_count
+  );
+  if let Some(tests) = &verification.tests {
+    println!(
+      "- tests: `{}` selected, `{}` executed, `{}` passed, `{}` failed",
+      tests.selected, tests.executed, tests.passed, tests.failed
+    );
+  }
+  for diag in &verification.diagnostics {
+    let loc = diag
+      .test
+      .as_deref()
+      .or(diag.location.as_deref())
+      .map(|s| format!(" ({s})"))
+      .unwrap_or_default();
+    println!("  {} [{}]{loc}: {}", "✗".red(), diag.code, diag.message);
+  }
 }
 
 fn emit_structured_error(output_format: StructuredOutputFormat, error: &ApplyError) {
@@ -1288,7 +1385,12 @@ fn emit_structured_error(output_format: StructuredOutputFormat, error: &ApplyErr
         println!("{edn}");
       }
     }
-    StructuredOutputFormat::Human => {}
+    StructuredOutputFormat::Human => {
+      if let Some(verification) = &error.payload.verification {
+        println!("# Edit apply (rolled back)\n");
+        print_human_verification(verification);
+      }
+    }
   }
 }
 
@@ -1310,6 +1412,7 @@ fn resolve_expected_revision<'a>(
 pub(super) fn handle_apply(opts: &EditApplyCommand, snapshot_file: &str) -> Result<(), String> {
   let output_format = StructuredOutputFormat::parse(&opts.format, "edit apply")?;
   let _structured_guard = super::super::common::StructuredMutationOutputGuard::new(output_format != StructuredOutputFormat::Human);
+  let _program_output_guard = crate::ProgramOutputGuard::new(output_format != StructuredOutputFormat::Human, false);
 
   if opts.ops.is_some() && opts.code.is_some() {
     return Err("Cannot specify both --ops and --code for `edit apply`.".to_owned());
@@ -1332,7 +1435,11 @@ pub(super) fn handle_apply(opts: &EditApplyCommand, snapshot_file: &str) -> Resu
     parsed.expected_revision.as_deref(),
   )?;
 
-  let report = match run_apply_batch(snapshot_file, &parsed.operations, expected_revision, opts.dry_run) {
+  let verify_options = ApplyVerifyOptions {
+    verify: opts.verify,
+    verify_tests: opts.verify_tests,
+  };
+  let report = match run_apply_batch(snapshot_file, &parsed.operations, expected_revision, opts.dry_run, verify_options) {
     Ok(report) => report,
     Err(error) => {
       emit_structured_error(output_format, &error);
@@ -1361,6 +1468,9 @@ pub(super) fn handle_apply(opts: &EditApplyCommand, snapshot_file: &str) -> Resu
       }
       println!("- changed: `{}`", report.changed);
       println!("- applied count: `{}`", report.applied_count);
+      if let Some(verification) = &report.verification {
+        print_human_verification(verification);
+      }
       for op in &report.operations {
         println!(
           "  {} [{}] `{}` (`{}`): {}",
@@ -1398,6 +1508,8 @@ mod tests {
         "--expected-revision",
         "md5:abc",
         "--dry-run",
+        "--verify",
+        "--verify-tests",
         "--format",
         "edn",
       ],
@@ -1413,6 +1525,8 @@ mod tests {
     assert_eq!(opts.input_format, BatchInputFormat::Edn);
     assert_eq!(opts.expected_revision.as_deref(), Some("md5:abc"));
     assert!(opts.dry_run);
+    assert!(opts.verify);
+    assert!(opts.verify_tests);
     assert_eq!(opts.format, "edn");
   }
 
@@ -1451,7 +1565,8 @@ mod tests {
     let parsed = parse_apply_batch(batch_edn, BatchInputFormat::Auto).expect("parse Cirru EDN batch");
     assert_eq!(parsed.operations.len(), 5);
 
-    let report = run_apply_batch(&path, &parsed.operations, Some(&before_rev), false).expect("apply batch");
+    let report =
+      run_apply_batch(&path, &parsed.operations, Some(&before_rev), false, ApplyVerifyOptions::default()).expect("apply batch");
     assert_eq!(report.command, "edit.apply");
     assert!(!report.dry_run);
     assert!(report.changed);
@@ -1544,7 +1659,7 @@ mod tests {
     ]"#;
 
     let parsed = parse_apply_batch(batch_json, BatchInputFormat::Auto).expect("parse JSON batch");
-    let report = run_apply_batch(&path, &parsed.operations, None, false).expect("apply JSON batch");
+    let report = run_apply_batch(&path, &parsed.operations, None, false, ApplyVerifyOptions::default()).expect("apply JSON batch");
     assert_eq!(report.applied_count, 9);
 
     let loaded = load_snapshot(&path).expect("reload snapshot");
@@ -1577,7 +1692,8 @@ mod tests {
 "#;
 
     let parsed = parse_apply_batch(batch_edn, BatchInputFormat::Edn).expect("parse batch");
-    let error = run_apply_batch(&path, &parsed.operations, None, false).expect_err("non-unique match must fail");
+    let error =
+      run_apply_batch(&path, &parsed.operations, None, false, ApplyVerifyOptions::default()).expect_err("non-unique match must fail");
     assert_eq!(error.payload.code, "E_APPLY_OP_FAILED");
     assert_eq!(error.payload.index, Some(1));
     assert_eq!(error.payload.op.as_deref(), Some("tree-search-replace"));
@@ -1597,8 +1713,14 @@ mod tests {
     let batch_json = r#"[{"op": "set-doc", "target": "app.main/main!", "doc": "should not write"}]"#;
     let parsed = parse_apply_batch(batch_json, BatchInputFormat::Json).expect("parse batch");
 
-    let error = run_apply_batch(&path, &parsed.operations, Some("md5:00000000000000000000000000000000"), false)
-      .expect_err("wrong revision must fail");
+    let error = run_apply_batch(
+      &path,
+      &parsed.operations,
+      Some("md5:00000000000000000000000000000000"),
+      false,
+      ApplyVerifyOptions::default(),
+    )
+    .expect_err("wrong revision must fail");
     assert_eq!(error.payload.code, "E_REVISION_MISMATCH");
     assert_eq!(
       error.payload.expected_revision.as_deref(),
@@ -1626,7 +1748,8 @@ mod tests {
 "#;
     let parsed = parse_apply_batch(batch_edn, BatchInputFormat::Auto).expect("parse batch");
 
-    let preview = run_apply_batch(&path, &parsed.operations, Some(&before_rev), true).expect("dry-run should succeed");
+    let preview = run_apply_batch(&path, &parsed.operations, Some(&before_rev), true, ApplyVerifyOptions::default())
+      .expect("dry-run should succeed");
     assert!(preview.dry_run);
     assert!(preview.changed);
     assert_eq!(preview.previous_revision, before_rev);
@@ -1637,7 +1760,8 @@ mod tests {
     assert_eq!(fs::read_to_string(&path).expect("read fixture after dry-run"), before_content);
 
     // Applying for real with the same batch produces the exact projected revision.
-    let applied = run_apply_batch(&path, &parsed.operations, Some(&before_rev), false).expect("real apply should succeed");
+    let applied = run_apply_batch(&path, &parsed.operations, Some(&before_rev), false, ApplyVerifyOptions::default())
+      .expect("real apply should succeed");
     assert_eq!(applied.new_revision, preview.new_revision);
     assert_eq!(
       snapshot_content_revision(&fs::read_to_string(&path).expect("read fixture after apply")),

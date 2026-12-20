@@ -33,6 +33,7 @@ use super::handle_scaffold_command;
 use super::tree_mutation::TreeCursorMutation;
 
 mod apply;
+mod apply_verify;
 mod definition;
 mod metadata;
 mod namespace;

@@ -920,6 +920,8 @@ fn push_edit(tokens: &mut Vec<String>, cmd: &EditCommand) {
         value "input-format" => &opts.input_format; default "auto",
         opt "expected-revision" => opts.expected_revision.as_deref().or(opts.expect_revision.as_deref()); default "none",
         switch "dry-run" => opts.dry_run,
+        switch "verify" => opts.verify,
+        switch "verify-tests" => opts.verify_tests,
         value "format" => &opts.format; default "human"
       );
     }
