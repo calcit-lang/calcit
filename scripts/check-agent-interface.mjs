@@ -353,15 +353,19 @@ const scenarios = [
     },
   },
   {
-    name: "map distinct-values exposes its deduplicating Set contract",
+    name: "map distinct-values and values expose Set and List contracts",
     args: ["calcit/test.cirru", "query", "type", ":: 'Map 'Tag 'Number", "--format", "json"],
     check(result) {
       const distinctValues = result.data.methods.find((method) => method.name === ".distinct-values");
-      assert.ok(!result.data.methods.some((method) => method.name === ".values"), ".values was retired from Map");
       assert.equal(distinctValues?.status, "proven");
       assert.equal(distinctValues?.definition, "calcit.core/distinct-values");
       assert.deepEqual(distinctValues?.parameter_types, []);
       assert.equal(distinctValues?.return_type, "set<number>");
+      const values = result.data.methods.find((method) => method.name === ".values");
+      assert.equal(values?.status, "proven");
+      assert.equal(values?.definition, "calcit.core/&map:vals");
+      assert.deepEqual(values?.parameter_types, []);
+      assert.equal(values?.return_type, "list<number>");
     },
   },
   {
