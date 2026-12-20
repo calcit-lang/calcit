@@ -878,7 +878,7 @@ pub(super) fn handle_def_batch(input_path: &str, opts: &QueryDefCommand, entry: 
             "error": error,
           }));
           diagnostics.push(serde_json::json!({
-            "code": "E_QUERY_FAILED",
+            "code": super::query_failure_code("query.def", &error),
             "phase": "query",
             "severity": "error",
             "message": error,

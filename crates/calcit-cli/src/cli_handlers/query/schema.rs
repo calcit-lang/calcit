@@ -477,7 +477,7 @@ pub(super) fn handle_schema_batch(
             "error": error,
           }));
           diagnostics.push(serde_json::json!({
-            "code": "E_QUERY_FAILED",
+            "code": super::query_failure_code("query.schema", &error),
             "phase": "query",
             "severity": "error",
             "message": error,

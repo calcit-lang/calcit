@@ -1785,7 +1785,7 @@ pub(super) fn handle_type_at(input_path: &str, opts: &QueryTypeAtCommand, select
           ));
         } else {
           all_diagnostics.push(ContextDiagnostic {
-            code: "E_QUERY_FAILED".to_owned(),
+            code: super::query_failure_code("query.type-at", &error).to_owned(),
             phase: "query",
             severity: "error",
             message: error.clone(),
