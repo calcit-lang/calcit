@@ -1255,7 +1255,7 @@
           :tags $ #{} :internal
         '&core-map-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-map-methods
-            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values) (:: :map-values map-values) (:: :filter-values filter-values) (:: :merge-with merge-with) (:: :filter-keys filter-keys) (:: :map-keys map-keys) (:: :pick map:pick) (:: :omit map:omit) (:: :values &map:vals) (:: :get-or map:get-or) (:: :invert map:invert)
+            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values) (:: :map-values map-values) (:: :filter-values filter-values) (:: :merge-with merge-with) (:: :filter-keys filter-keys) (:: :map-keys map-keys) (:: :pick map:pick) (:: :omit map:omit) (:: :get-or map:get-or) (:: :invert map:invert)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -4595,24 +4595,10 @@
             -> $ List V
             :generics K V
           :tags $ #{} :builtin :internal
-          :tests $ []
-            %{} 'TestEntry (:name |returns-map-values-directly)
-              :code $ quote $ assert= ([] 1)
-                &map:vals $ &{} :a 1
-              :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |returns-map-values-via-map-method)
-              :code $ quote $ let
-                  m $ {} (:a 1) (:b 2) (:c 3)
-                  empty-m $ assert-type ({}) (Map Tag Number)
-                  empty-out $ assert-type ([]) (List Number)
-                  vs $ .values m
-                  empty-vs $ .values empty-m
-                assert-type vs $ List Number
-                assert-type empty-vs $ List Number
-                assert= (#{} 1 2 3) (.to-set vs)
-                assert= 3 $ &list:count vs
-                assert= empty-out empty-vs
-              :tags $ #{} :core :unit
+          :tests $ [] $ %{} 'TestEntry (:name |returns-map-values-directly)
+            :code $ quote $ assert= ([] 1)
+              &map:vals $ &{} :a 1
+            :tags $ #{} :core :unit
         '&max $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &max (a b)
             assert "|expects numbers for &max" $ and (number? a) (number? b)
