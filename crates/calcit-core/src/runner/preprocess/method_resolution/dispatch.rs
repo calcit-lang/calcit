@@ -127,6 +127,75 @@ pub fn type_statically_implements_trait(receiver_type: &CalcitTypeAnnotation, tr
   get_impls_from_type(receiver_type).is_some_and(|impls| impls.iter().any(|imp| imp.implements_trait(trait_def)))
 }
 
+/// Return the sorted list of statically proven trait origin labels implemented
+/// by a concrete builtin, nominal, or union type. Returns `None` for open,
+/// dynamic, trait-typed, or unresolved annotations.
+pub fn static_implemented_traits(receiver: &CalcitTypeAnnotation) -> Option<Vec<String>> {
+  match receiver {
+    CalcitTypeAnnotation::Dynamic
+    | CalcitTypeAnnotation::JsObject
+    | CalcitTypeAnnotation::TypeVar(_)
+    | CalcitTypeAnnotation::DynTrait(_)
+    | CalcitTypeAnnotation::TraitSet(_)
+    | CalcitTypeAnnotation::TraitDef(_)
+    | CalcitTypeAnnotation::ImplDef(_)
+    | CalcitTypeAnnotation::OpenFamily(_) => return None,
+    CalcitTypeAnnotation::TypeSlot(name) => {
+      return calcit::resolve_type_slot(name).and_then(|bound| static_implemented_traits(bound.as_ref()));
+    }
+    _ => {}
+  }
+
+  if let CalcitTypeAnnotation::Union(union_def) = receiver {
+    return Some(union_implemented_traits(union_def.as_ref()));
+  }
+  if let Some(union_def) = receiver.resolve_to_union() {
+    return Some(union_implemented_traits(union_def.as_ref()));
+  }
+
+  let impls = get_impls_from_type(receiver)?;
+  let mut traits = std::collections::BTreeSet::new();
+  for imp in impls {
+    let Some(origin) = imp.origin() else {
+      continue;
+    };
+    if receiver.satisfies_trait_bound(origin.as_ref()) {
+      traits.insert(origin.origin_label());
+      if let Ok(reachable) = origin.normalized_reachable_traits() {
+        for parent in reachable {
+          if receiver.satisfies_trait_bound(parent.as_ref()) {
+            traits.insert(parent.origin_label());
+          }
+        }
+      }
+    }
+  }
+  Some(traits.into_iter().collect())
+}
+
+fn union_implemented_traits(union_def: &calcit::CalcitUnionDef) -> Vec<String> {
+  let members = union_def.members();
+  let mut iter = members.iter();
+  let Some(first) = iter.next() else {
+    return vec![];
+  };
+  let Some(first_traits) = static_implemented_traits(first.as_ref()) else {
+    return vec![];
+  };
+  let mut shared: std::collections::BTreeSet<String> = first_traits.into_iter().collect();
+  for member in iter {
+    let Some(member_traits) = static_implemented_traits(member.as_ref()) else {
+      return vec![];
+    };
+    let member_set: std::collections::BTreeSet<String> = member_traits.into_iter().collect();
+    shared.retain(|trait_name| member_set.contains(trait_name));
+    if shared.is_empty() {
+      break;
+    }
+  }
+  shared.into_iter().collect()
+}
+
 pub(in super::super) fn trait_list_from_type(type_value: &CalcitTypeAnnotation) -> Option<Vec<Arc<CalcitTrait>>> {
   match type_value {
     CalcitTypeAnnotation::DynTrait(trait_def) => Some(vec![trait_def.to_owned()]),
