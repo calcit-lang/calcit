@@ -14,7 +14,7 @@ use crate::perceus_codegen::{
 use super::super::data_shape::ShapeNode;
 use super::super::edn_parse::emit_validate_numeric_refinement;
 use super::super::plan::option_needs_tagged_some;
-use super::super::{CodecModulePlan, MapShapeDecoderSpec, emit_bytes_eq_const, is_nominal_named};
+use super::super::{CodecModulePlan, MapShapeDecoderSpec, emit_box_scalar_for_union_out_box, emit_bytes_eq_const, is_nominal_named};
 use super::{MapDecodeLocals, lookup_any_id_in_registry};
 
 #[allow(clippy::too_many_arguments)]
@@ -47,6 +47,9 @@ pub(super) fn emit_typed_map_node(
         let val_vt = wasm_val_type(val_ty.as_ref());
         let key_is_str = matches!(key_ty.as_ref(), CalcitTypeAnnotation::String);
         let key_is_tag = matches!(key_ty.as_ref(), CalcitTypeAnnotation::Tag);
+        let key_is_any = matches!(key_ty.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic);
+        let any_tag_id = key_is_any.then(|| lookup_any_id_in_registry(env.registry, "tag")).flatten();
+        let any_str_id = key_is_any.then(|| lookup_any_id_in_registry(env.registry, "string")).flatten();
 
         let emit_cleanup_seen = |f: &mut Function| {
           for (fi, (_, fnode)) in fields.iter().enumerate() {
@@ -105,6 +108,47 @@ pub(super) fn emit_typed_map_node(
               f.instruction(&Instruction::I32Load(mem_i32(8)));
               f.instruction(&Instruction::LocalSet(3));
               emit_bytes_eq_const(f, 2, 3, fname.as_bytes());
+            } else if key_is_any {
+              // Key in `local 7` is a `DESC_ANY` box (`+8 = type_tag_id`, `+16 = payload`).
+              f.instruction(&Instruction::I32Const(0));
+              if let Some(tid_any) = any_tag_id
+                && let Some(&tid) = env.registry.tag_ids.get(fname.as_str())
+              {
+                f.instruction(&Instruction::LocalGet(7));
+                f.instruction(&Instruction::I32Load(mem_i32(8)));
+                f.instruction(&Instruction::I32Const(tid_any));
+                f.instruction(&Instruction::I32Eq);
+                f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+                f.instruction(&Instruction::LocalGet(7));
+                f.instruction(&Instruction::I32Load(mem_i32(16)));
+                f.instruction(&Instruction::I32Const(tid));
+                f.instruction(&Instruction::I32Eq);
+                f.instruction(&Instruction::Else);
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::I32Or);
+              }
+              if let Some(sid_any) = any_str_id {
+                f.instruction(&Instruction::LocalGet(7));
+                f.instruction(&Instruction::I32Load(mem_i32(8)));
+                f.instruction(&Instruction::I32Const(sid_any));
+                f.instruction(&Instruction::I32Eq);
+                f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+                f.instruction(&Instruction::LocalGet(7));
+                f.instruction(&Instruction::I32Load(mem_i32(16)));
+                f.instruction(&Instruction::LocalTee(3));
+                f.instruction(&Instruction::I32Const(12));
+                f.instruction(&Instruction::I32Add);
+                f.instruction(&Instruction::LocalSet(2));
+                f.instruction(&Instruction::LocalGet(3));
+                f.instruction(&Instruction::I32Load(mem_i32(8)));
+                f.instruction(&Instruction::LocalSet(3));
+                emit_bytes_eq_const(f, 2, 3, fname.as_bytes());
+                f.instruction(&Instruction::Else);
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::I32Or);
+              }
             } else {
               f.instruction(&Instruction::I32Const(0));
             }
@@ -124,13 +168,19 @@ pub(super) fn emit_typed_map_node(
                 f.instruction(&Instruction::End);
               }
 
+              let field_decode_fn = spec
+                .child_node_decoders
+                .get(fnode)
+                .and_then(|ck| plan.map_decoders.get(ck))
+                .map(|cs| cs.node_fn_indices[cs.graph.root])
+                .unwrap_or(spec.node_fn_indices[*fnode]);
               f.instruction(&Instruction::LocalGet(9));
               match val_vt {
                 ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(24))),
                 _ => f.instruction(&Instruction::I32Load(mem_i32(24))),
               };
               f.instruction(&Instruction::LocalGet(1));
-              f.instruction(&Instruction::Call(spec.node_fn_indices[*fnode]));
+              f.instruction(&Instruction::Call(field_decode_fn));
               f.instruction(&Instruction::I32Eqz);
               f.instruction(&Instruction::If(BlockType::Empty));
               emit_cleanup_seen(f);
@@ -254,8 +304,8 @@ pub(super) fn emit_typed_map_node(
           let out_v_vt = wasm_val_type(out_vt.as_ref());
           let out_k_heap = classify_ownership(out_kt.as_ref()).is_heap_managed() && out_k_vt == ValType::I32;
           let out_v_heap = classify_ownership(out_vt.as_ref()).is_heap_managed() && out_v_vt == ValType::I32;
-          let same_k =
-            env.registry.monomorphized_type_key(key_ty.as_ref(), 0) == env.registry.monomorphized_type_key(out_kt.as_ref(), 0);
+          let same_k = matches!(key_ty.as_ref(), CalcitTypeAnnotation::Never)
+            || env.registry.monomorphized_type_key(key_ty.as_ref(), 0) == env.registry.monomorphized_type_key(out_kt.as_ref(), 0);
           let k_conv_fn = spec.child_key_decoder_key.as_deref().and_then(|ck| {
             plan
               .map_decoders
@@ -492,6 +542,21 @@ pub(super) fn emit_typed_map_node(
           }
         }
       }
+      ShapeNode::Union { .. } => {
+        for (m_idx, ck) in &spec.child_union_member_decoders {
+          if let Some(child_spec) = plan.map_decoders.get(ck) {
+            f.instruction(&Instruction::LocalGet(0));
+            f.instruction(&Instruction::LocalGet(1));
+            f.instruction(&Instruction::Call(child_spec.node_fn_indices[child_spec.graph.root]));
+            f.instruction(&Instruction::If(BlockType::Empty));
+            emit_box_scalar_for_union_out_box(f, io, env.registry, spec.node_types[*m_idx].as_ref(), 1, 6, 7, num_f64)?;
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::Return);
+            f.instruction(&Instruction::End);
+          }
+        }
+        f.instruction(&Instruction::I32Const(0));
+      }
       _ => {
         f.instruction(&Instruction::I32Const(0));
       }
@@ -513,7 +578,7 @@ pub(super) fn emit_typed_map_node(
       let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(0) as i32;
       let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(1) as i32;
       let inner_vt = wasm_val_type(spec.node_types[*inner].as_ref());
-      let nil_id = matches!(val_ty.as_ref(), CalcitTypeAnnotation::Any)
+      let nil_id = matches!(val_ty.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic)
         .then(|| lookup_any_id_in_registry(env.registry, "nil"))
         .flatten();
       let is_nil = matches!(val_ty.as_ref(), CalcitTypeAnnotation::Nil);
@@ -576,7 +641,24 @@ pub(super) fn emit_typed_map_node(
       f.instruction(&Instruction::LocalGet(6));
       f.instruction(&Instruction::I32Store(mem_i32(8)));
       f.instruction(&Instruction::I32Const(1));
-    } else if matches!(val_ty.as_ref(), CalcitTypeAnnotation::Any) {
+    } else if let ShapeNode::Union { members, .. } = node
+      && !same_type
+    {
+      for &m_idx in members {
+        if m_idx == spec.graph.root {
+          continue;
+        }
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::LocalGet(1));
+        f.instruction(&Instruction::Call(spec.node_fn_indices[m_idx]));
+        f.instruction(&Instruction::If(BlockType::Empty));
+        emit_box_scalar_for_union_out_box(f, io, env.registry, spec.node_types[m_idx].as_ref(), 1, 6, 7, num_f64)?;
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::Return);
+        f.instruction(&Instruction::End);
+      }
+      f.instruction(&Instruction::I32Const(0));
+    } else if matches!(val_ty.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic) {
       // Unbox `DESC_ANY` (`+8` = type_tag_id, `+16` = payload)
       let target_key = env.registry.monomorphized_type_key(node_ty.as_ref(), 0).unwrap_or_default();
       // Note: if `node` is `Numeric(kind)`, `Any` might hold `Number` ("number") or exact numeric!

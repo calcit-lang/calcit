@@ -374,6 +374,7 @@ check("test-struct-map-key()", 1, e["test-struct-map-key"]);
 check("test-struct-container-hash()", 1, e["test-struct-container-hash"]);
 check("test-struct-layout-identity()", 1, e["test-struct-layout-identity"]);
 check("test-struct-edn-identity()", 1, e["test-struct-edn-identity"]);
+check("test-codec-map-and-union-parity()", 1, e["test-codec-map-and-union-parity"]);
 check("test-turn-string-bool()", 1, e["test-turn-string-bool"]);
 check("test-turn-string-tag()", 1, e["test-turn-string-tag"]);
 check("test-turn-string-number()", 1, e["test-turn-string-number"]);

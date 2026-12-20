@@ -7,8 +7,9 @@ use cirru_edn::EdnTag;
 use wasm_encoder::{BlockType, Function, Instruction, ValType};
 
 use crate::perceus_codegen::{
-  CompileEnv, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, FN_ALLOC, FN_DISPATCH_EQ_BORROW,
-  FN_LIST_PREPARE_APPEND, FN_RC_DROP, FN_RC_DUP, PerceusCodegenError, classify_ownership, mem_f64, mem_i32, wasm_val_type,
+  CompileEnv, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, DESC_SYMBOL, FN_ALLOC, FN_DISPATCH_EQ_BORROW,
+  FN_LIST_PREPARE_APPEND, FN_RC_DROP, FN_RC_DUP, FN_STR_FROM_RODATA, PerceusCodegenError, classify_ownership, mem_f64, mem_i32,
+  wasm_val_type,
 };
 
 use super::super::data_shape::ShapeNode;
@@ -34,6 +35,7 @@ pub(super) fn emit_wire_scalar_or_seq_node(
     v_bool,
     v_num,
     v_str,
+    v_sym_ev,
     v_tag_ev,
     v_arr,
     v_set_ev,
@@ -88,7 +90,7 @@ pub(super) fn emit_wire_scalar_or_seq_node(
       f.instruction(&Instruction::F64Store(mem_f64(8)));
       f.instruction(&Instruction::I32Const(1));
     }
-    ShapeNode::String | ShapeNode::Symbol => {
+    ShapeNode::String => {
       f.instruction(&Instruction::LocalGet(2));
       f.instruction(&Instruction::I32Const(v_str));
       f.instruction(&Instruction::I32Eq);
@@ -104,6 +106,39 @@ pub(super) fn emit_wire_scalar_or_seq_node(
       f.instruction(&Instruction::Return);
       f.instruction(&Instruction::End);
       f.instruction(&Instruction::I32Const(0));
+    }
+    ShapeNode::Symbol => {
+      if is_jv {
+        f.instruction(&Instruction::I32Const(0));
+      } else {
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::I32Const(v_sym_ev));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Load(mem_i32(16)));
+        f.instruction(&Instruction::LocalTee(3));
+        f.instruction(&Instruction::I32Const(12));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32Load(mem_i32(8)));
+        f.instruction(&Instruction::Call(io + FN_STR_FROM_RODATA));
+        f.instruction(&Instruction::LocalTee(3));
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32Load(mem_i32(4)));
+        f.instruction(&Instruction::I32Const(!0xFFFF));
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::I32Const(DESC_SYMBOL));
+        f.instruction(&Instruction::I32Or);
+        f.instruction(&Instruction::I32Store(mem_i32(4)));
+        f.instruction(&Instruction::LocalGet(1));
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32Store(mem_i32(8)));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::Return);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::I32Const(0));
+      }
     }
     ShapeNode::Tag => {
       f.instruction(&Instruction::LocalGet(2));

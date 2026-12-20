@@ -96,7 +96,7 @@ impl<'a> FnCodegen<'a> {
     Ok(())
   }
 
-  pub(in crate::perceus_codegen) fn emit_scalar_union_box(
+  pub(crate) fn emit_scalar_union_box(
     &mut self,
     value: &PerceusExpr,
     actual_ty: &CalcitTypeAnnotation,

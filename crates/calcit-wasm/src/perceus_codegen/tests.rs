@@ -2889,3 +2889,382 @@ fn perceus_symbol_ref_debug_and_format_cirru_zero_leak() {
     "zero leaks for Symbol, Ref.debug, format-cirru, and format-cirru-one-liner"
   );
 }
+
+#[test]
+fn perceus_try_decode_map_as_wire_extra_keys_tag_priority_and_plain_map_parity_zero_leak() {
+  let snapshot_cirru = r#"
+{} (:about "|try-decode-map-as wire extra keys, tag priority, and plain Map parity") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.decmap/main!) (:mode :native) (:reload-fn 'demo.decmap/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.decmap
+    %{} 'FileEntry
+      :defs $ {}
+        'Status $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Status (:idle) (:running Number)
+          :examples $ []
+          :schema $ quote EnumDef
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'Wrapper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Wrapper (:pt Point)
+          :examples $ []
+          :schema $ quote StructDef
+        'Record $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Record
+            :name String
+            :note $ Option String
+            :status Status
+            :tags $ Set Tag
+            :pair $ Tuple String Number
+            :scores $ Map String Number
+          :examples $ []
+          :schema $ quote StructDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _t1 $ identical? :alpha :alpha
+                _t2 $ identical? :beta :beta
+                ; 1. JsonValue :object ignores unknown extra keys, handles Option/Enum/Set/Tuple/Map
+                j-ok $ match (json:parse "|{\"name\":\"ada\",\"extra\":123,\"ignored\":{\"nested\":true},\"status\":[\"running\",7],\"tags\":[\"alpha\",\"beta\"],\"pair\":[\"k\",9],\"scores\":{\"m\":4}}")
+                  (:ok doc)
+                    match (try-decode-map-as doc demo.decmap/Record)
+                      (:ok rec)
+                        and
+                          &= (:name rec) |ada
+                          .none? (:note rec)
+                          &= (:status rec) (Status :running 7)
+                          &= (count (:tags rec)) 2
+                          &= (&list:nth (:pair rec) 1) 9
+                          &= (get (:scores rec) |m) (Option :some 4)
+                      (:err _) false
+                  (:err _) false
+                ; 2. JsonValue :object rejects missing required field and wrong type
+                j-missing $ match (json:parse "|{\"extra\":1}")
+                  (:ok doc) (result:err? (try-decode-map-as doc demo.decmap/Point))
+                  (:err _) false
+                j-bad-type $ match (json:parse "|{\"x\":\"bad\",\"y\":2}")
+                  (:ok doc) (result:err? (try-decode-map-as doc demo.decmap/Point))
+                  (:err _) false
+                ; 3. EdnValue :map ignores unknown extra keys (tag, string, and non-tag/string)
+                e-extra $ match (edn:parse "|{} (:x 3) (:y 4) (:unknown 99) (|extra |skip) (123 |numkey)")
+                  (:ok doc)
+                    match (try-decode-map-as doc demo.decmap/Point)
+                      (:ok pt) (and (&= (:x pt) 3) (&= (:y pt) 4))
+                      (:err _) false
+                  (:err _) false
+                ; 4. EdnValue :map prefers :tag key over |string key regardless of entry order
+                e-prio-1 $ EdnValue :map
+                  {}
+                    (EdnValue :tag |x) (EdnValue :number 10)
+                    (EdnValue :string |x) (EdnValue :number 99)
+                    (EdnValue :tag |y) (EdnValue :number 20)
+                e-prio-2 $ EdnValue :map
+                  {}
+                    (EdnValue :string |x) (EdnValue :number 99)
+                    (EdnValue :tag |x) (EdnValue :number 10)
+                    (EdnValue :string |y) (EdnValue :number 20)
+                e-prio-ok $ and
+                  match (try-decode-map-as e-prio-1 demo.decmap/Point)
+                    (:ok pt) (and (&= (:x pt) 10) (&= (:y pt) 20))
+                    (:err _) false
+                  match (try-decode-map-as e-prio-2 demo.decmap/Point)
+                    (:ok pt) (and (&= (:x pt) 10) (&= (:y pt) 20))
+                    (:err _) false
+                ; 5. Symbol decoding from EdnValue :symbol succeeds; EdnValue :string / JsonValue :string fail
+                sym-ok $ and
+                  match (try-decode-map-as (EdnValue :symbol |ready) Symbol)
+                    (:ok s) (&= s 'ready)
+                    (:err _) false
+                  result:err? (try-decode-map-as (EdnValue :string |ready) Symbol)
+                  result:err? (try-decode-map-as (JsonValue :string |ready) Symbol)
+                ; 6. Plain runtime Map -> Struct accepts exact fields, rejects undeclared extra keys, rejects missing required
+                pm-ok $ match (try-decode-map-as ({} (:x 5) (:y 6)) demo.decmap/Point)
+                  (:ok pt) (and (&= (:x pt) 5) (&= (:y pt) 6))
+                  (:err _) false
+                pm-extra-err $ result:err? (try-decode-map-as ({} (:x 5) (:y 6) (:z 7)) demo.decmap/Point)
+                pm-missing-err $ result:err? (try-decode-map-as ({} (:x 5)) demo.decmap/Point)
+                pm-wrong-ty-err $ result:err? (try-decode-map-as ({} (:x |bad) (:y |nope)) demo.decmap/Point)
+                ; 7. Empty map {} -> Map Tag Number and nested plain Map -> Struct
+                empty-map-ok $ match (try-decode-map-as ({}) (Map Tag Number))
+                  (:ok m) (&= (count m) 0)
+                  (:err _) false
+                nested-pm-ok $ match (try-decode-map-as ({} (:pt ({} (:x 11) (:y 22)))) demo.decmap/Wrapper)
+                  (:ok w) (and (&= (:x (:pt w)) 11) (&= (:y (:pt w)) 22))
+                  (:err _) false
+              &+ (if j-ok 1 0)
+                &+ (if (and j-missing j-bad-type) 2 0)
+                  &+ (if e-extra 4 0)
+                    &+ (if e-prio-ok 8 0)
+                      &+ (if sym-ok 16 0)
+                        &+ (if (and pm-ok pm-extra-err pm-missing-err pm-wrong-ty-err) 32 0)
+                          &+ (if (and empty-map-ok nested-pm-ok) 64 0) 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.decmap
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot_cirru, "demo.decmap", &["Status", "Point", "Wrapper", "Record", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.decmap".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit try-decode-map-as parity wasm");
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 127.0, "all 7 try-decode-map-as parity checks must pass");
+  assert_eq!(metrics.live_allocs, 0, "zero leaks across all try-decode-map-as paths");
+}
+
+#[test]
+fn perceus_union_and_recursive_datashape_codecs_zero_leak() {
+  let snapshot_cirru = r#"
+{} (:about "|Union and recursive DataShapeGraph codecs on WASM") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.shapes/main!) (:mode :native) (:reload-fn 'demo.shapes/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.shapes
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'ScalarOrList $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion ScalarOrList Number String (List Number)
+          :examples $ []
+          :schema $ quote UnionDef
+        'StructOrMap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion StructOrMap Point (Map Tag Number)
+          :examples $ []
+          :schema $ quote UnionDef
+        'Holder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Holder (:v ScalarOrList)
+          :examples $ []
+          :schema $ quote StructDef
+        'Expr $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Expr (:lit Number) (:add Expr Expr) (:list (List Expr))
+          :examples $ []
+          :schema $ quote EnumDef
+        'Chain $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Chain (:head Number) (:tail (Option Chain))
+          :examples $ []
+          :schema $ quote StructDef
+        'TreeVal $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion TreeVal String (List TreeVal)
+          :examples $ []
+          :schema $ quote UnionDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _t $ identical? :a :a
+                ; 1. Union via try-parse-cirru-edn-as (scalar, string, list, err, struct-vs-map)
+                u-edn-num $ match (try-parse-cirru-edn-as "|42" demo.shapes/ScalarOrList)
+                  (:ok v)
+                    match v
+                      (Number n) (&= n 42)
+                      _ false
+                  (:err _) false
+                u-edn-str $ match (try-parse-cirru-edn-as "||hello" demo.shapes/ScalarOrList)
+                  (:ok v)
+                    match v
+                      (String s) (&= s |hello)
+                      _ false
+                  (:err _) false
+                u-edn-list $ match (try-parse-cirru-edn-as "|[] 1 2 3" demo.shapes/ScalarOrList)
+                  (:ok v)
+                    match v
+                      (List xs) (&= xs ([] 1 2 3))
+                      _ false
+                  (:err _) false
+                u-edn-err $ result:err? (try-parse-cirru-edn-as "|true" demo.shapes/ScalarOrList)
+                u-edn-struct $ match (try-parse-cirru-edn-as "|%{} :Point (:x 10)" demo.shapes/StructOrMap)
+                  (:ok v)
+                    match v
+                      (Point p) (&= (:x p) 10)
+                      _ false
+                  (:err _) false
+                u-edn-map $ match (try-parse-cirru-edn-as "|{} (:a 7)" demo.shapes/StructOrMap)
+                  (:ok v)
+                    match v
+                      (Map m) (&= (get m :a) (Option :some 7))
+                      _ false
+                  (:err _) false
+                ; 2. Union via try-decode-map-as (JsonValue, EdnValue, plain Map, static scalar, inside Struct)
+                u-jv-ok $ and
+                  match (try-decode-map-as (JsonValue :number 9) demo.shapes/ScalarOrList)
+                    (:ok v)
+                      match v
+                        (Number n) (&= n 9)
+                        _ false
+                    (:err _) false
+                  match (try-decode-map-as (JsonValue :string |ok) demo.shapes/ScalarOrList)
+                    (:ok v)
+                      match v
+                        (String s) (&= s |ok)
+                        _ false
+                    (:err _) false
+                  result:err? (try-decode-map-as (JsonValue :bool true) demo.shapes/ScalarOrList)
+                u-ev-ok $ match (try-decode-map-as (EdnValue :list ([] (EdnValue :number 4) (EdnValue :number 5))) demo.shapes/ScalarOrList)
+                  (:ok v)
+                    match v
+                      (List xs) (&= xs ([] 4 5))
+                      _ false
+                  (:err _) false
+                u-pm-ok $ and
+                  match (try-decode-map-as ({} (:x 12)) demo.shapes/StructOrMap)
+                    (:ok v)
+                      match v
+                        (Point p) (&= (:x p) 12)
+                        _ false
+                    (:err _) false
+                  match (try-decode-map-as ({} (:a 8)) demo.shapes/StructOrMap)
+                    (:ok v)
+                      match v
+                        (Map m) (&= (get m :a) (Option :some 8))
+                        _ false
+                    (:err _) false
+                u-static-ok $ match (try-decode-map-as 77 demo.shapes/ScalarOrList)
+                  (:ok v)
+                    match v
+                      (Number n) (&= n 77)
+                      _ false
+                  (:err _) false
+                u-holder-ok $ match (json:parse "|{\"v\":\"wrapped\",\"extra\":1}")
+                  (:ok doc)
+                    match (try-decode-map-as doc demo.shapes/Holder)
+                      (:ok h)
+                        match (:v h)
+                          (String s) (&= s |wrapped)
+                          _ false
+                      (:err _) false
+                  (:err _) false
+                ; 3. Union via encode-map-as -> EdnValue -> try-decode-map-as round-trip
+                u-rt-ok $ and
+                  match (try-decode-map-as 55 demo.shapes/ScalarOrList)
+                    (:ok u-val-num)
+                      let
+                          u-enc-num $ assert-type (encode-map-as u-val-num demo.shapes/ScalarOrList) EdnValue
+                        match (try-decode-map-as u-enc-num demo.shapes/ScalarOrList)
+                          (:ok v)
+                            match v
+                              (Number n) (&= n 55)
+                              _ false
+                          (:err _) false
+                    (:err _) false
+                  match (try-decode-map-as |hi demo.shapes/ScalarOrList)
+                    (:ok u-val-str)
+                      let
+                          u-enc-str $ assert-type (encode-map-as u-val-str demo.shapes/ScalarOrList) EdnValue
+                        match (try-decode-map-as u-enc-str demo.shapes/ScalarOrList)
+                          (:ok v)
+                            match v
+                              (String s) (&= s |hi)
+                              _ false
+                          (:err _) false
+                    (:err _) false
+                ; 4. Recursive Enum: try-parse-cirru-edn-as + try-decode-map-as + encode-map-as round-trip
+                e0 $ Expr :add (Expr :lit 1) (Expr :list ([] (Expr :lit 2) (Expr :lit 3)))
+                rec-enum-edn $ match (try-parse-cirru-edn-as "|%:: :Expr :add (%:: :Expr :lit 1) (%:: :Expr :list ([] (%:: :Expr :lit 2) (%:: :Expr :lit 3)))" demo.shapes/Expr)
+                  (:ok e) (&= e e0)
+                  (:err _) false
+                rec-enum-jv $ match (json:parse "|[\"add\",[\"lit\",1],[\"list\",[[\"lit\",2],[\"lit\",3]]]]")
+                  (:ok doc)
+                    match (try-decode-map-as doc demo.shapes/Expr)
+                      (:ok e) (&= e e0)
+                      (:err _) false
+                  (:err _) false
+                rec-enum-enc $ assert-type (encode-map-as e0 demo.shapes/Expr) EdnValue
+                rec-enum-rt $ match (try-decode-map-as rec-enum-enc demo.shapes/Expr)
+                  (:ok e) (&= e e0)
+                  (:err _) false
+                ; 5. Recursive Struct: try-parse-cirru-edn-as + JsonValue with extra keys + encode-map-as round-trip
+                c0 $ Chain :head 1 :tail (Option :some (Chain :head 2 :tail (Option :none)))
+                rec-struct-edn $ match (try-parse-cirru-edn-as "|%{} :Chain (:head 1) (:tail (%:: :Option :some (%{} :Chain (:head 2) (:tail (%:: :Option :none)))))" demo.shapes/Chain)
+                  (:ok c) (&= c c0)
+                  (:err _) false
+                rec-struct-jv $ match (json:parse "|{\"head\":1,\"extra\":true,\"tail\":{\"head\":2}}")
+                  (:ok doc)
+                    match (try-decode-map-as doc demo.shapes/Chain)
+                      (:ok c) (&= c c0)
+                      (:err _) false
+                  (:err _) false
+                rec-struct-enc $ encode-map-as c0 demo.shapes/Chain
+                rec-struct-rt $ match (try-decode-map-as rec-struct-enc demo.shapes/Chain)
+                  (:ok c) (&= c c0)
+                  (:err _) false
+                ; 6. Recursive Union: try-parse-cirru-edn-as + try-decode-map-as (JsonValue)
+                rec-union-edn $ match (try-parse-cirru-edn-as "|[] |a ([] |b |c)" demo.shapes/TreeVal)
+                  (:ok t)
+                    match t
+                      (List xs) (&= (count xs) 2)
+                      _ false
+                  (:err _) false
+                rec-union-jv $ match (json:parse "|[\"a\",[\"b\",\"c\"]]")
+                  (:ok doc)
+                    match (try-decode-map-as doc demo.shapes/TreeVal)
+                      (:ok t)
+                        match t
+                          (List xs) (&= (count xs) 2)
+                          _ false
+                      (:err _) false
+                  (:err _) false
+              &+ (if u-edn-num 1 0)
+                &+ (if u-edn-str 2 0)
+                  &+ (if u-edn-list 4 0)
+                    &+ (if u-edn-err 8 0)
+                      &+ (if u-edn-struct 16 0)
+                        &+ (if u-edn-map 32 0)
+                          &+ (if u-jv-ok 64 0)
+                            &+ (if u-ev-ok 128 0)
+                              &+ (if u-pm-ok 256 0)
+                                &+ (if u-static-ok 512 0)
+                                  &+ (if u-holder-ok 1024 0)
+                                    &+ (if u-rt-ok 2048 0)
+                                      &+ (if (and rec-enum-edn rec-enum-jv rec-enum-rt) 4096 0)
+                                        &+ (if rec-struct-edn 8192 0)
+                                          &+ (if rec-struct-jv 16384 0)
+                                            &+ (if rec-struct-rt 32768 0)
+                                              &+ (if (and rec-union-edn rec-union-jv) 65536 0) 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.shapes
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot_cirru,
+    "demo.shapes",
+    &[
+      "Point",
+      "ScalarOrList",
+      "StructOrMap",
+      "Holder",
+      "Expr",
+      "Chain",
+      "TreeVal",
+      "main!",
+    ],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.shapes".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit union and recursive datashape wasm");
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 131071.0, "all 17 union & recursive codec checks must pass");
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "zero leaks across union and recursive DataShapeGraph codecs"
+  );
+}

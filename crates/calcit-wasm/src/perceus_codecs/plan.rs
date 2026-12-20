@@ -457,6 +457,15 @@ fn prepare_shape_graph_types_with_opts(
           registry.intern_string(format!(":{vname}").as_bytes());
         }
       }
+      ShapeNode::Union { members, .. } => {
+        for &m_idx in members {
+          let m_ty = shape_node_to_type_annotation_with_opts(graph, m_idx, registry, 0, allow_ref)
+            .map_err(|msg| PerceusCodegenError::new(owner, msg))?;
+          if classify_ownership(m_ty.as_ref()).is_scalar() {
+            registry.register_union_scalar_any_box(m_ty.as_ref());
+          }
+        }
+      }
       _ => {}
     }
     node_types.push(ty);
@@ -536,7 +545,7 @@ fn register_map_shape_decoder(
   registry: &mut TypeRegistry,
 ) -> Result<String, PerceusCodegenError> {
   let graph = parse_shape_graph_json(shape_json).map_err(|msg| PerceusCodegenError::new(owner, msg))?;
-  register_map_shape_decoder_graph(owner, input_ty, shape_json, graph, plan, registry)
+  register_map_shape_decoder_graph(owner, input_ty, shape_json, graph, false, plan, registry)
 }
 
 fn register_map_shape_decoder_graph(
@@ -544,90 +553,181 @@ fn register_map_shape_decoder_graph(
   input_ty: &CalcitTypeAnnotation,
   shape_key: &str,
   graph: ShapeGraph,
+  strict_struct_fields: bool,
   plan: &mut CodecModulePlan,
   registry: &mut TypeRegistry,
 ) -> Result<String, PerceusCodegenError> {
   let (in_tag, input_kind) = classify_map_decode_input(owner, input_ty)?;
-  let key = format!("{in_tag}::{shape_key}");
+  let key = if strict_struct_fields {
+    format!("{in_tag}_strict::{shape_key}")
+  } else {
+    format!("{in_tag}::{shape_key}")
+  };
   if plan.map_decoders.contains_key(&key) {
     return Ok(key);
   }
   let node_types = prepare_shape_graph_types(owner, &graph, plan, registry)?;
   let mut child_key_decoder_key = None;
   let mut child_val_decoder_key = None;
-  if let MapDecodeInputKind::TypedMap { key_ty, val_ty } = &input_kind
-    && let ShapeNode::Map {
-      key: k_node,
-      value: v_node,
-    } = graph.nodes[graph.root]
-  {
-    let target_map_key = registry.monomorphized_type_key(node_types[graph.root].as_ref(), 0);
-    let in_map_key = registry.monomorphized_type_key(&CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone()), 0);
-    if target_map_key != in_map_key {
-      let target_k_ty = &node_types[k_node];
-      let target_v_ty = &node_types[v_node];
-      if classify_ownership(target_k_ty.as_ref()).is_heap_managed() || classify_ownership(target_v_ty.as_ref()).is_heap_managed() {
-        registry.uses_heap_map = true;
+  let mut child_node_decoders = HashMap::new();
+  let mut child_union_member_decoders = Vec::new();
+  let flatten_union_members = |graph: &ShapeGraph, root_members: &[usize]| -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut stack: Vec<usize> = root_members.iter().rev().copied().collect();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(idx) = stack.pop() {
+      if !seen.insert(idx) {
+        continue;
       }
-      scan_type_for_eq(plan, target_k_ty.as_ref());
-      if registry.monomorphized_type_key(key_ty.as_ref(), 0) != registry.monomorphized_type_key(target_k_ty.as_ref(), 0)
-        && classify_map_decode_input(owner, key_ty.as_ref()).is_ok()
-      {
-        let sub_graph = ShapeGraph {
-          nodes: graph.nodes.clone(),
-          root: k_node,
-        };
-        let sub_shape_key = format!("{shape_key}#node:{k_node}");
-        child_key_decoder_key = Some(register_map_shape_decoder_graph(
-          owner,
-          key_ty.as_ref(),
-          &sub_shape_key,
-          sub_graph,
-          plan,
-          registry,
-        )?);
-      }
-      if classify_map_decode_input(owner, val_ty.as_ref()).is_ok() {
-        let sub_graph = ShapeGraph {
-          nodes: graph.nodes.clone(),
-          root: v_node,
-        };
-        let sub_shape_key = format!("{shape_key}#node:{v_node}");
-        child_val_decoder_key = Some(register_map_shape_decoder_graph(
-          owner,
-          val_ty.as_ref(),
-          &sub_shape_key,
-          sub_graph,
-          plan,
-          registry,
-        )?);
+      if let ShapeNode::Union { members, .. } = &graph.nodes[idx] {
+        for &m in members.iter().rev() {
+          stack.push(m);
+        }
+      } else {
+        out.push(idx);
       }
     }
-  } else if let MapDecodeInputKind::TypedList { elem_ty } = &input_kind
-    && let ShapeNode::List(elem_node) = graph.nodes[graph.root]
-  {
-    let target_list_key = registry.monomorphized_type_key(node_types[graph.root].as_ref(), 0);
-    let in_list_key = registry.monomorphized_type_key(&CalcitTypeAnnotation::List(elem_ty.clone()), 0);
-    if target_list_key != in_list_key {
-      let target_e_ty = &node_types[elem_node];
-      if classify_ownership(target_e_ty.as_ref()).is_heap_managed() {
-        registry.uses_heap_list = true;
+    out
+  };
+  if let MapDecodeInputKind::TypedMap { key_ty, val_ty } = &input_kind {
+    match &graph.nodes[graph.root] {
+      ShapeNode::Map {
+        key: k_node,
+        value: v_node,
+      } => {
+        let k_node = *k_node;
+        let v_node = *v_node;
+        let target_map_key = registry.monomorphized_type_key(node_types[graph.root].as_ref(), 0);
+        let in_map_key = registry.monomorphized_type_key(&CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone()), 0);
+        if target_map_key != in_map_key {
+          let target_k_ty = &node_types[k_node];
+          let target_v_ty = &node_types[v_node];
+          if classify_ownership(target_k_ty.as_ref()).is_heap_managed() || classify_ownership(target_v_ty.as_ref()).is_heap_managed() {
+            registry.uses_heap_map = true;
+          }
+          scan_type_for_eq(plan, target_k_ty.as_ref());
+          if registry.monomorphized_type_key(key_ty.as_ref(), 0) != registry.monomorphized_type_key(target_k_ty.as_ref(), 0)
+            && classify_map_decode_input(owner, key_ty.as_ref()).is_ok()
+          {
+            let sub_graph = ShapeGraph {
+              nodes: graph.nodes.clone(),
+              root: k_node,
+            };
+            let sub_shape_key = format!("{shape_key}#node:{k_node}");
+            child_key_decoder_key = Some(register_map_shape_decoder_graph(
+              owner,
+              key_ty.as_ref(),
+              &sub_shape_key,
+              sub_graph,
+              strict_struct_fields,
+              plan,
+              registry,
+            )?);
+          }
+          if classify_map_decode_input(owner, val_ty.as_ref()).is_ok() {
+            let sub_graph = ShapeGraph {
+              nodes: graph.nodes.clone(),
+              root: v_node,
+            };
+            let sub_shape_key = format!("{shape_key}#node:{v_node}");
+            child_val_decoder_key = Some(register_map_shape_decoder_graph(
+              owner,
+              val_ty.as_ref(),
+              &sub_shape_key,
+              sub_graph,
+              strict_struct_fields,
+              plan,
+              registry,
+            )?);
+          }
+        }
       }
-      if classify_map_decode_input(owner, elem_ty.as_ref()).is_ok() {
-        let sub_graph = ShapeGraph {
-          nodes: graph.nodes.clone(),
-          root: elem_node,
-        };
-        let sub_shape_key = format!("{shape_key}#node:{elem_node}");
-        child_val_decoder_key = Some(register_map_shape_decoder_graph(
-          owner,
-          elem_ty.as_ref(),
-          &sub_shape_key,
-          sub_graph,
-          plan,
-          registry,
-        )?);
+      ShapeNode::Struct { fields, .. } => {
+        if classify_map_decode_input(owner, val_ty.as_ref()).is_ok() {
+          let field_nodes: Vec<usize> = fields.iter().map(|(_, idx)| *idx).collect();
+          for fnode in field_nodes {
+            if let std::collections::hash_map::Entry::Vacant(e) = child_node_decoders.entry(fnode) {
+              let sub_graph = ShapeGraph {
+                nodes: graph.nodes.clone(),
+                root: fnode,
+              };
+              let sub_shape_key = format!("{shape_key}#node:{fnode}");
+              let ck = register_map_shape_decoder_graph(
+                owner,
+                val_ty.as_ref(),
+                &sub_shape_key,
+                sub_graph,
+                strict_struct_fields,
+                plan,
+                registry,
+              )?;
+              e.insert(ck);
+            }
+          }
+        }
       }
+      ShapeNode::Union { members, .. } => {
+        let flat = flatten_union_members(&graph, members);
+        for m_idx in flat {
+          if matches!(graph.nodes[m_idx], ShapeNode::Struct { .. } | ShapeNode::Map { .. }) {
+            let sub_graph = ShapeGraph {
+              nodes: graph.nodes.clone(),
+              root: m_idx,
+            };
+            let sub_shape_key = format!("{shape_key}#node:{m_idx}");
+            let ck =
+              register_map_shape_decoder_graph(owner, input_ty, &sub_shape_key, sub_graph, strict_struct_fields, plan, registry)?;
+            child_union_member_decoders.push((m_idx, ck));
+          }
+        }
+      }
+      _ => {}
+    }
+  } else if let MapDecodeInputKind::TypedList { elem_ty } = &input_kind {
+    match &graph.nodes[graph.root] {
+      ShapeNode::List(elem_node) => {
+        let elem_node = *elem_node;
+        let target_list_key = registry.monomorphized_type_key(node_types[graph.root].as_ref(), 0);
+        let in_list_key = registry.monomorphized_type_key(&CalcitTypeAnnotation::List(elem_ty.clone()), 0);
+        if target_list_key != in_list_key {
+          let target_e_ty = &node_types[elem_node];
+          if classify_ownership(target_e_ty.as_ref()).is_heap_managed() {
+            registry.uses_heap_list = true;
+          }
+          if classify_map_decode_input(owner, elem_ty.as_ref()).is_ok() {
+            let sub_graph = ShapeGraph {
+              nodes: graph.nodes.clone(),
+              root: elem_node,
+            };
+            let sub_shape_key = format!("{shape_key}#node:{elem_node}");
+            child_val_decoder_key = Some(register_map_shape_decoder_graph(
+              owner,
+              elem_ty.as_ref(),
+              &sub_shape_key,
+              sub_graph,
+              strict_struct_fields,
+              plan,
+              registry,
+            )?);
+          }
+        }
+      }
+      ShapeNode::Union { members, .. } => {
+        let flat = flatten_union_members(&graph, members);
+        for m_idx in flat {
+          if matches!(graph.nodes[m_idx], ShapeNode::List(_)) {
+            let sub_graph = ShapeGraph {
+              nodes: graph.nodes.clone(),
+              root: m_idx,
+            };
+            let sub_shape_key = format!("{shape_key}#node:{m_idx}");
+            let ck =
+              register_map_shape_decoder_graph(owner, input_ty, &sub_shape_key, sub_graph, strict_struct_fields, plan, registry)?;
+            child_union_member_decoders.push((m_idx, ck));
+          }
+        }
+      }
+      _ => {}
     }
   }
   let node_count = graph.nodes.len();
@@ -636,12 +736,15 @@ fn register_map_shape_decoder_graph(
     MapShapeDecoderSpec {
       key: key.clone(),
       input_kind,
+      strict_struct_fields,
       graph,
       node_types,
       node_fn_indices: vec![0; node_count],
       entry_try_fn_idx: 0,
       child_key_decoder_key,
       child_val_decoder_key,
+      child_node_decoders,
+      child_union_member_decoders,
     },
   );
   Ok(key)
@@ -810,6 +913,22 @@ fn collect_map_encode_task(
               depth + 1,
             )?;
           }
+        }
+      }
+      ShapeNode::Union { members, .. } => {
+        for &m in members {
+          collect_map_encode_task(
+            owner,
+            graph,
+            node_in_types,
+            m,
+            &ev_ty,
+            tasks,
+            task_lookup,
+            plan,
+            registry,
+            depth + 1,
+          )?;
         }
       }
       _ => {}
@@ -1022,6 +1141,22 @@ fn collect_map_encode_task(
           owner,
           format!("expected Option output for MapOption encode-map-as, got `{out_ty:?}`"),
         ));
+      }
+    }
+    ShapeNode::Union { members, .. } => {
+      for &m in members {
+        collect_map_encode_task(
+          owner,
+          graph,
+          node_in_types,
+          m,
+          &out_ty,
+          tasks,
+          task_lookup,
+          plan,
+          registry,
+          depth + 1,
+        )?;
       }
     }
     _ => {}
@@ -1485,6 +1620,44 @@ pub(super) fn static_check_typed_value_against_shape(
         Err(format!("decode-map-as failed at {path}: expected tag, got {input_ty}"))
       }
     }
+    ShapeNode::Symbol => {
+      if matches!(input_ty, CalcitTypeAnnotation::Symbol) {
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected symbol, got {input_ty}"))
+      }
+    }
+    ShapeNode::Buffer => {
+      if matches!(input_ty, CalcitTypeAnnotation::Buffer) {
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected buffer, got {input_ty}"))
+      }
+    }
+    ShapeNode::Set(elem_node) => {
+      if let Some(elem_ty) = extract_set_elem_type(input_ty) {
+        if matches!(elem_ty.as_ref(), CalcitTypeAnnotation::Never) {
+          Ok(())
+        } else {
+          static_check_typed_value_against_shape(elem_ty.as_ref(), graph, *elem_node, &format!("{path}.item"))
+        }
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected set, got {input_ty}"))
+      }
+    }
+    ShapeNode::Enum { id, name, .. } => {
+      let short_name = name.rsplit_once('/').map(|(_, s)| s).unwrap_or(name.as_str());
+      let id_short = id.rsplit_once('/').map(|(_, s)| s).unwrap_or(id.as_str());
+      let matched = is_nominal_named(input_ty, short_name)
+        || is_nominal_named(input_ty, id_short)
+        || matches!(input_ty, CalcitTypeAnnotation::TypeRef(r, _) if r.trim_start_matches('\'') == id.as_str() || r.trim_start_matches('\'') == name.as_str())
+        || matches!(input_ty, CalcitTypeAnnotation::Enum(e, _) if e.definition_ref().map(|r| r.as_ref()) == Some(id.as_str()) || e.name().ref_str() == short_name);
+      if matched {
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected enum :{name}, got {input_ty}"))
+      }
+    }
     ShapeNode::MapOption { inner, .. } => {
       if matches!(input_ty, CalcitTypeAnnotation::Nil) {
         Ok(())
@@ -1525,7 +1698,7 @@ pub(super) fn static_check_typed_value_against_shape(
         Err(format!("decode-map-as failed at {path}: expected tuple, got {input_ty}"))
       }
     }
-    ShapeNode::Union { name, members } => {
+    ShapeNode::Union { name, members, .. } => {
       let short_name = name.rsplit_once('/').map(|(_, s)| s).unwrap_or(name.as_str());
       if is_nominal_named(input_ty, short_name)
         || matches!(input_ty, CalcitTypeAnnotation::TypeRef(r, _) if r.trim_start_matches('\'') == name.as_str())
@@ -1660,7 +1833,7 @@ fn scan_core_codec_op(
       }
       plan.uses_json_parse = true;
       let jv_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/JsonValue"), Arc::new(Vec::new()));
-      register_map_shape_decoder_graph(owner, &jv_ty, shape_json.as_ref(), graph, plan, registry)?;
+      register_map_shape_decoder_graph(owner, &jv_ty, shape_json.as_ref(), graph, true, plan, registry)?;
     }
     "format-json-as" => {
       let Some(input_arg) = args.first() else {
@@ -1704,6 +1877,10 @@ fn scan_core_codec_op(
         registry.register_enum_spec(None, expr_ty.as_ref(), None);
         if let Some(ok_t) = extract_applied_type_args(expr_ty.as_ref()).into_iter().next() {
           registry.collect_type(ok_t.as_ref());
+          if ok_t.resolve_to_union().is_some() && in_eff.resolve_to_union().is_none() && classify_ownership(in_eff.as_ref()).is_scalar()
+          {
+            registry.register_union_scalar_any_box(in_eff.as_ref());
+          }
         }
         if let ShapeNode::Numeric(kind) = &graph.nodes[graph.root] {
           let msg = format!("decode-map-as failed at $: number does not fit {}", kind.tag_name());

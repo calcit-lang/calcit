@@ -29,7 +29,8 @@ use crate::compiled_fn::CompiledFn;
 use crate::number_format;
 use crate::number_parse::{compile_number_parse_slice, compile_number_parse_slice_validator};
 use crate::perceus_codegen::{
-  CompileEnv, PerceusCodegenError, TypeRegistry, intern_wasm_sig, mem_u8, unwrap_schema_alias, wasm_val_type,
+  ANY_KIND_AND_SIZE, BOXED_EXISTENTIAL_BYTES, CompileEnv, FN_ALLOC, PerceusCodegenError, TypeRegistry, classify_ownership,
+  intern_wasm_sig, mem_f64, mem_i32, mem_u8, unwrap_schema_alias, wasm_val_type,
 };
 
 pub(crate) use data_shape::{ShapeGraph, ShapeNode};
@@ -89,12 +90,15 @@ enum MapDecodeInputKind {
 struct MapShapeDecoderSpec {
   key: String,
   input_kind: MapDecodeInputKind,
+  strict_struct_fields: bool,
   graph: ShapeGraph,
   node_types: Vec<Arc<CalcitTypeAnnotation>>,
   node_fn_indices: Vec<u32>,
   entry_try_fn_idx: u32,
   child_key_decoder_key: Option<String>,
   child_val_decoder_key: Option<String>,
+  child_node_decoders: HashMap<usize, String>,
+  child_union_member_decoders: Vec<(usize, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -257,6 +261,69 @@ fn emit_bytes_eq_const(f: &mut Function, ptr: u32, len: u32, expected: &[u8]) {
   f.instruction(&Instruction::Else);
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::End);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_box_scalar_for_union_out_box(
+  f: &mut Function,
+  io: u32,
+  registry: &TypeRegistry,
+  member_ty: &CalcitTypeAnnotation,
+  out_box_local: u32,
+  ptr_local: u32,
+  val_i32_local: u32,
+  val_f64_local: u32,
+) -> Result<(), PerceusCodegenError> {
+  if !classify_ownership(member_ty).is_scalar() {
+    return Ok(());
+  }
+  let canonical_ty = match member_ty {
+    CalcitTypeAnnotation::Numeric(_) => &CalcitTypeAnnotation::Number,
+    other => other,
+  };
+  let type_tag_id = registry
+    .lookup_any_type_id(canonical_ty, "")
+    .ok_or_else(|| PerceusCodegenError::new("$union_dec", format!("missing Any type tag for union scalar `{member_ty:?}`")))?;
+  let vt = wasm_val_type(member_ty);
+  match vt {
+    ValType::F64 => {
+      f.instruction(&Instruction::LocalGet(out_box_local));
+      f.instruction(&Instruction::F64Load(mem_f64(8)));
+      f.instruction(&Instruction::LocalSet(val_f64_local));
+    }
+    _ => {
+      f.instruction(&Instruction::LocalGet(out_box_local));
+      f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::LocalSet(val_i32_local));
+    }
+  }
+  f.instruction(&Instruction::I32Const(BOXED_EXISTENTIAL_BYTES));
+  f.instruction(&Instruction::Call(io + FN_ALLOC));
+  f.instruction(&Instruction::LocalTee(ptr_local));
+  f.instruction(&Instruction::I32Const(ANY_KIND_AND_SIZE));
+  f.instruction(&Instruction::I32Store(mem_i32(4)));
+  f.instruction(&Instruction::LocalGet(ptr_local));
+  f.instruction(&Instruction::I32Const(type_tag_id));
+  f.instruction(&Instruction::I32Store(mem_i32(8)));
+  f.instruction(&Instruction::LocalGet(ptr_local));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Store(mem_i32(12)));
+  f.instruction(&Instruction::LocalGet(ptr_local));
+  match vt {
+    ValType::F64 => {
+      f.instruction(&Instruction::LocalGet(val_f64_local));
+      f.instruction(&Instruction::F64Store(mem_f64(16)));
+    }
+    _ => {
+      f.instruction(&Instruction::LocalGet(val_i32_local));
+      f.instruction(&Instruction::I64ExtendI32U);
+      f.instruction(&Instruction::I64Store(mem_f64(16)));
+    }
+  }
+  f.instruction(&Instruction::LocalGet(out_box_local));
+  f.instruction(&Instruction::LocalGet(ptr_local));
+  f.instruction(&Instruction::I32Store(mem_i32(8)));
+  Ok(())
 }
 
 impl CodecModulePlan {

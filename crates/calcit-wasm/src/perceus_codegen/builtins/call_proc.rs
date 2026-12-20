@@ -477,17 +477,81 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::StructQuestion => {
         self.expect_arity("struct?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        let ok = self.registry.resolve_struct_template(None, eff.as_ref()).is_some()
-          || matches!(eff.as_ref(), CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::Struct));
-        self.emit_static_type_predicate(&args[0], ok)
+        if eff.resolve_to_union().is_some() && wasm_val_type(eff.as_ref()) == ValType::I32 {
+          let is_heap = effective_ownership(args[0].ownership, eff.as_ref()).is_heap_managed();
+          let ptr = self.alloc_local(ValType::I32);
+          let desc = self.alloc_local(ValType::I32);
+          let res = self.alloc_local(ValType::I32);
+          self.emit_expr(&args[0])?;
+          self.emit(Instruction::LocalTee(ptr));
+          self.emit(Instruction::I32Load(mem_i32(4)));
+          self.emit(Instruction::I32Const(0xFFFF));
+          self.emit(Instruction::I32And);
+          self.emit(Instruction::LocalSet(desc));
+          let struct_descs: Vec<i32> = self
+            .registry
+            .structs
+            .iter()
+            .filter(|s| s.base_key != "calcit.core/Tuple")
+            .map(|s| s.desc_id)
+            .collect();
+          self.emit(Instruction::I32Const(0));
+          for d_id in struct_descs {
+            self.emit(Instruction::LocalGet(desc));
+            self.emit(Instruction::I32Const(d_id));
+            self.emit(Instruction::I32Eq);
+            self.emit(Instruction::I32Or);
+          }
+          self.emit(Instruction::LocalSet(res));
+          if is_heap {
+            self.emit(Instruction::LocalGet(ptr));
+            self.emit(Instruction::Call(FN_RC_DROP));
+          }
+          self.emit(Instruction::LocalGet(res));
+          Ok(())
+        } else {
+          let ok = self.registry.resolve_struct_template(None, eff.as_ref()).is_some()
+            || matches!(eff.as_ref(), CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::Struct));
+          self.emit_static_type_predicate(&args[0], ok)
+        }
       }
       CalcitProc::EnumQuestion => {
         self.expect_arity("enum?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        let ok = self.registry.resolve_enum_template(None, eff.as_ref()).is_some()
-          || is_anonymous_enum_type_or_def(None, eff.as_ref())
-          || matches!(eff.as_ref(), CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::Enum));
-        self.emit_static_type_predicate(&args[0], ok)
+        if eff.resolve_to_union().is_some() && wasm_val_type(eff.as_ref()) == ValType::I32 {
+          let is_heap = effective_ownership(args[0].ownership, eff.as_ref()).is_heap_managed();
+          let ptr = self.alloc_local(ValType::I32);
+          let desc = self.alloc_local(ValType::I32);
+          let res = self.alloc_local(ValType::I32);
+          self.emit_expr(&args[0])?;
+          self.emit(Instruction::LocalTee(ptr));
+          self.emit(Instruction::I32Load(mem_i32(4)));
+          self.emit(Instruction::I32Const(0xFFFF));
+          self.emit(Instruction::I32And);
+          self.emit(Instruction::LocalSet(desc));
+          let enum_descs: Vec<i32> = self.registry.enums.iter().map(|e| e.desc_id).collect();
+          self.emit(Instruction::LocalGet(desc));
+          self.emit(Instruction::I32Const(DESC_ANON_ENUM));
+          self.emit(Instruction::I32Eq);
+          for d_id in enum_descs {
+            self.emit(Instruction::LocalGet(desc));
+            self.emit(Instruction::I32Const(d_id));
+            self.emit(Instruction::I32Eq);
+            self.emit(Instruction::I32Or);
+          }
+          self.emit(Instruction::LocalSet(res));
+          if is_heap {
+            self.emit(Instruction::LocalGet(ptr));
+            self.emit(Instruction::Call(FN_RC_DROP));
+          }
+          self.emit(Instruction::LocalGet(res));
+          Ok(())
+        } else {
+          let ok = self.registry.resolve_enum_template(None, eff.as_ref()).is_some()
+            || is_anonymous_enum_type_or_def(None, eff.as_ref())
+            || matches!(eff.as_ref(), CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::Enum));
+          self.emit_static_type_predicate(&args[0], ok)
+        }
       }
       CalcitProc::Raise => {
         if self.wasi && self.boundary == crate::WasmBoundary::Component {
