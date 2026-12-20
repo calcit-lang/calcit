@@ -3098,6 +3098,16 @@ function $listZip(xs, ys) {
   return out;
 }
 
+function $listUnzip(xs) {
+  const left = [];
+  const right = [];
+  for (const pair of xs) {
+    left.push(pair[0]);
+    right.push(pair[1]);
+  }
+  return [left, right];
+}
+
 function $mapMapValues(m, f) {
   const out = new Map();
   for (const [k, v] of m) out.set(k, f(v));
@@ -3140,6 +3150,27 @@ function $mapMergeWith(m1, m2, f) {
   return out;
 }
 
+function $mapPick(m, keys) {
+  const out = new Map();
+  for (const k of keys) {
+    const hit = $mapFindKey(m, k);
+    if (hit.found) {
+      const outHit = $mapFindKey(out, hit.key);
+      out.set(outHit.found ? outHit.key : hit.key, m.get(hit.key));
+    }
+  }
+  return out;
+}
+
+function $mapOmit(m, keys) {
+  const out = new Map(m);
+  for (const k of keys) {
+    const hit = $mapFindKey(out, k);
+    if (hit.found) out.delete(hit.key);
+  }
+  return out;
+}
+
 function $listTakeWhile(xs, pred) {
   const out = [];
   for (const item of xs) {
@@ -3177,6 +3208,29 @@ function $setSubset(xs, ys) {
     if (!$setHas(ys, item)) return false;
   }
   return true;
+}
+
+function $setSuperset(xs, ys) {
+  return $setSubset(ys, xs);
+}
+
+function $setDisjoint(xs, ys) {
+  const [small, large] = xs.size <= ys.size ? [xs, ys] : [ys, xs];
+  for (const item of small) {
+    if ($setHas(large, item)) return false;
+  }
+  return true;
+}
+
+function $setSymmetricDifference(xs, ys) {
+  const out = new Set();
+  for (const x of xs) {
+    if (!$setHas(ys, x)) out.add(x);
+  }
+  for (const y of ys) {
+    if (!$setHas(xs, y) && !$setHas(out, y)) out.add(y);
+  }
+  return out;
 }
 
 function $strSplitOnce(s, sep) {
