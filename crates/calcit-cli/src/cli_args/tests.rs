@@ -232,6 +232,34 @@ fn parses_js_emit_path_and_rejects_retired_typed_ir_alias() {
 }
 
 #[test]
+fn parses_js_check_only_all_defs_and_structured_options() {
+  let command = ToplevelCalcit::from_args(
+    &["calcit"],
+    &[
+      "app.cirru",
+      "js",
+      "--check-only",
+      "--all-defs",
+      "--summary-only",
+      "--root-cause-only",
+      "--include-schemas",
+      "--format",
+      "edn",
+    ],
+  )
+  .expect("parse js --check-only --all-defs");
+  let Some(CalcitCommand::EmitJs(options)) = command.subcommand else {
+    panic!("expected js subcommand");
+  };
+  assert!(options.check_only);
+  assert!(options.all_defs);
+  assert!(options.summary_only);
+  assert!(options.root_cause_only);
+  assert!(options.include_schemas);
+  assert_eq!(options.format.as_deref(), Some("edn"));
+}
+
+#[test]
 fn parses_wasi_output_and_rejects_retired_perceus_alias() {
   let command = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi", "-o", "dist/app.wasm"]).expect("parse wasi -o");
   assert_eq!(command.input, "app.cirru");

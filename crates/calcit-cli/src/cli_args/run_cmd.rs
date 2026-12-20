@@ -145,6 +145,27 @@ pub struct EmitJsCommand {
   /// check-only mode for JS emit
   #[argh(switch)]
   pub check_only: bool,
+  /// continue checking after errors and report all reachable definitions (requires --check-only)
+  #[argh(switch)]
+  pub keep_going: bool,
+  /// check every project definition across all namespaces (requires --check-only)
+  #[argh(switch)]
+  pub all_defs: bool,
+  /// output counts and file summaries without per-definition details (requires --check-only --all-defs or --keep-going)
+  #[argh(switch)]
+  pub summary_only: bool,
+  /// show only failing namespaces in summary output (requires --check-only --summary-only)
+  #[argh(switch)]
+  pub failures_only: bool,
+  /// suppress downstream cascading errors when an upstream definition already failed (requires --check-only --all-defs or --keep-going)
+  #[argh(switch)]
+  pub root_cause_only: bool,
+  /// attach deduplicated caller and callee canonical type schemas to diagnostics (requires --check-only --all-defs or --keep-going)
+  #[argh(switch)]
+  pub include_schemas: bool,
+  /// output format for structured check-only diagnostics: human, edn, or json
+  #[argh(option)]
+  pub format: Option<String>,
   /// output directory for generated JavaScript; defaults to the top-level emit path
   #[argh(option)]
   pub emit_path: Option<String>,

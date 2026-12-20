@@ -18,6 +18,27 @@ use crate::in_process::{
 static TEST_DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn js_check_only_supports_all_defs_and_rejects_without_check_only() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::copy("calcit/add.cirru", &snapshot).unwrap();
+
+  let ok = run_calcit(
+    &snapshot,
+    &["js", "--check-only", "--all-defs", "--summary-only", "--format", "json"],
+  );
+  assert_success(&ok, "js --check-only --all-defs --summary-only --format json");
+  let report: serde_json::Value = serde_json::from_slice(&ok.stdout).unwrap();
+  assert_eq!(report["command"], "check-only");
+  assert_eq!(report["data"]["summary"]["failed"], 0);
+
+  let bad = run_calcit(&snapshot, &["js", "--all-defs"]);
+  assert!(!bad.status.success(), "js --all-defs without --check-only must fail");
+  let stderr = String::from_utf8_lossy(&bad.stderr);
+  assert!(stderr.contains("--check-only"), "expected --check-only hint: {stderr}");
+}
+
+#[test]
 fn unknown_symbol_diagnostics_sort_local_names() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();

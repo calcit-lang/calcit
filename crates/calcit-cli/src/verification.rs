@@ -562,7 +562,9 @@ pub(crate) fn collect_preflight(
         } else if procs_required {
           format!("Pin @calcit/procs to {current_calcit}, refresh the lockfile, and install dependencies.")
         } else {
-          "Typed Core JS emits a self-contained $runtime.mjs without @calcit/procs; remove the unused @calcit/procs dependency from package.json.".to_owned()
+          format!(
+            "Typed Core JS emits a self-contained $runtime.mjs without @calcit/procs; remove the unused @calcit/procs dependency from package.json, or pin it to {current_calcit} if kept for `caps verify --toolchain`."
+          )
         },
       });
     }
