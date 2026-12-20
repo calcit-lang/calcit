@@ -4,6 +4,7 @@
 
 mod context;
 mod inspect;
+mod refs;
 mod schema;
 mod search;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub use type_query::{
 
 use context::{ContextDiagnostic, handle_context};
 use inspect::{handle_config, handle_def, handle_def_batch, handle_defs, handle_error, handle_ns, handle_ns_cirru_view};
+use refs::handle_refs;
 use schema::{handle_schema, handle_schema_batch};
 use search::{SearchCommonOpts, SearchSource, handle_search_expr, handle_search_leaf};
 use type_query::{handle_type, handle_type_at};
@@ -331,6 +333,7 @@ fn resolve_query_cursor_references(cmd: &mut QueryCommand, input_path: &str) -> 
       }
     }
     QuerySubcommand::Context(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
+    QuerySubcommand::Refs(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
     QuerySubcommand::Ns(_)
     | QuerySubcommand::Defs(_)
     | QuerySubcommand::Config(_)
@@ -350,6 +353,7 @@ fn structured_query_request(cmd: &QueryCommand) -> Option<(QueryRenderFormat, &'
     QuerySubcommand::Defs(opts) => (opts.format.as_str(), "query.defs", opts.namespace.as_str()),
     QuerySubcommand::Search(opts) => (opts.format.as_str(), "query.search", opts.pattern.as_str()),
     QuerySubcommand::SearchExpr(opts) => (opts.format.as_str(), "query.search-expr", opts.pattern.as_str()),
+    QuerySubcommand::Refs(opts) => (opts.format.as_str(), "query.refs", opts.target.as_str()),
     _ => return None,
   };
   match parse_query_render_format(raw_format).ok()? {
@@ -499,6 +503,7 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
     QuerySubcommand::Type(opts) => handle_type(input_path, opts, entry),
     QuerySubcommand::TypeAt(opts) => handle_type_at(input_path, opts, entry),
     QuerySubcommand::Context(opts) => handle_context(input_path, opts, entry),
+    QuerySubcommand::Refs(opts) => handle_refs(input_path, opts, entry),
   }
 }
 

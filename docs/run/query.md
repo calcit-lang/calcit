@@ -1,6 +1,6 @@
 ---
 title: "Querying Definitions"
-summary: "使用 calcit query context/defs/def/type/search/find/usages 聚合 Snapshot 元数据与静态语义"
+summary: "使用 calcit query context/defs/def/type/refs/search/find/usages 聚合 Snapshot 元数据与静态语义"
 scope: "core"
 kind: "reference"
 category: "run"
@@ -12,6 +12,7 @@ aliases:
   - "query type"
   - "query type-at"
   - "query context"
+  - "query refs"
   - "usages"
   - "find symbol"
   - "search-expr"
@@ -26,6 +27,7 @@ entry_for:
   - "calcit query context"
   - "calcit query find"
   - "calcit query usages"
+  - "calcit query refs"
   - "calcit query search-expr"
 id: core/run/query
 parent: core/run
@@ -335,6 +337,27 @@ calcit query usages app.main/main!
 
 查询不展开或执行用户 macro，输出是源级引用候选。未展开 macro 仍可能引入绑定或生成引用，
 因此零命中不能单独证明定义可安全删除；改写前仍需核对源码、受保护事务及项目原有验收。
+
+### 语义引用索引（`refs`）
+
+`calcit query refs <target>` 基于预处理后的静态类型证据与命名空间解析，在全项目 Snapshot 中精确定位顶层定义、名义类型、`defstruct` 字段、`defenum` 变体与 `deftrait` 方法的语义引用（返回 `ns/def`、Cirru 路径与引用角色，如 `:call`、`:type-ref`、`:field-access`、`:variant-construct`、`:variant-match`、`:trait-impl`、`:method-call`），不会把无关的同名 `:tag` 字面量或其他命名空间的同名类型混入结果：
+
+```bash
+# 查询顶层定义或名义类型的语义引用
+calcit query refs app.schema/User --format edn
+
+# 查询 defstruct 字段（支持内联 :field 或 --field）
+calcit query refs app.schema/User:email --format edn
+calcit query refs app.schema/User --field email --summary-only
+
+# 查询 defenum 变体（区分构造 :variant-construct 与 match 分支 :variant-match）
+calcit query refs app.schema/Action:submit --ns app.main --limit 20 --format edn
+
+# 查询 deftrait 方法（区分 defimpl 实现 :trait-impl 与接收者调用 :method-call）
+calcit query refs app.traits/Render:.render --format edn
+```
+
+常用选项：`--field <name>`、`--variant <name>`、`--method <.name>`、`--ns <ns>`、`--limit <n>`、`--summary-only`、`--deps` 与 `--format human|edn|json`。
 
 ### Search Text (`search`)
 

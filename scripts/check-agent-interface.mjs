@@ -9,6 +9,20 @@ const binary = process.env.CALCIT_AGENT_BIN ?? process.env.CALCIT_AGENT_CR ?? pr
 
 const scenarios = [
   {
+    name: "semantic reference query for struct field",
+    args: ["calcit/test-types.cirru", "query", "refs", "test-types.main/GreetPerson:name", "--format", "json"],
+    check(result) {
+      assert.equal(result.schema_version, 1);
+      assert.equal(result.command, "query.refs");
+      assert.match(result.revision, /^md5:/);
+      assert.equal(result.data.target.canonical, "test-types.main/GreetPerson:name");
+      assert.equal(result.data.target.target_kind, "struct-field");
+      assert.equal(result.data.target.member, ":name");
+      assert.ok(result.data.total >= 1);
+      assert.ok(result.data.items.some(item => item.id === "test-types.main/GreetPersonImpl" && item.kind === "field-access"));
+    },
+  },
+  {
     name: "namespace definition enumeration with signatures",
     args: ["calcit/test-types.cirru", "query", "defs", "test-types.main", "--signatures", "--format", "json"],
     check(result) {
@@ -1932,6 +1946,12 @@ const viewTasks = [
     snapshot: "calcit/test-macro.cirru",
     args: ["tree", "show", "test-macro.main/test-thread-macros", "--path", "@5.2", "--expanded", "--format", "edn"],
     answer: /:changed true[\s\S]*:expanded \$ \[\] \|&let/,
+  },
+  {
+    task: "semantic refs: CoherentResult:ok enum variant construct",
+    snapshot: "calcit/test-types.cirru",
+    args: ["query", "refs", "test-types.main/CoherentResult:ok", "--format", "edn"],
+    answer: /:command \|query\.refs[\s\S]*:variant-construct/,
   },
 ];
 const viewRows = viewTasks.map(({ task, snapshot, args, answer }) => {

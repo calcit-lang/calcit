@@ -334,7 +334,7 @@ fn code_has_definition_head(code: &Cirru, heads: &[&str]) -> bool {
   }
 }
 
-fn is_trait_definition_entry(entry: &snapshot::CodeEntry) -> bool {
+pub(super) fn is_trait_definition_entry(entry: &snapshot::CodeEntry) -> bool {
   if matches!(
     entry.schema.as_ref(),
     CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::TraitDef)
@@ -344,11 +344,11 @@ fn is_trait_definition_entry(entry: &snapshot::CodeEntry) -> bool {
   code_has_definition_head(&entry.code, &["deftrait", "defexternal", "&trait:new"])
 }
 
-fn is_type_alias_definition_entry(entry: &snapshot::CodeEntry) -> bool {
+pub(super) fn is_type_alias_definition_entry(entry: &snapshot::CodeEntry) -> bool {
   code_has_definition_head(&entry.code, &["deftype"])
 }
 
-fn is_nominal_or_alias_type_entry(entry: &snapshot::CodeEntry) -> bool {
+pub(super) fn is_nominal_or_alias_type_entry(entry: &snapshot::CodeEntry) -> bool {
   is_nominal_type_definition_entry(entry) || is_trait_definition_entry(entry) || is_type_alias_definition_entry(entry)
 }
 
@@ -430,7 +430,7 @@ fn format_unknown_type_error(snapshot: &snapshot::Snapshot, name: &str, context:
   }
 }
 
-fn resolve_definition_type_query(
+pub(super) fn resolve_definition_type_query(
   snapshot: &snapshot::Snapshot,
   namespace: &str,
   definition: &str,
@@ -762,7 +762,7 @@ fn type_query_kind(annotation: &CalcitTypeAnnotation, shape: Option<&TypeShape>)
   }
 }
 
-fn is_nominal_type_definition_entry(entry: &snapshot::CodeEntry) -> bool {
+pub(super) fn is_nominal_type_definition_entry(entry: &snapshot::CodeEntry) -> bool {
   if matches!(
     entry.schema.as_ref(),
     CalcitTypeAnnotation::OpenFamily(

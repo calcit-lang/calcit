@@ -338,3 +338,51 @@ fn parses_query_search_ns_alias_and_rejects_filter_conflict() {
   };
   assert_eq!(search_expr.effective_filter().expect("effective filter"), Some("app.main"));
 }
+
+#[test]
+fn query_refs_subcommand_parses_inline_and_flag_options() {
+  let inline = ToplevelCalcit::from_args(
+    &["calcit"],
+    &[
+      "app.cirru",
+      "query",
+      "refs",
+      "app.schema/User:email",
+      "--ns",
+      "app.main",
+      "--limit",
+      "10",
+      "--summary-only",
+      "--format",
+      "edn",
+    ],
+  )
+  .expect("parse query refs inline member");
+  let Some(CalcitCommand::Query(QueryCommand {
+    subcommand: QuerySubcommand::Refs(refs),
+  })) = inline.subcommand
+  else {
+    panic!("expected query refs subcommand");
+  };
+  assert_eq!(refs.target, "app.schema/User:email");
+  assert_eq!(refs.ns.as_deref(), Some("app.main"));
+  assert_eq!(refs.limit, 10);
+  assert!(refs.summary_only);
+  assert_eq!(refs.format, "edn");
+  assert_eq!(refs.field, None);
+
+  let flagged = ToplevelCalcit::from_args(
+    &["calcit"],
+    &["app.cirru", "query", "refs", "app.traits/Render", "--method", ".render", "--deps"],
+  )
+  .expect("parse query refs --method");
+  let Some(CalcitCommand::Query(QueryCommand {
+    subcommand: QuerySubcommand::Refs(refs_flagged),
+  })) = flagged.subcommand
+  else {
+    panic!("expected query refs subcommand");
+  };
+  assert_eq!(refs_flagged.target, "app.traits/Render");
+  assert_eq!(refs_flagged.method.as_deref(), Some(".render"));
+  assert!(refs_flagged.deps);
+}

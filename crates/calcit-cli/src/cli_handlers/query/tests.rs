@@ -2,6 +2,7 @@
 
 use super::context::*;
 use super::inspect::*;
+use super::refs::*;
 use super::schema::*;
 use super::search::*;
 use super::type_query::*;
@@ -135,7 +136,7 @@ mod type_query_tests {
     assert_eq!(tests[2]["expect_trap"], serde_json::json!("boom"));
   }
 
-  fn on_cli_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+  pub(super) fn on_cli_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
       .name("calcit-query-test".into())
       // Core preprocessing and context rendering are recursive; mirror the
@@ -155,7 +156,7 @@ mod type_query_tests {
   fn helper_analysis_does_not_leak_strict_compilation_cache() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let _program_guard = calcit_core::program::lock_program_test_state();
-    on_cli_stack(|| {
+    super::type_query_tests::on_cli_stack(|| {
       let snapshot = load_snapshot_for_static_analysis(
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../calcit/test-helper-inference.cirru"),
         None,
@@ -1609,5 +1610,408 @@ mod examples_cirru_tests {
     };
     let err = resolve_query_cursor_references(&mut conflict, &snapshot_path).expect_err("both --filter and --ns must fail");
     assert!(err.contains("--filter") && err.contains("--ns"), "{err}");
+  }
+
+  fn build_refs_test_snapshot() -> snapshot::Snapshot {
+    let source = r#"
+{} (:about "|refs test fixture") (:package |app)
+  :entries $ {}
+    :default $ {} (:init-fn |app.main/main!) (:reload-fn |app.main/main!) (:version |0.0.1) (:mode :native) (:modules $ [])
+  :files $ {}
+    |app.schema $ %{} 'FileEntry
+      :defs $ {}
+        'User $ %{} 'CodeEntry (:doc "|User struct")
+          :code $ quote $ defstruct User (:email String) (:name String) (:impls Render)
+          :examples $ []
+          :schema $ quote StructDef
+        'Action $ %{} 'CodeEntry (:doc "|Action enum")
+          :code $ quote $ defenum Action (:submit String) (:cancel)
+          :examples $ []
+          :schema $ quote EnumDef
+        'Render $ %{} 'CodeEntry (:doc "|Render trait")
+          :code $ quote $ deftrait Render
+            .render $ Fn Self (-> String)
+          :examples $ []
+          :schema $ quote Trait
+        'UserRenderImpl $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl User Render
+            .render $ fn (self)
+              :email self
+          :examples $ []
+          :schema $ quote Impl
+        'parse-item $ %{} 'CodeEntry (:doc "|Parse helper")
+          :code $ quote $ defn parse-item (s)
+            User :email s :name |anon
+          :examples $ []
+          :schema $ quote $ Fn String (-> User)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.schema
+        :examples $ []
+        :schema $ quote Dynamic
+    |app.other $ %{} 'FileEntry
+      :defs $ {}
+        'User $ %{} 'CodeEntry (:doc "|Homonym struct in another namespace")
+          :code $ quote $ defstruct User (:email String) (:impls Render)
+          :examples $ []
+          :schema $ quote StructDef
+        'Action $ %{} 'CodeEntry (:doc "|Homonym enum in another namespace")
+          :code $ quote $ defenum Action (:submit Number)
+          :examples $ []
+          :schema $ quote EnumDef
+        'Render $ %{} 'CodeEntry (:doc "|Homonym trait in another namespace")
+          :code $ quote $ deftrait Render
+            .render $ Fn Self (-> String)
+          :examples $ []
+          :schema $ quote Trait
+        'OtherUserRenderImpl $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl User Render
+            .render $ fn (self)
+              :email self
+          :examples $ []
+          :schema $ quote Impl
+        'use-other $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-other (u a)
+            let
+                e $ :email u
+                r $ u .render
+                built $ Action :submit 42
+                matched $ match a
+                  (:submit n) (to-string n)
+                unrelated-tag :email
+                unrelated-action-tag :submit
+              str e r matched unrelated-tag unrelated-action-tag
+          :examples $ []
+          :schema $ quote $ Fn User Action (-> String)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.other
+        :examples $ []
+        :schema $ quote Dynamic
+    |app.main $ %{} 'FileEntry
+      :defs $ {}
+        'Envelope $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Envelope (:owner schema/User)
+          :examples $ []
+          :schema $ quote StructDef
+        'handle-user $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn handle-user (u)
+            let
+                a $ :email u
+                b $ u .:email
+                updated $ assoc u :email |new@example.com
+                rendered $ u .render
+                parsed $ parse-item |x@example.com
+              str a b (:email updated) rendered (:email parsed)
+          :examples $ []
+          :schema $ quote $ Fn schema/User (-> String)
+        'handle-action $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn handle-action (act)
+            let
+                built $ Action :submit |ok
+                tag-val :submit
+                lit-res $ match tag-val
+                  :submit |lit
+                  _ |other
+                enum-res $ match act
+                  (:submit payload) payload
+                  (:cancel) |cancelled
+              str lit-res enum-res
+          :examples $ []
+          :schema $ quote $ Fn Action (-> String)
+        'shadow-local $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn shadow-local (parse-item)
+            parse-item
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                u $ schema/User :email |a@b.c :name |Ada
+                a $ Action :submit |go
+              println $ handle-user u
+              println $ handle-action a
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+          :require
+            app.schema :as schema
+            app.schema :refer $ Action Render parse-item
+        :examples $ []
+        :schema $ quote Dynamic
+"#;
+    let data = cirru_edn::parse(source).expect("refs test snapshot EDN should parse");
+    let mut snap = snapshot::load_snapshot_data_for_source_tools(&data, "refs-test.cirru").expect("refs test snapshot should load");
+    let core = load_core_snapshot().expect("core snapshot should load");
+    for (ns_name, file_data) in &core.files {
+      snap.files.entry(ns_name.clone()).or_insert_with(|| file_data.clone());
+    }
+    snap
+  }
+
+  fn refs_opts(target: &str) -> QueryRefsCommand {
+    QueryRefsCommand {
+      target: target.to_owned(),
+      field: None,
+      variant: None,
+      method: None,
+      ns: None,
+      limit: 0,
+      summary_only: false,
+      deps: false,
+      format: "json".to_owned(),
+    }
+  }
+
+  #[test]
+  fn query_refs_finds_definition_and_nominal_type_references_without_homonyms() {
+    let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
+    super::type_query_tests::on_cli_stack(|| {
+      let snapshot = build_refs_test_snapshot();
+
+      // 1. Function definition `app.schema/parse-item`: called in `app.main/handle-user`, NOT shadowed local in `app.main/shadow-local`.
+      let fn_env = build_refs_query_envelope(&snapshot, &refs_opts("app.schema/parse-item")).expect("parse-item refs");
+      let fn_items = fn_env.data.items.as_ref().expect("items");
+      assert_eq!(fn_env.data.target.canonical, "app.schema/parse-item");
+      assert_eq!(fn_env.data.target.target_kind, "definition");
+      assert!(
+        fn_items.iter().any(|i| i.id == "app.main/handle-user" && i.kind == RefKind::Call),
+        "{fn_items:#?}"
+      );
+      assert!(
+        !fn_items.iter().any(|i| i.id == "app.main/shadow-local"),
+        "local shadowing must be excluded: {fn_items:#?}"
+      );
+
+      // 2. Nominal struct `app.schema/User`: includes `:call`, `:type-ref`, `:trait-impl`, excludes `app.other/User` usages.
+      let user_env = build_refs_query_envelope(&snapshot, &refs_opts("app.schema/User")).expect("User refs");
+      let user_items = user_env.data.items.as_ref().expect("items");
+      assert_eq!(user_env.data.target.target_kind, "struct");
+      assert!(
+        user_items
+          .iter()
+          .any(|i| i.id == "app.schema/parse-item" && i.kind == RefKind::Call),
+        "{user_items:#?}"
+      );
+      assert!(
+        user_items
+          .iter()
+          .any(|i| i.id == "app.schema/parse-item" && i.source == "schema" && i.kind == RefKind::TypeRef),
+        "{user_items:#?}"
+      );
+      assert!(
+        user_items.iter().any(|i| i.id == "app.main/Envelope" && i.kind == RefKind::TypeRef),
+        "{user_items:#?}"
+      );
+      assert!(
+        user_items
+          .iter()
+          .any(|i| i.id == "app.main/handle-user" && i.source == "schema" && i.kind == RefKind::TypeRef),
+        "{user_items:#?}"
+      );
+      assert!(
+        user_items
+          .iter()
+          .any(|i| i.id == "app.schema/UserRenderImpl" && i.kind == RefKind::TraitImpl),
+        "{user_items:#?}"
+      );
+      assert!(
+        user_items.iter().any(|i| i.id == "app.main/main!" && i.kind == RefKind::Call),
+        "{user_items:#?}"
+      );
+      assert!(
+        !user_items.iter().any(|i| i.namespace == "app.other"),
+        "homonym namespace must be excluded: {user_items:#?}"
+      );
+
+      // 3. Bare unique name resolution works for `parse-item` and rejects ambiguous `User`.
+      let bare_env = build_refs_query_envelope(&snapshot, &refs_opts("parse-item")).expect("bare unique def should resolve");
+      assert_eq!(bare_env.data.target.canonical, "app.schema/parse-item");
+      let ambiguous = build_refs_query_envelope(&snapshot, &refs_opts("User")).expect_err("ambiguous bare name must fail");
+      assert!(ambiguous.contains("Ambiguous"), "{ambiguous}");
+    });
+  }
+
+  #[test]
+  fn query_refs_finds_struct_field_references_and_disambiguates_homonyms() {
+    let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
+    super::type_query_tests::on_cli_stack(|| {
+      let snapshot = build_refs_test_snapshot();
+
+      let env = build_refs_query_envelope(&snapshot, &refs_opts("app.schema/User:email")).expect("User:email refs");
+      assert_eq!(env.data.target.canonical, "app.schema/User:email");
+      assert_eq!(env.data.target.target_kind, "struct-field");
+      assert_eq!(env.data.target.member.as_deref(), Some(":email"));
+      let items = env.data.items.as_ref().expect("items");
+      assert!(items.iter().all(|i| i.kind == RefKind::FieldAccess), "{items:#?}");
+      // Constructor in parse-item and main!, field access in UserRenderImpl and handle-user (`:email`, `.:email`, `assoc`).
+      assert!(items.iter().any(|i| i.id == "app.schema/UserRenderImpl"), "{items:#?}");
+      assert!(items.iter().any(|i| i.id == "app.schema/parse-item"), "{items:#?}");
+      assert!(items.iter().any(|i| i.id == "app.main/main!"), "{items:#?}");
+      assert!(items.iter().filter(|i| i.id == "app.main/handle-user").count() >= 4, "{items:#?}");
+      // Must NOT include `app.other/User`'s `:email` or unrelated `:email` tag literals.
+      assert!(
+        !items.iter().any(|i| i.namespace == "app.other"),
+        "homonym struct field must be excluded: {items:#?}"
+      );
+
+      // Flag syntax `--field email` produces identical result.
+      let mut flag_opts = refs_opts("app.schema/User");
+      flag_opts.field = Some("email".to_owned());
+      let flag_env = build_refs_query_envelope(&snapshot, &flag_opts).expect("--field email refs");
+      assert_eq!(flag_env.data.total, env.data.total);
+      assert_eq!(flag_env.data.target.canonical, env.data.target.canonical);
+    });
+  }
+
+  #[test]
+  fn query_refs_finds_enum_variant_construct_and_match_without_false_positives() {
+    let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
+    super::type_query_tests::on_cli_stack(|| {
+      let snapshot = build_refs_test_snapshot();
+
+      let env = build_refs_query_envelope(&snapshot, &refs_opts("app.schema/Action:submit")).expect("Action:submit refs");
+      assert_eq!(env.data.target.canonical, "app.schema/Action:submit");
+      assert_eq!(env.data.target.target_kind, "enum-variant");
+      assert_eq!(env.data.target.member.as_deref(), Some(":submit"));
+      let items = env.data.items.as_ref().expect("items");
+      assert!(
+        items
+          .iter()
+          .any(|i| i.id == "app.main/main!" && i.kind == RefKind::VariantConstruct),
+        "{items:#?}"
+      );
+      assert!(
+        items
+          .iter()
+          .any(|i| i.id == "app.main/handle-action" && i.kind == RefKind::VariantConstruct),
+        "{items:#?}"
+      );
+      assert!(
+        items
+          .iter()
+          .any(|i| i.id == "app.main/handle-action" && i.kind == RefKind::VariantMatch),
+        "{items:#?}"
+      );
+      // Literal tag match `(match tag-val (:submit |lit) ...)` must NOT be matched as VariantMatch!
+      assert_eq!(
+        items
+          .iter()
+          .filter(|i| i.id == "app.main/handle-action" && i.kind == RefKind::VariantMatch)
+          .count(),
+        1,
+        "literal tag match must not be confused with enum variant match: {items:#?}"
+      );
+      // Homonym `app.other/Action:submit` and unrelated `:submit` tags must be excluded.
+      assert!(
+        !items.iter().any(|i| i.namespace == "app.other"),
+        "homonym enum variant must be excluded: {items:#?}"
+      );
+
+      // Flag syntax `--variant :submit` works identically.
+      let mut flag_opts = refs_opts("app.schema/Action");
+      flag_opts.variant = Some(":submit".to_owned());
+      let flag_env = build_refs_query_envelope(&snapshot, &flag_opts).expect("--variant :submit refs");
+      assert_eq!(flag_env.data.total, env.data.total);
+    });
+  }
+
+  #[test]
+  fn query_refs_finds_trait_impl_and_method_call_without_homonyms() {
+    let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
+    super::type_query_tests::on_cli_stack(|| {
+      let snapshot = build_refs_test_snapshot();
+
+      let env = build_refs_query_envelope(&snapshot, &refs_opts("app.schema/Render:.render")).expect("Render:.render refs");
+      assert_eq!(env.data.target.canonical, "app.schema/Render:.render");
+      assert_eq!(env.data.target.target_kind, "trait-method");
+      assert_eq!(env.data.target.member.as_deref(), Some(".render"));
+      let items = env.data.items.as_ref().expect("items");
+      assert!(
+        items
+          .iter()
+          .any(|i| i.id == "app.schema/UserRenderImpl" && i.kind == RefKind::TraitImpl),
+        "{items:#?}"
+      );
+      assert!(
+        items
+          .iter()
+          .any(|i| i.id == "app.main/handle-user" && i.kind == RefKind::MethodCall),
+        "{items:#?}"
+      );
+      // Homonym `app.other/Render:.render` impl and call must be excluded!
+      assert!(
+        !items.iter().any(|i| i.namespace == "app.other"),
+        "homonym trait method must be excluded: {items:#?}"
+      );
+
+      // Flag syntax `--method .render` works identically.
+      let mut flag_opts = refs_opts("app.schema/Render");
+      flag_opts.method = Some(".render".to_owned());
+      let flag_env = build_refs_query_envelope(&snapshot, &flag_opts).expect("--method .render refs");
+      assert_eq!(flag_env.data.total, env.data.total);
+    });
+  }
+
+  #[test]
+  fn query_refs_supports_ns_limit_summary_only_and_edn_json_parity() {
+    let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
+    super::type_query_tests::on_cli_stack(|| {
+      let snapshot = build_refs_test_snapshot();
+
+      // --ns filter
+      let mut ns_opts = refs_opts("app.schema/User:email");
+      ns_opts.ns = Some("app.schema".to_owned());
+      let ns_env = build_refs_query_envelope(&snapshot, &ns_opts).expect("ns-filtered refs");
+      let ns_items = ns_env.data.items.as_ref().expect("items");
+      assert!(!ns_items.is_empty());
+      assert!(ns_items.iter().all(|i| i.namespace == "app.schema"), "{ns_items:#?}");
+
+      // --limit truncation
+      let mut lim_opts = refs_opts("app.schema/User:email");
+      lim_opts.limit = 2;
+      let lim_env = build_refs_query_envelope(&snapshot, &lim_opts).expect("limited refs");
+      assert!(lim_env.data.total > 2);
+      assert_eq!(lim_env.data.returned, 2);
+      assert!(lim_env.data.truncated);
+      assert_eq!(lim_env.data.items.as_ref().unwrap().len(), 2);
+
+      // --summary-only omits items while preserving total, by_kind, definitions
+      let mut sum_opts = refs_opts("app.schema/User:email");
+      sum_opts.summary_only = true;
+      let sum_env = build_refs_query_envelope(&snapshot, &sum_opts).expect("summary-only refs");
+      assert_eq!(sum_env.data.total, lim_env.data.total);
+      assert_eq!(sum_env.data.returned, 0);
+      assert!(!sum_env.data.truncated);
+      assert!(sum_env.data.items.is_none());
+      assert!(!sum_env.data.definitions.is_empty());
+
+      // EDN / JSON parity and human rendering
+      let json_value = serde_json::to_value(&sum_env).expect("serialize json");
+      assert_eq!(json_value["command"], "query.refs");
+      assert_eq!(json_value["schema_version"], 1);
+      let edn_text = format_json_value_as_edn(&json_value).expect("format edn");
+      let parsed_edn = cirru_edn::parse(&edn_text).expect("edn output must parse as single Cirru EDN document");
+      assert!(edn_text.contains(":query.refs") || edn_text.contains("|query.refs"), "{edn_text}");
+      assert!(edn_text.contains(":summary-only true"), "{edn_text}");
+      assert!(matches!(parsed_edn, cirru_edn::Edn::Map(_)));
+
+      let human = render_refs_human(&sum_env);
+      assert!(human.contains("# References to `app.schema/User:email`"), "{human}");
+      assert!(human.contains("## Definitions"), "{human}");
+
+      // Validation errors
+      let mut conflict = refs_opts("app.schema/User:email");
+      conflict.field = Some("email".to_owned());
+      assert!(build_refs_query_envelope(&snapshot, &conflict).is_err());
+
+      assert!(build_refs_query_envelope(&snapshot, &refs_opts("app.schema/User:nonexistent")).is_err());
+      assert!(build_refs_query_envelope(&snapshot, &refs_opts("app.schema/Action:nonexistent")).is_err());
+      assert!(build_refs_query_envelope(&snapshot, &refs_opts("app.schema/Render:.nonexistent")).is_err());
+    });
   }
 }
