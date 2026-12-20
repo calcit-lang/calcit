@@ -165,6 +165,7 @@ impl<'a> FnCodegen<'a> {
     let is_any_struct_ty = |t: &CalcitTypeAnnotation| -> bool {
       matches!(t, CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Any)
         || matches!(t, CalcitTypeAnnotation::OpenFamily(calcit_core::OpenTypeFamily::Struct))
+        || t.resolve_to_union().is_some()
     };
 
     // Helper: emit `struct_def_id` (0 if not a struct) for a runtime struct/StructDef operand.

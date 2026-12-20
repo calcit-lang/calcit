@@ -58,13 +58,13 @@ use prepare::*;
 use rc_runtime::*;
 use types_layout::*;
 pub(crate) use types_layout::{
-  DESC_BUFFER, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_REF_HEAP, DESC_REF_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, DESC_STRING,
-  DESC_SYMBOL, EnumLayout, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_F64_TO_STR, FN_FREE, FN_LIST_PREPARE_APPEND, FN_MAP_PREPARE_INSERT,
-  FN_MAP_PREPARE_OVERWRITE, FN_RC_DROP, FN_RC_DUP, FN_STR_EQ_BORROW, FN_STR_FROM_RODATA, FREE_LIST_MAX_BYTES, HEAP_BASE,
-  LARGE_BLOCK_SIZE_TAG, LocalEffTypeMap, MIN_ALLOC_BYTES, StructLayout, TypeRegistry, UserFnInfo, classify_ownership,
-  compute_header_size_tag, effective_ownership, extract_applied_type_args, extract_list_elem_type, extract_map_kv_types,
-  extract_set_elem_type, map_desc_id, mem_f64, mem_i32, mem_u8, resolve_effective_expr_type, resolve_enum_variant_payload_type,
-  unwrap_schema_alias, wasm_val_type,
+  ANY_KIND_AND_SIZE, BOXED_EXISTENTIAL_BYTES, DESC_ANY, DESC_BUFFER, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_MAP_HH, DESC_MAP_SS,
+  DESC_REF_HEAP, DESC_REF_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, DESC_STRING, DESC_SYMBOL, EnumLayout, FN_ALLOC,
+  FN_DISPATCH_EQ_BORROW, FN_F64_TO_STR, FN_FREE, FN_LIST_PREPARE_APPEND, FN_MAP_PREPARE_INSERT, FN_MAP_PREPARE_OVERWRITE, FN_RC_DROP,
+  FN_RC_DUP, FN_STR_EQ_BORROW, FN_STR_FROM_RODATA, FREE_LIST_MAX_BYTES, HEAP_BASE, LARGE_BLOCK_SIZE_TAG, LocalEffTypeMap,
+  MIN_ALLOC_BYTES, StructLayout, TypeRegistry, UserFnInfo, classify_ownership, compute_header_size_tag, effective_ownership,
+  extract_applied_type_args, extract_list_elem_type, extract_map_kv_types, extract_set_elem_type, map_desc_id, mem_f64, mem_i32,
+  mem_u8, resolve_effective_expr_type, resolve_enum_variant_payload_type, unwrap_schema_alias, wasm_val_type,
 };
 
 // ---------------------------------------------------------------------------

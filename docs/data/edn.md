@@ -24,8 +24,8 @@ Cirru EDN 是 Calcit 原生的带身份数据交换格式。跨系统协议与�
 | **直接将 EDN 文本（含名义记录）解析为闭合类型** | `try-parse-cirru-edn-as text T` | `Result T String` | Native / JS / WASI |
 | **直接将 JSON 文本严格解析为闭合类型** | `try-parse-json-as text T` | `Result T String` | Native / JS / WASI |
 | **将闭合类型值一步序列化为 JSON 文本** | `format-json-as val T` | `String` | Native / JS / WASI |
-| **将运行时开放 Map 或 `EdnValue` 解码为名义类型** | `try-decode-map-as val T` | `Result T String` | Native / JS |
-| **将名义类型编码为开放传输结构** | `encode-map-as val T` | `Dynamic`（WASI 支持闭合形状；含 `Symbol` 的闭合形状暂不支持，WASM 拒绝 `Union`、`Ref`、`Buffer` 与 `CirruQuote` 节点） | Native / JS / WASI |
+| **将运行时开放 Map 或 `EdnValue`/`JsonValue` 解码为名义类型** | `try-decode-map-as val T` | `Result T String` | Native / JS / WASI |
+| **将名义类型编码为开放传输结构** | `encode-map-as val T` | `Dynamic`（WASI 支持闭合形状，含 `Struct`、`Enum`、`Union`、`Ref` 与递归形状；不支持 `CirruQuote` 与编码为 `EdnValue` 的 `Buffer`） | Native / JS / WASI |
 | **将任意 Calcit 值（含名义 `Struct`/`Enum`）格式化为 EDN 文本** | `format-cirru-edn val` | `String` | Native / JS / WASI |
 | **解析未知结构的纯 EDN 数据** | `edn:parse text` | `Result EdnValue String` | Native / JS / WASI |
 | **将封闭 `EdnValue` 格式化为纯 EDN 文本** | `.to-edn v` / `edn:format v` | `String` | Native / JS / WASI |
@@ -183,9 +183,9 @@ let
 
 受检文本解析把一个值解码为名义 Struct 时，该值须使用对应记录名的 `%{}` 写法，字段必须完整且不能多出或重复。如果目标是同时包含 Map 和 Struct 的联合类型，普通 Map 仍可由 Map 分支接收。`Option` 字段也要在文本中出现，名义值的序列化写法可由 `format-cirru-edn` 生成。 跨 Native 和 JS 交换的 Struct 应避开字段名 `__struct`，这是 JS 运行时的内部标记。
 
-如果存档使用的是普通 Map，可通过 `edn:parse`（返回 `Result EdnValue String`）或 `json:parse`（返回 `Result JsonValue String`）先解析文本，再直接将结果传给 `try-decode-map-as` 校验为目标名义类型（旧的开放 `parse-cirru-edn` / `json-parse` 已在 `0.62.0` 移除）。此路径会把已提供的普通字段值解码为 `Some`，并把缺失的 `Option` 字段还原为 `None`。`Option` 位置（含带 `Option` 成员的联合类型）上的 `nil`（包括 `EdnValue :nil` 和 `JsonValue :null`）在 Native 和 JS 中都解码为 `None`；若内层类型本身接受 `nil`（如 `Option Nil`），则得到 `Some nil`。例如 `try-decode-map-as ({} (:label nil) (:count 3)) (Map Tag (Option Number))` 得到 `:label` 为 `None`、`:count` 为 `Some 3`。对于普通运行时 Map 解码为名义 Struct，Native 和 JS 均执行严格字段校验：包含未声明键、非 Tag/String 键或同名 Tag/String 重复键时均返回 `Result :err`；如果业务需要忽略额外字段，请先投影到声明字段或使用封闭 wire 值。
+如果存档使用的是普通 Map，可通过 `edn:parse`（返回 `Result EdnValue String`）或 `json:parse`（返回 `Result JsonValue String`）先解析文本，再直接将结果传给 `try-decode-map-as` 校验为目标名义类型（旧的开放 `parse-cirru-edn` / `json-parse` 已在 `0.62.0` 移除）。此路径会把已提供的普通字段值解码为 `Some`，并把缺失的 `Option` 字段还原为 `None`。`Option` 位置（含带 `Option` 成员的联合类型）上的 `nil`（包括 `EdnValue :nil` 和 `JsonValue :null`）在 Native、JS 和 WASM/WASI 中都解码为 `None`；若内层类型本身接受 `nil`（如 `Option Nil`），则得到 `Some nil`。例如 `try-decode-map-as ({} (:label nil) (:count 3)) (Map Tag (Option Number))` 得到 `:label` 为 `None`、`:count` 为 `Some 3`。对于普通运行时 Map 解码为名义 Struct，Native、JS 和 WASM/WASI 均执行严格字段校验：包含未声明键、非 Tag/String 键或同名 Tag/String 重复键时均返回 `Result :err`；如果业务需要忽略额外字段，请先投影到声明字段或使用封闭 wire 值。
 
-在 Native 和 JS 中，也可将 `edn:parse` 或 `json:parse` 返回的封闭值直接传给 `try-decode-map-as`；目标类型会递归校验容器及元素，若目标就是对应的封闭枚举则保留名义值。闭合 wire Map（`EdnValue :map` / `JsonValue :object`）转 Struct 时两端都按前向兼容语义投影已声明字段并忽略未知外部字段，仍会拒绝缺失必填字段或类型不匹配；同一字段若同时有 Tag 和 String 键，优先使用 Tag 键。WASM 的递归形状和 Union 解码仍有限制。
+在 Native、JS 和 WASM/WASI 中，也可将 `edn:parse` 或 `json:parse` 返回的封闭值直接传给 `try-decode-map-as`；目标类型会递归校验容器及元素，若目标就是对应的封闭枚举则保留名义值。闭合 wire Map（`EdnValue :map` / `JsonValue :object`）转 Struct 时三端都按前向兼容语义投影已声明字段并忽略未知外部字段，仍会拒绝缺失必填字段或类型不匹配；同一字段若同时有 Tag 和 String 键，优先使用 Tag 键。WASM/WASI 同样支持 `Union` 与递归形状（递归 `Struct`、`Enum`、`Union`）的 `try-parse-cirru-edn-as`、`try-decode-map-as` 与 `encode-map-as`。
 
 对自定义顶层 `defstruct`，`Option` 字段在 `encode-map-as` 时自动展开 `Some` 并省略 `None`，在 `try-decode-map-as` 时对称还原（对已经是名义 `Struct` 的静态值重复调用 `decode-map-as` 会报 `E_CODEC_DERIVE`）：
 
@@ -261,5 +261,6 @@ cat calcit.cirru | calcit cirru parse-edn --file -
 
 - `edn:parse` 仅接受 `nil`、`bool`、有限 `number`、`string`、`tag`、`symbol`、`list`、`set`、`map` 这 9 种纯封闭 EDN 值，遇到 `%{}`、`%::`、`::` 或 `quote` 时返回 `Result :err`。
 - `format-cirru-edn value inline?` 在 WASM 后端目前仅支持省略第二参数或字面量 `true`，传入 `false` 会报 `E_WASM_TARGET`。
+- WASM/WASI 的 `DataShapeGraph` 编解码面向静态闭合形状，不支持开放 `Dynamic` 节点、运行时 `CirruQuote` 节点或将 `Buffer` 编码为纯 `EdnValue`。
 - `Map` 与 `Set` 的格式化顺序仅用于可读性稳定输出，业务代码不应将其当作有序集合契约。
 - `try-parse-json-as` 与 `format-json-as` 在 WASM/WASI 后端暂不支持 `Union` 目标类型，遇到时会以 `E_WASM_TARGET` 拒绝。

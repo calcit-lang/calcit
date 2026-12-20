@@ -762,9 +762,21 @@ impl TypeRegistry {
     id
   }
 
-  pub(in crate::perceus_codegen) fn lookup_any_type_id(&self, ty: &CalcitTypeAnnotation, precomputed_key: &str) -> Option<i32> {
+  pub(crate) fn lookup_any_type_id(&self, ty: &CalcitTypeAnnotation, precomputed_key: &str) -> Option<i32> {
     let key = self.resolve_canonical_any_key(ty, precomputed_key)?;
     self.any_type_ids.get(&key).copied()
+  }
+
+  pub(crate) fn register_union_scalar_any_box(&mut self, ty: &CalcitTypeAnnotation) {
+    let canonical_ty = match ty {
+      CalcitTypeAnnotation::Numeric(_) => CalcitTypeAnnotation::Number,
+      other => other.clone(),
+    };
+    self.uses_any_box = true;
+    if let Some(key) = self.resolve_canonical_any_key(&canonical_ty, "") {
+      let tag_id = self.intern_any_type_id(key);
+      self.boxed_any_types.entry(tag_id).or_insert_with(|| Arc::new(canonical_ty));
+    }
   }
 
   #[allow(dead_code)]

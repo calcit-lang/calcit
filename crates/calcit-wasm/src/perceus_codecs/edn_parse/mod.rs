@@ -16,7 +16,7 @@ use crate::perceus_codegen::{CompileEnv, PerceusCodegenError};
 
 use super::cirru_parse::emit_cirru_load_leaf_ptr_len;
 use super::data_shape::ShapeNode;
-use super::{CodecModulePlan, EdnShapeDecoderSpec, is_nominal_named};
+use super::{CodecModulePlan, EdnShapeDecoderSpec, emit_box_scalar_for_union_out_box, is_nominal_named};
 
 pub(super) use edn_value::{build_fn_edn_parse_ev_entry, build_fn_edn_parse_ev_node};
 pub(super) use entry::{build_fn_edn_decode_entry, emit_reject_decoded_key_collision, emit_validate_numeric_refinement};
@@ -128,7 +128,21 @@ pub(super) fn build_fn_edn_decode_node(
     ShapeNode::Struct { .. } | ShapeNode::Enum { .. } => {
       decode_nominals::emit_decode_nominal(&mut f, &ctx, node)?;
     }
-    ShapeNode::Dynamic | ShapeNode::Union { .. } => {
+    ShapeNode::Union { members, .. } => {
+      for &m_idx in members {
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::LocalGet(1));
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::Call(spec.node_fn_indices[m_idx]));
+        f.instruction(&Instruction::If(BlockType::Empty));
+        emit_box_scalar_for_union_out_box(&mut f, io, env.registry, spec.node_types[m_idx].as_ref(), 2, 11, 12, num_f64)?;
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::Return);
+        f.instruction(&Instruction::End);
+      }
+      f.instruction(&Instruction::I32Const(0));
+    }
+    ShapeNode::Dynamic => {
       f.instruction(&Instruction::I32Const(0));
     }
   }

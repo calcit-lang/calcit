@@ -59,6 +59,10 @@
           :code $ quote $ defref *wasm-ref-str |seed
           :examples $ []
           :schema $ quote $ Ref String
+        'CodecUnion $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion CodecUnion Number String (List Number)
+          :examples $ []
+          :schema $ quote UnionDef
         'CoherentStage $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defenum CoherentStage (:s0 Number) (:s1 Number) (:s2 Number) (:s3 Number) (:s4 Number) (:s5 Number) (:s6 Number) (:s7 Number) (:s8 Number) (:s9 Number) (:impls StageScore)
           :examples $ []
@@ -574,6 +578,60 @@
           :code $ quote $ defn test-closure-static-inc (x) (+ x 1)
           :examples $ []
           :schema $ quote $ Fn Number (-> Number)
+        'test-codec-map-and-union-parity $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export test-codec-map-and-union-parity ()
+            let
+                jv-ok $ match (json:parse "|{\"x\":3,\"y\":4,\"extra\":99}")
+                  (:ok doc)
+                    match (try-decode-map-as doc Point)
+                      (:ok pt)
+                        and
+                          &= (:x pt) 3
+                          &= (:y pt) 4
+                      (:err _) false
+                  (:err _) false
+                ev-ok $ match (edn:parse "|{} (:x 5) (:y 6) (:extra |skip)")
+                  (:ok doc)
+                    match (try-decode-map-as doc Point)
+                      (:ok pt)
+                        and
+                          &= (:x pt) 5
+                          &= (:y pt) 6
+                      (:err _) false
+                  (:err _) false
+                pm-ok $ match
+                  try-decode-map-as
+                    {} (:x 7) (:y 8)
+                    , Point
+                  (:ok pt)
+                    and
+                      &= (:x pt) 7
+                      &= (:y pt) 8
+                  (:err _) false
+                pm-extra-err $ result:err? $ try-decode-map-as
+                  {} (:x 7) (:y 8) (:z 9)
+                  , Point
+                u-edn-ok $ match (try-parse-cirru-edn-as "|[] 1 2" CodecUnion)
+                  (:ok v)
+                    match v
+                      (List xs)
+                        &= xs $ [] 1 2
+                      _ false
+                  (:err _) false
+                u-jv-ok $ match
+                  try-decode-map-as (JsonValue :number 42) CodecUnion
+                  (:ok v)
+                    match v
+                      (Number n) (&= n 42)
+                      _ false
+                  (:err _) false
+                u-err $ result:err? $ try-decode-map-as (JsonValue :bool true) CodecUnion
+              if (and jv-ok ev-ok pm-ok pm-extra-err u-edn-ok u-jv-ok u-err) 1 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |codec-map-and-union-parity)
+            :code $ quote $ assert= 1 (test-codec-map-and-union-parity)
+            :tags $ #{} :unit :wasm
         'test-coherent-enum-many-variants $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export test-coherent-enum-many-variants (n)
             let

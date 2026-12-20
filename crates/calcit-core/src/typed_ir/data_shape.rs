@@ -467,10 +467,19 @@ fn serialize_data_shape_graph_json(graph: &DataShapeGraph) -> String {
           variants_str.join(",")
         )
       }
-      DataShapeNode::Union { name, members, .. } => {
+      DataShapeNode::Union {
+        name,
+        nominal_path,
+        members,
+      } => {
+        let union_id = nominal_path
+          .as_ref()
+          .map(|(ns, def)| format!("{ns}/{def}"))
+          .unwrap_or_else(|| name.to_string());
         let m_str: Vec<String> = members.iter().map(usize::to_string).collect();
         format!(
-          r#"{{"k":"union","name":{},"members":[{}]}}"#,
+          r#"{{"k":"union","id":{},"name":{},"members":[{}]}}"#,
+          json_escape_str(&union_id),
           json_escape_str(name),
           m_str.join(",")
         )

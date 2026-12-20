@@ -49,8 +49,8 @@ pub(in crate::perceus_codegen) const DESC_BUF_LIST: i32 = 17;
 pub(crate) const DESC_SYMBOL: i32 = 18;
 pub(in crate::perceus_codegen) const FIRST_NOMINAL_DESC_ID: i32 = 20;
 
-pub(in crate::perceus_codegen) const BOXED_EXISTENTIAL_BYTES: i32 = 24;
-pub(in crate::perceus_codegen) const ANY_KIND_AND_SIZE: i32 = (BOXED_EXISTENTIAL_BYTES << 16) | DESC_ANY;
+pub(crate) const BOXED_EXISTENTIAL_BYTES: i32 = 24;
+pub(crate) const ANY_KIND_AND_SIZE: i32 = (BOXED_EXISTENTIAL_BYTES << 16) | DESC_ANY;
 pub(in crate::perceus_codegen) const DYN_TRAIT_KIND_AND_SIZE: i32 = (BOXED_EXISTENTIAL_BYTES << 16) | DESC_DYN_TRAIT;
 pub(in crate::perceus_codegen) const F64_FMT_SCRATCH_BASE: i32 = 576;
 pub(in crate::perceus_codegen) const F64_FMT_SCRATCH_END: i32 = 640;

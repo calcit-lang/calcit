@@ -8,10 +8,11 @@ use cirru_edn::EdnTag;
 use wasm_encoder::{BlockType, Function, Instruction, ValType};
 
 use crate::perceus_codegen::{
-  CompileEnv, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_REF_HEAP, DESC_REF_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, EnumLayout, FN_ALLOC,
-  FN_DISPATCH_EQ_BORROW, FN_LIST_PREPARE_APPEND, FN_MAP_PREPARE_INSERT, FN_RC_DROP, FN_RC_DUP, FN_STR_FROM_RODATA, MIN_ALLOC_BYTES,
-  PerceusCodegenError, TypeRegistry, classify_ownership, compute_header_size_tag, extract_applied_type_args, extract_list_elem_type,
-  extract_map_kv_types, extract_set_elem_type, map_desc_id, mem_f64, mem_i32, unwrap_schema_alias, wasm_val_type,
+  CompileEnv, DESC_ANY, DESC_BUFFER, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_MAP_HH, DESC_MAP_SS, DESC_REF_HEAP, DESC_REF_SCALAR,
+  DESC_SET_HEAP, DESC_SET_SCALAR, DESC_STRING, DESC_SYMBOL, EnumLayout, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_LIST_PREPARE_APPEND,
+  FN_MAP_PREPARE_INSERT, FN_RC_DROP, FN_RC_DUP, FN_STR_FROM_RODATA, MIN_ALLOC_BYTES, PerceusCodegenError, TypeRegistry,
+  classify_ownership, compute_header_size_tag, extract_applied_type_args, extract_list_elem_type, extract_map_kv_types,
+  extract_set_elem_type, map_desc_id, mem_f64, mem_i32, unwrap_schema_alias, wasm_val_type,
 };
 
 use super::data_shape::ShapeNode;
@@ -54,6 +55,174 @@ fn lookup_map_encode_child_fn(
     .get(&(child_node_idx, key.clone()))
     .ok_or_else(|| PerceusCodegenError::new("$map_enc", format!("missing task `({child_node_idx}, {key})`")))?;
   Ok(spec.tasks[t_idx].fn_idx)
+}
+
+fn emit_map_encode_union(
+  f: &mut Function,
+  spec: &MapShapeEncoderSpec,
+  members: &[usize],
+  out_ty: &CalcitTypeAnnotation,
+  env: &CompileEnv<'_>,
+) -> Result<(), PerceusCodegenError> {
+  let out_vt = wasm_val_type(out_ty);
+  // Flatten nested unions cycle-safely.
+  let mut flat = Vec::new();
+  let mut stack: Vec<usize> = members.iter().rev().copied().collect();
+  let mut seen = std::collections::HashSet::new();
+  while let Some(idx) = stack.pop() {
+    if !seen.insert(idx) {
+      continue;
+    }
+    if let ShapeNode::Union { members: sub, .. } = &spec.graph.nodes[idx] {
+      for &m in sub.iter().rev() {
+        stack.push(m);
+      }
+    } else {
+      flat.push(idx);
+    }
+  }
+
+  // Load `desc_id = mem_i32(4) & 0xFFFF` into local 2.
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(mem_i32(4)));
+  f.instruction(&Instruction::I32Const(0xFFFF));
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::LocalSet(2));
+
+  let mut open = 0usize;
+  for m_idx in flat {
+    let m_node = &spec.graph.nodes[m_idx];
+    let m_ty = unwrap_schema_alias(spec.node_in_types[m_idx].as_ref()).unwrap_or_else(|| spec.node_in_types[m_idx].clone());
+    let c_fn = lookup_map_encode_child_fn(spec, m_idx, out_ty, env.registry)?;
+    let is_scalar = classify_ownership(m_ty.as_ref()).is_scalar();
+
+    if is_scalar {
+      let canonical_ty = match m_ty.as_ref() {
+        CalcitTypeAnnotation::Numeric(_) => &CalcitTypeAnnotation::Number,
+        other => other,
+      };
+      let Some(any_id) = env.registry.lookup_any_type_id(canonical_ty, "") else {
+        continue;
+      };
+      f.instruction(&Instruction::LocalGet(2));
+      f.instruction(&Instruction::I32Const(DESC_ANY));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::I32Const(any_id));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::Else);
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::End);
+    } else {
+      match m_node {
+        ShapeNode::String => {
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(DESC_STRING));
+          f.instruction(&Instruction::I32Eq);
+        }
+        ShapeNode::Symbol => {
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(DESC_SYMBOL));
+          f.instruction(&Instruction::I32Eq);
+        }
+        ShapeNode::Buffer => {
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(DESC_BUFFER));
+          f.instruction(&Instruction::I32Eq);
+        }
+        ShapeNode::List(_) => {
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(DESC_LIST_SCALAR));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(DESC_LIST_HEAP));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::I32Or);
+        }
+        ShapeNode::Tuple(_) => {
+          if let Some(s_layout) = env.registry.lookup_struct_spec(None, m_ty.as_ref(), None) {
+            f.instruction(&Instruction::LocalGet(2));
+            f.instruction(&Instruction::I32Const(s_layout.desc_id));
+            f.instruction(&Instruction::I32Eq);
+          } else {
+            f.instruction(&Instruction::LocalGet(2));
+            f.instruction(&Instruction::I32Const(DESC_LIST_SCALAR));
+            f.instruction(&Instruction::I32Eq);
+            f.instruction(&Instruction::LocalGet(2));
+            f.instruction(&Instruction::I32Const(DESC_LIST_HEAP));
+            f.instruction(&Instruction::I32Eq);
+            f.instruction(&Instruction::I32Or);
+          }
+        }
+        ShapeNode::Set(_) => {
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(DESC_SET_SCALAR));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::I32Or);
+        }
+        ShapeNode::Map { .. } => {
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(DESC_MAP_SS));
+          f.instruction(&Instruction::I32GeS);
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(DESC_MAP_HH));
+          f.instruction(&Instruction::I32LeS);
+          f.instruction(&Instruction::I32And);
+        }
+        ShapeNode::Ref(_) => {
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(DESC_REF_SCALAR));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(DESC_REF_HEAP));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::I32Or);
+        }
+        ShapeNode::Struct { .. } => {
+          let Some(s_layout) = env.registry.lookup_struct_spec(None, m_ty.as_ref(), None) else {
+            continue;
+          };
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(s_layout.desc_id));
+          f.instruction(&Instruction::I32Eq);
+        }
+        ShapeNode::Enum { .. } | ShapeNode::MapOption { .. } => {
+          let Some(e_layout) = env.registry.lookup_enum_spec(None, m_ty.as_ref(), None) else {
+            continue;
+          };
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(e_layout.desc_id));
+          f.instruction(&Instruction::I32Eq);
+        }
+        _ => continue,
+      }
+    }
+
+    f.instruction(&Instruction::If(BlockType::Result(out_vt)));
+    open += 1;
+    if is_scalar {
+      f.instruction(&Instruction::LocalGet(0));
+      match wasm_val_type(m_ty.as_ref()) {
+        ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(16))),
+        _ => f.instruction(&Instruction::I32Load(mem_i32(16))),
+      };
+    } else {
+      f.instruction(&Instruction::LocalGet(0));
+    }
+    f.instruction(&Instruction::Call(c_fn));
+    f.instruction(&Instruction::Else);
+  }
+
+  f.instruction(&Instruction::Unreachable);
+  for _ in 0..open {
+    f.instruction(&Instruction::End);
+  }
+  Ok(())
 }
 
 pub(super) fn build_fn_map_encode_node(
@@ -761,10 +930,13 @@ pub(super) fn build_fn_map_encode_node(
           }
         }
       }
+      ShapeNode::Union { members, .. } => {
+        emit_map_encode_union(&mut f, spec, members, &ev_ty, env)?;
+      }
       _ => {
         return Err(PerceusCodegenError::new(
           "$map_enc",
-          format!("unsupported ShapeNode `{node:?}` when encoding to EdnValue"),
+          format!("E_WASM_TARGET: unsupported ShapeNode `{node:?}` when encoding to EdnValue"),
         ));
       }
     }
@@ -1441,10 +1613,13 @@ pub(super) fn build_fn_map_encode_node(
         f.instruction(&Instruction::End);
       }
     }
+    ShapeNode::Union { members, .. } => {
+      emit_map_encode_union(&mut f, spec, members, out_ty.as_ref(), env)?;
+    }
     _ => {
       return Err(PerceusCodegenError::new(
         "$map_enc",
-        format!("unsupported ShapeNode `{node:?}` for concrete output `{out_ty:?}`"),
+        format!("E_WASM_TARGET: unsupported ShapeNode `{node:?}` for concrete output `{out_ty:?}`"),
       ));
     }
   }

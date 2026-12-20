@@ -306,6 +306,12 @@ fn emit_static_try_decode_map_as(
           cg.emit(Instruction::LocalGet(opt_ptr));
           cg.emit(Instruction::LocalSet(val_tmp));
         }
+      } else if ok_ty.as_ref().is_some_and(|t| t.resolve_to_union().is_some())
+        && in_eff.resolve_to_union().is_none()
+        && classify_ownership(in_eff).is_scalar()
+      {
+        cg.emit_scalar_union_box(input_arg, in_eff)?;
+        cg.emit(Instruction::LocalSet(val_tmp));
       } else {
         cg.emit_expr(input_arg)?;
         cg.emit(Instruction::LocalSet(val_tmp));
@@ -654,7 +660,7 @@ pub(crate) fn try_emit_codec_core_call(
           "`try-parse-json-as` requires a static DataShape descriptor literal",
         ));
       };
-      let key = format!("jv::{shape_json}");
+      let key = format!("jv_strict::{shape_json}");
       let spec = cg
         .codecs
         .map_decoders

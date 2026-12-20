@@ -48,6 +48,7 @@ pub(super) struct WireVariantIndices {
   pub(super) v_bool: i32,
   pub(super) v_num: i32,
   pub(super) v_str: i32,
+  pub(super) v_sym_ev: i32,
   pub(super) v_tag_ev: i32,
   pub(super) v_arr: i32,
   pub(super) v_set_ev: i32,
@@ -224,6 +225,7 @@ pub(super) fn build_fn_map_decode_node(
         v_bool: d_layout.resolve_variant_index(&EdnTag::new("bool"), None).unwrap_or(1) as i32,
         v_num: d_layout.resolve_variant_index(&EdnTag::new("number"), None).unwrap_or(2) as i32,
         v_str: d_layout.resolve_variant_index(&EdnTag::new("string"), None).unwrap_or(3) as i32,
+        v_sym_ev: d_layout.resolve_variant_index(&EdnTag::new("symbol"), None).unwrap_or(99) as i32,
         v_tag_ev: d_layout.resolve_variant_index(&EdnTag::new("tag"), None).unwrap_or(99) as i32,
         v_arr: d_layout
           .resolve_variant_index(&EdnTag::new(if is_jv { "array" } else { "list" }), None)
@@ -263,7 +265,7 @@ pub(super) fn build_fn_map_decode_node(
         | ShapeNode::Set(_) => {
           wire_scalars::emit_wire_scalar_or_seq_node(&mut f, spec, node, node_ty, env, variants, &locals)?;
         }
-        ShapeNode::Struct { .. } | ShapeNode::Map { .. } | ShapeNode::Enum { .. } | ShapeNode::Tuple(_) => {
+        ShapeNode::Struct { .. } | ShapeNode::Map { .. } | ShapeNode::Enum { .. } | ShapeNode::Tuple(_) | ShapeNode::Union { .. } => {
           wire_composites::emit_wire_composite_node(&mut f, spec, node, node_ty, env, variants, &locals)?;
         }
         _ => {

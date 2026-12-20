@@ -12,7 +12,7 @@ use crate::perceus_codegen::{
 
 use super::super::data_shape::ShapeNode;
 use super::super::edn_parse::emit_validate_numeric_refinement;
-use super::super::{CodecModulePlan, MapShapeDecoderSpec};
+use super::super::{CodecModulePlan, MapShapeDecoderSpec, emit_box_scalar_for_union_out_box};
 use super::MapDecodeLocals;
 
 #[allow(clippy::too_many_arguments)]
@@ -148,6 +148,20 @@ pub(super) fn emit_typed_list_node(
         f.instruction(&Instruction::I32Store(mem_i32(8)));
         f.instruction(&Instruction::I32Const(1));
       }
+    } else if let ShapeNode::Union { .. } = node {
+      for (m_idx, ck) in &spec.child_union_member_decoders {
+        if let Some(child_spec) = plan.map_decoders.get(ck) {
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::LocalGet(1));
+          f.instruction(&Instruction::Call(child_spec.node_fn_indices[child_spec.graph.root]));
+          f.instruction(&Instruction::If(BlockType::Empty));
+          emit_box_scalar_for_union_out_box(f, io, env.registry, spec.node_types[*m_idx].as_ref(), 1, 6, 7, num_f64)?;
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::Return);
+          f.instruction(&Instruction::End);
+        }
+      }
+      f.instruction(&Instruction::I32Const(0));
     } else {
       f.instruction(&Instruction::I32Const(0));
     }
@@ -158,7 +172,24 @@ pub(super) fn emit_typed_list_node(
     let input_key = env.registry.monomorphized_type_key(elem_ty.as_ref(), 0);
     let target_key = env.registry.monomorphized_type_key(node_ty.as_ref(), 0);
     let same_type = input_key.is_some() && input_key == target_key;
-    if in_vt == out_vt
+    if let ShapeNode::Union { members, .. } = node
+      && !same_type
+    {
+      for &m_idx in members {
+        if m_idx == spec.graph.root {
+          continue;
+        }
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::LocalGet(1));
+        f.instruction(&Instruction::Call(spec.node_fn_indices[m_idx]));
+        f.instruction(&Instruction::If(BlockType::Empty));
+        emit_box_scalar_for_union_out_box(f, io, env.registry, spec.node_types[m_idx].as_ref(), 1, 6, 7, num_f64)?;
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::Return);
+        f.instruction(&Instruction::End);
+      }
+      f.instruction(&Instruction::I32Const(0));
+    } else if in_vt == out_vt
       && (same_type
         || (matches!(elem_ty.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
           && matches!(node, ShapeNode::Number | ShapeNode::Numeric(_))))
@@ -183,6 +214,20 @@ pub(super) fn emit_typed_list_node(
         }
       }
       f.instruction(&Instruction::I32Const(1));
+    } else if let ShapeNode::Union { .. } = node {
+      for (m_idx, ck) in &spec.child_union_member_decoders {
+        if let Some(child_spec) = plan.map_decoders.get(ck) {
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::LocalGet(1));
+          f.instruction(&Instruction::Call(child_spec.node_fn_indices[child_spec.graph.root]));
+          f.instruction(&Instruction::If(BlockType::Empty));
+          emit_box_scalar_for_union_out_box(f, io, env.registry, spec.node_types[*m_idx].as_ref(), 1, 6, 7, num_f64)?;
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::Return);
+          f.instruction(&Instruction::End);
+        }
+      }
+      f.instruction(&Instruction::I32Const(0));
     } else {
       f.instruction(&Instruction::I32Const(0));
     }

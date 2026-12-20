@@ -41,6 +41,7 @@ pub(crate) enum ShapeNode {
     variants: Vec<(String, Vec<usize>)>,
   },
   Union {
+    id: String,
     name: String,
     members: Vec<usize>,
   },
@@ -336,13 +337,14 @@ pub(crate) fn parse_shape_graph_json(raw: &str) -> Result<ShapeGraph, String> {
         ShapeNode::Enum { id, name, variants }
       }
       "union" => {
+        let id = item.get("id").and_then(MiniJson::as_str).unwrap_or("").to_owned();
         let name = item.get("name").and_then(MiniJson::as_str).unwrap_or("").to_owned();
         let members_arr = item.get("members").and_then(MiniJson::as_arr).ok_or("missing `members`")?;
         let mut members = Vec::with_capacity(members_arr.len());
         for m in members_arr {
           members.push(m.as_usize().ok_or("invalid union member node idx")?);
         }
-        ShapeNode::Union { name, members }
+        ShapeNode::Union { id, name, members }
       }
       other => return Err(format!("unsupported DataShape node kind `{other}` in Perceus WASM backend")),
     };
@@ -396,7 +398,8 @@ pub(super) fn shape_node_to_type_annotation_with_opts(
     ShapeNode::Bool => Ok(Arc::new(CalcitTypeAnnotation::Bool)),
     ShapeNode::Number => Ok(Arc::new(CalcitTypeAnnotation::Number)),
     ShapeNode::Numeric(kind) => Ok(Arc::new(CalcitTypeAnnotation::Numeric(*kind))),
-    ShapeNode::String | ShapeNode::Symbol => Ok(Arc::new(CalcitTypeAnnotation::String)),
+    ShapeNode::String => Ok(Arc::new(CalcitTypeAnnotation::String)),
+    ShapeNode::Symbol => Ok(Arc::new(CalcitTypeAnnotation::Symbol)),
     ShapeNode::Tag => Ok(Arc::new(CalcitTypeAnnotation::Tag)),
     ShapeNode::Buffer => Ok(Arc::new(CalcitTypeAnnotation::Buffer)),
     ShapeNode::MapOption { id, inner } => {
@@ -541,8 +544,8 @@ pub(super) fn shape_node_to_type_annotation_with_opts(
         Arc::new(Vec::new()),
       )))
     }
-    ShapeNode::Union { name, .. } => Ok(Arc::new(CalcitTypeAnnotation::TypeRef(
-      Arc::from(name.as_str()),
+    ShapeNode::Union { id, name, .. } => Ok(Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from(if id.is_empty() { name.as_str() } else { id.as_str() }),
       Arc::new(Vec::new()),
     ))),
   }
