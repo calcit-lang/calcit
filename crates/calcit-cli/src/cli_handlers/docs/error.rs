@@ -656,6 +656,48 @@ pub(super) fn guidance_for_stem(stem: &str) -> Option<DiagnosticGuidance> {
     ),
 
     // ── cli ─────────────────────────────────────────────────────────────────
+    "APPLY_IO_ERROR" => g(
+      "`calcit edit apply` failed while reading or atomically writing the Snapshot file.",
+      "The snapshot path is missing, unreadable, or unwritable on disk.",
+      "Verify the snapshot path and file permissions, then retry `calcit edit apply`.",
+      "run/edit-tree.md",
+    ),
+    "APPLY_LOAD_ERROR" => g(
+      "`calcit edit apply` could not load the target Snapshot into memory.",
+      "The Snapshot contains malformed Cirru EDN or fails source-tool loader validation.",
+      "Repair the Snapshot syntax or run `calcit edit format` before retrying `calcit edit apply`.",
+      "run/edit-tree.md",
+    ),
+    "APPLY_OP_FAILED" => g(
+      "An operation in a `calcit edit apply` batch failed; the entire batch was rolled back.",
+      "Invalid target, out-of-range AST path, non-unique `tree-search-replace` match, or invalid schema/syntax at the reported op `index`.",
+      "Inspect the failing op `index` and target with `calcit query def` / `calcit tree show`, fix the batch, and preview with `--dry-run`.",
+      "run/edit-tree.md",
+    ),
+    "APPLY_PARSE_ERROR" => g(
+      "`calcit edit apply` could not parse the batch specification.",
+      "Malformed Cirru EDN/JSON, missing required op fields, unsupported `:op` name, or empty operation list.",
+      "Check the batch format and supported op names in `docs/run/edit-tree.md`, or pass `--input-format edn|json` explicitly.",
+      "run/edit-tree.md",
+    ),
+    "APPLY_RENDER_ERROR" => g(
+      "`calcit edit apply` could not serialize the mutated in-memory Snapshot back to Cirru EDN.",
+      "An operation produced a Snapshot structure that failed unit extraction or canonical rendering.",
+      "Preview with `--dry-run` and verify the mutated definitions produce valid Cirru syntax.",
+      "run/edit-tree.md",
+    ),
+    "REVISION_MISMATCH" => g(
+      "The Snapshot revision changed before `calcit edit apply` committed its batch.",
+      "The `--expected-revision` guard did not match the current `calcit.cirru` content revision (or a concurrent edit occurred).",
+      "Re-query the latest revision (or re-run `--dry-run --format edn`) and retry with the updated `--expected-revision`.",
+      "run/edit-tree.md",
+    ),
+    "SCOPED_REVISION_CONFLICT" => g(
+      "`calcit edit apply` touched a definition or unit outside the guarded scoped revision.",
+      "The batch modified units not covered by the `scope:...` revision from an earlier dry-run.",
+      "Re-run `calcit edit apply --dry-run --format edn` to obtain a fresh `scoped-revision` covering all touched units.",
+      "run/edit-tree.md",
+    ),
     "CONFIG_INVALID" => g(
       "Project `calcit.cirru` / `deps.cirru` or CLI configuration is invalid.",
       "Malformed entry definition, missing required config key, or invalid verification profile.",

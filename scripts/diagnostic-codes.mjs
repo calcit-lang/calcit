@@ -243,6 +243,8 @@ const exactCategories = new Map([
   ["E_TARGET_MISMATCH", "backend"],
 
   // cli
+  ["E_REVISION_MISMATCH", "cli"],
+  ["E_SCOPED_REVISION_CONFLICT", "cli"],
   ["E_WORKFLOW_OUTPUT", "cli"],
   ["I_CONTEXT_UNAVAILABLE", "cli"],
   ["I_DIAGNOSTICS_TRUNCATED", "cli"],
@@ -275,7 +277,7 @@ const prefixCategoryRules = [
   [/^E_SYNTAX(?:_|$)/, "syntax"],
 
   // cli
-  [/^E_(?:CONFIG|PREFLIGHT|PUBLIC_CHECK|QUERY)_/, "cli"],
+  [/^E_(?:APPLY|CONFIG|PREFLIGHT|PUBLIC_CHECK|QUERY)_/, "cli"],
   [/^[EW]_VERIFY_/, "cli"],
   [/^W_SCAFFOLD_/, "cli"],
 
