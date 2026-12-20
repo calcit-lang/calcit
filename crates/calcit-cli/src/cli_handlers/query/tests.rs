@@ -1559,4 +1559,55 @@ mod examples_cirru_tests {
       assert!(matches!(sig.return_type.as_ref(), CalcitTypeAnnotation::JsObject));
     }
   }
+
+  #[test]
+  fn query_search_ns_alias_folds_into_filter_and_rejects_conflict() {
+    let project = crate::cli_handlers::test_support::TestProject::from_fixture();
+    let snapshot_path = project.snapshot_string();
+    let mut cmd = QueryCommand {
+      subcommand: QuerySubcommand::Search(crate::cli_args::QuerySearchCommand {
+        pattern: "main".to_string(),
+        filter: None,
+        ns: Some("app.main".to_string()),
+        exact: false,
+        regex: false,
+        max_depth: 0,
+        start_path: None,
+        entry: None,
+        source: "project".to_string(),
+        detail_offset: 0,
+        parent_path: false,
+        summary_only: true,
+        format: "json".to_string(),
+        set_cursor: None,
+      }),
+    };
+    resolve_query_cursor_references(&mut cmd, &snapshot_path).expect("--ns should fold into filter");
+    let QuerySubcommand::Search(ref resolved) = cmd.subcommand else {
+      panic!("expected search subcommand");
+    };
+    assert_eq!(resolved.filter.as_deref(), Some("app.main"));
+    assert_eq!(resolved.ns, None);
+
+    let mut conflict = QueryCommand {
+      subcommand: QuerySubcommand::Search(crate::cli_args::QuerySearchCommand {
+        pattern: "main".to_string(),
+        filter: Some("app.main".to_string()),
+        ns: Some("app.other".to_string()),
+        exact: false,
+        regex: false,
+        max_depth: 0,
+        start_path: None,
+        entry: None,
+        source: "project".to_string(),
+        detail_offset: 0,
+        parent_path: false,
+        summary_only: true,
+        format: "json".to_string(),
+        set_cursor: None,
+      }),
+    };
+    let err = resolve_query_cursor_references(&mut conflict, &snapshot_path).expect_err("both --filter and --ns must fail");
+    assert!(err.contains("--filter") && err.contains("--ns"), "{err}");
+  }
 }

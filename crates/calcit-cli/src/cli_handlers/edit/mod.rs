@@ -564,30 +564,55 @@ pub(super) fn collect_format_advisories(snapshot_file: &str, snapshot: &Snapshot
     crate::type_coverage::WeakTypeKind::UnresolvedTypeSlot,
     crate::type_coverage::WeakTypeKind::CodeDynamic,
   ]);
-  let mut unresolved_dynamic_occurrences = 0usize;
-  let mut unresolved_dynamic_definitions = 0usize;
+  let mut unresolved_occurrences = 0usize;
+  let mut unresolved_definitions = 0usize;
+  let mut category_counts: std::collections::BTreeMap<&'static str, usize> = std::collections::BTreeMap::new();
+  let mut observed_kinds: std::collections::BTreeSet<crate::type_coverage::WeakTypeKind> = std::collections::BTreeSet::new();
   for (namespace, file) in &snapshot.files {
     if namespace.ends_with(".$meta") || !(namespace == &snapshot.package || namespace.starts_with(&format!("{}.", snapshot.package))) {
       continue;
     }
     for (definition, entry) in &file.defs {
       if let Some(row) = crate::type_coverage::analyze_weak_types_entry(namespace, definition, entry, &selected) {
-        let hits = row
+        let mut def_hits = 0usize;
+        for occurrence in row
           .occurrences
           .iter()
           .filter(|occurrence| occurrence.intent == crate::type_coverage::WeakTypeIntent::Unresolved)
-          .count();
-        if hits > 0 {
-          unresolved_dynamic_definitions += 1;
-          unresolved_dynamic_occurrences += hits;
+        {
+          def_hits += 1;
+          observed_kinds.insert(occurrence.kind);
+          let category = if occurrence.kind == crate::type_coverage::WeakTypeKind::SchemaDynamic
+            && occurrence.path == "schema"
+            && snapshot::schema_annotation_is_missing(&entry.schema)
+          {
+            "missing-schema"
+          } else {
+            occurrence.kind.as_str()
+          };
+          *category_counts.entry(category).or_insert(0) += 1;
+        }
+        if def_hits > 0 {
+          unresolved_definitions += 1;
+          unresolved_occurrences += def_hits;
         }
       }
     }
   }
-  if unresolved_dynamic_occurrences > 0 {
+  if unresolved_occurrences > 0 {
+    let breakdown = category_counts
+      .iter()
+      .map(|(category, count)| format!("{category}: {count}"))
+      .collect::<Vec<_>>()
+      .join(", ");
+    let only_kinds = observed_kinds
+      .iter()
+      .map(crate::type_coverage::WeakTypeKind::as_str)
+      .collect::<Vec<_>>()
+      .join(",");
     advisories.push(format!(
-      "[W_DYNAMIC_TYPE_DEBT] Found {unresolved_dynamic_occurrences} unresolved dynamic or unbound type-slot occurrence(s) in {unresolved_dynamic_definitions} local definition(s); formatting does not guess or rewrite semantic type contracts.\n\
-       Next: run `calcit {snapshot_arg} analyze weak-types --only schema-dynamic,unresolved-type-slot,code-dynamic --intent unresolved --summary-only`, then rerun without `--summary-only` for paths and recommendations."
+      "[W_DYNAMIC_TYPE_DEBT] Found {unresolved_occurrences} unresolved weak-type debt occurrence(s) in {unresolved_definitions} local definition(s) ({breakdown}); formatting does not guess or rewrite semantic type contracts.\n\
+       Next: run `calcit {snapshot_arg} analyze weak-types --only {only_kinds} --intent unresolved --summary-only`, then rerun without `--summary-only` for paths and recommendations."
     ));
   }
 

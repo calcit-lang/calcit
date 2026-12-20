@@ -149,7 +149,7 @@ fn strict_workflow_keeps_declared_macro_logs_out_of_structured_reports() {
       assert_eq!(fs::read(&snapshot).unwrap(), before, "verification is read-only");
     }
   }
-  for format in ["json", "edn"] {
+  for format in ["json", "edn", "human"] {
     let output = run_fix(
       &snapshot,
       &["--workflow", "strict", "--verify", "--summary-only", "--format", format],
@@ -158,14 +158,20 @@ fn strict_workflow_keeps_declared_macro_logs_out_of_structured_reports() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("workflow-macro-log"));
     if format == "json" {
       let report = parse_stdout(&output);
+      assert_eq!(report["data"]["summary_only"], true);
       let workflow = &report["data"]["workflow"];
       assert_eq!(workflow["status"], "passed");
       assert!(workflow.get("review_required").is_none());
       let scopes = workflow["verification"]["results"].as_array().unwrap();
       assert!(!scopes.is_empty());
       assert!(scopes.iter().all(|row| row["status"] == "passed" && row.get("report").is_none()));
+    } else if format == "edn" {
+      let edn = cirru_edn::parse(&String::from_utf8_lossy(&output.stdout)).expect("one compact EDN report");
+      assert!(String::from_utf8_lossy(&output.stdout).contains(":summary-only true"), "{edn:?}");
     } else {
-      cirru_edn::parse(&String::from_utf8_lossy(&output.stdout)).expect("one compact EDN report");
+      let stdout = String::from_utf8_lossy(&output.stdout);
+      assert!(stdout.contains("## Strict verification"), "{stdout}");
+      assert!(stdout.contains(":status |passed"), "{stdout}");
     }
   }
 }

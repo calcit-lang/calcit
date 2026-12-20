@@ -273,6 +273,9 @@ pub struct QuerySearchCommand {
   /// filter search to specific namespace or namespace/definition (optional)
   #[argh(option, long = "filter")]
   pub filter: Option<String>,
+  /// alias for --filter: filter search to specific namespace or namespace/definition (optional)
+  #[argh(option, long = "ns")]
+  pub ns: Option<String>,
   /// exact match: only match nodes equal to the pattern (default is contains-match)
   #[argh(switch)]
   pub exact: bool,
@@ -308,6 +311,16 @@ pub struct QuerySearchCommand {
   pub set_cursor: Option<usize>,
 }
 
+impl QuerySearchCommand {
+  pub fn effective_filter(&self) -> Result<Option<&str>, String> {
+    match (self.filter.as_deref(), self.ns.as_deref()) {
+      (Some(_), Some(_)) => Err("Pass either `--filter` or `--ns` (alias for `--filter`), not both.".to_owned()),
+      (Some(filter), None) | (None, Some(filter)) => Ok(Some(filter)),
+      (None, None) => Ok(None),
+    }
+  }
+}
+
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "search-expr")]
 /// search for structural expressions (Cirru expr or JSON array) across project or in specific namespace/definition (fuzzy match by default)
@@ -318,6 +331,9 @@ pub struct QuerySearchExprCommand {
   /// filter search to specific namespace or namespace/definition (optional)
   #[argh(option, long = "filter")]
   pub filter: Option<String>,
+  /// alias for --filter: filter search to specific namespace or namespace/definition (optional)
+  #[argh(option, long = "ns")]
+  pub ns: Option<String>,
   /// exact match: only match structurally identical expressions (default is prefix/contains match)
   #[argh(switch)]
   pub exact: bool,
@@ -345,4 +361,14 @@ pub struct QuerySearchExprCommand {
   /// set the persistent cursor to this zero-based global match index
   #[argh(option, long = "set-cursor")]
   pub set_cursor: Option<usize>,
+}
+
+impl QuerySearchExprCommand {
+  pub fn effective_filter(&self) -> Result<Option<&str>, String> {
+    match (self.filter.as_deref(), self.ns.as_deref()) {
+      (Some(_), Some(_)) => Err("Pass either `--filter` or `--ns` (alias for `--filter`), not both.".to_owned()),
+      (Some(filter), None) | (None, Some(filter)) => Ok(Some(filter)),
+      (None, None) => Ok(None),
+    }
+  }
 }
