@@ -12507,6 +12507,24 @@ fn unsafe_coerce_js_host_symbol_warns_toward_js_cast() {
 
   let ns = "tests.external-field";
   {
+    let raw_host_code = code_to_calcit(
+      &Cirru::List(vec![Cirru::leaf("deftype"), Cirru::leaf("RawHost"), Cirru::leaf("JsObject")]),
+      ns,
+      "RawHost",
+      vec![],
+    )
+    .expect("parse RawHost alias");
+    let maybe_raw_code = code_to_calcit(
+      &Cirru::List(vec![
+        Cirru::leaf("deftype"),
+        Cirru::leaf("MaybeRaw"),
+        Cirru::List(vec![Cirru::leaf("JsNullish"), Cirru::leaf("JsObject")]),
+      ]),
+      ns,
+      "MaybeRaw",
+      vec![],
+    )
+    .expect("parse MaybeRaw alias");
     let mut program_code = program::PROGRAM_CODE_DATA.write().expect("open program code");
     if let Some(file) = program_code.get_mut(ns) {
       file.import_map.insert(
@@ -12516,6 +12534,28 @@ fn unsafe_coerce_js_host_symbol_warns_toward_js_cast() {
       file
         .import_map
         .insert(Arc::from("js-pkg"), Arc::new(program::ImportRule::NsAs(Arc::from("|node:fetch"))));
+      file.defs.insert(
+        Arc::from("RawHost"),
+        program::ProgramDefEntry {
+          tags: Default::default(),
+          code: raw_host_code,
+          schema: calcit::DYNAMIC_TYPE.clone(),
+          doc: Arc::from(""),
+          examples: vec![],
+          ffi: None,
+        },
+      );
+      file.defs.insert(
+        Arc::from("MaybeRaw"),
+        program::ProgramDefEntry {
+          tags: Default::default(),
+          code: maybe_raw_code,
+          schema: calcit::DYNAMIC_TYPE.clone(),
+          doc: Arc::from(""),
+          examples: vec![],
+          ffi: None,
+        },
+      );
     }
   }
 
@@ -12555,7 +12595,7 @@ fn unsafe_coerce_js_host_symbol_warns_toward_js_cast() {
     "expected W_LEGACY_SYNTAX for `unsafe-coerce js/fetch (Fn ...)`, got: {advisories:?}"
   );
 
-  // 2. js/console -> external-object trait emits W_LEGACY_SYNTAX guiding js-cast
+  // 2. js/console -> external-object trait emits W_LEGACY_SYNTAX guiding direct js-cast
   let advisories = run(
     Cirru::List(vec![
       Cirru::leaf("unsafe-coerce"),
@@ -12569,12 +12609,30 @@ fn unsafe_coerce_js_host_symbol_warns_toward_js_cast() {
     advisories.iter().any(|w| {
       w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
         && w.message().contains("js/console")
-        && w.message().contains("js-cast")
+        && w.message().contains("use `js-cast` at a `:features :js-ffi` boundary instead")
+        && !w.message().contains("rejects bare `JsObject`")
     }),
-    "expected W_LEGACY_SYNTAX for `unsafe-coerce js/console HostElement`, got: {advisories:?}"
+    "expected direct js-cast W_LEGACY_SYNTAX for `unsafe-coerce js/console HostElement`, got: {advisories:?}"
   );
 
-  // 3. js/window -> JsObject emits W_LEGACY_SYNTAX guiding js-cast
+  // 3. js/window -> bare JsObject, (JsNullish JsObject), and deftype aliases expanding to JsObject
+  //    must advise declaring an `:external-object` trait (or narrowing via JsValue), NOT bare js-cast JsObject
+  let assert_bare_jsobject_hint = |advisories: &[LocatedWarning], label: &str| {
+    assert!(
+      advisories.iter().any(|w| {
+        w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+          && w.message().contains("js/window")
+          && w.message().contains("rejects bare `JsObject`")
+          && w.message().contains(":external-object")
+          && w.message().contains("try-js-cast")
+          && w.message().contains("JsValue")
+          && w.message().contains("js-value:as-*")
+          && !w.message().contains("use `js-cast` at a `:features :js-ffi` boundary instead")
+      }),
+      "expected tailored :external-object hint for `{label}`, got: {advisories:?}"
+    );
+  };
+
   let advisories = run(
     Cirru::List(vec![
       Cirru::leaf("unsafe-coerce"),
@@ -12584,14 +12642,36 @@ fn unsafe_coerce_js_host_symbol_warns_toward_js_cast() {
     &empty_defs,
     &mut ScopeTypes::new(),
   );
-  assert!(
-    advisories.iter().any(|w| {
-      w.code() == Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING)
-        && w.message().contains("js/window")
-        && w.message().contains("js-cast")
-    }),
-    "expected W_LEGACY_SYNTAX for `unsafe-coerce js/window JsObject`, got: {advisories:?}"
+  assert_bare_jsobject_hint(&advisories, "unsafe-coerce js/window JsObject");
+
+  let advisories = run(
+    Cirru::List(vec![
+      Cirru::leaf("unsafe-coerce"),
+      Cirru::leaf("js/window"),
+      Cirru::List(vec![Cirru::leaf("JsNullish"), Cirru::leaf("JsObject")]),
+    ]),
+    &empty_defs,
+    &mut ScopeTypes::new(),
   );
+  assert_bare_jsobject_hint(&advisories, "unsafe-coerce js/window (JsNullish JsObject)");
+
+  let advisories = run(
+    Cirru::List(vec![Cirru::leaf("unsafe-coerce"), Cirru::leaf("js/window"), Cirru::leaf("RawHost")]),
+    &empty_defs,
+    &mut ScopeTypes::new(),
+  );
+  assert_bare_jsobject_hint(&advisories, "unsafe-coerce js/window RawHost");
+
+  let advisories = run(
+    Cirru::List(vec![
+      Cirru::leaf("unsafe-coerce"),
+      Cirru::leaf("js/window"),
+      Cirru::leaf("MaybeRaw"),
+    ]),
+    &empty_defs,
+    &mut ScopeTypes::new(),
+  );
+  assert_bare_jsobject_hint(&advisories, "unsafe-coerce js/window MaybeRaw");
 
   // 4. Imported JS :default binding -> Fn emits W_LEGACY_SYNTAX guiding js-cast
   let advisories = run(
