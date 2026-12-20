@@ -124,10 +124,10 @@ let
 
 | 容器 | 构造 | 读取与判定 | 纯函数更新 / 转换 |
 | --- | --- | --- | --- |
-| **`List<T>`** | `[] 1 2`、`range 5` | `.get i`、`.first`、`.last`、`.len`、`.contains-index? i`、`.includes? v` | `.append v`、`prepend`、`assoc`、`.concat`、`.map`、`.filter`、`filter-map`、`.find-map`、`.partition`、`.chunks`、`.zip`、`.unzip`、`.enumerate`、`.frequencies`、`.distinct`、`.take-while`、`.drop-while`、`.fold`、`zip-with`、`index-by` |
-| **`Map<K,V>`** | `{} (:a 1)` | `.get k`、`.contains-key? k`、`.contains-value? v` | `assoc`、`dissoc`、`merge`、`.merge-with`、`.map-values`、`.map-keys`、`.filter-values`、`.filter-keys`、`.pick`、`.omit`、`filter-map-kv`、`map-list-kv`、`keys`（`get-in`/`assoc-in`/`update-in`/`dissoc-in`/`pairs-map` 与 `apply` 已于 `0.65.0` 移除） |
+| **`List<T>`** | `[] 1 2`、`range 5` | `.get i`、`.first`、`.last`、`.len`、`.contains-index? i`、`.includes? v` | `.append v`、`prepend`、`assoc`、`.concat`、`.map`、`.filter`、`filter-map`、`.find-map`、`.partition`、`.chunks`、`.windows`、`.split-at`、`.zip`、`.unzip`、`.enumerate`、`.frequencies`、`.distinct`、`.dedup`、`.min-by`、`.max-by`、`.take-while`、`.drop-while`、`.fold`、`zip-with`、`index-by` |
+| **`Map<K,V>`** | `{} (:a 1)` | `.get k`、`.get-or k default`、`.contains-key? k`、`.contains-value? v` | `assoc`、`dissoc`、`merge`、`.merge-with`、`.map-values`、`.map-keys`、`.filter-values`、`.filter-keys`、`.pick`、`.omit`、`.invert`、`filter-map-kv`、`map-list-kv`、`keys`（`get-in`/`assoc-in`/`update-in`/`dissoc-in`/`pairs-map` 与 `apply` 已于 `0.65.0` 移除） |
 | **`Set<T>`** | `#{} :a :b` | `.includes? v`、`.len`、`.empty?`、`.subset?`、`.superset?`、`.disjoint?`、`destruct-set` | `.include v`、`.exclude v`、`union`、`intersection`、`difference`、`.symmetric-difference`、`&set:filter` |
-| **`String`** | `\|abc`、`"\|a b"` | `.len`、`&str:utf8-byte-count`、`.includes? sub`、`.find-index sub` | `str`、`.trim`、`.split`、`.split-once`、`rsplit-once`、`.repeat`、`.strip-prefix`、`.strip-suffix`、`.pad-left`、`.pad-right`、`&str:slice`、`&str:replace`、`.parse-float` |
+| **`String`** | `\|abc`、`"\|a b"` | `.len`、`&str:utf8-byte-count`、`.includes? sub`、`.find-index sub` | `str`、`.trim`、`.split`、`.split-once`、`.rsplit-once`、`.chars`、`.repeat`、`.strip-prefix`、`.strip-suffix`、`.pad-left`、`.pad-right`、`&str:slice`、`&str:replace`、`.parse-float` |
 | **`Ref<T>`** | `ref v`、`defref` | `deref r`、`ref? r` | `swap! r f`、`reset! r v`（Native/JS 允许闭包/`Any`/`(Dyn Trait)`；WASM/WASI 与 `--static-core` 要求无环 `RefSafe`） |
 
 ```cirru
