@@ -3251,7 +3251,7 @@
         '&list:filter-pair $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &list:filter-pair (xs f)
             &list:filter xs $ defn %filter-pair (pair)
-              fn-type $ Fn P $ -> Bool
+              fn-type $ Fn P (-> Bool) (:generics P)
               if (list? pair)
                 if
                   &= 2 $ &list:count pair
@@ -3261,11 +3261,11 @@
                   raise "|filter-pair expected a 2-element list pair"
                 raise "|filter-pair expected a 2-element list pair"
           :examples $ []
-          :schema $ quote $ Fn (List P)
-            Fn Dynamic Dynamic (-> Bool) (:features :pass)
-            -> $ List P
-            :generics P
-            :open :intrinsic
+          :schema $ quote $ Fn
+            List $ Tuple K V
+            Fn K V (-> Bool) (:features :pass)
+            -> $ List $ Tuple K V
+            :generics K V
             :cases
               Fn
                 List $ Tuple K V
@@ -3332,12 +3332,6 @@
                   do
                     &list:filter-pair
                       [] $ [] :a
-                      fn (k v) true
-                    , :returned
-                  fn (error) :rejected
-                assert= :rejected $ try
-                  do
-                    &list:filter-pair ([] 1)
                       fn (k v) true
                     , :returned
                   fn (error) :rejected
@@ -3754,7 +3748,7 @@
         '&list:map-pair $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &list:map-pair (xs f)
             &list:map xs $ defn %map-pair (pair)
-              fn-type $ Fn P $ -> R
+              fn-type $ Fn P (-> R) (:generics P)
               if (list? pair)
                 if
                   &= 2 $ &list:count pair
@@ -3762,11 +3756,11 @@
                   raise "|map-pair expected a 2-element list pair"
                 raise "|map-pair expected a 2-element list pair"
           :examples $ []
-          :schema $ quote $ Fn (List P)
-            Fn Dynamic Dynamic (-> R) (:features :pass)
+          :schema $ quote $ Fn
+            List $ Tuple K V
+            Fn K V (-> R) (:features :pass)
             -> $ List R
-            :generics P R
-            :open :intrinsic
+            :generics K V R
             :cases
               Fn
                 List $ Tuple K V
@@ -3855,8 +3849,11 @@
                   fn (error) :rejected
                 assert= :rejected $ try
                   do
-                    &list:map-pair ([] 1)
-                      fn (k v) ([] k v)
+                    &list:map-pair
+                      assert-type
+                        [] $ [] 1 2 3
+                        List $ List Number
+                      fn (k v) (+ k v)
                     , :returned
                   fn (error) :rejected
               :tags $ #{} :core :unit
@@ -14173,8 +14170,10 @@
                   , false
               raise $ str-spaced "|expects pairs in pairs in loop, got:" pairs
             let
-                args $ &list:map-pair pairs $ fn (name _value) name
-                values $ &list:map-pair pairs $ fn (_name value) value
+                args $ &list:map pairs $ fn (pair)
+                  if (list? pair) (&list:nth pair 0) (raise "|expects pairs in pairs in loop")
+                values $ &list:map pairs $ fn (pair)
+                  if (list? pair) (&list:nth pair 1) (raise "|expects pairs in pairs in loop")
               assert "|loop requires symbols in pairs" $ internal/&iter-list-every? args symbol?
               quasiquote $
                 defn generated-loop ~args ~@body
