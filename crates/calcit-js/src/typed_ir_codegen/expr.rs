@@ -15,7 +15,8 @@ use super::mangle::{
   format_prop_access, is_valid_js_prop_ident, js_obj_literal_key, js_prop_key, js_string, mangle_ident, mangle_local,
 };
 use super::nominal::{
-  emit_calcit_impl_value, emit_enum_def_js, emit_struct_def_js, emit_trait_def_js, enum_id, impl_cmp_key_js, is_primitive_js_key_type,
+  DevirtResolution, DevirtTarget, concrete_nominal_struct_def, concrete_nominal_type_id, emit_calcit_impl_value, emit_enum_def_js,
+  emit_struct_def_js, emit_trait_def_js, enum_id, impl_cmp_key_js, is_concrete_non_nominal_primitive, is_primitive_js_key_type,
   struct_id, trait_id,
 };
 use super::procs::{emit_calcit_test_call_direct, emit_call_proc, emit_core_call_direct, emit_core_global_ref};
@@ -535,12 +536,16 @@ pub(super) fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
       format!("({callee_js})({})", args_js.join(", "))
     }
     TypedExprKind::CallMethod { receiver, method, args } => {
-      let recv_js = emit_expr(receiver, ctx);
-      let mut call_args = vec![recv_js, js_string(method)];
-      for arg in args {
-        call_args.push(emit_expr(arg, ctx));
+      if let Some(direct) = try_emit_devirtualized_method_call(receiver, method, args, ctx) {
+        direct
+      } else {
+        let recv_js = emit_expr(receiver, ctx);
+        let mut call_args = vec![recv_js, js_string(method)];
+        for arg in args {
+          call_args.push(emit_expr(arg, ctx));
+        }
+        format!("$callMethod({})", call_args.join(", "))
       }
-      format!("$callMethod({})", call_args.join(", "))
     }
     TypedExprKind::TraitCall {
       trait_def,
@@ -549,20 +554,24 @@ pub(super) fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
       receiver,
       args,
     } => {
-      let trait_expr = match trait_def {
-        Some(t) => {
-          let id = trait_id(t, "", t.name.ref_str());
-          ctx.note_type_owner_module(&id);
-          js_string(&id)
+      if let Some(direct) = try_emit_devirtualized_trait_call(trait_def.as_deref(), method.ref_str(), receiver, args, ctx) {
+        direct
+      } else {
+        let trait_expr = match trait_def {
+          Some(t) => {
+            let id = trait_id(t, "", t.name.ref_str());
+            ctx.note_type_owner_module(&id);
+            js_string(&id)
+          }
+          None => format!("({}).name", emit_expr(trait_ref, ctx)),
+        };
+        let recv_js = emit_expr(receiver, ctx);
+        let mut call_args = vec![trait_expr, js_string(method.ref_str()), recv_js];
+        for arg in args {
+          call_args.push(emit_expr(arg, ctx));
         }
-        None => format!("({}).name", emit_expr(trait_ref, ctx)),
-      };
-      let recv_js = emit_expr(receiver, ctx);
-      let mut call_args = vec![trait_expr, js_string(method.ref_str()), recv_js];
-      for arg in args {
-        call_args.push(emit_expr(arg, ctx));
+        format!("$traitCall({})", call_args.join(", "))
       }
-      format!("$traitCall({})", call_args.join(", "))
     }
     TypedExprKind::StructConstruct { struct_def, fields } => {
       let id = struct_def
@@ -1021,7 +1030,275 @@ pub(super) fn emit_js_host_boundary(op: &TypedJsHostOp, ctx: &mut EmitContext<'_
   }
 }
 
+fn emit_devirt_target_call(
+  target: &DevirtTarget,
+  receiver: &TypedExpr,
+  args: &[TypedExpr],
+  ctx: &mut EmitContext<'_>,
+) -> Option<String> {
+  let callee_js = match target {
+    DevirtTarget::GlobalFn { ns, def } => {
+      if !ctx.is_def_guaranteed_emitted(ns, def) {
+        return None;
+      }
+      ctx.top_level_ident(ns, def)
+    }
+    DevirtTarget::ImplLambda { impl_ns, impl_def, method } => {
+      if !ctx.is_def_guaranteed_emitted(impl_ns, impl_def) {
+        return None;
+      }
+      ctx.ref_impl_method_ident(impl_ns, impl_def, method)
+    }
+  };
+  let mut call_args = Vec::with_capacity(args.len() + 1);
+  call_args.push(emit_expr(receiver, ctx));
+  for arg in args {
+    call_args.push(emit_expr(arg, ctx));
+  }
+  Some(format!("{callee_js}({})", call_args.join(", ")))
+}
+
+fn try_emit_builtin_trait_fast_path(
+  trait_id: &str,
+  method: &str,
+  receiver: &TypedExpr,
+  args: &[TypedExpr],
+  ctx: &mut EmitContext<'_>,
+) -> Option<String> {
+  let (helper, expected_args) = match (trait_id, method) {
+    ("calcit.core/Hash", "hash") => ("$hash", 0),
+    ("calcit.core/Debug", "debug") => ("$toStr", 0),
+    ("calcit.core/Show" | "calcit.core/ToString", "to-string" | "show") => ("$turnStr", 0),
+    ("calcit.core/Eq", "eq?") => ("$eq", 1),
+    ("calcit.core/Compare", "compare") => ("$compare", 1),
+    ("calcit.core/Countable" | "calcit.core/Len", "len" | "count") => ("$count", 0),
+    ("calcit.core/Empty", "empty?") => ("$isEmpty", 0),
+    ("calcit.core/Empty", "empty") => ("$emptyColl", 0),
+    ("calcit.core/Contains", "contains?") => ("$builtinContains", 1),
+    ("calcit.core/Mappend", "mappend" | "add") => ("$mappend", 1),
+    _ => return None,
+  };
+  if args.len() != expected_args {
+    return None;
+  }
+  let mut call_args = Vec::with_capacity(args.len() + 1);
+  call_args.push(emit_expr(receiver, ctx));
+  for arg in args {
+    call_args.push(emit_expr(arg, ctx));
+  }
+  Some(format!("{helper}({})", call_args.join(", ")))
+}
+
+fn try_emit_devirtualized_trait_call(
+  trait_def: Option<&calcit_core::calcit::CalcitTrait>,
+  method: &str,
+  receiver: &TypedExpr,
+  args: &[TypedExpr],
+  ctx: &mut EmitContext<'_>,
+) -> Option<String> {
+  if let Some(t) = trait_def
+    && let Some(type_id) = concrete_nominal_type_id(ctx.program, &receiver.ty)
+  {
+    let tid = trait_id(t, "", t.name.ref_str());
+    match ctx.devirt.resolve_trait_method(&type_id, &tid, method) {
+      DevirtResolution::Unique(target) => {
+        return emit_devirt_target_call(&target, receiver, args, ctx);
+      }
+      DevirtResolution::NotFound => {
+        if tid.starts_with("calcit.core/") {
+          return try_emit_builtin_trait_fast_path(&tid, method, receiver, args, ctx);
+        }
+      }
+      DevirtResolution::DynamicFallback => {}
+    }
+    return None;
+  }
+  if is_concrete_non_nominal_primitive(&receiver.ty) {
+    let (helper, expected_args) = match method {
+      "eq?" => ("$eq", 1),
+      "compare" => ("$compare", 1),
+      "len" | "count" => ("$count", 0),
+      "to-string" => ("$turnStr", 0),
+      _ => return None,
+    };
+    if args.len() != expected_args {
+      return None;
+    }
+    let mut call_args = Vec::with_capacity(args.len() + 1);
+    call_args.push(emit_expr(receiver, ctx));
+    for arg in args {
+      call_args.push(emit_expr(arg, ctx));
+    }
+    return Some(format!("{helper}({})", call_args.join(", ")));
+  }
+  None
+}
+
+fn try_emit_builtin_nominal_method_fast_path(
+  type_id: &str,
+  method: &str,
+  receiver: &TypedExpr,
+  args: &[TypedExpr],
+  ctx: &mut EmitContext<'_>,
+) -> Option<String> {
+  match (type_id, method, args.len()) {
+    ("calcit.core/Option", "some?", 0) => Some(format!("(({}).tag === \"some\")", emit_expr(receiver, ctx))),
+    ("calcit.core/Option", "none?", 0) => Some(format!("(({}).tag === \"none\")", emit_expr(receiver, ctx))),
+    ("calcit.core/Option", "unwrap", 0) => Some(format!("$optionUnwrap({})", emit_expr(receiver, ctx))),
+    ("calcit.core/Option", "unwrap-or", 1) => Some(format!(
+      "$optionUnwrapOr({}, {})",
+      emit_expr(receiver, ctx),
+      emit_expr(&args[0], ctx)
+    )),
+    ("calcit.core/Option", "unwrap-or-else", 1) => Some(format!(
+      "$optionUnwrapOrElse({}, {})",
+      emit_expr(receiver, ctx),
+      emit_expr(&args[0], ctx)
+    )),
+    ("calcit.core/Option", "filter", 1) => Some(format!("$optionFilter({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
+    ("calcit.core/Option", "zip", 1) => Some(format!("$optionZip({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
+    ("calcit.core/Option", "ok-or", 1) => Some(format!("$optionOkOr({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
+    ("calcit.core/Option", "ok-or-else", 1) => Some(format!(
+      "$optionOkOrElse({}, {})",
+      emit_expr(receiver, ctx),
+      emit_expr(&args[0], ctx)
+    )),
+    ("calcit.core/Option", "fold", 2) => Some(format!(
+      "$optionFold({}, {}, {})",
+      emit_expr(receiver, ctx),
+      emit_expr(&args[0], ctx),
+      emit_expr(&args[1], ctx)
+    )),
+    ("calcit.core/Option", "map", 1) => Some(format!("$optionMap({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
+    ("calcit.core/Option", "and-then", 1) => Some(format!(
+      "$optionAndThen({}, {})",
+      emit_expr(receiver, ctx),
+      emit_expr(&args[0], ctx)
+    )),
+    ("calcit.core/Option", "eq?", 1) => Some(format!("$eq({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
+    ("calcit.core/Result", "ok?", 0) => Some(format!("(({}).tag === \"ok\")", emit_expr(receiver, ctx))),
+    ("calcit.core/Result", "err?", 0) => Some(format!("(({}).tag === \"err\")", emit_expr(receiver, ctx))),
+    ("calcit.core/Result", "unwrap", 0) => Some(format!("$resultUnwrap({})", emit_expr(receiver, ctx))),
+    ("calcit.core/Result", "unwrap-err", 0) => Some(format!("$resultUnwrapErr({})", emit_expr(receiver, ctx))),
+    ("calcit.core/Result", "unwrap-or", 1) => Some(format!(
+      "$resultUnwrapOr({}, {})",
+      emit_expr(receiver, ctx),
+      emit_expr(&args[0], ctx)
+    )),
+    ("calcit.core/Result", "unwrap-or-else", 1) => Some(format!(
+      "$resultUnwrapOrElse({}, {})",
+      emit_expr(receiver, ctx),
+      emit_expr(&args[0], ctx)
+    )),
+    ("calcit.core/Result", "map", 1) => Some(format!("$resultMap({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
+    ("calcit.core/Result", "map-err", 1) => Some(format!("$resultMapErr({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
+    ("calcit.core/Result", "and-then", 1) => Some(format!(
+      "$resultAndThen({}, {})",
+      emit_expr(receiver, ctx),
+      emit_expr(&args[0], ctx)
+    )),
+    ("calcit.core/Result", "or", 1) => Some(format!("$resultOr({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
+    ("calcit.core/Result", "or-else", 1) => Some(format!("$resultOrElse({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
+    ("calcit.core/Result", "fold", 2) => Some(format!(
+      "$resultFold({}, {}, {})",
+      emit_expr(receiver, ctx),
+      emit_expr(&args[0], ctx),
+      emit_expr(&args[1], ctx)
+    )),
+    ("calcit.core/Result", "eq?", 1) => Some(format!("$eq({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
+    _ => None,
+  }
+}
+
+fn try_emit_devirtualized_method_call(
+  receiver: &TypedExpr,
+  method: &str,
+  args: &[TypedExpr],
+  ctx: &mut EmitContext<'_>,
+) -> Option<String> {
+  let type_id = concrete_nominal_type_id(ctx.program, &receiver.ty)?;
+  match ctx.devirt.resolve_nominal_method(&type_id, method) {
+    DevirtResolution::Unique(target) => emit_devirt_target_call(&target, receiver, args, ctx),
+    DevirtResolution::NotFound => try_emit_builtin_nominal_method_fast_path(&type_id, method, receiver, args, ctx),
+    DevirtResolution::DynamicFallback => None,
+  }
+}
+
 pub(super) fn emit_struct_field_update(target: &TypedExpr, updates: &[TypedStructFieldUpdate], ctx: &mut EmitContext<'_>) -> String {
+  if let Some(struct_def) = concrete_nominal_struct_def(ctx.program, &ctx.current_ns, &target.ty)
+    && struct_def.definition_ref.is_some()
+  {
+    let id = struct_id(&struct_def, None, None);
+    if !id.starts_with("calcit.core/") {
+      ctx.note_type_owner_module(&id);
+
+      // Fast path 1: when `target` is an unmutated local binding and all updates
+      // target distinct declared fields in field-declaration order (or a single field),
+      // emit a monomorphic frozen object literal matching `StructConstruct`'s exact shape.
+      if let TypedExprKind::Local { sym, idx } = &target.kind {
+        let local_param = TypedParam {
+          sym: sym.clone(),
+          idx: *idx,
+          ty: target.ty.clone(),
+        };
+        let target_mutated = updates.iter().any(|u| expr_mutates_local(&u.value, &local_param));
+        if !target_mutated {
+          let mut update_by_field_idx: BTreeMap<usize, &TypedExpr> = BTreeMap::new();
+          let mut prev_pos: Option<usize> = None;
+          let mut can_emit_monomorphic = true;
+          for update in updates {
+            let Some(pos) = struct_def.fields.iter().position(|f| f == &update.field) else {
+              can_emit_monomorphic = false;
+              break;
+            };
+            if update_by_field_idx.contains_key(&pos) {
+              can_emit_monomorphic = false;
+              break;
+            }
+            if updates.len() > 1 && prev_pos.is_some_and(|p| pos <= p) {
+              // Preserve exact left-to-right evaluation order of multi-field updates.
+              can_emit_monomorphic = false;
+              break;
+            }
+            prev_pos = Some(pos);
+            update_by_field_idx.insert(pos, &update.value);
+          }
+          if can_emit_monomorphic {
+            let target_js = emit_expr(target, ctx);
+            let mut entries = Vec::with_capacity(struct_def.fields.len() + 1);
+            entries.push(format!("__struct: {}", js_string(&id)));
+            for (pos, field_tag) in struct_def.fields.iter().enumerate() {
+              let key = js_obj_literal_key(field_tag.ref_str());
+              let val = if let Some(val_expr) = update_by_field_idx.get(&pos) {
+                emit_expr(val_expr, ctx)
+              } else {
+                format_prop_access(&target_js, field_tag.ref_str())
+              };
+              entries.push(format!("{key}: {val}"));
+            }
+            return format!("Object.freeze({{ {} }})", entries.join(", "));
+          }
+        }
+      }
+
+      // Fast path 2: known non-core nominal struct without `$STRUCT_DEF_SYM`.
+      // Inline object spread directly to avoid `$cloneStruct` helper + temporary patch object.
+      let target_js = emit_expr(target, ctx);
+      let mut parts = Vec::with_capacity(updates.len() + 1);
+      if matches!(target.kind, TypedExprKind::Local { .. }) {
+        parts.push(format!("...{target_js}"));
+      } else {
+        parts.push(format!("...({target_js})"));
+      }
+      for update in updates {
+        let key = js_obj_literal_key(update.field.ref_str());
+        let val = emit_expr(&update.value, ctx);
+        parts.push(format!("{key}: {val}"));
+      }
+      return format!("Object.freeze({{ {} }})", parts.join(", "));
+    }
+  }
+
   let target_js = emit_expr(target, ctx);
   let mut parts = Vec::with_capacity(updates.len());
   for update in updates {

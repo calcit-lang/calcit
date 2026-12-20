@@ -1,13 +1,13 @@
 //! Core runtime helper tables, direct `calcit.core`/`calcit.test` calls, and `CalcitProc` emission.
 
 use calcit_core::calcit::{CORE_NS, CalcitProc};
-use calcit_core::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral};
+use calcit_core::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral, TypedStructFieldUpdate};
 
 use super::EmitContext;
 use super::defs::expr_has_await_js;
-use super::expr::emit_expr;
-use super::mangle::js_string;
-use super::nominal::{emit_enum_def_js, emit_struct_def_js, emit_trait_def_js};
+use super::expr::{emit_expr, emit_struct_field_update};
+use super::mangle::{format_prop_access, js_string};
+use super::nominal::{concrete_nominal_struct_def, emit_enum_def_js, emit_struct_def_js, emit_trait_def_js};
 use super::reachability::extract_shape_json_nominal_ids;
 
 pub(super) fn number_convert_kind(def: &str) -> Option<&'static str> {
@@ -532,7 +532,63 @@ pub(super) fn emit_calcit_test_call_direct(def: &str, args: &[TypedExpr], ctx: &
   }
 }
 
+fn try_emit_known_struct_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_>) -> Option<String> {
+  use CalcitProc::*;
+  match proc {
+    NativeStructGet if args.len() == 2 => {
+      let struct_def = concrete_nominal_struct_def(ctx.program, &ctx.current_ns, &args[0].ty)?;
+      let TypedExprKind::Literal(TypedLiteral::Tag(field_tag)) = &args[1].kind else {
+        return None;
+      };
+      if field_tag.ref_str() == "__struct" || !struct_def.fields.iter().any(|f| f == field_tag) {
+        return None;
+      }
+      let target_js = emit_expr(&args[0], ctx);
+      Some(format_prop_access(&target_js, field_tag.ref_str()))
+    }
+    NativeStructAssoc if args.len() == 3 => {
+      let struct_def = concrete_nominal_struct_def(ctx.program, &ctx.current_ns, &args[0].ty)?;
+      let TypedExprKind::Literal(TypedLiteral::Tag(field_tag)) = &args[1].kind else {
+        return None;
+      };
+      if field_tag.ref_str() == "__struct" {
+        return None;
+      }
+      let field_index = struct_def.fields.iter().position(|f| f == field_tag)?;
+      let updates = [TypedStructFieldUpdate {
+        field: field_tag.clone(),
+        field_index: Some(field_index),
+        value: args[2].clone(),
+      }];
+      Some(emit_struct_field_update(&args[0], &updates, ctx))
+    }
+    NativeStructWith if args.len() >= 3 && (args.len() - 1).is_multiple_of(2) => {
+      let struct_def = concrete_nominal_struct_def(ctx.program, &ctx.current_ns, &args[0].ty)?;
+      let mut updates = Vec::with_capacity((args.len() - 1) / 2);
+      for pair in args[1..].as_chunks::<2>().0 {
+        let TypedExprKind::Literal(TypedLiteral::Tag(field_tag)) = &pair[0].kind else {
+          return None;
+        };
+        if field_tag.ref_str() == "__struct" {
+          return None;
+        }
+        let field_index = struct_def.fields.iter().position(|f| f == field_tag)?;
+        updates.push(TypedStructFieldUpdate {
+          field: field_tag.clone(),
+          field_index: Some(field_index),
+          value: pair[1].clone(),
+        });
+      }
+      Some(emit_struct_field_update(&args[0], &updates, ctx))
+    }
+    _ => None,
+  }
+}
+
 pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_>) -> String {
+  if let Some(fast) = try_emit_known_struct_proc(proc, args, ctx) {
+    return fast;
+  }
   let emitted: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
   let check_arity = |expected: usize, ctx: &mut EmitContext<'_>| -> bool {
     if emitted.len() != expected {

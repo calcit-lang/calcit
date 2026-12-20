@@ -2864,3 +2864,454 @@ fn typed_json_codecs_roundtrip_and_errors_in_js() {
     assert_eq!(stdout, "2047");
   }
 }
+
+fn run_native_zero_arg_fn(ns: &str, def: &str) -> Calcit {
+  let stack = CallStackList::default();
+  let val = calcit_core::runner::evaluate_symbol_from_program(def, ns, None, &stack)
+    .unwrap_or_else(|e| panic!("native lookup `{ns}/{def}` failed: {e}"));
+  match val {
+    Calcit::Fn { info, .. } => {
+      calcit_core::runner::run_fn(&[], &info, &stack).unwrap_or_else(|e| panic!("native run `{ns}/{def}` failed: {e}"))
+    }
+    other => panic!("expected Fn for `{ns}/{def}`, got {other:?}"),
+  }
+}
+
+fn extract_js_function_block<'a>(js: &'a str, fn_header_prefix: &str) -> &'a str {
+  let start = js
+    .find(fn_header_prefix)
+    .unwrap_or_else(|| panic!("missing `{fn_header_prefix}` in emitted JS"));
+  let rest = &js[start..];
+  let end = rest.find("\n}\n").map(|i| i + 3).unwrap_or(rest.len());
+  &rest[..end]
+}
+
+#[test]
+fn devirtualizes_concrete_trait_and_method_calls_while_preserving_dyn_and_native_parity() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-js-devirt)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.devirt/main!) (:mode :native) (:reload-fn 'demo.devirt/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.devirt
+    %{} 'FileEntry
+      :defs $ {}
+        'Greeter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Greeter
+            .greet $ Fn Self String (-> String)
+          :examples $ []
+          :schema nil
+        'Sizer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Sizer
+            .size $ Fn Self (-> Number)
+          :examples $ []
+          :schema nil
+        'Person $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Person (:name String) (:impls Greeter Sizer)
+          :examples $ []
+          :schema nil
+        'Shape $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Shape (:circle Number) (:rect Number Number) (:impls Sizer)
+          :examples $ []
+          :schema nil
+        'person-size $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn person-size (p)
+            &str:count (:name p)
+          :examples $ []
+          :schema $ quote $ Fn Person (-> Number)
+        'Person:Greeter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Person Greeter
+            .greet $ fn (self suffix)
+              fn-type $ Fn Person String (-> String)
+              &str:concat (:name self) suffix
+          :examples $ []
+          :schema nil
+        'Person:Sizer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Person Sizer
+            .size person-size
+          :examples $ []
+          :schema nil
+        'Shape:Sizer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Shape Sizer
+            .size $ fn (self)
+              fn-type $ Fn Shape (-> Number)
+              match self
+                (:circle r) (&* r r)
+                (:rect w h) (&* w h)
+          :examples $ []
+          :schema nil
+        'greet-concrete $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn greet-concrete (p)
+            &str:concat (&trait-call Greeter :greet p |!) (.greet p |?)
+          :examples $ []
+          :schema $ quote $ Fn Person (-> String)
+        'size-concrete $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn size-concrete (p s)
+            &+ (&trait-call Sizer :size p) (&trait-call Sizer :size s)
+          :examples $ []
+          :schema $ quote $ Fn Person Shape (-> Number)
+        'greet-dyn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn greet-dyn (obj)
+            &str:concat (&trait-call Greeter :greet obj |!) (.greet obj |?)
+          :examples $ []
+          :schema $ quote $ Fn (Dyn Greeter) (-> String)
+        'unwrap-opt $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn unwrap-opt (opt)
+            if (.some? opt) (.unwrap-or opt 0) 99
+          :examples $ []
+          :schema $ quote $ Fn (Option Number) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p $ Person :name |Ada
+                s $ Shape :rect 3 4
+                dyn-p $ dyn:box p Greeter
+                g1 $ greet-concrete p
+                g2 $ greet-dyn dyn-p
+                sz $ size-concrete p s
+                opt-sum $ &+ (unwrap-opt (Some 5)) (unwrap-opt None)
+              &+ (&+ (&str:count g1) (&str:count g2)) (&+ sz opt-sum)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.devirt
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.devirt",
+    &[
+      "Greeter",
+      "Sizer",
+      "Person",
+      "Shape",
+      "person-size",
+      "Person:Greeter",
+      "Person:Sizer",
+      "Shape:Sizer",
+      "greet-concrete",
+      "size-concrete",
+      "greet-dyn",
+      "unwrap-opt",
+      "main!",
+    ],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit devirtualized typed JS");
+
+  // Concrete nominal trait & method calls bypass `$traitCall` and `$callMethod`
+  // and call the resolved `defimpl` target function directly.
+  let greet_concrete_js = extract_js_function_block(&js, "export function greet_concrete(");
+  assert!(
+    !greet_concrete_js.contains("$traitCall(") && !greet_concrete_js.contains("$callMethod("),
+    "unexpected dynamic dispatch in greet_concrete:\n{greet_concrete_js}"
+  );
+  assert!(
+    greet_concrete_js.contains("(p, \"!\")") && greet_concrete_js.contains("(p, \"?\")"),
+    "expected direct devirtualized calls in greet_concrete:\n{greet_concrete_js}"
+  );
+
+  // `GlobalRef` impl method (`person-size`) and enum impl (`Shape:Sizer`) devirtualize directly.
+  let size_concrete_js = extract_js_function_block(&js, "export function size_concrete(");
+  assert!(
+    size_concrete_js.contains("person_size(p)"),
+    "expected direct `person_size(p)` call in size_concrete:\n{size_concrete_js}"
+  );
+  assert!(
+    !size_concrete_js.contains("$traitCall(") && !size_concrete_js.contains("$callMethod("),
+    "unexpected dynamic dispatch in size_concrete:\n{size_concrete_js}"
+  );
+
+  // `Dyn Greeter` MUST keep dynamic `$traitCall` dispatch (never devirtualized).
+  let greet_dyn_js = extract_js_function_block(&js, "export function greet_dyn(");
+  assert!(
+    greet_dyn_js.contains("$traitCall(\"demo.devirt/Greeter\", \"greet\", obj, \"!\")")
+      && greet_dyn_js.contains("$traitCall(\"demo.devirt/Greeter\", \"greet\", obj, \"?\")"),
+    "expected dynamic dispatch preserved for Dyn trait in greet_dyn:\n{greet_dyn_js}"
+  );
+
+  // Concrete `Option` dot-methods bypass `$callMethod`.
+  let unwrap_opt_js = extract_js_function_block(&js, "export function unwrap_opt(");
+  assert!(
+    !unwrap_opt_js.contains("$callMethod("),
+    "unexpected $callMethod in unwrap_opt:\n{unwrap_opt_js}"
+  );
+  assert!(
+    unwrap_opt_js.contains(".tag === \"some\"") && unwrap_opt_js.contains("$optionUnwrapOr("),
+    "expected direct Option fast paths in unwrap_opt:\n{unwrap_opt_js}"
+  );
+
+  // Native vs JS runtime parity:
+  // g1 = "Ada!Ada?" (8), g2 = "Ada!Ada?" (8), sz = 3 + 12 = 15, opt-sum = 5 + 99 = 104 => 135
+  let native_res = run_native_zero_arg_fn("demo.devirt", "main!");
+  assert_eq!(native_res, Calcit::Number(135.0));
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    assert_eq!(stdout, "135");
+  }
+}
+
+#[test]
+fn devirtualizes_cross_module_trait_calls_in_per_namespace_js_modules() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-js-xmod-devirt)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.app/main!) (:mode :native) (:reload-fn 'demo.app/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.types $ %{} 'FileEntry
+      :defs $ {}
+        'Labelled $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Labelled
+            .label $ Fn Self (-> String)
+          :examples $ []
+          :schema nil
+        'Box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Box (:tag String) (:impls Labelled)
+          :examples $ []
+          :schema nil
+        'Box:Labelled $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Box Labelled
+            .label $ fn (self)
+              fn-type $ Fn Box (-> String)
+              &str:concat |box: (:tag self)
+          :examples $ []
+          :schema nil
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.types
+    'demo.app $ %{} 'FileEntry
+      :defs $ {}
+        'read-box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-box (b)
+            &str:concat (&trait-call Labelled :label b) (.label b)
+          :examples $ []
+          :schema $ quote $ Fn Box (-> String)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            &str:count (read-box (Box :tag |ok))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.app
+          :require
+            demo.types :refer $ Labelled Box
+"#;
+
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["demo.types".to_owned(), "demo.app".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  for (ns, def) in [
+    ("demo.types", "Labelled"),
+    ("demo.types", "Box"),
+    ("demo.types", "Box:Labelled"),
+    ("demo.app", "read-box"),
+    ("demo.app", "main!"),
+  ] {
+    preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess {ns}/{def} failed: {e}"));
+  }
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled");
+  let ir = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to Typed Core IR");
+
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let emit_res =
+    emit_typed_js_to_dir(&ir, "demo.app", "main!", tmp.path(), &TypedJsEmitOptions::default()).expect("emit cross-module typed JS dir");
+  let app_mjs = std::fs::read_to_string(tmp.path().join("demo.app.mjs")).expect("read demo.app.mjs");
+
+  assert!(
+    app_mjs.contains("from \"./demo.types.mjs\""),
+    "expected cross-module impl function import in demo.app.mjs:\n{app_mjs}"
+  );
+  let read_box_js = extract_js_function_block(&app_mjs, "export function read_box(");
+  assert!(
+    read_box_js.contains("demo$dottypes__") && read_box_js.contains("(b)"),
+    "expected cross-module devirtualized call in read_box:\n{read_box_js}"
+  );
+  assert!(
+    !read_box_js.contains("$traitCall(") && !read_box_js.contains("$callMethod("),
+    "unexpected dynamic dispatch in read_box:\n{read_box_js}"
+  );
+
+  // Native vs multi-file JS execution parity: "box:okbox:ok".len() == 12
+  let native_res = run_native_zero_arg_fn("demo.app", "main!");
+  assert_eq!(native_res, Calcit::Number(12.0));
+
+  if Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success()) {
+    let app_path = tmp.path().join("demo.app.mjs");
+    let script = format!(
+      "import {{ main$bang }} from {:?}; console.log(JSON.stringify(main$bang()));",
+      app_path.to_string_lossy()
+    );
+    let output = Command::new("node")
+      .args(["--input-type=module", "-e", &script])
+      .output()
+      .expect("run node on multi-module output");
+    assert!(
+      output.status.success(),
+      "node multi-module execution failed:\n{}\n{}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "12");
+    let _ = emit_res;
+  }
+}
+
+#[test]
+fn emits_monomorphic_struct_field_reads_and_updates_matching_native_semantics() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-js-struct-opt)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.structopt/main!) (:mode :native) (:reload-fn 'demo.structopt/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.structopt
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number) (:z Number)
+          :examples $ []
+          :schema nil
+        '*seq $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *seq 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'next-seq! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn next-seq! ()
+            let
+                n $ &+ @*seq 1
+              reset! *seq n
+              , n
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'make-point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-point (x y z)
+            Point :x x :y y :z z
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number (-> Point)
+        'bump-x $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump-x (p dx)
+            &struct:assoc p :x (&+ (:x p) dx)
+          :examples $ []
+          :schema $ quote $ Fn Point Number (-> Point)
+        'bump-ordered $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump-ordered (p dx dy)
+            &struct:with p :x (&+ (:x p) dx) :y (&+ (:y p) dy)
+          :examples $ []
+          :schema $ quote $ Fn Point Number Number (-> Point)
+        'bump-reordered! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump-reordered! (p)
+            &struct:with p :z (next-seq!) :x (next-seq!)
+          :examples $ []
+          :schema $ quote $ Fn Point (-> Point)
+        'bump-expr-target $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump-expr-target (dx)
+            &struct:assoc (make-point 1 2 3) :x dx
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Point)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            reset! *seq 0
+            let
+                p0 $ Point :x 10 :y 20 :z 30
+                p1 $ bump-x p0 5
+                p2 $ bump-ordered p1 2 3
+                p3 $ bump-reordered! p2
+                p4 $ bump-expr-target 7
+                order-check $ &+ (&* (:z p3) 100) (&* (:x p3) 10)
+              &+ (&+ order-check (:y p3)) (&+ (:x p4) (&+ (:y p4) (:z p4)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.structopt
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.structopt",
+    &[
+      "Point",
+      "*seq",
+      "next-seq!",
+      "make-point",
+      "bump-x",
+      "bump-ordered",
+      "bump-reordered!",
+      "bump-expr-target",
+      "main!",
+    ],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit struct-optimized typed JS");
+
+  // Single-field update on local emits monomorphic `Object.freeze({ __struct: ..., x: ..., y: (p).y, z: (p).z })`.
+  let bump_x_js = extract_js_function_block(&js, "export function bump_x(");
+  assert!(
+    bump_x_js.contains("Object.freeze({ __struct: \"demo.structopt/Point\","),
+    "expected monomorphic struct literal in bump_x:\n{bump_x_js}"
+  );
+  assert!(
+    !bump_x_js.contains("$cloneStruct(") && !bump_x_js.contains("$structAssoc(") && !bump_x_js.contains("$structGet("),
+    "unexpected generic struct helper in bump_x:\n{bump_x_js}"
+  );
+
+  // Ordered multi-field update on local emits monomorphic literal.
+  let bump_ordered_js = extract_js_function_block(&js, "export function bump_ordered(");
+  assert!(
+    bump_ordered_js.contains("Object.freeze({ __struct: \"demo.structopt/Point\","),
+    "expected monomorphic struct literal in bump_ordered:\n{bump_ordered_js}"
+  );
+  assert!(
+    !bump_ordered_js.contains("$cloneStruct(") && !bump_ordered_js.contains("$structWith("),
+    "unexpected generic struct helper in bump_ordered:\n{bump_ordered_js}"
+  );
+
+  // Out-of-order multi-field update preserves exact left-to-right evaluation order via inline spread.
+  let bump_reordered_js = extract_js_function_block(&js, "export function bump_reordered$bang(");
+  assert!(
+    bump_reordered_js.contains("Object.freeze({ ...p, z: next_seq$bang(), x: next_seq$bang() })"),
+    "expected order-preserving inline spread in bump_reordered!:\n{bump_reordered_js}"
+  );
+  assert!(
+    !bump_reordered_js.contains("$cloneStruct("),
+    "unexpected $cloneStruct in bump_reordered!:\n{bump_reordered_js}"
+  );
+
+  // Non-local expression target evaluates target once via inline spread without `$cloneStruct`.
+  let bump_expr_js = extract_js_function_block(&js, "export function bump_expr_target(");
+  assert!(
+    bump_expr_js.contains("Object.freeze({ ...(make_point(1, 2, 3)), x: dx })"),
+    "expected single-eval inline spread in bump_expr_target:\n{bump_expr_js}"
+  );
+  assert!(
+    !bump_expr_js.contains("$cloneStruct("),
+    "unexpected $cloneStruct in bump_expr_target:\n{bump_expr_js}"
+  );
+
+  // Native vs JS runtime parity:
+  // order-check = 1*100 + 2*10 = 120; y = 23; p4 sum = 7 + 2 + 3 = 12 => 155
+  let native_res = run_native_zero_arg_fn("demo.structopt", "main!");
+  assert_eq!(native_res, Calcit::Number(155.0));
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    assert_eq!(stdout, "155");
+  }
+}
