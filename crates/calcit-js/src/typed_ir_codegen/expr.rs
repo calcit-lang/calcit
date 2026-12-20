@@ -11,6 +11,11 @@ use calcit_core::typed_ir::{
 
 use super::EmitContext;
 use super::defs::{body_has_recur, expr_has_await_js, expr_mutates_local, exprs_mutate_local, format_fn_params};
+use super::fast_paths::{
+  emit_option_or, emit_option_or_else, emit_option_unwrap_or, emit_option_unwrap_or_else, emit_result_unwrap_or,
+  try_emit_builtin_primitive_method_fast_path, try_emit_inline_option_result_match_expr, try_emit_option_result_combinator_stmt_return,
+  try_emit_option_result_match_stmt_return,
+};
 use super::mangle::{
   format_prop_access, is_valid_js_prop_ident, js_obj_literal_key, js_prop_key, js_string, mangle_ident, mangle_local,
 };
@@ -137,6 +142,8 @@ pub(super) fn emit_stmt_return(
     TypedExprKind::Match { scrutinee, arms, .. } => {
       emit_match_stmt_return(scrutinee, arms, indent, bound, ctx, out);
     }
+    TypedExprKind::CallMethod { .. } | TypedExprKind::CallDirect { .. }
+      if try_emit_option_result_combinator_stmt_return(expr, indent, bound, ctx, out) => {}
     TypedExprKind::CallDirect {
       callee_ns,
       callee_def,
@@ -295,6 +302,9 @@ pub(super) fn emit_match_stmt_return(
         return;
       }
     }
+  }
+  if try_emit_option_result_match_stmt_return(scrutinee, arms, indent, outer_bound, ctx, out) {
+    return;
   }
   let scrut_tmp = ctx.fresh_tmp("match");
   let scrut_js = emit_expr(scrutinee, ctx);
@@ -478,7 +488,22 @@ pub(super) fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
         ctx.top_level_ident(ns, def)
       }
     }
-    TypedExprKind::Let { .. } | TypedExprKind::Match { .. } | TypedExprKind::Do(_) => {
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      if let Some(inline_js) = try_emit_inline_option_result_match_expr(scrutinee, arms, ctx) {
+        return inline_js;
+      }
+      let mut block = String::new();
+      let mut bound = HashSet::new();
+      let prev_recur = ctx.recur_params.take();
+      emit_stmt_return(expr, 2, &mut bound, ctx, &mut block);
+      ctx.recur_params = prev_recur;
+      if expr_has_await_js(expr) {
+        format!("(await (async () => {{\n{block}}})())")
+      } else {
+        format!("(() => {{\n{block}}})()")
+      }
+    }
+    TypedExprKind::Let { .. } | TypedExprKind::Do(_) => {
       let mut block = String::new();
       let mut bound = HashSet::new();
       let prev_recur = ctx.recur_params.take();
@@ -1145,16 +1170,10 @@ fn try_emit_builtin_nominal_method_fast_path(
     ("calcit.core/Option", "some?", 0) => Some(format!("(({}).tag === \"some\")", emit_expr(receiver, ctx))),
     ("calcit.core/Option", "none?", 0) => Some(format!("(({}).tag === \"none\")", emit_expr(receiver, ctx))),
     ("calcit.core/Option", "unwrap", 0) => Some(format!("$optionUnwrap({})", emit_expr(receiver, ctx))),
-    ("calcit.core/Option", "unwrap-or", 1) => Some(format!(
-      "$optionUnwrapOr({}, {})",
-      emit_expr(receiver, ctx),
-      emit_expr(&args[0], ctx)
-    )),
-    ("calcit.core/Option", "unwrap-or-else", 1) => Some(format!(
-      "$optionUnwrapOrElse({}, {})",
-      emit_expr(receiver, ctx),
-      emit_expr(&args[0], ctx)
-    )),
+    ("calcit.core/Option", "unwrap-or", 1) => Some(emit_option_unwrap_or(receiver, &args[0], ctx)),
+    ("calcit.core/Option", "unwrap-or-else", 1) => Some(emit_option_unwrap_or_else(receiver, &args[0], ctx)),
+    ("calcit.core/Option", "or", 1) => Some(emit_option_or(receiver, &args[0], ctx)),
+    ("calcit.core/Option", "or-else", 1) => Some(emit_option_or_else(receiver, &args[0], ctx)),
     ("calcit.core/Option", "filter", 1) => Some(format!("$optionFilter({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
     ("calcit.core/Option", "zip", 1) => Some(format!("$optionZip({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
     ("calcit.core/Option", "ok-or", 1) => Some(format!("$optionOkOr({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
@@ -1180,16 +1199,28 @@ fn try_emit_builtin_nominal_method_fast_path(
     ("calcit.core/Result", "err?", 0) => Some(format!("(({}).tag === \"err\")", emit_expr(receiver, ctx))),
     ("calcit.core/Result", "unwrap", 0) => Some(format!("$resultUnwrap({})", emit_expr(receiver, ctx))),
     ("calcit.core/Result", "unwrap-err", 0) => Some(format!("$resultUnwrapErr({})", emit_expr(receiver, ctx))),
-    ("calcit.core/Result", "unwrap-or", 1) => Some(format!(
-      "$resultUnwrapOr({}, {})",
-      emit_expr(receiver, ctx),
-      emit_expr(&args[0], ctx)
-    )),
+    ("calcit.core/Result", "unwrap-or", 1) => Some(emit_result_unwrap_or(receiver, &args[0], ctx)),
     ("calcit.core/Result", "unwrap-or-else", 1) => Some(format!(
       "$resultUnwrapOrElse({}, {})",
       emit_expr(receiver, ctx),
       emit_expr(&args[0], ctx)
     )),
+    ("calcit.core/Result", "ok", 0) => {
+      if matches!(receiver.kind, TypedExprKind::Local { .. }) {
+        let r = emit_expr(receiver, ctx);
+        Some(format!("(({r}).tag === \"ok\" ? $some(({r}).fields[0]) : $none)"))
+      } else {
+        Some(format!("$resultOk({})", emit_expr(receiver, ctx)))
+      }
+    }
+    ("calcit.core/Result", "err", 0) => {
+      if matches!(receiver.kind, TypedExprKind::Local { .. }) {
+        let r = emit_expr(receiver, ctx);
+        Some(format!("(({r}).tag === \"err\" ? $some(({r}).fields[0]) : $none)"))
+      } else {
+        Some(format!("$resultErr({})", emit_expr(receiver, ctx)))
+      }
+    }
     ("calcit.core/Result", "map", 1) => Some(format!("$resultMap({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
     ("calcit.core/Result", "map-err", 1) => Some(format!("$resultMapErr({}, {})", emit_expr(receiver, ctx), emit_expr(&args[0], ctx))),
     ("calcit.core/Result", "and-then", 1) => Some(format!(
@@ -1216,12 +1247,14 @@ fn try_emit_devirtualized_method_call(
   args: &[TypedExpr],
   ctx: &mut EmitContext<'_>,
 ) -> Option<String> {
-  let type_id = concrete_nominal_type_id(ctx.program, &receiver.ty)?;
-  match ctx.devirt.resolve_nominal_method(&type_id, method) {
-    DevirtResolution::Unique(target) => emit_devirt_target_call(&target, receiver, args, ctx),
-    DevirtResolution::NotFound => try_emit_builtin_nominal_method_fast_path(&type_id, method, receiver, args, ctx),
-    DevirtResolution::DynamicFallback => None,
+  if let Some(type_id) = concrete_nominal_type_id(ctx.program, &receiver.ty) {
+    return match ctx.devirt.resolve_nominal_method(&type_id, method) {
+      DevirtResolution::Unique(target) => emit_devirt_target_call(&target, receiver, args, ctx),
+      DevirtResolution::NotFound => try_emit_builtin_nominal_method_fast_path(&type_id, method, receiver, args, ctx),
+      DevirtResolution::DynamicFallback => None,
+    };
   }
+  try_emit_builtin_primitive_method_fast_path(receiver, method, args, ctx)
 }
 
 pub(super) fn emit_struct_field_update(target: &TypedExpr, updates: &[TypedStructFieldUpdate], ctx: &mut EmitContext<'_>) -> String {
@@ -1371,7 +1404,19 @@ pub(super) fn emit_literal(lit: &TypedLiteral) -> String {
 
 pub(super) fn emit_checked_bool_cond(cond: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
   let raw = emit_expr(cond, ctx);
-  if expr_is_guaranteed_js_boolean(cond) {
+  let is_builtin_opt_res_bool = if let TypedExprKind::CallMethod { receiver, method, args } = &cond.kind
+    && args.is_empty()
+    && let Some(type_id) = concrete_nominal_type_id(ctx.program, &receiver.ty)
+    && matches!(ctx.devirt.resolve_nominal_method(&type_id, method), DevirtResolution::NotFound)
+  {
+    matches!(
+      (type_id.as_str(), method.as_ref()),
+      ("calcit.core/Option", "some?" | "none?") | ("calcit.core/Result", "ok?" | "err?")
+    )
+  } else {
+    false
+  };
+  if is_builtin_opt_res_bool || expr_is_guaranteed_js_boolean(cond) {
     raw
   } else {
     format!("$assertBool({raw})")
@@ -1413,7 +1458,68 @@ pub(super) fn expr_is_guaranteed_js_boolean(expr: &TypedExpr) -> bool {
         | NativeSetEmpty
         | NativeSetIncludes
         | NativeStrEmpty
+        | NativeStrIncludes
+        | NativeStrContains
+        | StartsWith
+        | EndsWith
+        | IsBlank
+        | IsInteger
+        | NativeStructContains
     ),
+    TypedExprKind::CallDirect { callee_ns, callee_def, .. } if callee_ns.as_ref() == CORE_NS => matches!(
+      callee_def.as_ref(),
+      "<="
+        | ">="
+        | "not="
+        | "/="
+        | "empty?"
+        | "contains?"
+        | "includes?"
+        | "starts-with?"
+        | "ends-with?"
+        | "blank?"
+        | "integer?"
+        | "list?"
+        | "map?"
+        | "set?"
+        | "number?"
+        | "string?"
+        | "bool?"
+        | "nil?"
+        | "tag?"
+        | "fn?"
+        | "struct?"
+        | "enum?"
+        | "buffer?"
+        | "non-nil?"
+        | "any?"
+        | "every?"
+        | "subset?"
+        | "superset?"
+        | "disjoint?"
+        | "option:some?"
+        | "option:none?"
+        | "result:ok?"
+        | "result:err?"
+        | "contains-field?"
+        | "contains-index?"
+    ),
+    TypedExprKind::CallMethod { receiver, method, .. } => {
+      is_concrete_non_nominal_primitive(&receiver.ty)
+        && matches!(
+          method.as_ref(),
+          "empty?"
+            | "blank?"
+            | "contains?"
+            | "contains-key?"
+            | "contains-index?"
+            | "includes?"
+            | "starts-with?"
+            | "ends-with?"
+            | "integer?"
+            | "eq?"
+        )
+    }
     _ => false,
   }
 }

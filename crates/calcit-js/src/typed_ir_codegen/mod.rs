@@ -30,6 +30,7 @@ use calcit_core::typed_ir::{
 
 mod defs;
 mod expr;
+mod fast_paths;
 mod init_order;
 mod mangle;
 mod nominal;
