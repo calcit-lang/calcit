@@ -144,6 +144,8 @@ fn prepare(expr: &Calcit, mut ctx: PreprocessContext, constraints: &mut Constrai
     Calcit::Syntax(
       CalcitSyntax::ParseCirruEdnAs
       | CalcitSyntax::TryParseCirruEdnAs
+      | CalcitSyntax::TryParseJsonAs
+      | CalcitSyntax::FormatJsonAs
       | CalcitSyntax::DecodeMapAs
       | CalcitSyntax::TryDecodeMapAs
       | CalcitSyntax::EncodeMapAs

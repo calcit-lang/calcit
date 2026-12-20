@@ -976,6 +976,121 @@ pub fn encode_map_as(
   })
 }
 
+fn parse_json_as_inner(
+  expr: &CalcitListView<'_>,
+  scope: &CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
+  if expr.len() != 2 && expr.len() != 3 {
+    return CalcitErr::err_nodes(
+      CalcitErrKind::Arity,
+      "try-parse-json-as expected a string and a type expression, but received:",
+      &expr.to_vec(),
+    );
+  }
+  let text = runner::evaluate_expr(&expr[0], scope, file_ns, call_stack)?;
+  let Calcit::Str(text) = text else {
+    return Err(CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Type,
+      format!("try-parse-json-as expected a string, got :{}", calcit::brief_type_of_value(&text)),
+      call_stack,
+      expr.first().and_then(Calcit::get_location),
+    ));
+  };
+  let decoder = match expr.get(2) {
+    Some(handle) => crate::calcit::data_shape::DataShapeGraph::from_calcit_handle(handle).ok_or_else(|| {
+      CalcitErr::use_msg_stack_location(
+        CalcitErrKind::Unexpected,
+        "try-parse-json-as received an invalid internal data shape".to_owned(),
+        call_stack,
+        expr.get(1).and_then(Calcit::get_location),
+      )
+    })?,
+    None => {
+      let target = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&expr[1], &[]);
+      Arc::new(
+        crate::calcit::data_shape::DataShapeGraph::build_for_json(target.as_ref(), file_ns).map_err(|error| {
+          CalcitErr::use_msg_stack_location(
+            CalcitErrKind::Type,
+            format!("try-parse-json-as cannot derive a JSON decoder: {error}"),
+            call_stack,
+            expr.get(1).and_then(Calcit::get_location),
+          )
+        })?,
+      )
+    }
+  };
+  crate::data::json_codec::parse_json_as(decoder.as_ref(), &text).map_err(|error| {
+    CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Type,
+      format!("try-parse-json-as failed at {}: {}", error.path, error.message),
+      call_stack,
+      expr.first().and_then(Calcit::get_location),
+    )
+  })
+}
+
+pub fn try_parse_json_as(
+  expr: &CalcitListView<'_>,
+  scope: &CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
+  match parse_json_as_inner(expr, scope, file_ns, call_stack) {
+    Ok(value) => builtins::core_enum_value::value("Result", "ok", vec![value]),
+    Err(failure) => builtins::core_enum_value::value("Result", "err", vec![Calcit::Str(failure.msg.into())]),
+  }
+}
+
+pub fn format_json_as(
+  expr: &CalcitListView<'_>,
+  scope: &CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
+  if expr.len() != 2 && expr.len() != 3 {
+    return CalcitErr::err_nodes(
+      CalcitErrKind::Arity,
+      "format-json-as expected a value and a type expression, but received:",
+      &expr.to_vec(),
+    );
+  }
+  let input = runner::evaluate_expr(&expr[0], scope, file_ns, call_stack)?;
+  let shape = match expr.get(2) {
+    Some(handle) => crate::calcit::data_shape::DataShapeGraph::from_calcit_handle(handle).ok_or_else(|| {
+      CalcitErr::use_msg_stack_location(
+        CalcitErrKind::Unexpected,
+        "format-json-as received an invalid internal data shape".to_owned(),
+        call_stack,
+        expr.get(1).and_then(Calcit::get_location),
+      )
+    })?,
+    None => {
+      let target = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&expr[1], &[]);
+      Arc::new(
+        crate::calcit::data_shape::DataShapeGraph::build_for_json(target.as_ref(), file_ns).map_err(|error| {
+          CalcitErr::use_msg_stack_location(
+            CalcitErrKind::Type,
+            format!("format-json-as cannot derive a JSON encoder: {error}"),
+            call_stack,
+            expr.get(1).and_then(Calcit::get_location),
+          )
+        })?,
+      )
+    }
+  };
+  let formatted = crate::data::json_codec::format_json_as(shape.as_ref(), &input).map_err(|error| {
+    CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Type,
+      format!("format-json-as failed at {}: {}", error.path, error.message),
+      call_stack,
+      expr.first().and_then(Calcit::get_location),
+    )
+  })?;
+  Ok(Calcit::new_str(formatted))
+}
+
 pub fn any_box(expr: &CalcitListView<'_>, scope: &CalcitScope, file_ns: &str, call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
   let (value_expr, handle_opt) = match (expr.first(), expr.get(1), expr.get(2)) {
     (Some(value_expr), Some(handle), None) => (value_expr, Some(handle)),

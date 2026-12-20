@@ -89,8 +89,9 @@ pub use self::source_traits::{lookup_source_backed_trait_def, resolve_source_tra
 pub(super) use self::special_forms::{desugar_compact_type_form, desugar_decoder_type_form};
 pub use self::special_forms::{
   preprocess_any_box, preprocess_any_downcast, preprocess_assert_traits, preprocess_assert_type, preprocess_core_let,
-  preprocess_decode_map_as, preprocess_defref, preprocess_encode_map_as, preprocess_hint_fn, preprocess_parse_cirru_edn_as,
-  preprocess_quasiquote, preprocess_quasiquote_internal, preprocess_quote, preprocess_unsafe_coerce,
+  preprocess_decode_map_as, preprocess_defref, preprocess_encode_map_as, preprocess_format_json_as, preprocess_hint_fn,
+  preprocess_parse_cirru_edn_as, preprocess_quasiquote, preprocess_quasiquote_internal, preprocess_quote, preprocess_try_parse_json_as,
+  preprocess_unsafe_coerce,
 };
 
 pub use intrinsic_rules::intrinsic_rule_summary;

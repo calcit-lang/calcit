@@ -244,24 +244,78 @@ struct GraphBuilder {
   resolving_slots: HashSet<String>,
   allow_dynamic: bool,
   allow_ffi_resource: bool,
+  use_map_option: bool,
 }
 
 impl DataShapeGraph {
   pub fn build(target: &CalcitTypeAnnotation, default_ns: &str) -> Result<Self, DataShapeError> {
-    Self::build_with_options(target, default_ns, false, false)
+    Self::build_with_options(target, default_ns, false, false, false)
   }
 
   /// Builds a decoder shape for a runtime Calcit map. This intentionally
   /// permits explicit Dynamic leaves, native `FfiResource` handles, and lifts
   /// raw option fields.
   pub fn build_open(target: &CalcitTypeAnnotation, default_ns: &str) -> Result<Self, DataShapeError> {
-    Self::build_with_options(target, default_ns, true, true)
+    Self::build_with_options(target, default_ns, true, true, true)
   }
 
   /// Builds an encoder shape for `encode-map-as`. Permits explicit Dynamic
   /// leaves and `MapOption`, but rejects non-serializable `FfiResource` handles.
   pub fn build_for_encode(target: &CalcitTypeAnnotation, default_ns: &str) -> Result<Self, DataShapeError> {
-    Self::build_with_options(target, default_ns, true, false)
+    Self::build_with_options(target, default_ns, true, false, true)
+  }
+
+  /// Builds a closed data shape for typed JSON codecs (`try-parse-json-as` / `format-json-as`).
+  /// Rejects open/non-JSON types (`Dynamic`, `FfiResource`, `Unit`, `Symbol`, `Buffer`,
+  /// `CirruQuote`, `Ref`), non-String/Tag map keys, `Option<Option<T>>`, and `Option<Nil>`.
+  pub fn build_for_json(target: &CalcitTypeAnnotation, default_ns: &str) -> Result<Self, DataShapeError> {
+    let graph = Self::build_with_options(target, default_ns, false, false, true)?;
+    graph.validate_json_representable()?;
+    Ok(graph)
+  }
+
+  fn validate_json_representable(&self) -> Result<(), DataShapeError> {
+    for node in &self.nodes {
+      match node {
+        DataShapeNode::Dynamic => {
+          return Err(DataShapeError::new("Dynamic is not supported by typed JSON codecs"));
+        }
+        DataShapeNode::Unit => {
+          return Err(DataShapeError::new("Unit (&unit) cannot be represented in JSON"));
+        }
+        DataShapeNode::Symbol => {
+          return Err(DataShapeError::new("Symbol cannot be represented in JSON"));
+        }
+        DataShapeNode::Buffer => {
+          return Err(DataShapeError::new("Buffer cannot be represented in JSON"));
+        }
+        DataShapeNode::CirruQuote => {
+          return Err(DataShapeError::new("CirruQuote cannot be represented in JSON"));
+        }
+        DataShapeNode::Ref(_) => {
+          return Err(DataShapeError::new("Ref cannot be represented in JSON"));
+        }
+        DataShapeNode::FfiResource => {
+          return Err(DataShapeError::new("FfiResource cannot be represented in JSON"));
+        }
+        DataShapeNode::Map { key, .. } => {
+          let key_node = self.nodes.get(*key);
+          if !matches!(key_node, Some(DataShapeNode::String | DataShapeNode::Tag)) {
+            let got = key_node.map(DataShapeNode::expected_kind).unwrap_or("unknown");
+            return Err(DataShapeError::new(format!("JSON object keys must be String or Tag, got {got}")));
+          }
+        }
+        DataShapeNode::MapOption { inner, .. } => {
+          if matches!(self.nodes.get(*inner), Some(DataShapeNode::Nil)) {
+            return Err(DataShapeError::new(
+              "Option<Nil> is not supported by typed JSON codecs because null is ambiguous between :none and :some nil",
+            ));
+          }
+        }
+        _ => {}
+      }
+    }
+    Ok(())
   }
 
   /// Add deep field checks where the legacy scalar matcher is insufficient.
@@ -286,6 +340,7 @@ impl DataShapeGraph {
     default_ns: &str,
     allow_dynamic: bool,
     allow_ffi_resource: bool,
+    use_map_option: bool,
   ) -> Result<Self, DataShapeError> {
     let mut builder = GraphBuilder {
       nodes: vec![],
@@ -295,6 +350,7 @@ impl DataShapeGraph {
       resolving_slots: HashSet::new(),
       allow_dynamic,
       allow_ffi_resource,
+      use_map_option,
     };
     let root = builder.build_type(target, default_ns)?;
     let nodes = builder
@@ -741,6 +797,23 @@ impl GraphBuilder {
           .or_else(|| infer_nominal_path(default_ns, nominal.name.ref_str()));
         self.build_struct(nominal.clone(), args, path, default_ns)
       }
+      CalcitTypeAnnotation::Enum(nominal, args) if self.use_map_option && target.is_option_type() => {
+        let Some(inner) = args.first() else {
+          return Err(DataShapeError::new("Option requires one type argument"));
+        };
+        if inner.is_option_type() {
+          return Err(DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as"));
+        }
+        let inner = self.build_type(inner, default_ns)?;
+        if matches!(self.nodes.get(inner), Some(Some(DataShapeNode::MapOption { .. }))) {
+          return Err(DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as"));
+        }
+        Ok(self.push(DataShapeNode::MapOption {
+          nominal: nominal.clone(),
+          nominal_path: Some((Arc::from(super::CORE_NS), Arc::from("Option"))),
+          inner,
+        }))
+      }
       CalcitTypeAnnotation::Enum(nominal, args) => {
         let path = nominal
           .definition_ref()
@@ -752,7 +825,7 @@ impl GraphBuilder {
       CalcitTypeAnnotation::StructDef(_) | CalcitTypeAnnotation::EnumDef(_) => Err(unsupported_type(
         "type-definition values are not closed application data; use the corresponding Struct or Enum instance type",
       )),
-      CalcitTypeAnnotation::TypeRef(name, args) if self.allow_dynamic && target.is_option_type() => {
+      CalcitTypeAnnotation::TypeRef(name, args) if self.use_map_option && target.is_option_type() => {
         let Some(inner) = args.first() else {
           return Err(DataShapeError::new("Option requires one type argument"));
         };

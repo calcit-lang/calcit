@@ -22,6 +22,8 @@ Cirru EDN 是 Calcit 原生的带身份数据交换格式。跨系统协议与�
 | 场景 | 推荐 API | 返回类型 | 目标端支持 |
 | --- | --- | --- | --- |
 | **直接将 EDN 文本（含名义记录）解析为闭合类型** | `try-parse-cirru-edn-as text T` | `Result T String` | Native / JS / WASI |
+| **直接将 JSON 文本严格解析为闭合类型** | `try-parse-json-as text T` | `Result T String` | Native / JS / WASI |
+| **将闭合类型值一步序列化为 JSON 文本** | `format-json-as val T` | `String` | Native / JS / WASI |
 | **将运行时开放 Map 或 `EdnValue` 解码为名义类型** | `try-decode-map-as val T` | `Result T String` | Native / JS |
 | **将名义类型编码为开放传输结构** | `encode-map-as val T` | `Dynamic`（WASI 支持闭合形状；含 `Symbol` 的闭合形状暂不支持，WASM 拒绝 `Union`、`Ref`、`Buffer` 与 `CirruQuote` 节点） | Native / JS / WASI |
 | **将任意 Calcit 值（含名义 `Struct`/`Enum`）格式化为 EDN 文本** | `format-cirru-edn val` | `String` | Native / JS / WASI |
@@ -72,7 +74,7 @@ let
     , .includes? "|\"status\":200"
 ```
 
-## 3. 编译期严格类型编解码（`try-parse-cirru-edn-as` / `try-decode-map-as` / `encode-map-as`）
+## 3. 编译期严格类型编解码（`try-parse-cirru-edn-as` / `try-parse-json-as` / `format-json-as` / `try-decode-map-as` / `encode-map-as`）
 
 编译器按所在命名空间的顶层类型定义自动派生 `DataShapeGraph`，递归校验字段、枚举载荷与容器元素，不执行隐式强转，并在失败时返回精确路径（如 `$.items[1].price`）：
 
@@ -89,6 +91,35 @@ let
     Result :ok $ FsPath :value |config/app.cirru
     , decoded
   assert= (Result :ok path-val) roundtrip
+```
+
+### 一步式强类型 JSON 编解码（`try-parse-json-as` / `format-json-as`）
+
+`try-parse-json-as text T` 与 `format-json-as val T` 在 Native、JS 和 WASM/WASI 三个后端共享同一套编译期 `DataShapeGraph` 校验与 JSON 线协议，一步完成往返（round-trip），无需经过 `Dynamic` 或手工拼接两步转换：
+
+- **结构体**：JSON 对象 `{"field": value}`；解码时拒绝未知字段与缺失必填字段，`Option` 字段支持 `null` 或省略字段，均还原为 `Option :none`。
+- **`Option T`**：`Option :none` 编码为 `null`，`Option :some x` 直接编码为 `x`。
+- **枚举（`defenum` / `Result`）**：零载荷变体编码为变体名字符串（如 `"idle"`），带载荷变体编码为数组 `["variant", p0, ...]`；解码时严格检查变体名与载荷个数。
+- **集合与基础类型**：`List` / `Tuple` / `Set` 编码为 JSON 数组（`Set` 解码时拒绝重复元素），`Map String V` 与 `Map Tag V` 编码为 JSON 对象，`Tag` 编码为字符串，`JsonValue` 直接按原生 JSON 透传。
+- **编译期边界拒绝**：`Dynamic`、`Symbol`、`Unit`、`Buffer`、`CirruQuote`、`Ref`、非 `String`/`Tag` 键的 `Map`、`Option (Option T)` 与 `Option Nil` 在编译期即以 `E_CODEC_DERIVE` 拒绝。
+
+```cirru
+defenum TaskState (:idle) (:running Number)
+
+defstruct TaskPayload (:id String) (:state TaskState)
+  :note $ Option String
+
+let
+    task $ TaskPayload :id |job-1 :state (TaskState :running 3) :note (Some |ok)
+    wire $ format-json-as task TaskPayload
+    restored $ try-parse-json-as wire TaskPayload
+    omitted-note $ try-parse-json-as "|{\"id\":\"job-2\",\"state\":\"idle\"}" TaskPayload
+    bad-arity $ try-parse-json-as "|[\"running\",1,2]" TaskState
+  assert= (Result :ok task) restored
+  assert=
+    Result :ok $ TaskPayload :id |job-2 :state (TaskState :idle) :note None
+    , omitted-note
+  assert= true $ bad-arity .err?
 ```
 
 ### `format-cirru-edn` 与名义持久化契约
@@ -231,3 +262,4 @@ cat calcit.cirru | calcit cirru parse-edn --file -
 - `edn:parse` 仅接受 `nil`、`bool`、有限 `number`、`string`、`tag`、`symbol`、`list`、`set`、`map` 这 9 种纯封闭 EDN 值，遇到 `%{}`、`%::`、`::` 或 `quote` 时返回 `Result :err`。
 - `format-cirru-edn value inline?` 在 WASM 后端目前仅支持省略第二参数或字面量 `true`，传入 `false` 会报 `E_WASM_TARGET`。
 - `Map` 与 `Set` 的格式化顺序仅用于可读性稳定输出，业务代码不应将其当作有序集合契约。
+- `try-parse-json-as` 与 `format-json-as` 在 WASM/WASI 后端暂不支持 `Union` 目标类型，遇到时会以 `E_WASM_TARGET` 拒绝。

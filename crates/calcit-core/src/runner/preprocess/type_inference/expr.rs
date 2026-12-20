@@ -341,11 +341,15 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
           CalcitTypeAnnotation::parse_type_annotation_form_with_generics(desugared.as_ref().unwrap_or(form), &[])
         }),
 
-        Calcit::Syntax(CalcitSyntax::TryParseCirruEdnAs | CalcitSyntax::TryDecodeMapAs, _) => xs.get(2).map(|form| {
-          let desugared = desugar_type_form(form);
-          let target = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(desugared.as_ref().unwrap_or(form), &[]);
-          CalcitTypeAnnotation::core_result_type(target, Arc::new(CalcitTypeAnnotation::String))
-        }),
+        Calcit::Syntax(CalcitSyntax::TryParseCirruEdnAs | CalcitSyntax::TryParseJsonAs | CalcitSyntax::TryDecodeMapAs, _) => {
+          xs.get(2).map(|form| {
+            let desugared = desugar_type_form(form);
+            let target = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(desugared.as_ref().unwrap_or(form), &[]);
+            CalcitTypeAnnotation::core_result_type(target, Arc::new(CalcitTypeAnnotation::String))
+          })
+        }
+
+        Calcit::Syntax(CalcitSyntax::FormatJsonAs, _) => Some(Arc::new(CalcitTypeAnnotation::String)),
 
         Calcit::Syntax(CalcitSyntax::EncodeMapAs, _) => xs
           .get(3)

@@ -126,12 +126,13 @@ impl TypeRegistry {
         let err_msg = format!("{callee_def}: value out of range");
         self.intern_string(err_msg.as_bytes());
       }
-      if callee_def.as_ref() == "try-parse-cirru-edn-as" {
+      if matches!(callee_def.as_ref(), "try-parse-cirru-edn-as" | "try-parse-json-as") {
         self.collect_type(eff_expr_ty.as_ref());
         if let Some(ok_ty) = extract_applied_type_args(eff_expr_ty.as_ref()).into_iter().next() {
           self.collect_type(ok_ty.as_ref());
         }
-        if !matches!(args.get(1).map(|a| &a.kind), Some(PerceusExprKind::Literal(TypedLiteral::Str(_))))
+        if callee_def.as_ref() == "try-parse-cirru-edn-as"
+          && !matches!(args.get(1).map(|a| &a.kind), Some(PerceusExprKind::Literal(TypedLiteral::Str(_))))
           && let Some(PerceusExpr {
             kind: PerceusExprKind::Literal(TypedLiteral::Str(edn_text)),
             ..

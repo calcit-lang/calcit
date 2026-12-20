@@ -100,6 +100,8 @@ pub(super) fn lower_typed_expr_to_calcit_fallback(expr: &TypedExpr, current_ns: 
         let codec_syntax = match callee_def.as_ref() {
           "parse-cirru-edn-as" => Some(CalcitSyntax::ParseCirruEdnAs),
           "try-parse-cirru-edn-as" => Some(CalcitSyntax::TryParseCirruEdnAs),
+          "try-parse-json-as" => Some(CalcitSyntax::TryParseJsonAs),
+          "format-json-as" => Some(CalcitSyntax::FormatJsonAs),
           "decode-map-as" => Some(CalcitSyntax::DecodeMapAs),
           "try-decode-map-as" => Some(CalcitSyntax::TryDecodeMapAs),
           "encode-map-as" => Some(CalcitSyntax::EncodeMapAs),

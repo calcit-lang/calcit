@@ -2807,3 +2807,60 @@ fn edn_value_wire_and_map_decode_roundtrip_and_rejections_in_typed_js() {
     assert_eq!(stdout, "127");
   }
 }
+
+#[test]
+fn typed_json_codecs_roundtrip_and_errors_in_js() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot_text = r#"
+{} (:about |) (:package |app.json) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.json/main!) (:mode :js) (:reload-fn 'app.json/main!)
+  :files $ {}
+    |app.json $ %{} 'FileEntry
+      :defs $ {}
+        'Status $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Status (:idle) (:running Number) (:failed String Number)
+          :examples $ []
+          :schema $ quote EnumDef
+        'Job $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Job (:id String) (:status Status) (:note (Option String)) (:tags (Set Tag)) (:scores (Map String Number))
+          :examples $ []
+          :schema $ quote StructDef
+        'ScalarUnion $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion ScalarUnion Number String
+          :examples $ []
+          :schema $ quote UnionDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                j1 $ Job :id |j1 :status (Status :running 3) :note (Some |ok) :tags (#{} :fast :v2) :scores ({} (|a 10))
+                j2 $ Job :id |j2 :status (Status :idle) :note None :tags (#{} :cold) :scores ({})
+                j3 $ Job :id |j3 :status (Status :failed |io 500) :note None :tags (#{}) :scores ({})
+                w1 $ format-json-as j1 Job
+                w2 $ format-json-as j2 Job
+                w3 $ format-json-as j3 Job
+                ok1 $ if (= (Result :ok j1) (try-parse-json-as w1 Job)) 1 0
+                ok2 $ if (= (Result :ok j2) (try-parse-json-as w2 Job)) 2 0
+                ok3 $ if (= (Result :ok j3) (try-parse-json-as w3 Job)) 4 0
+                ok-omit $ if (= (Result :ok j2) (try-parse-json-as "|{\"id\":\"j2\",\"status\":\"idle\",\"tags\":[\"cold\"],\"scores\":{}}" Job)) 8 0
+                u-str $ format-json-as |hi ScalarUnion
+                ok-union $ if (= (Result :ok |hi) (try-parse-json-as u-str ScalarUnion)) 16 0
+                err-syn $ if (.err? (try-parse-json-as "|{bad" Job)) 32 0
+                err-miss $ if (.err? (try-parse-json-as "|{\"status\":\"idle\",\"tags\":[],\"scores\":{}}" Job)) 64 0
+                err-extra $ if (.err? (try-parse-json-as "|{\"id\":\"j2\",\"status\":\"idle\",\"tags\":[],\"scores\":{},\"x\":1}" Job)) 128 0
+                err-arity $ if (.err? (try-parse-json-as "|[\"running\",1,2]" Status)) 256 0
+                err-tag $ if (.err? (try-parse-json-as "|\"nope\"" Status)) 512 0
+                err-dup $ if (.err? (try-parse-json-as "|[1,1]" (Set Number))) 1024 0
+              &+ ok1 (&+ ok2 (&+ ok3 (&+ ok-omit (&+ ok-union (&+ err-syn (&+ err-miss (&+ err-extra (&+ err-arity (&+ err-tag err-dup)))))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.json
+"#;
+  let ir = compile_and_lower_snapshot(snapshot_text, "app.json", &["Status", "Job", "ScalarUnion", "main!"]);
+  let js = emit_typed_program_to_js(&ir).expect("emit typed JSON codecs JS");
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    // 1 + 2 + 4 + 8 + 16 + 32 + 64 + 128 + 256 + 512 + 1024 = 2047
+    assert_eq!(stdout, "2047");
+  }
+}

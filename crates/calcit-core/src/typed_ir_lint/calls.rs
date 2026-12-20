@@ -144,11 +144,17 @@ impl Linter<'_, '_> {
         }
         "&try-catch" => return self.verify_try_catch_direct_call(arg_tys, hint, label),
         "&method-spread" | "&apply-proc" => return self.verify_spread_intrinsic_direct_call(callee_def, call_args, hint, label),
-        "parse-cirru-edn-as" | "try-parse-cirru-edn-as" | "decode-map-as" | "try-decode-map-as" | "encode-map-as" => {
+        "parse-cirru-edn-as"
+        | "try-parse-cirru-edn-as"
+        | "try-parse-json-as"
+        | "format-json-as"
+        | "decode-map-as"
+        | "try-decode-map-as"
+        | "encode-map-as" => {
           if !self.check_arity(label, arg_tys.len(), 2, Some(2)) {
             return None;
           }
-          if callee_def.contains("parse-cirru-edn") {
+          if callee_def.contains("parse-cirru-edn") || callee_def == "try-parse-json-as" {
             self.check_subtype_desc(&arg_tys[0], &Ty::String, &format!("`{callee_def}` input"));
           }
           self.check_subtype_desc(&arg_tys[1], &Ty::String, &format!("`{callee_def}` shape descriptor"));
