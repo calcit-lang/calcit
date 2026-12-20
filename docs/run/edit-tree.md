@@ -583,6 +583,7 @@ quoted Cirru guard，独立于新节点的传输格式。
 
 ## Best Practices
 
-1. **Check first**: Use `calcit query find` or `calcit tree show` to confirm the current state.
+1. **Check first**: Use `calcit query find`, `calcit query search <pattern> --ns <prefix>`, or `calcit tree show` to confirm the current state before mutating.
 2. **From back to front**: When performing multiple `delete` or `insert` operations at the same level, start from the highest index to avoid shifting indices.
 3. **Use search-replace**: It is usually safer than path-based replacement as it validates the current content.
+4. **Verify compactly**: After editing, run `calcit fix --workflow strict --verify --summary-only` for a compact strict-mode pass/fail summary with blocking diagnostics.

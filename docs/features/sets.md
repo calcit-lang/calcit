@@ -21,7 +21,7 @@ parent: core/features
 
 - **构造**：`#{} :a :b :c`、空集 `(#{})`、`&list:to-set xs`
 - **增删与查询**：`s .include v`、`s .exclude v`、`s .includes? v`、`s .len`、`s .empty?`
-- **集合代数**：`union s1 s2`（并集）、`intersection s1 s2`（交集）、`difference s1 s2`（差集）
+- **集合代数与关系判定**：`union s1 s2`（并集）、`intersection s1 s2`（交集）、`difference s1 s2`（差集）、`s1 .symmetric-difference s2`（对称差）、`s1 .subset? s2`、`s1 .superset? s2`、`s1 .disjoint? s2`
 - **转换与解构**：`&set:filter s pred`、`&set:to-list s`、`destruct-set s`
 
 ## 1. 构造、增删与成员测试
@@ -39,7 +39,7 @@ let
     , .empty?
 ```
 
-## 2. 并集、交集、差集与过滤
+## 2. 并集、交集、差集、关系判定与过滤
 
 ```cirru
 let
@@ -50,6 +50,10 @@ let
   assert= (#{} :a :b :c :d) (union left right)
   assert= (#{} :b :c) (intersection left right)
   assert= (#{} :a) (difference left right)
+  assert= (#{} :a :d) (.symmetric-difference left right)
+  assert= true $ .subset? (#{} :b :c) left
+  assert= true $ .superset? left (#{} :b :c)
+  assert= true $ .disjoint? (#{} :a) (#{} :d)
   assert= (#{} 4 5) big-nums
 ```
 

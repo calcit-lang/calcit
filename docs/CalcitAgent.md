@@ -37,7 +37,7 @@ CLI 不传格式参数时保持适合人类 review 的 Markdown-compatible 输�
 
 遇到 `Result :ok`、`.unwrap`、`option:unwrap`、`&str:includes?` 等不同层次的名字，先按 [API 命名角色](features/api-roles.md) 区分类型名、构造器、方法、命名空间函数和内部实现。查方法先用 `calcit query type` 确认接收者与 `proven` 契约，再通过 `query def/context --format edn` 读实现与标签；不要因为 `query type` 给出了 `&` 或 `option:*` 的 definition path，就把内部定义改成应用的推荐调用。
 
-查询方法先核对 `status` 与参数、返回类型；`open` 不等于已证明可安全调用，展示顺序也不表示名称优先级。`query type` 的 `definition` 是继续查 `query def '<definition>' --only examples` 的定位线索，不是另一种推荐调用写法。例如 String `.includes?` 的示例位于 `calcit.core/&str:includes?`，Map `.contains-key?` 位于 `calcit.core/&map:contains?`，List `.fold` 位于 `calcit.core/fold`；这些示例展示应用方法调用。Option 判断可先用 `query type ":: 'Option 'Number" --format edn` 确认 `.none?`，再查询 `calcit.core/option:none?` 的直接名义构造示例。
+查询方法先核对 `status` 与参数、返回类型；`open` 不等于已证明可安全调用，展示顺序也不表示名称优先级。`query type` 的 `definition` 是继续查 `query def '<definition>' --only examples` 的定位线索，不是另一种推荐调用写法。例如 String `.includes?` 的示例位于 `calcit.core/&str:includes?`，Map `.contains-key?` 位于 `calcit.core/&map:contains?`，List `.fold` 位于 `calcit.core/fold`；这些示例展示应用方法调用。`query type` 直接支持裸核心类型与项目名义类型，例如 `query type Option --format edn`、`query type Result --format edn` 或 `query type 'Option Number' --format edn` 确认 `.none?` / `.flatten`，再查询 `calcit.core/option:none?` 的直接名义构造示例。
 
 ## Mutation contract v1
 
@@ -88,8 +88,8 @@ Snapshot 是结构化数据。理解程序时先选与任务对应的视图，�
 | 了解一个模块 | `query ns <ns>` 看 imports；`query defs <ns> --signatures` 看每个定义的签名与 doc 首行 |
 | 理解一个定义 | `query schema`、`query def --only examples`（加 `--format cirru` 仅看可写回 Cirru、省去重复 JSON AST）、`query def --only tests`、`query def --summary`；需要依赖、用法与诊断时用 `query context --format edn` |
 | 修改前评估影响 | `query usages <ns/def>`；跨定义调用链用 `analyze call-graph` |
-| 排查类型问题 | `query type-at <ns/def> --path code@...` 与诊断里的 evidence；接收者方法用 `query type` |
-| 定位要改的节点 | `query search` / `query find` 给出路径，再 `tree show` 看真实 subtree |
+| 排查类型问题 | `query type-at <ns/def> --path code@...` 与诊断里的 evidence；接收者方法用 `query type Option` / `Result` / `'Option Number'` |
+| 定位要改的节点 | `query search <pattern> --ns <prefix>` / `query find` 给出路径，再 `tree show` 看真实 subtree |
 | 需要完整代码 | `query def`（大定义会分块）；要整段改写时用可写回的定义视图 |
 | 改写一个命名空间里的多个定义 | `query ns <ns> --format cirru` 读出该命名空间的 FileEntry 数据，改完用 `edit ns` 写回 |
 

@@ -479,3 +479,52 @@ defn bad-non-enum (n)
     );
   });
 }
+
+#[test]
+fn if_missing_else_reports_arity_and_cirru_over_indentation_hint() {
+  let code = r#"
+ns tests.control_flow_match
+
+defn over-indented-if (a b)
+  fn-type $ Fn Bool Bool (-> (Option Number))
+  if
+      or a b
+      Option :none
+    Option :some 1
+
+defn normal-missing-else-if (a)
+  fn-type $ Fn Bool (-> (Option Number))
+  if a
+    Option :some 1
+"#;
+  run_control_flow_case(code, |ns| {
+    runner::preprocess::set_strict_types(true);
+    let over_err = compile_def(ns, "over-indented-if").expect_err("over-indented 2-arg if must fail");
+    assert_eq!(over_err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "got: {over_err:?}");
+    assert!(
+      over_err.msg.contains("got 2 arguments; `if` expects 3: `if <cond> <then> <else>`"),
+      "expected arity explanation, got: {}",
+      over_err.msg
+    );
+    assert!(
+      over_err.msg.contains("extra indentation"),
+      "expected Cirru indentation nesting hint for nested list condition, got: {}",
+      over_err.msg
+    );
+
+    let normal_err = compile_def(ns, "normal-missing-else-if").expect_err("normal 2-arg if must fail");
+    assert_eq!(normal_err.code.as_deref(), Some("E_NIL_LITERAL_FORBIDDEN"), "got: {normal_err:?}");
+    assert!(
+      normal_err
+        .msg
+        .contains("got 2 arguments; `if` expects 3: `if <cond> <then> <else>`"),
+      "expected arity explanation, got: {}",
+      normal_err.msg
+    );
+    assert!(
+      !normal_err.msg.contains("extra indentation"),
+      "normal missing-else if must not emit nested-list indentation hint, got: {}",
+      normal_err.msg
+    );
+  });
+}

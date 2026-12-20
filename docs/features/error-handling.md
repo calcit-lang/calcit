@@ -66,7 +66,7 @@ let
   assert= 0 $ .unwrap-or (parse-positive-int |bad) 0
 ```
 
-配合 `let?` / `let-some?` 以及 `Option` ↔ `Result` 桥接方法（`.ok-or`、`.ok-or-else`、`.unwrap-or-else`、`.ok`、`.err`），可以无闭包、线性地组织多步校验流水线：
+配合 `let?` / `let-some?` 以及 `Option` ↔ `Result` 桥接与展平方法（`.ok-or`、`.ok-or-else`、`.unwrap-or-else`、`.ok`、`.err`、`.flatten`），可以无闭包、线性地组织多步校验流水线：
 
 ```cirru
 let
@@ -91,6 +91,10 @@ let
     extract-port $ {} (:port |8080)
   assert= 42
     (assert-type None $ Option Number) .unwrap-or-else $ fn () 42
+  assert= (Some 7)
+    .flatten $ Some (Some 7)
+  assert= (Result :ok 7)
+    .flatten $ assert-type (Result :ok (assert-type (Result :ok 7) (Result Number String))) (Result (Result Number String) String)
 ```
 
 需要区分错误类别以便上层分流（如 HTTP 状态码映射或重试策略）时，应定义名义错误枚举而不是把一切错误编码成非结构化字符串：
