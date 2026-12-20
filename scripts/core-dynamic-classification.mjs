@@ -141,22 +141,6 @@ const compilerSpecializedPositions = new Map([
 const reviewedCompatibilityPositions = new Map([]);
 const reviewedPublicBoundaryPositions = new Map([
   [
-    "&list:filter-pair|schema.args.1.args.0",
-    "Outer fallback callback receives heterogeneous key/value slots from a homogeneous List; static Tuple<K, V> and List<E> callers use :cases and always require a Bool predicate.",
-  ],
-  [
-    "&list:filter-pair|schema.args.1.args.1",
-    "Outer fallback callback receives heterogeneous key/value slots from a homogeneous List; static Tuple<K, V> and List<E> callers use :cases and always require a Bool predicate.",
-  ],
-  [
-    "&list:map-pair|schema.args.1.args.0",
-    "The pair callback receives heterogeneous key/value slots from a homogeneous List; its key stays open while the callback result is preserved by generic R.",
-  ],
-  [
-    "&list:map-pair|schema.args.1.args.1",
-    "The pair callback receives heterogeneous key/value slots from a homogeneous List; its value stays open while the callback result is preserved by generic R.",
-  ],
-  [
     "str|schema.rest",
     "Variadic string conversion deliberately accepts every runtime value; Dynamic is the honest universal presentation input rather than a relation between arguments.",
   ],

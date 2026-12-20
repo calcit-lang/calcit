@@ -2528,6 +2528,20 @@ fn part12_count_map_assignment_and_predicate_rejections() {
       "",
     ),
     (
+      "map-pair-non-pair-list",
+      "(List Number)",
+      "&list:map-pair xs $ fn (key value) (+ key value)",
+      "(List Number)",
+      "",
+    ),
+    (
+      "filter-pair-non-pair-list",
+      "(List Number)",
+      "&list:filter-pair xs $ fn (key value) (> value 0)",
+      "(List Number)",
+      "",
+    ),
+    (
       "wrong-decision",
       "(Map String Number)",
       "filter-map-kv xs $ fn (key value) true",
