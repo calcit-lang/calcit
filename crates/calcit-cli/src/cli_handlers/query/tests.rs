@@ -1314,6 +1314,140 @@ mod type_query_tests {
       "a concrete number satisfies optional<number>"
     );
   }
+
+  #[test]
+  fn resolves_bare_core_nominal_types_and_parameterized_expressions() {
+    let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
+    let snapshot = calcit_core::core_snapshot().expect("core snapshot should load").clone();
+    prepare_program_for_type_query_on_cli_stack(snapshot.clone());
+
+    for bare_nominal in ["Option", "Result", "FsPath", "EdnValue", "JsonValue", "JsValue"] {
+      let snap = snapshot.clone();
+      let (ty, source) = on_cli_stack(move || resolve_type_query_target(&snap, bare_nominal))
+        .unwrap_or_else(|error| panic!("bare core type `{bare_nominal}` should resolve: {error}"));
+      assert_eq!(source, "resolved core nominal definition", "{bare_nominal}");
+      assert!(
+        ty.resolve_to_struct().is_some() || ty.resolve_to_enum().is_some(),
+        "{bare_nominal} should resolve to a struct or enum: {ty:?}"
+      );
+    }
+
+    let snap = snapshot.clone();
+    let (cirru_node, source) =
+      on_cli_stack(move || resolve_type_query_target(&snap, "CirruNode")).expect("bare core union CirruNode should resolve");
+    assert_eq!(source, "definition inference");
+    assert!(cirru_node.resolve_to_union().is_some());
+
+    let snap = snapshot.clone();
+    let (mappable, source) =
+      on_cli_stack(move || resolve_type_query_target(&snap, "Mappable")).expect("bare core trait Mappable should resolve");
+    assert_eq!(source, "source trait definition");
+    assert!(mappable.single_trait().is_some());
+
+    let snap = snapshot.clone();
+    let (opt_num, source) =
+      on_cli_stack(move || resolve_type_query_target(&snap, "Option Number")).expect("Option Number should resolve");
+    assert_eq!(source, "type annotation");
+    assert_eq!(
+      format_type_query_annotation(opt_num.as_ref()).expect("format Option Number"),
+      "calcit.core/Option Number"
+    );
+
+    let snap = snapshot.clone();
+    let (res_ty, _) =
+      on_cli_stack(move || resolve_type_query_target(&snap, "Result String Number")).expect("Result String Number should resolve");
+    assert_eq!(
+      format_type_query_annotation(res_ty.as_ref()).expect("format Result String Number"),
+      "calcit.core/Result String Number"
+    );
+
+    let snap = snapshot.clone();
+    let (list_fs, _) =
+      on_cli_stack(move || resolve_type_query_target(&snap, "List FsPath")).expect("List FsPath should resolve nested core type");
+    assert_eq!(
+      format_type_query_annotation(list_fs.as_ref()).expect("format List FsPath"),
+      "List calcit.core/FsPath"
+    );
+
+    let snap = snapshot.clone();
+    let unknown_err = on_cli_stack(move || resolve_type_query_target(&snap, "Banana")).expect_err("unknown bare name should fail");
+    assert!(unknown_err.contains("Unknown type `Banana`"), "{unknown_err}");
+
+    let snap = snapshot.clone();
+    let unknown_param_err =
+      on_cli_stack(move || resolve_type_query_target(&snap, "Banana Number")).expect_err("unknown parameterized head should fail");
+    assert!(
+      unknown_param_err.contains("Unknown type `Banana` in `Banana Number`"),
+      "{unknown_param_err}"
+    );
+  }
+
+  #[test]
+  fn resolves_unique_project_nominal_type_and_reports_ambiguous_candidates() {
+    let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
+    let project = TestProject::from_fixture();
+    fs::write(
+      &project.path,
+      r#"{} (:package |mini)
+  :version |0.0.0
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |mini.main/main!) (:reload-fn |mini.main/main!)
+      :modules $ []
+  :files $ {}
+    |mini.a $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns mini.a)) (:examples $ []) (:schema nil)
+      :defs $ {}
+        |UniqueItem $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defstruct UniqueItem (:id Number)
+          :examples $ []
+          :schema $ quote StructDef
+        |SharedItem $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defstruct SharedItem (:a String)
+          :examples $ []
+          :schema $ quote StructDef
+    |mini.b $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns mini.b)) (:examples $ []) (:schema nil)
+      :defs $ {}
+        |SharedItem $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defstruct SharedItem (:b Number)
+          :examples $ []
+          :schema $ quote StructDef
+    |mini.main $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns mini.main)) (:examples $ []) (:schema nil)
+      :defs $ {}
+        |main! $ %{} :CodeEntry (:doc |)
+          :code $ quote (defn main! () 0)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+"#,
+    )
+    .expect("write fixture");
+    let snapshot = load_snapshot(project.path.to_str().expect("utf-8 path"), None).expect("snapshot should load");
+    prepare_program_for_type_query_on_cli_stack(snapshot.clone());
+
+    let snap = snapshot.clone();
+    let (unique_ty, _) =
+      on_cli_stack(move || resolve_type_query_target(&snap, "UniqueItem")).expect("unique project struct should resolve");
+    assert_eq!(
+      format_type_query_annotation(unique_ty.as_ref()).expect("format UniqueItem"),
+      "mini.a/UniqueItem"
+    );
+
+    let snap = snapshot.clone();
+    let ambiguous_err =
+      on_cli_stack(move || resolve_type_query_target(&snap, "SharedItem")).expect_err("ambiguous project struct should fail");
+    assert!(ambiguous_err.contains("Ambiguous type `SharedItem`"), "{ambiguous_err}");
+    assert!(ambiguous_err.contains("`mini.a/SharedItem`"), "{ambiguous_err}");
+    assert!(ambiguous_err.contains("`mini.b/SharedItem`"), "{ambiguous_err}");
+
+    let snap = snapshot.clone();
+    let suggestion_err =
+      on_cli_stack(move || resolve_type_query_target(&snap, "uniqueitem")).expect_err("wrong-case bare name should fail");
+    assert!(suggestion_err.contains("Did you mean:"), "{suggestion_err}");
+    assert!(suggestion_err.contains("`mini.a/UniqueItem`"), "{suggestion_err}");
+  }
 }
 
 #[cfg(test)]
