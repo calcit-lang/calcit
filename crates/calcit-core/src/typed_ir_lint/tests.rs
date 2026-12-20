@@ -4860,3 +4860,139 @@ fn map_assoc_on_empty_never_map_allows_dynamic_only_in_open_boundary() {
     "open boundary should allow &map:assoc of List<Dynamic> onto empty Map<Never, Never>, got: {open_errs:?}"
   );
 }
+
+#[test]
+fn subtype_kernel_parity_with_type_annotation_relations() {
+  use crate::calcit::{CalcitNumericRefinement, CalcitTypeAnnotation as Ty, OpenTypeFamily};
+
+  let mut prog = TypedProgram::default();
+  // Register two closed unions (`Value = Number | String`, `WideValue = Number | String | Bool`)
+  // in `CoreLintEnv` via `#union-members` external schemas.
+  prog.external_schemas.insert(
+    (Arc::from("#union-members"), Arc::from("test.parity/Value")),
+    Arc::new(Ty::Tuple(Arc::new(vec![num_ty(), str_ty()]))),
+  );
+  prog.external_schemas.insert(
+    (Arc::from("#union-members"), Arc::from("test.parity/WideValue")),
+    Arc::new(Ty::Tuple(Arc::new(vec![num_ty(), str_ty(), bool_ty()]))),
+  );
+  let env = CoreLintEnv::build(&prog);
+  let ns = "test.parity";
+
+  let int32 = Arc::new(Ty::Numeric(CalcitNumericRefinement::Int32));
+  let num = num_ty();
+  let str_t = str_ty();
+  let bool_t = bool_ty();
+  let never = Arc::new(Ty::Never);
+  let dyn_t = Arc::new(Ty::Dynamic);
+  let any_t = Arc::new(Ty::Any);
+
+  let assert_parity = |label: &str, actual: &Ty, expected: &Ty, expected_ok: bool| {
+    let proof_ok = actual.is_proven_for(expected);
+    let lint_ok = env.is_subtype(actual, expected, ns);
+    assert_eq!(
+      proof_ok, expected_ok,
+      "{label}: type_annotation::is_proven_for returned {proof_ok}, expected {expected_ok}"
+    );
+    assert_eq!(
+      lint_ok, expected_ok,
+      "{label}: CoreLintEnv::is_subtype returned {lint_ok}, expected {expected_ok}"
+    );
+  };
+
+  // 1. `Ref<T>` and `BufList<T>` invariance (rejects covariance, contravariance, and even Never).
+  let ref_int = Ty::Ref(int32.clone(), Default::default());
+  let ref_num = Ty::Ref(num.clone(), Default::default());
+  let ref_never = Ty::Ref(never.clone(), Default::default());
+  assert_parity("Ref<Int32> == Ref<Int32>", &ref_int, &ref_int, true);
+  assert_parity("Ref<Int32> </: Ref<Number>", &ref_int, &ref_num, false);
+  assert_parity("Ref<Number> </: Ref<Int32>", &ref_num, &ref_int, false);
+  assert_parity("Ref<Never> </: Ref<Number>", &ref_never, &ref_num, false);
+
+  let buf_int = Ty::BufList(int32.clone());
+  let buf_num = Ty::BufList(num.clone());
+  let buf_never = Ty::BufList(never.clone());
+  assert_parity("BufList<Int32> == BufList<Int32>", &buf_int, &buf_int, true);
+  assert_parity("BufList<Int32> </: BufList<Number>", &buf_int, &buf_num, false);
+  assert_parity("BufList<Number> </: BufList<Int32>", &buf_num, &buf_int, false);
+  assert_parity("BufList<Never> </: BufList<Number>", &buf_never, &buf_num, false);
+
+  // 2. `Never` bottom type & covariant containers / numeric refinement / nullable.
+  assert_parity("Never <: Number", &never, &num, true);
+  assert_parity("Never <: Never", &never, &never, true);
+  assert_parity("Number </: Never", &num, &never, false);
+  assert_parity("Int32 <: Number", &int32, &num, true);
+  assert_parity("Number </: Int32", &num, &int32, false);
+  assert_parity(
+    "List<Never> <: List<Number>",
+    &Ty::List(never.clone()),
+    &Ty::List(num.clone()),
+    true,
+  );
+  assert_parity("Set<Int32> <: Set<Number>", &Ty::Set(int32.clone()), &Ty::Set(num.clone()), true);
+  assert_parity(
+    "Map<Never, Never> <: Map<String, Number>",
+    &Ty::Map(never.clone(), never.clone()),
+    &Ty::Map(str_t.clone(), num.clone()),
+    true,
+  );
+  assert_parity("Nil <: Nullable<Number>", &Ty::Nil, &Ty::Nullable(num.clone()), true);
+  assert_parity("Number <: Nullable<Number>", &num, &Ty::Nullable(num.clone()), true);
+  assert_parity("Nullable<Number> </: Number", &Ty::Nullable(num.clone()), &num, false);
+  assert_parity("Any <: Any", &any_t, &any_t, true);
+  assert_parity("Number </: Any", &num, &any_t, false);
+
+  // 3. Function contravariant parameter / covariant return parity.
+  let fn_num_to_int = Ty::Fn(Arc::new(CalcitFnTypeAnnotation::simple(
+    vec![],
+    vec![num.clone()],
+    None,
+    int32.clone(),
+    HashSet::new(),
+  )));
+  let fn_int_to_num = Ty::Fn(Arc::new(CalcitFnTypeAnnotation::simple(
+    vec![],
+    vec![int32],
+    None,
+    num.clone(),
+    HashSet::new(),
+  )));
+  assert_parity("(Number -> Int32) <: (Int32 -> Number)", &fn_num_to_int, &fn_int_to_num, true);
+  assert_parity("(Int32 -> Number) </: (Number -> Int32)", &fn_int_to_num, &fn_num_to_int, false);
+
+  // 4. Nominal struct & enum assignability parity.
+  let point_def = make_point_struct_def();
+  let point_ty = Ty::Struct(point_def, Arc::new(vec![]));
+  let any_struct = Ty::OpenFamily(OpenTypeFamily::Struct);
+  assert_parity("Point <: Point", &point_ty, &point_ty, true);
+  assert_parity("Point <: AnyStruct", &point_ty, &any_struct, true);
+
+  let shape_def = make_shape_enum_def();
+  let shape_ty = Ty::Enum(shape_def, Arc::new(vec![]));
+  assert_parity("Shape <: Shape", &shape_ty, &shape_ty, true);
+  assert_parity("Shape <: AnyEnum", &shape_ty, &Ty::OpenFamily(OpenTypeFamily::Enum), true);
+
+  let opt_never = core_option_type(never);
+  let opt_num = core_option_type(num.clone());
+  let opt_str = core_option_type(str_t.clone());
+  assert_parity("Option<Never> <: Option<Number>", &opt_never, &opt_num, true);
+  assert_parity("Option<Number> </: Option<String>", &opt_num, &opt_str, false);
+
+  // 5. Closed union assignability via the shared SubtypeContext kernel.
+  let value_u = Ty::TypeRef(Arc::from("test.parity/Value"), Arc::new(vec![]));
+  let wide_u = Ty::TypeRef(Arc::from("test.parity/WideValue"), Arc::new(vec![]));
+  assert!(env.is_subtype(&num, &value_u, ns));
+  assert!(env.is_subtype(&str_t, &value_u, ns));
+  assert!(!env.is_subtype(&bool_t, &value_u, ns));
+  assert!(env.is_subtype(&value_u, &wide_u, ns));
+  assert!(!env.is_subtype(&wide_u, &value_u, ns));
+
+  // 6. Intentional static-core policy difference: `CoreLintEnv::is_subtype` rejects `Dynamic`
+  // on both sides (open boundaries like `allow_decode_dyn` are handled by callers), whereas
+  // frontend `is_proven_for` allows widening into `Dynamic` while refusing `Dynamic` into concrete.
+  assert!(num.is_proven_for(&dyn_t));
+  assert!(!dyn_t.is_proven_for(&num));
+  assert!(!env.is_subtype(&num, &dyn_t, ns));
+  assert!(!env.is_subtype(&dyn_t, &num, ns));
+  assert!(env.is_subtype(&dyn_t, &dyn_t, ns)); // reflexivity (`actual == expected`) holds before Dynamic guard
+}

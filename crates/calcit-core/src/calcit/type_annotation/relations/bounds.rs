@@ -108,3 +108,78 @@ pub(crate) fn proves_trait_bound(
     _ => false,
   }
 }
+
+/// Environment lookup callbacks for checking whether a type satisfies a trait
+/// obligation without consulting mutable global program caches.
+pub(crate) trait TraitImplContext {
+  fn unfold(&self, ty: &CalcitTypeAnnotation) -> Arc<CalcitTypeAnnotation>;
+  fn hydrate_trait(&self, t: &Arc<CalcitTrait>) -> Arc<CalcitTrait>;
+  fn resolve_closed_union_members(&self, ty: &CalcitTypeAnnotation) -> Option<(String, Vec<Arc<CalcitTypeAnnotation>>)>;
+  fn resolve_trait(&self, ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTrait>>;
+  fn resolve_struct(&self, ty: &CalcitTypeAnnotation) -> Option<(Arc<CalcitStructDef>, Vec<Arc<CalcitTypeAnnotation>>)>;
+  fn resolve_enum(&self, ty: &CalcitTypeAnnotation) -> Option<(Arc<CalcitEnumDef>, Vec<Arc<CalcitTypeAnnotation>>)>;
+  fn program_has_impl_for_nominal(
+    &self,
+    expected_trait: &CalcitTrait,
+    target_struct: Option<&Arc<CalcitStructDef>>,
+    target_enum: Option<&Arc<CalcitEnumDef>>,
+  ) -> bool;
+}
+
+/// Check whether `raw_ty` satisfies `expected_trait` under `ctx` and active
+/// `tv_bounds`, using coinductive cycle tracking for closed unions.
+pub(crate) fn type_implements_trait_with<C: TraitImplContext>(
+  ctx: &C,
+  raw_ty: &CalcitTypeAnnotation,
+  expected_trait: &CalcitTrait,
+  tv_bounds: &HashMap<Arc<str>, Vec<Arc<CalcitTrait>>>,
+) -> bool {
+  fn inner<C: TraitImplContext>(
+    ctx: &C,
+    raw_ty: &CalcitTypeAnnotation,
+    expected_trait: &CalcitTrait,
+    tv_bounds: &HashMap<Arc<str>, Vec<Arc<CalcitTrait>>>,
+    visited: &mut HashSet<String>,
+  ) -> bool {
+    use CalcitTypeAnnotation as Ty;
+
+    let unfolded = ctx.unfold(raw_ty);
+    let ty = unfolded.as_ref();
+    if matches!(ty, Ty::Never) {
+      return true;
+    }
+    if let Ty::TypeVar(v) = ty {
+      return lookup_type_var_bounds(tv_bounds, v)
+        .is_some_and(|bs| bs.iter().any(|b| ctx.hydrate_trait(b).proves_trait(expected_trait)));
+    }
+    if let Some((uk, members)) = ctx.resolve_closed_union_members(ty) {
+      if uk.starts_with("BranchJoin:") && !Ty::has_core_trait_name(&["Debug", "Eq", "Hash"], expected_trait) {
+        return false;
+      }
+      return !visited.insert(uk) || (!members.is_empty() && members.iter().all(|m| inner(ctx, m, expected_trait, tv_bounds, visited)));
+    }
+    let has_core = |names: &[&str]| Ty::has_core_trait_name(names, expected_trait);
+    if let Some(t) = ctx.resolve_trait(ty) {
+      return t.proves_trait(expected_trait)
+        || (!matches!(ty, Ty::DynTrait(_)) && has_core(Ty::trait_bound(t).builtin_primitive_traits()));
+    }
+    if let Ty::TraitSet(ts) = ty {
+      return ts.iter().any(|t| t.proves_trait(expected_trait));
+    }
+    let has_attached = |impls: &[Arc<CalcitImpl>]| impls.iter().any(|i| i.origin().is_some_and(|o| o.proves_trait(expected_trait)));
+    if let Some((sd, _)) = ctx.resolve_struct(ty) {
+      return has_attached(&sd.impls)
+        || ctx.program_has_impl_for_nominal(expected_trait, Some(&sd), None)
+        || has_core(Ty::BUILTIN_STRUCT_TRAIT_NAMES);
+    }
+    if let Some((ed, _)) = ctx.resolve_enum(ty) {
+      return has_attached(ed.impls())
+        || ctx.program_has_impl_for_nominal(expected_trait, None, Some(&ed))
+        || (ed.core_helper_prefix().is_some() && has_core(&["Mappable"]))
+        || has_core(Ty::BUILTIN_ENUM_TRAIT_NAMES);
+    }
+    has_core(ty.builtin_primitive_traits())
+  }
+
+  inner(ctx, raw_ty, expected_trait, tv_bounds, &mut HashSet::new())
+}
