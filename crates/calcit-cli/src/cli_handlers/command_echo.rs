@@ -341,6 +341,10 @@ fn render_edit_explanation(cmd: &EditCommand) -> Option<String> {
       "{} a staged edit transaction with revision checks",
       if opts.dry_run { "previews" } else { "applies" }
     ),
+    EditSubcommand::Apply(opts) => format!(
+      "{} an atomic in-memory batch of edit/tree operations",
+      if opts.dry_run { "previews" } else { "applies" }
+    ),
     EditSubcommand::Scaffold(opts) => format!(
       "{} a definition-graph architecture scaffold",
       if opts.dry_run { "previews" } else { "applies" }
@@ -871,6 +875,18 @@ fn push_edit(tokens: &mut Vec<String>, cmd: &EditCommand) {
         value "format" => &opts.format; default "human"
       );
     }
+    EditSubcommand::Apply(opts) => {
+      let inline_ref = opts.ops.as_deref().or(opts.code.as_deref());
+      let parts = CodeInputParts::new(opts.file.as_deref(), inline_ref);
+      push_code_input(tokens, &parts);
+      echo_items!(
+        tokens,
+        value "input-format" => &opts.input_format; default "auto",
+        opt "expected-revision" => opts.expected_revision.as_deref().or(opts.expect_revision.as_deref()); default "none",
+        switch "dry-run" => opts.dry_run,
+        value "format" => &opts.format; default "human"
+      );
+    }
     EditSubcommand::Scaffold(opts) => {
       echo_items!(
         tokens,
@@ -1188,6 +1204,7 @@ fn edit_name(subcommand: &EditSubcommand) -> &'static str {
     EditSubcommand::Format(_) => "format",
     EditSubcommand::Merge(_) => "merge",
     EditSubcommand::Transaction(_) => "transaction",
+    EditSubcommand::Apply(_) => "apply",
     EditSubcommand::Scaffold(_) => "scaffold",
     EditSubcommand::Def(_) => "def",
     EditSubcommand::MvDef(_) => "mv-def",

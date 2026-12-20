@@ -32,6 +32,7 @@ use super::cursor::{
 use super::handle_scaffold_command;
 use super::tree_mutation::TreeCursorMutation;
 
+mod apply;
 mod definition;
 mod metadata;
 mod namespace;
@@ -53,6 +54,7 @@ use metadata::{handle_add_test, handle_ffi, handle_meta, handle_schema};
 pub(crate) use namespace::extract_require_rules;
 use namespace::{handle_add_import, handle_add_ns, handle_imports, handle_rm_import, handle_rm_ns};
 
+use apply::handle_apply;
 use transaction::handle_transaction;
 pub(crate) use transaction::{
   StagedFixReport, TransactionOperationReport, run_staged_fix_transaction, run_staged_transaction_with_options,
@@ -84,6 +86,7 @@ pub fn handle_edit_command(cmd: &EditCommand, snapshot_file: &str) -> Result<(),
     EditSubcommand::Format(opts) => handle_format(opts, snapshot_file),
     EditSubcommand::Merge(opts) => handle_merge(opts, snapshot_file),
     EditSubcommand::Transaction(opts) => handle_transaction(opts, snapshot_file),
+    EditSubcommand::Apply(opts) => handle_apply(opts, snapshot_file),
     EditSubcommand::Scaffold(opts) => handle_scaffold_command(opts, snapshot_file),
     EditSubcommand::Def(opts) => handle_def(opts, snapshot_file),
     EditSubcommand::MvDef(opts) => handle_mv_def(opts, snapshot_file),
@@ -108,6 +111,7 @@ pub fn handle_edit_command(cmd: &EditCommand, snapshot_file: &str) -> Result<(),
 fn edit_mutates_snapshot(cmd: &EditSubcommand) -> bool {
   match cmd {
     EditSubcommand::Transaction(opts) => !opts.dry_run,
+    EditSubcommand::Apply(opts) => !opts.dry_run,
     EditSubcommand::Scaffold(opts) => !opts.dry_run,
     EditSubcommand::Ns(opts) => !opts.dry_run,
     EditSubcommand::Meta(opts) => !opts.dry_run,
@@ -131,6 +135,7 @@ fn resolve_edit_cursor_references(cmd: &mut EditCommand, snapshot_file: &str) ->
     EditSubcommand::Format(_)
     | EditSubcommand::Merge(_)
     | EditSubcommand::Transaction(_)
+    | EditSubcommand::Apply(_)
     | EditSubcommand::Scaffold(_)
     | EditSubcommand::AddNs(_)
     | EditSubcommand::RmNs(_)
@@ -200,6 +205,7 @@ fn maintain_cursor_after_edit(cmd: &EditCommand, snapshot_file: &str) -> Result<
     EditSubcommand::Transaction(opts) if !opts.dry_run => {
       maintain_cursor_after_any_mutation(snapshot_file, "validated after edit transaction")
     }
+    EditSubcommand::Apply(opts) if !opts.dry_run => maintain_cursor_after_any_mutation(snapshot_file, "validated after edit apply"),
     EditSubcommand::Scaffold(opts) if !opts.dry_run => {
       maintain_cursor_after_any_mutation(snapshot_file, "validated after scaffold apply")
     }

@@ -102,7 +102,7 @@ fn compact_agent_contract_is_versioned_bounded_and_embedded_in_the_full_guide() 
 
   assert_eq!(AGENT_MUTATION_CONTRACT_VERSION, 1);
   assert_eq!(contract, repeated);
-  assert_eq!(contract.digest, "md5:5cd00964a95e0bbcaf9f87409839cfc2");
+  assert_eq!(contract.digest, "md5:5191ab4f225ab93a43c06dfa2cfcbf20");
   assert!(contract.content.lines().count() <= 40, "contract should stay cheap to reload");
   assert!(contract.content.len() <= 5_000, "contract should stay compact");
   assert!(embedded.contains(&contract.content));
@@ -112,6 +112,7 @@ fn compact_agent_contract_is_versioned_bounded_and_embedded_in_the_full_guide() 
     "绝不能用文本 patch",
     "deps.cirru :calcit-version",
     "写锁串行执行",
+    "edit apply",
     "scoped_revision",
     "修改前展示真实 subtree",
     "先用视图读程序",

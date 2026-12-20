@@ -409,6 +409,131 @@ fn reject_unresolved_bare_value_schema(
   ))
 }
 
+/// Validate and parse a schema Cirru node against the target namespace.
+pub(super) fn validate_and_parse_schema(
+  snapshot: &Snapshot,
+  namespace: &str,
+  resolved_definition: &str,
+  schema_code: Cirru,
+) -> Result<Arc<CalcitTypeAnnotation>, String> {
+  let schema_payload = strip_name_field_from_schema(schema_code);
+
+  // The retired spelling is still accepted as input and stored compactly;
+  // the note teaches the spelling a Snapshot keeps.
+  if let Err(note) = snapshot::reject_legacy_schema_input(&schema_payload) {
+    eprintln!(
+      "⚠️  {}",
+      note.replace(snapshot::LEGACY_TYPE_SYNTAX_CODE, snapshot::LEGACY_TYPE_SYNTAX_WARNING)
+    );
+  }
+  let schema = snapshot::parse_schema_annotation_for_write(&schema_payload).map_err(|e| format!("Schema validation failed: {e}"))?;
+  reject_unresolved_bare_value_schema(snapshot, namespace, &schema)?;
+  // Only calcit.core may rely on a checker built-in rule; `--check-only`
+  // would reject the saved schema with E_BROAD_TYPE.
+  if !calcit_core::calcit::is_bundled_core_ns(namespace) && snapshot::schema_uses_intrinsic_reason(&schema) {
+    let hit = snapshot::OpenWithoutReasonHit {
+      ns: namespace.to_owned(),
+      def: resolved_definition.to_owned(),
+      families: vec![],
+      reserved_intrinsic: true,
+    };
+    return Err(format!(
+      "Schema validation failed ({}): {}",
+      snapshot::OPEN_WITHOUT_REASON_ERROR,
+      hit.message()
+    ));
+  }
+  Ok(schema)
+}
+
+/// Add a feature tag to an existing structured `Fn` schema. Returns `Ok(None)` if already present.
+pub(super) fn apply_schema_add_feature(
+  existing: &CalcitTypeAnnotation,
+  namespace: &str,
+  resolved_definition: &str,
+  feature: &str,
+) -> Result<Option<Arc<CalcitTypeAnnotation>>, String> {
+  if !matches!(feature, "js-ffi" | "erased-cache" | "state" | "io") {
+    return Err(format!(
+      "Unsupported schema feature `{feature}`; --add-feature supports `js-ffi`, `erased-cache`, `state` and `io`"
+    ));
+  }
+  let CalcitTypeAnnotation::Fn(signature) = existing else {
+    return Err(format!(
+      "`{namespace}/{resolved_definition}` needs a structured Fn schema before `--add-feature {feature}`; declare its arguments and return type with `calcit edit schema`, then add the feature. `calcit edit ffi` changes export metadata, not lexical feature permission."
+    ));
+  };
+  if signature.features.iter().any(|item| item.ref_str() == feature) {
+    return Ok(None);
+  }
+  let mut updated = signature.as_ref().clone();
+  let mut features = updated.features.as_ref().clone();
+  features.insert(EdnTag::new(feature));
+  updated.features = Arc::new(features);
+  Ok(Some(Arc::new(CalcitTypeAnnotation::Fn(Arc::new(updated)))))
+}
+
+/// Update, clear, or add a feature to a definition's schema in memory.
+pub(super) fn apply_schema_in_memory(
+  snapshot: &mut Snapshot,
+  namespace: &str,
+  definition: &str,
+  schema_code: Option<Cirru>,
+  clear: bool,
+  add_feature: Option<&str>,
+) -> Result<(String, String), String> {
+  check_ns_editable(snapshot, namespace)?;
+  let file_data = snapshot
+    .files
+    .get(namespace)
+    .ok_or_else(|| format!("Namespace '{namespace}' not found"))?;
+  let resolved_definition =
+    resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), false)?.resolved;
+
+  if let Some(feature) = add_feature {
+    if clear || schema_code.is_some() {
+      return Err("`set-schema` with `add-feature` cannot be combined with `clear` or `schema`/`code`".to_owned());
+    }
+    let existing = file_data.defs[&resolved_definition].schema.clone();
+    let summary = match apply_schema_add_feature(existing.as_ref(), namespace, &resolved_definition, feature)? {
+      Some(updated) => {
+        snapshot
+          .files
+          .get_mut(namespace)
+          .expect("validated namespace")
+          .defs
+          .get_mut(&resolved_definition)
+          .expect("validated definition")
+          .schema = updated;
+        format!("Added schema feature :{feature} to '{namespace}/{resolved_definition}'")
+      }
+      None => format!("Schema feature :{feature} already present on '{namespace}/{resolved_definition}'"),
+    };
+    return Ok((resolved_definition, summary));
+  }
+
+  let (new_schema, summary) = if clear {
+    (
+      DYNAMIC_TYPE.clone(),
+      format!("Cleared schema for '{namespace}/{resolved_definition}'"),
+    )
+  } else {
+    let code = schema_code.ok_or("`set-schema` requires `schema`/`code`, `clear: true`, or `add-feature`")?;
+    let parsed = validate_and_parse_schema(snapshot, namespace, &resolved_definition, code)?;
+    (parsed, format!("Updated schema for '{namespace}/{resolved_definition}'"))
+  };
+
+  snapshot
+    .files
+    .get_mut(namespace)
+    .expect("validated namespace")
+    .defs
+    .get_mut(&resolved_definition)
+    .expect("validated definition")
+    .schema = new_schema;
+  Ok((resolved_definition, summary))
+}
+
 pub(super) fn handle_schema(opts: &EditSchemaCommand, snapshot_file: &str) -> Result<(), String> {
   let (namespace, definition) = parse_target(&opts.target)?;
 
@@ -427,34 +552,15 @@ pub(super) fn handle_schema(opts: &EditSchemaCommand, snapshot_file: &str) -> Re
     if opts.clear || opts.file.is_some() || opts.code.is_some() {
       return Err("`edit schema --add-feature` cannot be combined with --clear, --file, or --code".to_owned());
     }
-    if !matches!(feature.as_str(), "js-ffi" | "erased-cache" | "state" | "io") {
-      return Err(format!(
-        "Unsupported schema feature `{feature}`; --add-feature supports `js-ffi`, `erased-cache`, `state` and `io`"
-      ));
-    }
     let existing = &file_data.defs[&resolved_definition].schema;
-    let CalcitTypeAnnotation::Fn(signature) = existing.as_ref() else {
-      return Err(format!(
-        "`{namespace}/{resolved_definition}` needs a structured Fn schema before `--add-feature {feature}`; declare its arguments and return type with `calcit edit schema`, then add the feature. `calcit edit ffi` changes export metadata, not lexical feature permission."
-      ));
-    };
-    if signature.features.iter().any(|item| item.ref_str() == feature) {
+    let Some(updated) = apply_schema_add_feature(existing.as_ref(), namespace, &resolved_definition, feature)? else {
       println!(
         "{} Schema feature :{feature} is already present for '{namespace}/{resolved_definition}'",
         "✓".green()
       );
       return Ok(());
-    }
-    let mut updated = signature.as_ref().clone();
-    let mut features = updated.features.as_ref().clone();
-    features.insert(EdnTag::new(feature.as_str()));
-    updated.features = Arc::new(features);
-    save_schema_preserving_snapshot(
-      snapshot_file,
-      namespace,
-      &resolved_definition,
-      Some(&CalcitTypeAnnotation::Fn(Arc::new(updated))),
-    )?;
+    };
+    save_schema_preserving_snapshot(snapshot_file, namespace, &resolved_definition, Some(updated.as_ref()))?;
     println!(
       "{} Added schema feature :{feature} to '{namespace}/{resolved_definition}'",
       "✓".green()
@@ -466,34 +572,8 @@ pub(super) fn handle_schema(opts: &EditSchemaCommand, snapshot_file: &str) -> Re
     DYNAMIC_TYPE.clone()
   } else {
     let raw = read_code_input(&opts.file, &opts.code)?.ok_or(ERR_CODE_INPUT_REQUIRED)?;
-    let schema_payload = strip_name_field_from_schema(parse_schema_input(&raw, opts.input_format)?);
-
-    // The retired spelling is still accepted as input and stored compactly;
-    // the note teaches the spelling a Snapshot keeps.
-    if let Err(note) = snapshot::reject_legacy_schema_input(&schema_payload) {
-      eprintln!(
-        "⚠️  {}",
-        note.replace(snapshot::LEGACY_TYPE_SYNTAX_CODE, snapshot::LEGACY_TYPE_SYNTAX_WARNING)
-      );
-    }
-    let schema = snapshot::parse_schema_annotation_for_write(&schema_payload).map_err(|e| format!("Schema validation failed: {e}"))?;
-    reject_unresolved_bare_value_schema(&snapshot, namespace, &schema)?;
-    // Only calcit.core may rely on a checker built-in rule; `--check-only`
-    // would reject the saved schema with E_BROAD_TYPE.
-    if !calcit_core::calcit::is_bundled_core_ns(namespace) && snapshot::schema_uses_intrinsic_reason(&schema) {
-      let hit = snapshot::OpenWithoutReasonHit {
-        ns: namespace.to_owned(),
-        def: resolved_definition,
-        families: vec![],
-        reserved_intrinsic: true,
-      };
-      return Err(format!(
-        "Schema validation failed ({}): {}",
-        snapshot::OPEN_WITHOUT_REASON_ERROR,
-        hit.message()
-      ));
-    }
-    schema
+    let parsed_code = parse_schema_input(&raw, opts.input_format)?;
+    validate_and_parse_schema(&snapshot, namespace, &resolved_definition, parsed_code)?
   };
 
   save_schema_preserving_snapshot(

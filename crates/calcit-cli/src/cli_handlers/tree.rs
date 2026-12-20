@@ -99,7 +99,7 @@ pub fn handle_tree_command(cmd: &TreeCommand, snapshot_file: &str) -> Result<(),
   Ok(())
 }
 
-fn verify_expected_node(actual: &Cirru, expected_input: Option<&str>, path: &[usize]) -> Result<(), String> {
+pub(crate) fn verify_expected_node(actual: &Cirru, expected_input: Option<&str>, path: &[usize]) -> Result<(), String> {
   let Some(expected_input) = expected_input else {
     return Ok(());
   };
@@ -1035,7 +1035,7 @@ fn search_replace_no_match_error(opts: &TreeSearchReplaceCommand, snapshot_file:
 }
 
 /// Find leaf nodes matching the pattern; uses exact match or regex based on flag
-fn find_all_leaf_matches(node: &Cirru, pattern: &str, regex: bool, current_path: &[usize]) -> Vec<(Vec<usize>, String)> {
+pub(crate) fn find_all_leaf_matches(node: &Cirru, pattern: &str, regex: bool, current_path: &[usize]) -> Vec<(Vec<usize>, String)> {
   let mut results = Vec::new();
 
   // Compile regex once if needed

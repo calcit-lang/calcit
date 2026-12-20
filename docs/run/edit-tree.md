@@ -247,6 +247,44 @@ parallel.
 
 Agent 仍应串行写入，使用独立 worktree/Snapshot 做并行开发，使用 transaction 与 `--expect-revision` 保护跨命令计划。锁保证使用当前协议的写命令互相协调；外部编辑器或旧版 CLI 不遵守该锁，revision 核对只能检测提交前已发生的内容变化，不是任意外部写入的文件系统 CAS。符号链接 Snapshot 与不支持文件锁的文件系统会明确拒绝写入。
 
+### 内存原子批量编辑（`calcit edit apply`）
+
+需要在一次进程调用中跨多个定义或 AST 节点执行结构化编辑时，使用 `calcit edit apply`。与逐条派生子进程的 `edit transaction` 不同，`edit apply` 只读取一次 Snapshot、在内存中原子执行全部操作，并仅在整批成功且非 `--dry-run` 时原子写回 `calcit.cirru`；任一操作失败或 revision 不匹配时整批回滚，不修改磁盘文件，并报告失败的 0-based `index` 与原因。
+
+支持通过 `--file <path>`、`--ops <string>`（或 `--code <string>`）或 stdin 传入操作列表，默认自动识别 Cirru EDN（推荐）与 JSON（兼容），也可用 `--input-format edn|json|auto` 显式指定：
+
+- 定义与元数据操作：`set-def`、`add-def`、`rm-def`、`mv-def`、`set-doc`、`set-schema`、`set-examples`
+- AST 树操作：`tree-replace`、`tree-search-replace`、`tree-insert-before`、`tree-insert-after`、`tree-delete`、`tree-append`
+
+Cirru EDN 示例（代码节点直接写 `quote ...`，无需二次转义）：
+
+```cirru.no-check
+[]
+  {}
+    :op :set-def
+    :target |app.main/helper
+    :code $ quote $ defn helper (x) (+ x 1)
+  {}
+    :op :tree-search-replace
+    :target |app.main/helper
+    :pattern |1
+    :code $ quote 42
+  {}
+    :op :set-doc
+    :target |app.main/helper
+    :doc "|Adds 42 to x"
+```
+
+```bash
+# 预检并读取 :previous-revision、预期 :new-revision 与 :scoped-revision（不写盘）。
+calcit edit apply --file batch.cirru --dry-run --format edn
+
+# 携带乐观锁守卫正式提交（支持整文件 md5:... 与定义粒度 scope:...）。
+calcit edit apply --file batch.cirru --expected-revision 'md5:...' --format edn
+```
+
+`--format edn`（推荐）与 `--format json`（兼容）输出语义等价的结构化结果，包含 `command`（`edit.apply`）、`dry-run`、`changed`、`previous-revision`、`new-revision`、`scoped-revision`、`applied-count` 与每条操作的摘要；失败时以非零状态退出并在结构化输出中附带 `code`、`index` 等诊断字段。
+
 ### Atomic Transactions
 
 `calcit edit transaction` applies existing `edit`, `tree`, and `config` mutations to a staged snapshot. The original snapshot is replaced only after every operation succeeds and the staged result can be loaded and serialized again. A failed operation, stale revision, or `--dry-run` leaves the original file unchanged.
