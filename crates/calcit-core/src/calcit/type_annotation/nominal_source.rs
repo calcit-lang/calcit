@@ -5,10 +5,12 @@ use super::*;
 
 type DefStructCacheEntry = (Weak<CalcitList>, Option<Arc<CalcitStructDef>>);
 type DefEnumCacheEntry = (Weak<CalcitList>, Option<Arc<CalcitEnumDef>>);
+type DefUnionCacheEntry = (Weak<CalcitList>, Option<Arc<CalcitUnionDef>>);
 
 thread_local! {
-  static DEFSTRUCT_PARSE_CACHE: RefCell<HashMap<usize, DefStructCacheEntry>> = RefCell::new(HashMap::new());
-  static DEFENUM_PARSE_CACHE: RefCell<HashMap<usize, DefEnumCacheEntry>> = RefCell::new(HashMap::new());
+  static DEFSTRUCT_PARSE_CACHE: RefCell<foldhash::HashMap<usize, DefStructCacheEntry>> = RefCell::new(foldhash::HashMap::default());
+  static DEFENUM_PARSE_CACHE: RefCell<foldhash::HashMap<usize, DefEnumCacheEntry>> = RefCell::new(foldhash::HashMap::default());
+  static DEFUNION_PARSE_CACHE: RefCell<foldhash::HashMap<usize, DefUnionCacheEntry>> = RefCell::new(foldhash::HashMap::default());
 }
 
 fn parse_defstruct_code_cached(items: &Arc<CalcitList>) -> Option<Arc<CalcitStructDef>> {
@@ -47,6 +49,30 @@ fn parse_defenum_code_cached(items: &Arc<CalcitList>) -> Option<Arc<CalcitEnumDe
   }
   let parsed = parse_defenum_code(items.as_ref()).map(Arc::new);
   DEFENUM_PARSE_CACHE.with(|cache| {
+    let mut cache = cache.borrow_mut();
+    if cache.len() >= 2048 {
+      cache.retain(|_, (weak, _)| weak.strong_count() > 0);
+      if cache.len() >= 2048 {
+        cache.clear();
+      }
+    }
+    cache.insert(key, (Arc::downgrade(items), parsed.clone()));
+  });
+  parsed
+}
+
+fn parse_defunion_code_cached(items: &Arc<CalcitList>) -> Option<Arc<CalcitUnionDef>> {
+  let key = Arc::as_ptr(items) as usize;
+  if let Some(hit) = DEFUNION_PARSE_CACHE.with(|cache| {
+    let cache = cache.borrow();
+    cache
+      .get(&key)
+      .and_then(|(weak, val)| weak.upgrade().is_some().then(|| val.clone()))
+  }) {
+    return hit;
+  }
+  let parsed = parse_defunion_code(items.as_ref()).map(Arc::new);
+  DEFUNION_PARSE_CACHE.with(|cache| {
     let mut cache = cache.borrow_mut();
     if cache.len() >= 2048 {
       cache.retain(|_, (weak, _)| weak.strong_count() > 0);
@@ -296,7 +322,7 @@ pub fn resolve_type_def_from_code(code: &Calcit) -> Option<Calcit> {
     return parse_defenum_code_cached(items).map(Calcit::EnumDef);
   }
   if is_defunion_head(head) || is_union_new_head(head) {
-    return parse_defunion_code(items.as_ref()).map(|union_def| Calcit::UnionDef(Arc::new(union_def)));
+    return parse_defunion_code_cached(items).map(Calcit::UnionDef);
   }
   None
 }
@@ -354,7 +380,7 @@ pub(super) fn union_def_from_code(code: &Calcit) -> Option<CalcitUnionDef> {
         return union_def_from_code(items.get(2)?);
       }
       if is_defunion_head(head) || is_union_new_head(head) {
-        return parse_defunion_code(items.as_ref());
+        return parse_defunion_code_cached(items).map(|union_def| union_def.as_ref().to_owned());
       }
       None
     }

@@ -92,6 +92,18 @@ pub(super) struct CompiledUndoFrame {
 }
 
 /// Wrapper around `ProgramCompiledData` that enforces O(1) undo-logging on every
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static COMPILED_PROGRAM_INVALIDATION_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn compiled_program_invalidation_epoch() -> u64 {
+  COMPILED_PROGRAM_INVALIDATION_EPOCH.load(Ordering::Acquire)
+}
+
+pub(crate) fn bump_compiled_program_invalidation_epoch() {
+  COMPILED_PROGRAM_INVALIDATION_EPOCH.fetch_add(1, Ordering::Release);
+}
+
 /// mutation whenever one or more `CompiledProgramCheckpoint`s are active.
 #[derive(Default)]
 pub(super) struct ProgramCompiledStore {
@@ -160,6 +172,7 @@ impl ProgramCompiledStore {
   }
 
   pub(super) fn rollback_checkpoint(&mut self, id: u64) {
+    bump_compiled_program_invalidation_epoch();
     if let Some(frame) = self.undo_stack.pop_if(|frame| frame.id == id) {
       for entry in frame.entries.into_iter().rev() {
         Self::apply_undo_entry(&mut self.data, entry);
@@ -185,6 +198,9 @@ impl ProgramCompiledStore {
     let def_key: Arc<str> = Arc::from(def);
     if let Some(file) = self.data.get_mut(ns) {
       let previous = file.defs.insert(def_key.clone(), compiled);
+      if previous.is_some() {
+        bump_compiled_program_invalidation_epoch();
+      }
       if let Some(frame) = self.undo_stack.last_mut() {
         frame.entries.push(CompiledUndoEntry::Def {
           ns: Arc::from(ns),
@@ -214,6 +230,7 @@ impl ProgramCompiledStore {
     let Some((def_key, previous)) = file.defs.remove_entry(def) else {
       return;
     };
+    bump_compiled_program_invalidation_epoch();
     let ns_key = if file.defs.is_empty() {
       self.data.remove_entry(ns).map(|(k, _)| k)
     } else {
@@ -232,6 +249,7 @@ impl ProgramCompiledStore {
     let Some((ns_key, previous)) = self.data.remove_entry(ns) else {
       return;
     };
+    bump_compiled_program_invalidation_epoch();
     if let Some(frame) = self.undo_stack.last_mut() {
       frame.entries.push(CompiledUndoEntry::Ns { ns: ns_key, previous });
     }
@@ -241,6 +259,7 @@ impl ProgramCompiledStore {
     if self.data.is_empty() {
       return;
     }
+    bump_compiled_program_invalidation_epoch();
     if let Some(frame) = self.undo_stack.last_mut() {
       let previous = std::mem::take(&mut self.data);
       frame.entries.push(CompiledUndoEntry::All(previous));
@@ -250,6 +269,7 @@ impl ProgramCompiledStore {
   }
 
   pub(super) fn retain_defs(&mut self, mut keep: impl FnMut(&Arc<str>, &Arc<str>, &CompiledDef) -> bool) {
+    bump_compiled_program_invalidation_epoch();
     if let Some(frame) = self.undo_stack.last_mut() {
       let mut empty_namespaces: Vec<Arc<str>> = Vec::new();
       for (ns, file) in self.data.iter_mut() {
@@ -287,12 +307,14 @@ impl ProgramCompiledStore {
   }
 
   pub(super) fn replace_all_for_test_guard(&mut self, data: ProgramCompiledData) {
+    bump_compiled_program_invalidation_epoch();
     self.data = data;
     self.undo_stack.clear();
   }
 
   #[cfg(test)]
   pub(super) fn data_mut_for_test(&mut self) -> &mut ProgramCompiledData {
+    bump_compiled_program_invalidation_epoch();
     &mut self.data
   }
 }

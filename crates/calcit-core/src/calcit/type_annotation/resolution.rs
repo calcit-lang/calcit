@@ -176,6 +176,51 @@ impl CalcitTypeAnnotation {
     preserve_binders: bool,
     where_bounds: &[CalcitGenericBound],
   ) -> Arc<CalcitTypeAnnotation> {
+    // Fast path for leaf annotations that never contain `TypeVar` or `AssocType`,
+    // avoiding heap allocations for `tasks`, `values`, and the memo table.
+    match self {
+      Self::TypeVar(name) => {
+        return bindings.get(name).cloned().unwrap_or_else(|| Arc::new(self.clone()));
+      }
+      Self::TypeRef(_, args) | Self::Struct(_, args) | Self::Enum(_, args) if args.is_empty() => {
+        return Arc::new(self.clone());
+      }
+      Self::Tuple(items) if items.is_empty() => {
+        return Arc::new(self.clone());
+      }
+      Self::Syntax(contract) if !matches!(contract.as_ref(), MacroSyntaxType::Expr(_)) => {
+        return Arc::new(self.clone());
+      }
+      Self::Bool
+      | Self::Number
+      | Self::Numeric(_)
+      | Self::String
+      | Self::Tag
+      | Self::Symbol
+      | Self::Buffer
+      | Self::CirruQuote
+      | Self::Method
+      | Self::JsObject
+      | Self::FfiResource
+      | Self::Any
+      | Self::Nil
+      | Self::Unit
+      | Self::Dynamic
+      | Self::Never
+      | Self::OpenFamily(_)
+      | Self::DynTrait(_)
+      | Self::TraitSet(_)
+      | Self::TraitDef(_)
+      | Self::ImplDef(_)
+      | Self::Union(_)
+      | Self::TypeSlot(_)
+      | Self::StructDef(_)
+      | Self::EnumDef(_) => {
+        return Arc::new(self.clone());
+      }
+      _ => {}
+    }
+
     enum Unary {
       List,
       Set,
@@ -202,19 +247,66 @@ impl CalcitTypeAnnotation {
     let mut tasks = vec![Task::Visit(self, 0)];
     let mut lexical_bindings: Vec<TypeBindings> = vec![];
     let mut values: Vec<Arc<CalcitTypeAnnotation>> = vec![];
-    let mut cache: HashMap<(usize, usize), Arc<CalcitTypeAnnotation>> = HashMap::new();
+    let mut cache: foldhash::HashMap<(usize, usize), Arc<CalcitTypeAnnotation>> = foldhash::HashMap::default();
     while let Some(task) = tasks.pop() {
       match task {
         Task::Visit(annotation, scope) => {
+          let current_bindings = if scope == 0 { bindings } else { &lexical_bindings[scope - 1] };
+          // Handle leaf variants directly without touching the memo table.
+          match annotation {
+            Self::TypeVar(name) => {
+              values.push(current_bindings.get(name).cloned().unwrap_or_else(|| Arc::new(annotation.clone())));
+              continue;
+            }
+            Self::TypeRef(_, args) | Self::Struct(_, args) | Self::Enum(_, args) if args.is_empty() => {
+              values.push(Arc::new(annotation.clone()));
+              continue;
+            }
+            Self::Tuple(items) if items.is_empty() => {
+              values.push(Arc::new(annotation.clone()));
+              continue;
+            }
+            Self::Syntax(contract) if !matches!(contract.as_ref(), MacroSyntaxType::Expr(_)) => {
+              values.push(Arc::new(annotation.clone()));
+              continue;
+            }
+            Self::Bool
+            | Self::Number
+            | Self::Numeric(_)
+            | Self::String
+            | Self::Tag
+            | Self::Symbol
+            | Self::Buffer
+            | Self::CirruQuote
+            | Self::Method
+            | Self::JsObject
+            | Self::FfiResource
+            | Self::Any
+            | Self::Nil
+            | Self::Unit
+            | Self::Dynamic
+            | Self::Never
+            | Self::OpenFamily(_)
+            | Self::DynTrait(_)
+            | Self::TraitSet(_)
+            | Self::TraitDef(_)
+            | Self::ImplDef(_)
+            | Self::Union(_)
+            | Self::TypeSlot(_)
+            | Self::StructDef(_)
+            | Self::EnumDef(_) => {
+              values.push(Arc::new(annotation.clone()));
+              continue;
+            }
+            _ => {}
+          }
           let cache_key = (std::ptr::from_ref(annotation) as usize, scope);
           if let Some(cached) = cache.get(&cache_key) {
             values.push(cached.clone());
             continue;
           }
           tasks.push(Task::Cache(cache_key));
-          let current_bindings = if scope == 0 { bindings } else { &lexical_bindings[scope - 1] };
           match annotation {
-            Self::TypeVar(name) => values.push(current_bindings.get(name).cloned().unwrap_or_else(|| Arc::new(annotation.clone()))),
             Self::AssocType(base, assoc, args) => {
               let required_trait = match base.as_ref() {
                 Self::TypeVar(name) | Self::TypeSlot(name) => Self::resolve_assoc_trait_hint(name, assoc, where_bounds),

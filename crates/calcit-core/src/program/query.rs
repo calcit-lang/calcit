@@ -244,19 +244,37 @@ pub fn lookup_ns_target_in_import(ns: &str, alias: &str) -> Option<Arc<str>> {
 /// as written so callers report them as unresolved; unresolved bare names return `None`.
 pub fn resolve_type_name_in_ns(declaring_ns: &str, name: &str) -> Option<(Arc<str>, Arc<str>)> {
   let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+  let program = PROGRAM_CODE_DATA.read().expect("read program code");
   if let Some((prefix, def)) = stripped.rsplit_once('/') {
-    if has_def_code(prefix, def) {
+    if program.get(prefix).is_some_and(|file| file.defs.contains_key(def)) {
       Some((Arc::from(prefix), Arc::from(def)))
-    } else if let Some(target_ns) = lookup_ns_target_in_import(declaring_ns, prefix) {
+    } else if let Some(target_ns) = program
+      .get(declaring_ns)
+      .and_then(|file| file.import_map.get(prefix))
+      .and_then(|rule| match rule.as_ref() {
+        ImportRule::NsAs(ns) => Some(ns.clone()),
+        _ => None,
+      })
+    {
       Some((target_ns, Arc::from(def)))
     } else {
       Some((Arc::from(prefix), Arc::from(def)))
     }
-  } else if has_def_code(declaring_ns, stripped) {
+  } else if program.get(declaring_ns).is_some_and(|file| file.defs.contains_key(stripped)) {
     Some((Arc::from(declaring_ns), Arc::from(stripped)))
-  } else if let Some(target_ns) = lookup_def_target_in_import(declaring_ns, stripped) {
+  } else if let Some(target_ns) = program
+    .get(declaring_ns)
+    .and_then(|file| file.import_map.get(stripped))
+    .and_then(|rule| match rule.as_ref() {
+      ImportRule::NsReferDef(ns, _) => Some(ns.clone()),
+      _ => None,
+    })
+  {
     Some((target_ns, Arc::from(stripped)))
-  } else if has_def_code(crate::calcit::CORE_NS, stripped) {
+  } else if program
+    .get(crate::calcit::CORE_NS)
+    .is_some_and(|file| file.defs.contains_key(stripped))
+  {
     Some((Arc::from(crate::calcit::CORE_NS), Arc::from(stripped)))
   } else {
     None

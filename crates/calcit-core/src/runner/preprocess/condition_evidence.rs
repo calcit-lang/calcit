@@ -2,7 +2,16 @@
 //! Analyze existing core control flow; do not rewrite/evaluate source or trust
 //! macro names, user Bool contracts, or only one arm of a disjunction.
 
+use std::cell::RefCell;
+
 use super::*;
+
+type PreservesLocalsCacheMap = foldhash::HashMap<Arc<str>, foldhash::HashMap<Arc<str>, bool>>;
+
+thread_local! {
+  static KNOWN_IMPORT_PRESERVES_LOCALS_CACHE: RefCell<(u64, PreservesLocalsCacheMap)> =
+    RefCell::new((0, foldhash::HashMap::default()));
+}
 
 pub(super) struct ConditionEvidence {
   pub when_true: ScopeTypes,
@@ -83,7 +92,9 @@ fn following(prefix: &Path, suffix: Option<Path>) -> Option<Path> {
 }
 
 pub(super) fn infer(expr: &Calcit, scope: &ScopeTypes) -> ConditionEvidence {
-  let outcomes = visit::<false, false>(expr, scope, &HashMap::new(), &mut 4096, 0);
+  let mut active = Vec::new();
+  let mut incomplete = false;
+  let outcomes = visit::<false, false>(expr, scope, &HashMap::new(), &mut 4096, 0, &mut active, &mut incomplete);
   let preserves_locals = outcomes.preserves_locals();
   ConditionEvidence {
     true_reachable: outcomes.truthy.is_some(),
@@ -102,7 +113,9 @@ pub(super) fn proves_guard<'a>(
 ) -> bool {
   let mut scope = ScopeTypes::new();
   scope.insert(parameter.sym.clone(), parameter.type_info.clone());
-  let outcomes = visit_sequence::<false, true>(body, &scope, &HashMap::new(), &mut 4096, 0);
+  let mut active = Vec::new();
+  let mut incomplete = false;
+  let outcomes = visit_sequence::<false, true>(body, &scope, &HashMap::new(), &mut 4096, 0, &mut active, &mut incomplete);
   outcomes
     .truthy
     .is_none_or(|path| path.preserves_locals && path.facts.get(&parameter.sym).unwrap_or(&parameter.type_info).is_proven_for(target))
@@ -110,7 +123,45 @@ pub(super) fn proves_guard<'a>(
 
 /// A sequence continues only through normal exits, regardless of their truthiness.
 pub(super) fn establish_normal_exit(expr: &Calcit, scope: &mut ScopeTypes) {
-  let outcomes = visit::<false, false>(expr, scope, &HashMap::new(), &mut 4096, 0);
+  let Calcit::List(items) = expr else {
+    return;
+  };
+  let may_narrow = matches!(
+    items.first(),
+    Some(Calcit::Syntax(
+      CalcitSyntax::If | CalcitSyntax::Match | CalcitSyntax::CoreLet | CalcitSyntax::UnsafeCoerce | CalcitSyntax::DynBox,
+      _
+    )) | Some(Calcit::Proc(CalcitProc::Not))
+  ) || matches!(
+    items.first(),
+    Some(Calcit::Import(import)) if import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "not"
+  );
+  if !may_narrow {
+    // Plain calls and non-control-flow forms only narrow a normal exit when they are
+    // themselves a statically decided type predicate; avoid walking callee bodies just
+    // to compute a `preserves_locals` bit that `establish_normal_exit` discards.
+    let direct = extract_predicate_bindings_with_literal_equality(expr, scope, true);
+    if (direct.true_binding.is_some() || direct.false_binding.is_some())
+      && !is_definition_syntax(expr)
+      && !expression_definitely_diverges(expr)
+    {
+      if let Some(static_truth) = static_type_predicate_truth(expr, scope) {
+        if let Some((name, annotation)) = if static_truth { direct.true_binding } else { direct.false_binding } {
+          scope.refine(name, annotation);
+        }
+      } else if let (Some((true_name, true_annotation)), Some((false_name, false_annotation))) =
+        (direct.true_binding, direct.false_binding)
+        && true_name == false_name
+        && true_annotation == false_annotation
+      {
+        scope.refine(true_name, true_annotation);
+      }
+    }
+    return;
+  }
+  let mut active = Vec::new();
+  let mut incomplete = false;
+  let outcomes = visit::<false, false>(expr, scope, &HashMap::new(), &mut 4096, 0, &mut active, &mut incomplete);
   if let Some(path) = common(outcomes.truthy, outcomes.falsey) {
     for (name, annotation) in path.facts {
       scope.refine(name, annotation);
@@ -119,7 +170,9 @@ pub(super) fn establish_normal_exit(expr: &Calcit, scope: &mut ScopeTypes) {
 }
 
 pub(super) fn preserves_locals(expr: &Calcit, scope: &ScopeTypes) -> bool {
-  visit::<true, false>(expr, scope, &HashMap::new(), &mut 4096, 0).preserves_locals()
+  let mut active = Vec::new();
+  let mut incomplete = false;
+  visit::<true, false>(expr, scope, &HashMap::new(), &mut 4096, 0, &mut active, &mut incomplete).preserves_locals()
 }
 
 fn visit_sequence<'a, const EFFECTS_ONLY: bool, const PORTABLE: bool>(
@@ -128,22 +181,26 @@ fn visit_sequence<'a, const EFFECTS_ONLY: bool, const PORTABLE: bool>(
   aliases: &HashMap<Arc<str>, Outcomes>,
   remaining: &mut usize,
   depth: usize,
+  active: &mut Vec<(Arc<str>, Arc<str>)>,
+  incomplete: &mut bool,
 ) -> Outcomes {
   let mut result = Outcomes::unknown(true);
-  let mut body_aliases = aliases.clone();
+  let empty_aliases = HashMap::new();
+  let mut cleared_aliases = false;
   for form in forms {
     let Some(prefix) = common(result.truthy.take(), result.falsey.take()) else {
       return result;
     };
+    let active_aliases = if cleared_aliases { &empty_aliases } else { aliases };
     let current = if EFFECTS_ONLY || prefix.facts.is_empty() {
-      visit::<EFFECTS_ONLY, PORTABLE>(form, scope, &body_aliases, remaining, depth + 1)
+      visit::<EFFECTS_ONLY, PORTABLE>(form, scope, active_aliases, remaining, depth + 1, active, incomplete)
     } else {
       let mut body_scope = scope.clone();
       body_scope.extend(prefix.facts.clone());
-      visit::<EFFECTS_ONLY, PORTABLE>(form, &body_scope, &body_aliases, remaining, depth + 1)
+      visit::<EFFECTS_ONLY, PORTABLE>(form, &body_scope, active_aliases, remaining, depth + 1, active, incomplete)
     };
     if !current.preserves_locals() {
-      body_aliases.clear();
+      cleared_aliases = true;
     }
     result = Outcomes {
       truthy: following(&prefix, current.truthy),
@@ -153,24 +210,89 @@ fn visit_sequence<'a, const EFFECTS_ONLY: bool, const PORTABLE: bool>(
   result
 }
 
+fn lookup_cached_import_preserves_locals(epoch: u64, ns: &str, name: &str) -> Option<bool> {
+  KNOWN_IMPORT_PRESERVES_LOCALS_CACHE.with(|cache| {
+    let cache = cache.borrow();
+    if cache.0 != epoch {
+      return None;
+    }
+    cache.1.get(ns).and_then(|defs| defs.get(name)).copied()
+  })
+}
+
+fn store_cached_import_preserves_locals(epoch: u64, ns: &str, name: &str, value: bool) {
+  KNOWN_IMPORT_PRESERVES_LOCALS_CACHE.with(|cache| {
+    let mut cache = cache.borrow_mut();
+    if cache.0 != epoch {
+      cache.0 = epoch;
+      cache.1.clear();
+    }
+    if let Some(defs) = cache.1.get_mut(ns) {
+      defs.insert(Arc::from(name), value);
+    } else {
+      let mut defs = foldhash::HashMap::default();
+      defs.insert(Arc::from(name), value);
+      cache.1.insert(Arc::from(ns), defs);
+    }
+  });
+}
+
 fn has_js_implementation(ns: &str, name: &str) -> bool {
   program::lookup_def_ffi(ns, name).is_some_and(|ffi| crate::snapshot::ffi_metadata_value(&ffi, "js").is_some())
 }
 
-fn known_import_call_preserves_locals(ns: &str, name: &str, remaining: &mut usize, depth: usize) -> bool {
-  // A registered backend implementation can replace the visible Calcit body.
-  if has_js_implementation(ns, name) {
+fn known_import_call_preserves_locals(
+  ns: &str,
+  name: &str,
+  remaining: &mut usize,
+  depth: usize,
+  active: &mut Vec<(Arc<str>, Arc<str>)>,
+  incomplete: &mut bool,
+) -> bool {
+  let epoch = program::compiled_program_invalidation_epoch();
+  if let Some(cached) = lookup_cached_import_preserves_locals(epoch, ns, name) {
+    return cached;
+  }
+  // A direct or mutual recursion cycle cannot prove local preservation within a
+  // finite walk; break immediately instead of unrolling up to the depth limit.
+  if active.iter().any(|(a_ns, a_def)| a_ns.as_ref() == ns && a_def.as_ref() == name) {
     return false;
   }
-  if let Some(compiled) = program::lookup_compiled_def(ns, name) {
-    known_call_preserves_locals(&compiled.preprocessed_code, remaining, depth + 1)
-  } else {
-    program::lookup_runtime_ready(ns, name).is_some_and(|value| known_call_preserves_locals(&value, remaining, depth + 1))
+  // A registered backend implementation can replace the visible Calcit body.
+  if has_js_implementation(ns, name) {
+    store_cached_import_preserves_locals(epoch, ns, name, false);
+    return false;
   }
+  active.push((Arc::from(ns), Arc::from(name)));
+  let mut sub_incomplete = false;
+  let preserves = if let Some(compiled) = program::lookup_compiled_def(ns, name) {
+    known_call_preserves_locals(&compiled.preprocessed_code, remaining, depth + 1, active, &mut sub_incomplete)
+  } else if let Some(value) = program::lookup_runtime_ready(ns, name) {
+    known_call_preserves_locals(&value, remaining, depth + 1, active, &mut sub_incomplete)
+  } else {
+    sub_incomplete = true;
+    false
+  };
+  active.pop();
+  if preserves {
+    store_cached_import_preserves_locals(epoch, ns, name, true);
+  } else if !sub_incomplete {
+    store_cached_import_preserves_locals(epoch, ns, name, false);
+  } else {
+    *incomplete = true;
+  }
+  preserves
 }
 
-fn known_call_preserves_locals(head: &Calcit, remaining: &mut usize, depth: usize) -> bool {
+fn known_call_preserves_locals(
+  head: &Calcit,
+  remaining: &mut usize,
+  depth: usize,
+  active: &mut Vec<(Arc<str>, Arc<str>)>,
+  incomplete: &mut bool,
+) -> bool {
   if *remaining == 0 || depth > 64 {
+    *incomplete = true;
     return false;
   }
   *remaining -= 1;
@@ -184,14 +306,14 @@ fn known_call_preserves_locals(head: &Calcit, remaining: &mut usize, depth: usiz
           .def_ref
           .as_ref()
           .is_none_or(|owner| !has_js_implementation(&owner.def_ns, &owner.def_name))
-        && visit_sequence::<true, false>(info.body.iter(), &scope, &aliases, remaining, depth).preserves_locals()
+        && visit_sequence::<true, false>(info.body.iter(), &scope, &aliases, remaining, depth, active, incomplete).preserves_locals()
     }
     Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) => {
-      visit_sequence::<true, false>(items.iter().skip(3), &scope, &aliases, remaining, depth).preserves_locals()
+      visit_sequence::<true, false>(items.iter().skip(3), &scope, &aliases, remaining, depth, active, incomplete).preserves_locals()
     }
     Calcit::EnumDef(_) | Calcit::Struct(_) => true,
     Calcit::Proc(proc) => non_invoking_value_proc(*proc),
-    Calcit::Import(import) => known_import_call_preserves_locals(&import.ns, &import.def, remaining, depth),
+    Calcit::Import(import) => known_import_call_preserves_locals(&import.ns, &import.def, remaining, depth, active, incomplete),
     _ => false,
   }
 }
@@ -202,8 +324,11 @@ fn quoted_preserves_locals(
   aliases: &HashMap<Arc<str>, Outcomes>,
   remaining: &mut usize,
   depth: usize,
+  active: &mut Vec<(Arc<str>, Arc<str>)>,
+  incomplete: &mut bool,
 ) -> bool {
   if *remaining == 0 || depth > 64 {
+    *incomplete = true;
     return false;
   }
   *remaining -= 1;
@@ -217,11 +342,11 @@ fn quoted_preserves_locals(
   ) {
     return items
       .get(1)
-      .is_some_and(|value| visit::<true, false>(value, scope, aliases, remaining, depth + 1).preserves_locals());
+      .is_some_and(|value| visit::<true, false>(value, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals());
   }
   items
     .iter()
-    .all(|item| quoted_preserves_locals(item, scope, aliases, remaining, depth + 1))
+    .all(|item| quoted_preserves_locals(item, scope, aliases, remaining, depth + 1, active, incomplete))
 }
 
 fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
@@ -230,8 +355,11 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
   aliases: &HashMap<Arc<str>, Outcomes>,
   remaining: &mut usize,
   depth: usize,
+  active: &mut Vec<(Arc<str>, Arc<str>)>,
+  incomplete: &mut bool,
 ) -> Outcomes {
   if *remaining == 0 || depth > 64 {
+    *incomplete = true;
     return Outcomes::unknown(false);
   }
   *remaining -= 1;
@@ -276,9 +404,12 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
           &HashMap::new(),
           remaining,
           depth + 1,
+          active,
+          incomplete,
         )
         .preserves_locals()
       } else {
+        *incomplete = true;
         false
       });
     }
@@ -287,8 +418,8 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
 
   // Open WASM scalars can share their numeric representation. Equality
   // with a literal cannot establish portable kind evidence for callers.
-  let direct = extract_predicate_bindings_with_literal_equality(expr, scope, !PORTABLE);
   if !EFFECTS_ONLY {
+    let direct = extract_predicate_bindings_with_literal_equality(expr, scope, !PORTABLE);
     if let Some(static_truth) = static_type_predicate_truth(expr, scope) {
       return if static_truth {
         Outcomes {
@@ -338,7 +469,7 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
         && items
           .iter()
           .skip(2)
-          .all(|item| visit::<true, false>(item, scope, aliases, remaining, depth + 1).preserves_locals()) =>
+          .all(|item| visit::<true, false>(item, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals()) =>
     {
       let current = scope.get(&local.sym).unwrap_or(&local.type_info);
       let narrowed = if current.is_proven_for(&target) { current.clone() } else { target };
@@ -354,38 +485,34 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
     Some(Calcit::Syntax(CalcitSyntax::HintFn | CalcitSyntax::Quote, _)) => Outcomes::unknown(true),
     Some(Calcit::Syntax(CalcitSyntax::UnsafeCoerce | CalcitSyntax::DynBox, _)) => items
       .get(1)
-      .map(|value| visit::<EFFECTS_ONLY, PORTABLE>(value, scope, aliases, remaining, depth + 1))
+      .map(|value| visit::<EFFECTS_ONLY, PORTABLE>(value, scope, aliases, remaining, depth + 1, active, incomplete))
       .unwrap_or_else(|| Outcomes::unknown(false)),
     Some(Calcit::Syntax(CalcitSyntax::Quasiquote, _)) => Outcomes::unknown(
       items
         .iter()
         .skip(1)
-        .all(|item| quoted_preserves_locals(item, scope, aliases, remaining, depth + 1)),
+        .all(|item| quoted_preserves_locals(item, scope, aliases, remaining, depth + 1, active, incomplete)),
     ),
     Some(Calcit::Syntax(
       CalcitSyntax::DecodeMapAs | CalcitSyntax::EncodeMapAs | CalcitSyntax::AnyBox | CalcitSyntax::AnyDowncast,
       _,
-    )) => Outcomes::unknown(
-      items
-        .get(1)
-        .is_some_and(|input| visit::<EFFECTS_ONLY, PORTABLE>(input, scope, aliases, remaining, depth + 1).preserves_locals()),
-    ),
-    Some(Calcit::Syntax(CalcitSyntax::Defref, _)) => Outcomes::unknown(
-      items
-        .get(2)
-        .is_some_and(|initial| visit::<EFFECTS_ONLY, PORTABLE>(initial, scope, aliases, remaining, depth + 1).preserves_locals()),
-    ),
+    )) => Outcomes::unknown(items.get(1).is_some_and(|input| {
+      visit::<EFFECTS_ONLY, PORTABLE>(input, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals()
+    })),
+    Some(Calcit::Syntax(CalcitSyntax::Defref, _)) => Outcomes::unknown(items.get(2).is_some_and(|initial| {
+      visit::<EFFECTS_ONLY, PORTABLE>(initial, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals()
+    })),
     Some(Calcit::Syntax(CalcitSyntax::TryDecodeMapAs, _)) => Outcomes::unknown(
       // The decoder builds both Result outcomes directly; only its input can run code.
-      items
-        .get(1)
-        .is_some_and(|input| visit::<EFFECTS_ONLY, PORTABLE>(input, scope, aliases, remaining, depth + 1).preserves_locals()),
+      items.get(1).is_some_and(|input| {
+        visit::<EFFECTS_ONLY, PORTABLE>(input, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals()
+      }),
     ),
     Some(Calcit::Syntax(CalcitSyntax::Match, _)) => {
       let Some(subject) = items.get(1) else {
         return Outcomes::unknown(false);
       };
-      if !visit::<EFFECTS_ONLY, PORTABLE>(subject, scope, aliases, remaining, depth + 1).preserves_locals() {
+      if !visit::<EFFECTS_ONLY, PORTABLE>(subject, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals() {
         return Outcomes::unknown(false);
       }
       let Some(branches) = type_inference::preprocessed_match_branches(items) else {
@@ -410,7 +537,8 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
             branch_aliases.insert(name.clone(), Outcomes::unknown(true));
           }
         }
-        let mut branch = visit::<EFFECTS_ONLY, PORTABLE>(body, &branch_scope, &branch_aliases, remaining, depth + 1);
+        let mut branch =
+          visit::<EFFECTS_ONLY, PORTABLE>(body, &branch_scope, &branch_aliases, remaining, depth + 1, active, incomplete);
         // Pattern-local evidence cannot justify narrowing an outer binding.
         for (name, _) in bindings {
           branch.forget(&name);
@@ -421,7 +549,7 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
       result
     }
     Some(Calcit::Proc(CalcitProc::Not)) if items.len() == 2 => {
-      let inner = visit::<EFFECTS_ONLY, PORTABLE>(items.get(1).unwrap(), scope, aliases, remaining, depth + 1);
+      let inner = visit::<EFFECTS_ONLY, PORTABLE>(items.get(1).unwrap(), scope, aliases, remaining, depth + 1, active, incomplete);
       Outcomes {
         truthy: inner.falsey,
         falsey: inner.truthy,
@@ -433,14 +561,14 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
         && program::has_bundled_core_source()
         && items.len() == 2 =>
     {
-      let inner = visit::<EFFECTS_ONLY, PORTABLE>(items.get(1).unwrap(), scope, aliases, remaining, depth + 1);
+      let inner = visit::<EFFECTS_ONLY, PORTABLE>(items.get(1).unwrap(), scope, aliases, remaining, depth + 1, active, incomplete);
       Outcomes {
         truthy: inner.falsey,
         falsey: inner.truthy,
       }
     }
     Some(Calcit::Syntax(CalcitSyntax::If, _)) if matches!(items.len(), 3 | 4) => {
-      let condition = visit::<EFFECTS_ONLY, PORTABLE>(items.get(1).unwrap(), scope, aliases, remaining, depth + 1);
+      let condition = visit::<EFFECTS_ONLY, PORTABLE>(items.get(1).unwrap(), scope, aliases, remaining, depth + 1, active, incomplete);
       let mut result = Outcomes::default();
       for (path, branch) in [
         (condition.truthy, items.get(2).unwrap()),
@@ -450,11 +578,11 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
           let empty_aliases = HashMap::new();
           let branch_aliases = if path.preserves_locals { aliases } else { &empty_aliases };
           let branch = if EFFECTS_ONLY || path.facts.is_empty() {
-            visit::<EFFECTS_ONLY, PORTABLE>(branch, scope, branch_aliases, remaining, depth + 1)
+            visit::<EFFECTS_ONLY, PORTABLE>(branch, scope, branch_aliases, remaining, depth + 1, active, incomplete)
           } else {
             let mut branch_scope = scope.clone();
             branch_scope.extend(path.facts.clone());
-            visit::<EFFECTS_ONLY, PORTABLE>(branch, &branch_scope, branch_aliases, remaining, depth + 1)
+            visit::<EFFECTS_ONLY, PORTABLE>(branch, &branch_scope, branch_aliases, remaining, depth + 1, active, incomplete)
           };
           result.truthy = common(result.truthy, following(&path, branch.truthy));
           result.falsey = common(result.falsey, following(&path, branch.falsey));
@@ -467,16 +595,17 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
         return Outcomes::unknown(false);
       };
       if pair.is_empty() {
-        return visit_sequence::<EFFECTS_ONLY, PORTABLE>(items.iter().skip(2), scope, aliases, remaining, depth);
+        return visit_sequence::<EFFECTS_ONLY, PORTABLE>(items.iter().skip(2), scope, aliases, remaining, depth, active, incomplete);
       }
       let (Some(Calcit::Local(local)), Some(value)) = (pair.first(), pair.get(1)) else {
         return Outcomes::unknown(false);
       };
-      let mut bound = visit::<EFFECTS_ONLY, PORTABLE>(value, scope, aliases, remaining, depth + 1);
-      let mut body_aliases = aliases.clone();
-      if !bound.preserves_locals() {
-        body_aliases.clear();
-      }
+      let mut bound = visit::<EFFECTS_ONLY, PORTABLE>(value, scope, aliases, remaining, depth + 1, active, incomplete);
+      let mut body_aliases = if !bound.preserves_locals() || aliases.is_empty() {
+        HashMap::new()
+      } else {
+        aliases.clone()
+      };
       // Same-spelling locals have different lexical owners. Never let an
       // outer proof alias narrow a shadowing local, or escape its scope.
       for evidence in body_aliases.values_mut() {
@@ -490,7 +619,15 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
       body_aliases.insert(local.sym.clone(), bound);
       let mut body_scope = scope.clone();
       body_scope.insert(local.sym.clone(), local.type_info.clone());
-      let mut body = visit_sequence::<EFFECTS_ONLY, PORTABLE>(items.iter().skip(2), &body_scope, &body_aliases, remaining, depth);
+      let mut body = visit_sequence::<EFFECTS_ONLY, PORTABLE>(
+        items.iter().skip(2),
+        &body_scope,
+        &body_aliases,
+        remaining,
+        depth,
+        active,
+        incomplete,
+      );
       body.forget(&local.sym);
       if !preserves_initializer {
         body.mark_local_effect();
@@ -508,7 +645,7 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
         items
           .iter()
           .skip(2)
-          .all(|item| visit::<true, false>(item, scope, aliases, remaining, depth + 1).preserves_locals()),
+          .all(|item| visit::<true, false>(item, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals()),
       )
     }
     // These value operations never invoke user callbacks. Merely declaring
@@ -517,7 +654,7 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
       items
         .iter()
         .skip(1)
-        .all(|item| visit::<EFFECTS_ONLY, PORTABLE>(item, scope, aliases, remaining, depth + 1).preserves_locals()),
+        .all(|item| visit::<EFFECTS_ONLY, PORTABLE>(item, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals()),
     ),
     Some(Calcit::Import(import))
       if import.ns.as_ref() == calcit::CORE_NS
@@ -531,19 +668,18 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
       // Bundled comparisons and the proven List branch do not invoke user
       // code. Custom Countable implementations remain an effect barrier.
       Outcomes::unknown(
-        items
-          .iter()
-          .skip(1)
-          .all(|item| visit::<EFFECTS_ONLY, PORTABLE>(item, scope, aliases, remaining, depth + 1).preserves_locals()),
+        items.iter().skip(1).all(|item| {
+          visit::<EFFECTS_ONLY, PORTABLE>(item, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals()
+        }),
       )
     }
-    Some(head) => Outcomes::unknown(
-      items
-        .iter()
-        .skip(1)
-        .all(|item| visit::<EFFECTS_ONLY, PORTABLE>(item, scope, aliases, remaining, depth + 1).preserves_locals())
-        && known_call_preserves_locals(head, remaining, depth + 1),
-    ),
+    Some(head) => {
+      Outcomes::unknown(
+        items.iter().skip(1).all(|item| {
+          visit::<EFFECTS_ONLY, PORTABLE>(item, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals()
+        }) && known_call_preserves_locals(head, remaining, depth + 1, active, incomplete),
+      )
+    }
     None => Outcomes::unknown(true),
   }
 }
