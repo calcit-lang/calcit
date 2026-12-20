@@ -96,6 +96,12 @@ pub enum CalcitSyntax {
   /// Parse Cirru EDN into a closed type and return runtime failures as Result.
   #[strum(serialize = "try-parse-cirru-edn-as")]
   TryParseCirruEdnAs,
+  /// Parse JSON text into a closed type and return runtime failures as Result.
+  #[strum(serialize = "try-parse-json-as")]
+  TryParseJsonAs,
+  /// Format a statically typed value into a JSON string according to the declared closed type.
+  #[strum(serialize = "format-json-as")]
+  FormatJsonAs,
   /// Decode an evaluated Calcit Map into a declared typed data shape.
   #[strum(serialize = "decode-map-as")]
   DecodeMapAs,
@@ -246,6 +252,16 @@ impl CalcitSyntax {
             param_types: vec![Arc::clone(&string_t), Arc::clone(&syntax_t)],
             return_type: Arc::clone(&result_value_t),
           }),
+          TryParseJsonAs => Some(SyntaxTypeSignature {
+            param_names: vec!["text", "type"],
+            param_types: vec![Arc::clone(&string_t), Arc::clone(&syntax_t)],
+            return_type: Arc::clone(&result_value_t),
+          }),
+          FormatJsonAs => Some(SyntaxTypeSignature {
+            param_names: vec!["value", "type"],
+            param_types: vec![Arc::clone(&value_t), Arc::clone(&syntax_t)],
+            return_type: Arc::clone(&string_t),
+          }),
           AnyBox => Some(SyntaxTypeSignature {
             param_names: vec!["value"],
             param_types: vec![Arc::clone(&value_t)],
@@ -355,6 +371,8 @@ mod tests {
       CalcitSyntax::EncodeMapAs,
       CalcitSyntax::ParseCirruEdnAs,
       CalcitSyntax::TryParseCirruEdnAs,
+      CalcitSyntax::TryParseJsonAs,
+      CalcitSyntax::FormatJsonAs,
     ] {
       let sig = syntax.get_type_signature().expect("codec syntax signature");
       assert!(
@@ -392,5 +410,18 @@ mod tests {
       encode_sig.param_types[0].as_ref(),
       CalcitTypeAnnotation::TypeVar(t) if t.as_ref() == "T"
     ));
+
+    let try_parse_json_sig = CalcitSyntax::TryParseJsonAs
+      .get_type_signature()
+      .expect("try-parse-json-as signature");
+    assert_eq!(try_parse_json_sig.param_types[0].as_ref(), &CalcitTypeAnnotation::String);
+    assert_eq!(try_parse_json_sig.return_type, parse_sig.return_type);
+
+    let format_json_sig = CalcitSyntax::FormatJsonAs.get_type_signature().expect("format-json-as signature");
+    assert!(matches!(
+      format_json_sig.param_types[0].as_ref(),
+      CalcitTypeAnnotation::TypeVar(t) if t.as_ref() == "T"
+    ));
+    assert_eq!(format_json_sig.return_type.as_ref(), &CalcitTypeAnnotation::String);
   }
 }

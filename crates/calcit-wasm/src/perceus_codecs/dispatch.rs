@@ -507,6 +507,8 @@ enum CodecCoreIntrinsic {
   FormatCirru,
   FormatCirruOneLiner,
   ParseCirruEdnAs { unwrap: bool },
+  TryParseJsonAs,
+  FormatJsonAs,
   DecodeMapAs { unwrap: bool },
   EncodeMapAs,
 }
@@ -525,6 +527,8 @@ impl CodecCoreIntrinsic {
       "format-cirru-one-liner" => Some(Self::FormatCirruOneLiner),
       "try-parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: false }),
       "parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: true }),
+      "try-parse-json-as" => Some(Self::TryParseJsonAs),
+      "format-json-as" => Some(Self::FormatJsonAs),
       "try-decode-map-as" => Some(Self::DecodeMapAs { unwrap: false }),
       "decode-map-as" => Some(Self::DecodeMapAs { unwrap: true }),
       "encode-map-as" => Some(Self::EncodeMapAs),
@@ -640,6 +644,91 @@ pub(crate) fn try_emit_codec_core_call(
       if unwrap {
         emit_unwrap_codec_result_or_trap(cg, &root_ty, expr_ty)?;
       }
+      Ok(true)
+    }
+    CodecCoreIntrinsic::TryParseJsonAs => {
+      cg.expect_arity(name, args, 2)?;
+      let PerceusExprKind::Literal(TypedLiteral::Str(shape_json)) = &args[1].kind else {
+        return Err(PerceusCodegenError::new(
+          cg.owner,
+          "`try-parse-json-as` requires a static DataShape descriptor literal",
+        ));
+      };
+      let key = format!("jv::{shape_json}");
+      let spec = cg
+        .codecs
+        .map_decoders
+        .get(&key)
+        .ok_or_else(|| PerceusCodegenError::new(cg.owner, format!("missing pre-registered JSON decoder for `{name}`")))?;
+      let dec_entry_idx = spec.entry_try_fn_idx;
+      let root_ty = spec.node_types[spec.graph.root].clone();
+
+      let jv_ty = Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/JsonValue"),
+        Arc::new(Vec::new()),
+      ));
+      let jv_res_ty = result_str_err_type(jv_ty);
+      let jv_res_layout = cg.resolve_enum_layout(None, jv_res_ty.as_ref(), None)?;
+      let jv_ok_idx = jv_res_layout
+        .resolve_variant_index(&EdnTag::new("ok"), None)
+        .ok_or_else(|| PerceusCodegenError::new(cg.owner, "Result<JsonValue, String> missing `:ok`"))? as i32;
+
+      let out_res_ty = result_str_err_type(root_ty);
+      let out_res_layout = cg.resolve_enum_layout(None, out_res_ty.as_ref(), None)?;
+      let out_err_idx = out_res_layout
+        .resolve_variant_index(&EdnTag::new("err"), None)
+        .ok_or_else(|| PerceusCodegenError::new(cg.owner, "Result<T, String> missing `:err`"))? as i32;
+
+      cg.emit_expr(&args[0])?;
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_json_parse_entry));
+      let parse_res = cg.alloc_local(ValType::I32);
+      let payload = cg.alloc_local(ValType::I32);
+      let out_res = cg.alloc_local(ValType::I32);
+      cg.emit(Instruction::LocalTee(parse_res));
+      cg.emit(Instruction::I32Load(mem_i32(8)));
+      cg.emit(Instruction::I32Const(jv_ok_idx));
+      cg.emit(Instruction::I32Eq);
+      cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
+      cg.block_depth += 1;
+      {
+        cg.emit(Instruction::LocalGet(parse_res));
+        cg.emit(Instruction::I32Load(mem_i32(EnumLayout::payload_offset(0))));
+        cg.emit(Instruction::LocalTee(payload));
+        cg.emit(Instruction::Call(FN_RC_DUP));
+        cg.emit(Instruction::LocalGet(parse_res));
+        cg.emit(Instruction::Call(FN_RC_DROP));
+        cg.emit(Instruction::LocalGet(payload));
+        cg.emit_raw(Instruction::Call(dec_entry_idx));
+      }
+      cg.emit(Instruction::Else);
+      {
+        cg.emit(Instruction::LocalGet(parse_res));
+        cg.emit(Instruction::I32Load(mem_i32(EnumLayout::payload_offset(0))));
+        cg.emit(Instruction::LocalTee(payload));
+        cg.emit(Instruction::Call(FN_RC_DUP));
+        cg.emit(Instruction::LocalGet(parse_res));
+        cg.emit(Instruction::Call(FN_RC_DROP));
+        cg.emit(Instruction::I32Const(out_res_layout.total_bytes));
+        cg.emit(Instruction::Call(FN_ALLOC));
+        cg.emit(Instruction::LocalTee(out_res));
+        cg.emit(Instruction::I32Const(out_res_layout.kind_and_size));
+        cg.emit(Instruction::I32Store(mem_i32(4)));
+        cg.emit(Instruction::LocalGet(out_res));
+        cg.emit(Instruction::I32Const(out_err_idx));
+        cg.emit(Instruction::I32Store(mem_i32(8)));
+        cg.emit(Instruction::LocalGet(out_res));
+        cg.emit(Instruction::LocalGet(payload));
+        cg.emit(Instruction::I32Store(mem_i32(EnumLayout::payload_offset(0))));
+        cg.emit(Instruction::LocalGet(out_res));
+      }
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+      Ok(true)
+    }
+    CodecCoreIntrinsic::FormatJsonAs => {
+      cg.expect_arity(name, args, 2)?;
+      let val_eff = cg.effective_type(&args[0]);
+      emit_json_stringify_call(cg, &args[0], val_eff.as_ref(), false)?;
       Ok(true)
     }
     CodecCoreIntrinsic::DecodeMapAs { unwrap } => {

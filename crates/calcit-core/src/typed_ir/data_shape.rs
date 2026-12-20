@@ -47,6 +47,9 @@ pub(super) fn lower_data_shape_syntax_expr(
     CalcitSyntax::ParseCirruEdnAs | CalcitSyntax::TryParseCirruEdnAs => {
       DataShapeGraph::build(target_ty.as_ref(), default_ns).ok().map(Arc::new)
     }
+    CalcitSyntax::TryParseJsonAs | CalcitSyntax::FormatJsonAs => {
+      DataShapeGraph::build_for_json(target_ty.as_ref(), default_ns).ok().map(Arc::new)
+    }
     CalcitSyntax::DecodeMapAs | CalcitSyntax::TryDecodeMapAs => {
       DataShapeGraph::build_open(target_ty.as_ref(), default_ns).ok().map(Arc::new)
     }
@@ -67,6 +70,11 @@ pub(super) fn lower_data_shape_syntax_expr(
       "try-parse-cirru-edn-as",
       CalcitTypeAnnotation::core_result_type(resolved_target_ty, Arc::new(CalcitTypeAnnotation::String)),
     ),
+    CalcitSyntax::TryParseJsonAs => (
+      "try-parse-json-as",
+      CalcitTypeAnnotation::core_result_type(resolved_target_ty, Arc::new(CalcitTypeAnnotation::String)),
+    ),
+    CalcitSyntax::FormatJsonAs => ("format-json-as", Arc::new(CalcitTypeAnnotation::String)),
     CalcitSyntax::DecodeMapAs => ("decode-map-as", resolved_target_ty),
     CalcitSyntax::TryDecodeMapAs => (
       "try-decode-map-as",

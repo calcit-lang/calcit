@@ -3487,3 +3487,115 @@ fn perceus_wasm_edn_value_field_wire_decode_roundtrip_and_rejections() {
     "zero heap leaks after EdnValue wire decode roundtrip and rejections in WASM"
   );
 }
+
+#[test]
+fn perceus_wasm_typed_json_codecs_roundtrip_and_errors() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot_text = r#"
+{} (:about |) (:package |app.json) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.json/main!) (:mode :native) (:reload-fn 'app.json/main!)
+  :files $ {}
+    |app.json $ %{} 'FileEntry
+      :defs $ {}
+        'Status $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Status (:idle) (:running Number) (:failed String Number)
+          :examples $ []
+          :schema $ quote EnumDef
+        'Job $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Job (:id String) (:status Status) (:note (Option String)) (:tags (Set Tag)) (:scores (Map String Number))
+          :examples $ []
+          :schema $ quote StructDef
+        'run-test $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export run-test ()
+            let
+                j1 $ Job :id |j1 :status (Status :running 3) :note (Some |ok) :tags (#{} :fast :v2) :scores ({} (|a 10))
+                j2 $ Job :id |j2 :status (Status :idle) :note None :tags (#{} :cold) :scores ({})
+                j3 $ Job :id |j3 :status (Status :failed |io 500) :note None :tags (#{}) :scores ({})
+                w1 $ format-json-as j1 Job
+                w2 $ format-json-as j2 Job
+                w3 $ format-json-as j3 Job
+                ok1 $ if (= (Result :ok j1) (try-parse-json-as w1 Job)) 1 0
+                ok2 $ if (= (Result :ok j2) (try-parse-json-as w2 Job)) 2 0
+                ok3 $ if (= (Result :ok j3) (try-parse-json-as w3 Job)) 4 0
+                ok-omit $ if (= (Result :ok j2) (try-parse-json-as "|{\"id\":\"j2\",\"status\":\"idle\",\"tags\":[\"cold\"],\"scores\":{}}" Job)) 8 0
+                res-wire $ format-json-as (Result :ok 42) (Result Number String)
+                ok-res $ if (= (Result :ok (Result :ok 42)) (try-parse-json-as res-wire (Result Number String))) 16 0
+                err-syn $ if (result:err? (try-parse-json-as "|{bad" Job)) 32 0
+                err-miss $ if (result:err? (try-parse-json-as "|{\"status\":\"idle\",\"tags\":[],\"scores\":{}}" Job)) 64 0
+                err-extra $ if (result:err? (try-parse-json-as "|{\"id\":\"j2\",\"status\":\"idle\",\"tags\":[],\"scores\":{},\"x\":1}" Job)) 128 0
+                err-arity $ if (result:err? (try-parse-json-as "|[\"running\",1,2]" Status)) 256 0
+                err-tag $ if (result:err? (try-parse-json-as "|\"nope\"" Status)) 512 0
+                err-dup $ if (result:err? (try-parse-json-as "|[1,1]" (Set Number))) 1024 0
+              &+ ok1 (&+ ok2 (&+ ok3 (&+ ok-omit (&+ ok-res (&+ err-syn (&+ err-miss (&+ err-extra (&+ err-arity (&+ err-tag err-dup)))))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            do (run-test) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.json
+"#;
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot edn");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "test.cirru").expect("load snapshot");
+  let core_snap = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core_snap.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["app.json".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  drop(preprocess::take_advisories());
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for def in ["Status", "Job", "run-test", "main!"] {
+    preprocess::ensure_ns_def_compiled("app.json", def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess app.json/{def} failed: {e}"));
+  }
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let typed = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to TypedProgram");
+  let wasm_bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("app.json".to_owned(), "main!".to_owned())),
+      wasi: false,
+      boundary: WasmBoundary::Component,
+      world: WasiWorld::Command,
+      emit_core: true,
+      ..Default::default()
+    },
+  )
+  .expect("emit Perceus WASM module for typed JSON codecs");
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile WASM module");
+  let mut store = Store::new(&engine, ());
+  let linker = Linker::new(&engine);
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate WASM module");
+  let run_test = instance
+    .get_typed_func::<(), f64>(&mut store, "run-test")
+    .expect("get run-test export");
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("get __perceus_live_allocs export");
+
+  // 1 + 2 + 4 + 8 + 16 + 32 + 64 + 128 + 256 + 512 + 1024 = 2047
+  assert_eq!(run_test.call(&mut store, ()).expect("call run-test"), 2047.0);
+  assert_eq!(
+    live_allocs.call(&mut store, ()).expect("call __perceus_live_allocs"),
+    0,
+    "zero heap leaks after typed JSON codec roundtrip and rejections in WASM"
+  );
+}

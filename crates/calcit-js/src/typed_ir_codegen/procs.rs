@@ -417,7 +417,16 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     ("&method-spread", [m, rest @ ..]) if !rest.is_empty() => format!("$methodSpread({m}, {})", rest.join(", ")),
     ("&apply-proc", [p, rest @ ..]) if !rest.is_empty() => format!("$applyProc({p}, {})", rest.join(", ")),
     ("&list:apply", [xs, f]) => format!("$listApply({xs}, {f})"),
-    ("parse-cirru-edn-as" | "try-parse-cirru-edn-as" | "decode-map-as" | "try-decode-map-as" | "encode-map-as", [v, shape]) => {
+    (
+      "parse-cirru-edn-as"
+      | "try-parse-cirru-edn-as"
+      | "try-parse-json-as"
+      | "format-json-as"
+      | "decode-map-as"
+      | "try-decode-map-as"
+      | "encode-map-as",
+      [v, shape],
+    ) => {
       if let Some(TypedExpr {
         kind: TypedExprKind::Literal(TypedLiteral::Str(shape_json)),
         ..
@@ -430,6 +439,8 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
       let helper = match def {
         "parse-cirru-edn-as" => "$parseCirruEdnAs",
         "try-parse-cirru-edn-as" => "$tryParseCirruEdnAs",
+        "try-parse-json-as" => "$tryParseJsonAs",
+        "format-json-as" => "$formatJsonAs",
         "decode-map-as" => "$decodeMapAs",
         "try-decode-map-as" => "$tryDecodeMapAs",
         _ => "$encodeMapAs",

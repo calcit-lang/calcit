@@ -4920,6 +4920,273 @@ function $encodeMapAs(val, shapeJson) {
   return $encodeWithNode(val, g.root, g.nodes);
 }
 
+function $jsonPlainKind(v) {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "array";
+  return typeof v;
+}
+
+function $decodeJsonWithNode(rawVal, nodeIdx, nodes, path, depth = 0) {
+  if (depth > 1024) throw new $DecodeDepthError(`${path}: JSON decode nesting exceeds 1024`);
+  const node = nodes[nodeIdx];
+  switch (node.k) {
+    case "nil":
+      if (rawVal === null) return null;
+      throw new Error(`${path}: expected null, got ${$jsonPlainKind(rawVal)}`);
+    case "bool":
+      if (typeof rawVal === "boolean") return rawVal;
+      throw new Error(`${path}: expected bool, got ${$jsonPlainKind(rawVal)}`);
+    case "number":
+      if (typeof rawVal === "number" && Number.isFinite(rawVal)) return rawVal;
+      throw new Error(`${path}: expected number, got ${$jsonPlainKind(rawVal)}`);
+    case "numeric":
+      if (typeof rawVal === "number" && $numberFits(rawVal, node.kind)) return rawVal;
+      throw new Error(`${path}: expected ${node.kind}, got ${$jsonPlainKind(rawVal)}`);
+    case "string":
+      if (typeof rawVal === "string") return rawVal;
+      throw new Error(`${path}: expected string, got ${$jsonPlainKind(rawVal)}`);
+    case "tag":
+      if (typeof rawVal === "string") return Symbol.for(":" + rawVal);
+      throw new Error(`${path}: expected tag string, got ${$jsonPlainKind(rawVal)}`);
+    case "map_option": {
+      if (rawVal === null) return $none;
+      return $some($decodeJsonWithNode(rawVal, node.inner, nodes, path, depth + 1));
+    }
+    case "list": {
+      if (!Array.isArray(rawVal)) throw new Error(`${path}: expected array for list, got ${$jsonPlainKind(rawVal)}`);
+      return rawVal.map((el, i) => $decodeJsonWithNode(el, node.inner, nodes, `${path}[${i}]`, depth + 1));
+    }
+    case "tuple": {
+      if (!Array.isArray(rawVal)) throw new Error(`${path}: expected array for tuple, got ${$jsonPlainKind(rawVal)}`);
+      if (rawVal.length !== node.slots.length) {
+        throw new Error(`${path}: expected tuple of ${node.slots.length} items, got ${rawVal.length}`);
+      }
+      return node.slots.map((slotIdx, i) => $decodeJsonWithNode(rawVal[i], slotIdx, nodes, `${path}[${i}]`, depth + 1));
+    }
+    case "set": {
+      if (!Array.isArray(rawVal)) throw new Error(`${path}: expected array for set, got ${$jsonPlainKind(rawVal)}`);
+      const out = new Set();
+      for (let i = 0; i < rawVal.length; i++) {
+        const d = $decodeJsonWithNode(rawVal[i], node.inner, nodes, `${path}[${i}]`, depth + 1);
+        if ($setHas(out, d)) throw new Error(`${path}: duplicate decoded set value`);
+        out.add(d);
+      }
+      return out;
+    }
+    case "map": {
+      if (rawVal === null || typeof rawVal !== "object" || Array.isArray(rawVal)) {
+        throw new Error(`${path}: expected object for map, got ${$jsonPlainKind(rawVal)}`);
+      }
+      const keyNode = nodes[node.key];
+      const out = new Map();
+      for (const [k, v] of Object.entries(rawVal)) {
+        let dk;
+        if (keyNode?.k === "string") {
+          dk = k;
+        } else if (keyNode?.k === "tag") {
+          dk = Symbol.for(":" + k);
+        } else {
+          throw new Error(`${path}: JSON object keys must be String or Tag`);
+        }
+        const dv = $decodeJsonWithNode(v, node.value, nodes, `${path}.${k}`, depth + 1);
+        out.set(dk, dv);
+      }
+      return out;
+    }
+    case "struct": {
+      if (rawVal === null || typeof rawVal !== "object" || Array.isArray(rawVal)) {
+        throw new Error(`${path}: expected object for struct ${node.id}, got ${$jsonPlainKind(rawVal)}`);
+      }
+      const expectedFields = new Set(node.fields.map(([fName]) => fName));
+      for (const k of Object.keys(rawVal)) {
+        if (!expectedFields.has(k)) {
+          throw new Error(`${path}: struct ${node.id} has unknown field :${k}`);
+        }
+      }
+      const out = { __struct: node.id };
+      for (const [fName, fTy] of node.fields) {
+        if (!Object.prototype.hasOwnProperty.call(rawVal, fName)) {
+          if (nodes[fTy]?.k === "map_option") {
+            Object.defineProperty(out, fName, { value: $none, enumerable: true, configurable: true, writable: true });
+            continue;
+          }
+          throw new Error(`${path}: struct ${node.id} is missing required field :${fName}`);
+        }
+        const d = $decodeJsonWithNode(rawVal[fName], fTy, nodes, `${path}.${fName}`, depth + 1);
+        Object.defineProperty(out, fName, { value: d, enumerable: true, configurable: true, writable: true });
+      }
+      return Object.freeze(out);
+    }
+    case "enum": {
+      if (node.id === "calcit.core/JsonValue") {
+        return $fromJsonPlainToJsonValue(rawVal);
+      }
+      if (typeof rawVal === "string") {
+        const spec = node.variants.find((vr) => vr[0] === rawVal);
+        if (!spec) throw new Error(`${path}: enum ${node.id} has no variant :${rawVal}`);
+        if (spec[1].length !== 0) {
+          throw new Error(`${path}: enum ${node.id} variant :${rawVal} expects ${spec[1].length} payload(s), got 0`);
+        }
+        return Object.freeze({ __enum: node.id, tag: rawVal, fields: [] });
+      }
+      if (Array.isArray(rawVal)) {
+        if (rawVal.length === 0 || typeof rawVal[0] !== "string") {
+          throw new Error(`${path}: enum ${node.id} array must start with a variant tag string`);
+        }
+        const tag = rawVal[0];
+        const spec = node.variants.find((vr) => vr[0] === tag);
+        if (!spec) throw new Error(`${path}: enum ${node.id} has no variant :${tag}`);
+        if (rawVal.length !== 1 + spec[1].length) {
+          throw new Error(`${path}: enum ${node.id} variant :${tag} expects ${spec[1].length} payload(s), got ${rawVal.length - 1}`);
+        }
+        const fields = spec[1].map((pIdx, i) => $decodeJsonWithNode(rawVal[i + 1], pIdx, nodes, `${path}.payload[${i}]`, depth + 1));
+        return Object.freeze({ __enum: node.id, tag, fields });
+      }
+      throw new Error(`${path}: expected string or array for enum ${node.id}, got ${$jsonPlainKind(rawVal)}`);
+    }
+    case "union": {
+      let firstErr = null;
+      for (const mIdx of node.members) {
+        try {
+          return $decodeJsonWithNode(rawVal, mIdx, nodes, path, depth + 1);
+        } catch (err) {
+          if (err instanceof $DecodeDepthError) throw err;
+          if (!firstErr) firstErr = err;
+        }
+      }
+      if (firstErr) throw firstErr;
+      throw new Error(`${path}: value did not match any union arm of ${node.name}`);
+    }
+    default:
+      throw new Error(`${path}: unsupported JSON DataShape node kind: ${node?.k}`);
+  }
+}
+
+function $encodeJsonWithNode(val, nodeIdx, nodes, path, depth = 0) {
+  if (depth > 1024) throw new Error(`${path}: JSON encode nesting exceeds 1024`);
+  const node = nodes[nodeIdx];
+  switch (node.k) {
+    case "nil":
+      if (val !== null) throw new Error(`${path}: expected nil, got ${$typeLabel(val)}`);
+      return null;
+    case "bool":
+      if (typeof val !== "boolean") throw new Error(`${path}: expected bool, got ${$typeLabel(val)}`);
+      return val;
+    case "number":
+      if (typeof val !== "number" || !Number.isFinite(val)) {
+        throw new Error(`${path}: format-json-as cannot encode number: ${val}`);
+      }
+      return val;
+    case "numeric":
+      if (typeof val !== "number" || !$numberFits(val, node.kind)) {
+        throw new Error(`${path}: expected ${node.kind}, got ${$typeLabel(val)}`);
+      }
+      return val;
+    case "string":
+      if (typeof val !== "string") throw new Error(`${path}: expected string, got ${$typeLabel(val)}`);
+      return val;
+    case "tag":
+      if (typeof val !== "symbol") throw new Error(`${path}: expected tag, got ${$typeLabel(val)}`);
+      return (Symbol.keyFor(val) ?? String(val)).replace(/^:/, "");
+    case "map_option": {
+      if ($isEnum(val) && val.__enum === "calcit.core/Option") {
+        if (val.tag === "none") return null;
+        if (val.tag === "some") return $encodeJsonWithNode(val.fields[0], node.inner, nodes, path, depth + 1);
+      }
+      throw new Error(`${path}: expected Option, got ${$typeLabel(val)}`);
+    }
+    case "list":
+      if (!Array.isArray(val)) throw new Error(`${path}: expected list, got ${$typeLabel(val)}`);
+      return val.map((el, i) => $encodeJsonWithNode(el, node.inner, nodes, `${path}[${i}]`, depth + 1));
+    case "tuple":
+      if (!Array.isArray(val) || val.length !== node.slots.length) {
+        throw new Error(`${path}: expected tuple of ${node.slots.length} items`);
+      }
+      return node.slots.map((slotIdx, i) => $encodeJsonWithNode(val[i], slotIdx, nodes, `${path}[${i}]`, depth + 1));
+    case "set":
+      if (!(val instanceof Set)) throw new Error(`${path}: expected set, got ${$typeLabel(val)}`);
+      return Array.from(val, (el) => $encodeJsonWithNode(el, node.inner, nodes, `${path}.item`, depth + 1));
+    case "map": {
+      if (!(val instanceof Map)) throw new Error(`${path}: expected map, got ${$typeLabel(val)}`);
+      const keyNode = nodes[node.key];
+      const out = {};
+      for (const [k, v] of val) {
+        let keyStr;
+        if (keyNode?.k === "string" && typeof k === "string") {
+          keyStr = k;
+        } else if (keyNode?.k === "tag" && typeof k === "symbol") {
+          keyStr = (Symbol.keyFor(k) ?? String(k)).replace(/^:/, "");
+        } else {
+          throw new Error(`${path}: JSON object keys must be String or Tag`);
+        }
+        Object.defineProperty(out, keyStr, {
+          value: $encodeJsonWithNode(v, node.value, nodes, `${path}.${keyStr}`, depth + 1),
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
+      return out;
+    }
+    case "struct": {
+      if (!$isStruct(val)) throw new Error(`${path}: expected struct ${node.id}, got ${$typeLabel(val)}`);
+      const out = {};
+      for (const [fName, fTy] of node.fields) {
+        Object.defineProperty(out, fName, {
+          value: $encodeJsonWithNode(val[fName], fTy, nodes, `${path}.${fName}`, depth + 1),
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
+      return out;
+    }
+    case "enum": {
+      if (!$isEnum(val)) throw new Error(`${path}: expected enum ${node.id}, got ${$typeLabel(val)}`);
+      if (node.id === "calcit.core/JsonValue") {
+        return $toJsonPlain(val);
+      }
+      const spec = node.variants.find((vr) => vr[0] === val.tag);
+      if (!spec) throw new Error(`${path}: unknown enum variant :${val.tag}`);
+      if (spec[1].length === 0) return val.tag;
+      return [val.tag, ...spec[1].map((pIdx, i) => $encodeJsonWithNode(val.fields[i], pIdx, nodes, `${path}.payload[${i}]`, depth + 1))];
+    }
+    case "union": {
+      const candidates = $unionCandidates(node.members, nodes, val, false);
+      for (const cand of candidates) {
+        try {
+          return $encodeJsonWithNode(val, cand, nodes, path, depth + 1);
+        } catch (_) {}
+      }
+      throw new Error(`${path}: value did not match any union arm of ${node.name}`);
+    }
+    default:
+      throw new Error(`${path}: unsupported JSON DataShape node kind: ${node?.k}`);
+  }
+}
+
+function $tryParseJsonAs(raw, shapeJson) {
+  try {
+    if (typeof raw !== "string") return $err(`try-parse-json-as expected String input, got ${$toStr(raw)}`);
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (parseErr) {
+      return $err(`try-parse-json-as failed at $: invalid JSON syntax: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`);
+    }
+    const g = $loadShapeGraph(shapeJson);
+    return $ok($decodeJsonWithNode(parsed, g.root, g.nodes, "$", 0));
+  } catch (err) {
+    return $err(`try-parse-json-as failed at ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function $formatJsonAs(val, shapeJson) {
+  const g = $loadShapeGraph(shapeJson);
+  const plain = $encodeJsonWithNode(val, g.root, g.nodes, "$", 0);
+  return JSON.stringify(plain);
+}
+
 function $destructList(xs) {
   if (xs.length === 0) {
     return Object.freeze({ __enum: "calcit.core/ListDestruct", tag: "none", fields: [] });

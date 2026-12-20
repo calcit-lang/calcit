@@ -80,6 +80,56 @@ pub(super) fn eval_encode_map_as_intrinsic(args: &[Calcit], call_stack: &CallSta
   })
 }
 
+pub(super) fn eval_parse_json_as_intrinsic(args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  if args.len() != 2 {
+    return Err(native_typed_ir_err(
+      CalcitErrKind::Arity,
+      format!("try-parse-json-as expected 2 arguments, got {}", args.len()),
+      call_stack,
+    ));
+  }
+  let Calcit::Str(text) = &args[0] else {
+    return Err(CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Type,
+      format!(
+        "try-parse-json-as expected a string, got :{}",
+        crate::calcit::brief_type_of_value(&args[0])
+      ),
+      call_stack,
+      None,
+    ));
+  };
+  let graph = parse_shape_arg(&args[1], "try-parse-json-as", call_stack)?;
+  crate::data::json_codec::parse_json_as(&graph, text.as_ref()).map_err(|error| {
+    CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Type,
+      format!("try-parse-json-as failed at {}: {}", error.path, error.message),
+      call_stack,
+      None,
+    )
+  })
+}
+
+pub(super) fn eval_format_json_as_intrinsic(args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  if args.len() != 2 {
+    return Err(native_typed_ir_err(
+      CalcitErrKind::Arity,
+      format!("format-json-as expected 2 arguments, got {}", args.len()),
+      call_stack,
+    ));
+  }
+  let graph = parse_shape_arg(&args[1], "format-json-as", call_stack)?;
+  let formatted = crate::data::json_codec::format_json_as(&graph, &args[0]).map_err(|error| {
+    CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Type,
+      format!("format-json-as failed at {}: {}", error.path, error.message),
+      call_stack,
+      None,
+    )
+  })?;
+  Ok(Calcit::new_str(formatted))
+}
+
 fn parse_shape_arg(arg: &Calcit, intrinsic_name: &str, call_stack: &CallStackList) -> Result<DataShapeGraph, CalcitErr> {
   if let Some(handle) = DataShapeGraph::from_calcit_handle(arg) {
     return Ok(handle.as_ref().clone());

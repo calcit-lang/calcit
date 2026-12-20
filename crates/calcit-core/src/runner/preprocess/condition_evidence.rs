@@ -487,7 +487,11 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
         .all(|item| quoted_preserves_locals(item, scope, aliases, remaining, depth + 1, active, incomplete)),
     ),
     Some(Calcit::Syntax(
-      CalcitSyntax::DecodeMapAs | CalcitSyntax::EncodeMapAs | CalcitSyntax::AnyBox | CalcitSyntax::AnyDowncast,
+      CalcitSyntax::DecodeMapAs
+      | CalcitSyntax::EncodeMapAs
+      | CalcitSyntax::FormatJsonAs
+      | CalcitSyntax::AnyBox
+      | CalcitSyntax::AnyDowncast,
       _,
     )) => Outcomes::unknown(items.get(1).is_some_and(|input| {
       visit::<EFFECTS_ONLY, PORTABLE>(input, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals()
@@ -495,7 +499,7 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
     Some(Calcit::Syntax(CalcitSyntax::Defref, _)) => Outcomes::unknown(items.get(2).is_some_and(|initial| {
       visit::<EFFECTS_ONLY, PORTABLE>(initial, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals()
     })),
-    Some(Calcit::Syntax(CalcitSyntax::TryDecodeMapAs, _)) => Outcomes::unknown(
+    Some(Calcit::Syntax(CalcitSyntax::TryDecodeMapAs | CalcitSyntax::TryParseJsonAs, _)) => Outcomes::unknown(
       // The decoder builds both Result outcomes directly; only its input can run code.
       items.get(1).is_some_and(|input| {
         visit::<EFFECTS_ONLY, PORTABLE>(input, scope, aliases, remaining, depth + 1, active, incomplete).preserves_locals()

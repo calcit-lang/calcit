@@ -12442,6 +12442,22 @@
                   fn (error)
                     &str:includes? (str error) |expected
               :tags $ #{} :core :unit
+        'format-json-as $ %{} 'CodeEntry
+          :doc "|把满足目标闭合类型的 Calcit 值一步序列化为 JSON String，与 try-parse-json-as 形成可往返（round-trip）的强类型 JSON 编解码对。结构体编码为 JSON 对象，Option :none 编码为 null、Option :some x 编码为 x，零载荷枚举编码为变体名字符串、带载荷枚举编码为 [\"variant\", p0, ...]，List/Tuple/Set 编码为数组，Tag 编码为字符串。编译期检查值类型匹配与可 JSON 编码的闭合 shape，拒绝 Dynamic、Symbol、Unit、Buffer、CirruQuote、Ref 及非 String/Tag 键 Map。语法：format-json-as value TypeExpr。"
+          :code $ quote $ def format-json-as &runtime-implementation
+          :examples $ []
+            quote $ format-json-as ([] 1 2) (List Number)
+            quote $ format-json-as (Result :ok 42) (Result Number String)
+          :schema $ quote $ Fn T Syntax (-> String) (:generics T)
+          :tags $ #{} :builtin :data :syntax
+          :tests $ [] $ %{} 'TestEntry (:name |format-contract)
+            :code $ quote $ do
+              assert-type
+                format-json-as ([] 1 2) (List Number)
+                , String
+              assert= "|{\"kind\":\"wire\"}" $ format-json-as (RuntimeMapMeta :kind :wire) RuntimeMapMeta
+              assert= "|[\"ok\",\"done\"]" $ format-json-as (Result :ok |done) (Result String Number)
+            :tags $ #{} :core :unit
         'format-to-cirru $ %{} 'CodeEntry
           :doc "|internal function for formatting to Cirru syntax\nSyntax: (format-to-cirru value)\nParams: value (any)\nReturns: string in Cirru format\nConverts Calcit data structures to Cirru-style string representation"
           :code $ quote &runtime-implementation
@@ -18875,6 +18891,126 @@
                   "|a\n  b\n  , c" .parse-cirru-list
                 assert= true $ result:err? $ "|a (b" .parse-cirru-list
               :tags $ #{} :core :parse-boundary :unit
+        'try-parse-json-as $ %{} 'CodeEntry
+          :doc "|把 JSON 文本按编译期推导的闭合 DataShapeGraph 严格解析为目标类型，返回 Result<T, String>。运行时 JSON 语法错误或字段/类型/枚举变体/集合去重校验失败返回 :err；非 JSON 可表示类型（Dynamic、Symbol、Unit、Buffer、CirruQuote、Ref、非 String/Tag 键 Map、Option<Option<T>>、Option<Nil>）在编译期以 E_CODEC_DERIVE 拒绝。Native、JavaScript 与 WASM/WASI 共享一致语义（WASM 暂不支持 Union）。语法：try-parse-json-as text TypeExpr。"
+          :code $ quote $ def try-parse-json-as &runtime-implementation
+          :examples $ []
+            quote $ try-parse-json-as |[1,2] $ List Number
+            quote $ try-parse-json-as "|[1,\"bad\"]" $ List Number
+          :schema $ quote $ Fn String Syntax
+            -> $ Result T String
+            :generics T
+          :tags $ #{} :builtin :data :syntax
+          :tests $ []
+            %{} 'TestEntry (:name |result-contract)
+              :code $ quote $ do
+                assert= true $ result:ok? $ try-parse-json-as |[1,2] (List Number)
+                assert= true $ result:err? $ try-parse-json-as "|[1,\"bad\"]" (List Number)
+                assert= true $ result:err? $ try-parse-json-as |{invalid (List Number)
+                assert-type
+                  try-parse-json-as |[1,2] $ List Number
+                  Result (List Number) String
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |roundtrip-primitives-and-collections)
+              :code $ quote $ let
+                  s-nil $ format-json-as nil Nil
+                  s-bool $ format-json-as true Bool
+                  s-num $ format-json-as 42 Number
+                  s-str $ format-json-as |hello String
+                  s-tag $ format-json-as :ready Tag
+                  s-list $ format-json-as ([] 1 2 3) (List Number)
+                  s-tuple $ format-json-as ([] |a 7 true) (Tuple String Number Bool)
+                  s-set $ format-json-as (#{} 1 2 3) (Set Number)
+                  s-smap $ format-json-as
+                    {} (|a 1) (|b 2)
+                    Map String Number
+                  s-tmap $ format-json-as
+                    {} (:k1 |v1) (:k2 |v2)
+                    Map Tag String
+                  s-some $ format-json-as (Some |ok) (Option String)
+                  s-none $ format-json-as None $ Option String
+                  s-res-ok $ format-json-as (Result :ok 99) (Result Number String)
+                  s-res-err $ format-json-as (Result :err |boom) (Result Number String)
+                assert= |null s-nil
+                assert= |true s-bool
+                assert= |42 s-num
+                assert= "|\"hello\"" s-str
+                assert= "|\"ready\"" s-tag
+                assert= |[1,2,3] s-list
+                assert= |null s-none
+                assert= "|\"ok\"" s-some
+                assert= "|[\"ok\",99]" s-res-ok
+                assert= "|[\"err\",\"boom\"]" s-res-err
+                assert= (Result :ok nil) (try-parse-json-as s-nil Nil)
+                assert= (Result :ok true) (try-parse-json-as s-bool Bool)
+                assert= (Result :ok 42) (try-parse-json-as s-num Number)
+                assert= (Result :ok |hello) (try-parse-json-as s-str String)
+                assert= (Result :ok :ready) (try-parse-json-as s-tag Tag)
+                assert=
+                  Result :ok $ [] 1 2 3
+                  try-parse-json-as s-list $ List Number
+                assert=
+                  Result :ok $ [] |a 7 true
+                  try-parse-json-as s-tuple $ Tuple String Number Bool
+                assert=
+                  Result :ok $ #{} 1 2 3
+                  try-parse-json-as s-set $ Set Number
+                assert=
+                  Result :ok $ {} (|a 1) (|b 2)
+                  try-parse-json-as s-smap $ Map String Number
+                assert=
+                  Result :ok $ {} (:k1 |v1) (:k2 |v2)
+                  try-parse-json-as s-tmap $ Map Tag String
+                assert=
+                  Result :ok $ Some |ok
+                  try-parse-json-as s-some $ Option String
+                assert= (Result :ok None)
+                  try-parse-json-as s-none $ Option String
+                assert=
+                  Result :ok $ Result :ok 99
+                  try-parse-json-as s-res-ok $ Result Number String
+                assert=
+                  Result :ok $ Result :err |boom
+                  try-parse-json-as s-res-err $ Result Number String
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |roundtrip-nested-struct-and-option)
+              :code $ quote $ let
+                  meta $ RuntimeMapMeta :kind :json
+                  full $ RuntimeMapResponse :code 200 :message (Some |ok) :body
+                    {} $ :env :prod
+                    , :meta $ Some meta
+                  sparse $ RuntimeMapResponse :code 204 :message None :body
+                    {} $ :env :dev
+                    , :meta None
+                  wire-full $ format-json-as full $ RuntimeMapResponse (Map Tag Tag)
+                  wire-sparse $ format-json-as sparse $ RuntimeMapResponse (Map Tag Tag)
+                  omitted-opt $ try-parse-json-as "|{\"code\":204,\"body\":{\"env\":\"dev\"}}" $ RuntimeMapResponse (Map Tag Tag)
+                  jv-val $ JsonValue :object $ {}
+                    |k $ JsonValue :number 7
+                  wire-jv $ format-json-as jv-val JsonValue
+                assert= (Result :ok full)
+                  try-parse-json-as wire-full $ RuntimeMapResponse $ Map Tag Tag
+                assert= (Result :ok sparse)
+                  try-parse-json-as wire-sparse $ RuntimeMapResponse $ Map Tag Tag
+                assert= (Result :ok sparse) omitted-opt
+                assert= (Result :ok jv-val) (try-parse-json-as wire-jv JsonValue)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |error-paths)
+              :code $ quote $ do
+                assert= true $ result:err? $ try-parse-json-as |not-json Number
+                assert= true $ result:err? $ try-parse-json-as "|{\"body\":{\"env\":\"dev\"}}"
+                  RuntimeMapResponse $ Map Tag Tag
+                assert= true $ result:err? $ try-parse-json-as "|{\"code\":200,\"body\":{\"env\":\"dev\"},\"extra\":1}"
+                  RuntimeMapResponse $ Map Tag Tag
+                assert= true $ result:err? $ try-parse-json-as "|{\"code\":\"bad\",\"body\":{\"env\":\"dev\"}}"
+                  RuntimeMapResponse $ Map Tag Tag
+                assert= true $ result:err? $ try-parse-json-as "|[\"unknown\",1]" (Result Number String)
+                assert= true $ result:err? $ try-parse-json-as "|[\"ok\",1,2]" (Result Number String)
+                assert= true $ result:err? $ try-parse-json-as "|\"ok\"" (Result Number String)
+                assert= true $ result:err? $ try-parse-json-as |[1,1] (Set Number)
+                assert= true $ result:err? $ try-parse-json-as |[128] (List Int8)
+                assert= true $ result:err? $ try-parse-json-as |[1] (Tuple Number String)
+              :tags $ #{} :core :unit
         'try-read-dir $ %{} 'CodeEntry
           :doc "|Compatibility function that lists a directory String as Result<List<String>,String>. Omit the trailing Option<Bool> for non-recursive listing, or pass Option :some true for recursion. New code should use FsPath .read-dir or .walk-dir. Native is supported; JavaScript requires a host read_dir injection. WASI supports non-recursive reads and returns E_WASM_CAPABILITY for dynamic recursive requests; core WASM does not support file effects."
           :code $ quote $ defn try-read-dir (path recursive?)

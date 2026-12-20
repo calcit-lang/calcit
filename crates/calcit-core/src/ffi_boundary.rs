@@ -107,6 +107,8 @@ impl CalcitSyntax {
       | Self::UnsafeCoerce
       | Self::ParseCirruEdnAs
       | Self::TryParseCirruEdnAs
+      | Self::TryParseJsonAs
+      | Self::FormatJsonAs
       | Self::DecodeMapAs
       | Self::TryDecodeMapAs
       | Self::EncodeMapAs

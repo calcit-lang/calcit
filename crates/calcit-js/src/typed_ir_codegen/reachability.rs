@@ -208,7 +208,13 @@ pub(super) fn collect_type_owner_namespaces_in_expr(expr: &TypedExpr, program: &
       if callee_ns.as_ref() == CORE_NS
         && matches!(
           callee_def.as_ref(),
-          "decode-map-as" | "try-decode-map-as" | "parse-cirru-edn-as" | "try-parse-cirru-edn-as" | "encode-map-as"
+          "decode-map-as"
+            | "try-decode-map-as"
+            | "parse-cirru-edn-as"
+            | "try-parse-cirru-edn-as"
+            | "try-parse-json-as"
+            | "format-json-as"
+            | "encode-map-as"
         )
         && let Some(TypedExpr {
           kind: TypedExprKind::Literal(TypedLiteral::Str(shape_json)),

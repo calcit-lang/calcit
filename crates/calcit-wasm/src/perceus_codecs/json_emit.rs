@@ -1131,6 +1131,9 @@ pub(super) fn build_fn_json_serializer(
   }
 
   match ty {
+    CalcitTypeAnnotation::Never => {
+      f.instruction(&Instruction::Unreachable);
+    }
     CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Unit => {
       emit_push_rodata_lit(&mut f, env.registry, plan.fn_sb_push_bytes, 0, b"null");
     }

@@ -1644,6 +1644,44 @@ fn scan_core_codec_op(
       };
       register_edn_shape_decoder(owner, shape_json.as_ref(), plan, registry)?;
     }
+    "try-parse-json-as" => {
+      let Some(PerceusExprKind::Literal(TypedLiteral::Str(shape_json))) = args.get(1).map(|a| &a.kind) else {
+        return Err(PerceusCodegenError::new(
+          owner,
+          "`try-parse-json-as` requires a static DataShape descriptor literal",
+        ));
+      };
+      let graph = parse_shape_graph_json(shape_json.as_ref()).map_err(|msg| PerceusCodegenError::new(owner, msg))?;
+      if graph.nodes.iter().any(|n| matches!(n, ShapeNode::Union { .. })) {
+        return Err(PerceusCodegenError::new(
+          owner,
+          "E_WASM_TARGET: `try-parse-json-as` does not yet support Union types in WASM",
+        ));
+      }
+      plan.uses_json_parse = true;
+      let jv_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/JsonValue"), Arc::new(Vec::new()));
+      register_map_shape_decoder_graph(owner, &jv_ty, shape_json.as_ref(), graph, plan, registry)?;
+    }
+    "format-json-as" => {
+      let Some(input_arg) = args.first() else {
+        return Err(PerceusCodegenError::new(owner, "`format-json-as` requires a value argument"));
+      };
+      let Some(PerceusExprKind::Literal(TypedLiteral::Str(shape_json))) = args.get(1).map(|a| &a.kind) else {
+        return Err(PerceusCodegenError::new(
+          owner,
+          "`format-json-as` requires a static DataShape descriptor literal",
+        ));
+      };
+      let graph = parse_shape_graph_json(shape_json.as_ref()).map_err(|msg| PerceusCodegenError::new(owner, msg))?;
+      if graph.nodes.iter().any(|n| matches!(n, ShapeNode::Union { .. })) {
+        return Err(PerceusCodegenError::new(
+          owner,
+          "E_WASM_TARGET: `format-json-as` does not yet support Union types in WASM",
+        ));
+      }
+      let val_eff = resolve_effective_expr_type(input_arg, local_types);
+      register_json_serializer_for_type(owner, &val_eff, false, plan, registry, 0)?;
+    }
     "try-decode-map-as" | "decode-map-as" => {
       let Some(input_arg) = args.first() else {
         return Err(PerceusCodegenError::new(owner, format!("`{name}` requires an input argument")));
