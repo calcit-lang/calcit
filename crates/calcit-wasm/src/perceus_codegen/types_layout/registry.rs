@@ -729,6 +729,20 @@ impl TypeRegistry {
           }
           return Some(format!("enum:{}[{}]", tmpl.base_key, encoded.join(",")));
         }
+        if let Some(union_def) = resolve_union_def(ty) {
+          if let Some(def_ref) = union_def.definition_ref() {
+            return Some(format!("union:{def_ref}"));
+          }
+          if let Ok(members) = union_def.checked_members() {
+            let mut keys = Vec::with_capacity(members.len());
+            for member in members {
+              keys.push(self.monomorphized_type_key(member.annotation.as_ref(), depth + 1)?);
+            }
+            keys.sort();
+            keys.dedup();
+            return Some(format!("union:{}[{}]", union_def.name.ref_str(), keys.join(",")));
+          }
+        }
         calcit_core::calcit::canonical_type_key(ty, None).ok()
       }
     }

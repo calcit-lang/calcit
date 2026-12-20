@@ -112,9 +112,9 @@ impl<'a> FnCodegen<'a> {
       self.emit_option_some_alloc(&opt_layout, val_tmp, val_vt);
       return Ok(());
     }
-    if expected_ty.resolve_to_union().is_some()
+    if resolve_union_def(expected_ty).is_some()
       && wasm_val_type(expected_ty) == ValType::I32
-      && actual_ty.resolve_to_union().is_none()
+      && resolve_union_def(actual_ty.as_ref()).is_none()
       && classify_ownership(actual_ty.as_ref()).is_scalar()
       && !matches!(actual_ty.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)
     {
@@ -361,9 +361,9 @@ impl<'a> FnCodegen<'a> {
           self.unbind_local(&local);
           return res;
         }
-        if init_eff.resolve_to_union().is_some()
+        if resolve_union_def(init_eff.as_ref()).is_some()
           && init_val_ty == ValType::I32
-          && bind_eff.resolve_to_union().is_none()
+          && resolve_union_def(bind_eff.as_ref()).is_none()
           && classify_ownership(bind_eff.as_ref()).is_scalar()
           && !matches!(bind_eff.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)
         {
@@ -383,9 +383,9 @@ impl<'a> FnCodegen<'a> {
           self.unbind_local(&local);
           return res;
         }
-        if bind_eff.resolve_to_union().is_some()
+        if resolve_union_def(bind_eff.as_ref()).is_some()
           && val_ty == ValType::I32
-          && init_eff.resolve_to_union().is_none()
+          && resolve_union_def(init_eff.as_ref()).is_none()
           && classify_ownership(init_eff.as_ref()).is_scalar()
           && !matches!(init_eff.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)
         {

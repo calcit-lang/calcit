@@ -724,7 +724,11 @@ impl<'a> FnCodegen<'a> {
           }
           self.emit(Instruction::LocalSet(eq_acc));
         } else {
-          if matches!(eff_0.as_ref(), CalcitTypeAnnotation::Dynamic) || matches!(eff_i.as_ref(), CalcitTypeAnnotation::Dynamic) {
+          if matches!(eff_0.as_ref(), CalcitTypeAnnotation::Dynamic)
+            || matches!(eff_i.as_ref(), CalcitTypeAnnotation::Dynamic)
+            || crate::perceus_codecs::is_nominal_named(eff_0.as_ref(), "EdnValue")
+              != crate::perceus_codecs::is_nominal_named(eff_i.as_ref(), "EdnValue")
+          {
             self.emit(Instruction::LocalGet(*loc_0));
             self.emit(Instruction::LocalGet(*loc_i));
             self.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
@@ -884,7 +888,11 @@ impl<'a> FnCodegen<'a> {
     self.emit_expr(&args[1])?;
     let b = self.alloc_set(rhs_ty);
 
-    if matches!(eff_a.as_ref(), CalcitTypeAnnotation::Dynamic) || matches!(eff_b.as_ref(), CalcitTypeAnnotation::Dynamic) {
+    if matches!(eff_a.as_ref(), CalcitTypeAnnotation::Dynamic)
+      || matches!(eff_b.as_ref(), CalcitTypeAnnotation::Dynamic)
+      || crate::perceus_codecs::is_nominal_named(eff_a.as_ref(), "EdnValue")
+        != crate::perceus_codecs::is_nominal_named(eff_b.as_ref(), "EdnValue")
+    {
       self.emit(Instruction::LocalGet(a));
       self.emit(Instruction::LocalGet(b));
       self.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));

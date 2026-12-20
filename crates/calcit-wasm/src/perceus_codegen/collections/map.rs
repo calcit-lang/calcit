@@ -111,11 +111,11 @@ impl<'a> FnCodegen<'a> {
     let v_val_ty = wasm_val_type(v_acc.as_ref());
     let mut evaluated: Vec<(u32, u32)> = Vec::with_capacity(entries.len());
     for &(k_expr, v_expr) in entries {
-      self.emit_expr(k_expr)?;
+      self.emit_expr_coerced(k_expr, k_acc.as_ref())?;
       let k_tmp = self.alloc_local(k_val_ty);
       self.emit(Instruction::LocalSet(k_tmp));
 
-      self.emit_expr(v_expr)?;
+      self.emit_expr_coerced(v_expr, v_acc.as_ref())?;
       let v_tmp = self.alloc_local(v_val_ty);
       self.emit(Instruction::LocalSet(v_tmp));
 
@@ -183,21 +183,22 @@ impl<'a> FnCodegen<'a> {
 
     let mut evaluated = Vec::with_capacity(kv_args.len() / 2);
     for pair in kv_args.as_chunks::<2>().0 {
-      self.emit_expr(&pair[0])?;
+      self.emit_expr_coerced(&pair[0], k_acc.as_ref())?;
       let k_tmp = self.alloc_local(k_val_ty);
       self.emit(Instruction::LocalSet(k_tmp));
 
       let v_eff = self.effective_type(&pair[1]);
       let v_expr_vt = wasm_val_type(v_eff.as_ref());
-      self.emit_expr(&pair[1])?;
       let v_tmp = self.alloc_local(v_val_ty);
       if v_expr_vt == ValType::I32 && v_val_ty == ValType::F64 {
+        self.emit_expr(&pair[1])?;
         let bx = self.alloc_local(ValType::I32);
         self.emit(Instruction::LocalTee(bx));
         self.emit(Instruction::F64Load(mem_f64(16)));
         self.emit(Instruction::LocalSet(v_tmp));
         self.emit_rc_drop(bx);
       } else {
+        self.emit_expr_coerced(&pair[1], v_acc.as_ref())?;
         self.emit(Instruction::LocalSet(v_tmp));
       }
 
@@ -236,7 +237,7 @@ impl<'a> FnCodegen<'a> {
 
     let mut k_tmps = Vec::with_capacity(key_exprs.len());
     for k_expr in key_exprs {
-      self.emit_expr(k_expr)?;
+      self.emit_expr_coerced(k_expr, k_acc.as_ref())?;
       let tmp = self.alloc_local(k_val_ty);
       self.emit(Instruction::LocalSet(tmp));
       k_tmps.push(tmp);
@@ -281,13 +282,13 @@ impl<'a> FnCodegen<'a> {
       .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
     let merged_k = merge_type_evidence(&raw_k, &key_eff);
     let k_val_ty = wasm_val_type(merged_k.as_ref());
-    let k_is_heap = effective_ownership(key_expr.ownership, merged_k.as_ref()).is_heap_managed();
+    let k_is_heap = classify_ownership(merged_k.as_ref()).is_heap_managed();
 
     self.emit_expr(map_expr)?;
     let map_tmp = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(map_tmp));
 
-    self.emit_expr(key_expr)?;
+    self.emit_expr_coerced(key_expr, merged_k.as_ref())?;
     let k_tmp = self.alloc_local(k_val_ty);
     self.emit(Instruction::LocalSet(k_tmp));
 
@@ -317,7 +318,7 @@ impl<'a> FnCodegen<'a> {
       .unwrap_or_else(|| (Arc::new(CalcitTypeAnnotation::Never), Arc::new(CalcitTypeAnnotation::Never)));
     let merged_k = merge_type_evidence(&raw_k, &key_eff);
     let k_val_ty = wasm_val_type(merged_k.as_ref());
-    let k_is_heap = effective_ownership(key_expr.ownership, merged_k.as_ref()).is_heap_managed();
+    let k_is_heap = classify_ownership(merged_k.as_ref()).is_heap_managed();
 
     let fallback_opt;
     let opt_ty = if expr_ty.is_option_type() && !contains_incomplete_type_slot(expr_ty) {
@@ -343,7 +344,7 @@ impl<'a> FnCodegen<'a> {
     let map_tmp = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(map_tmp));
 
-    self.emit_expr(key_expr)?;
+    self.emit_expr_coerced(key_expr, merged_k.as_ref())?;
     let k_tmp = self.alloc_local(k_val_ty);
     self.emit(Instruction::LocalSet(k_tmp));
 

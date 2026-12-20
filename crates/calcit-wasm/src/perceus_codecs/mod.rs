@@ -99,6 +99,7 @@ struct MapShapeDecoderSpec {
   child_val_decoder_key: Option<String>,
   child_node_decoders: HashMap<usize, String>,
   child_union_member_decoders: Vec<(usize, String)>,
+  child_union_val_decoders: HashMap<usize, Vec<(Arc<CalcitTypeAnnotation>, String)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -208,7 +209,7 @@ pub(crate) struct CodecModulePlan {
   map_encoders: BTreeMap<String, MapShapeEncoderSpec>,
 }
 
-fn is_nominal_named(ty: &CalcitTypeAnnotation, short_name: &str) -> bool {
+pub(crate) fn is_nominal_named(ty: &CalcitTypeAnnotation, short_name: &str) -> bool {
   if let Some(exp) = unwrap_schema_alias(ty) {
     return is_nominal_named(exp.as_ref(), short_name);
   }

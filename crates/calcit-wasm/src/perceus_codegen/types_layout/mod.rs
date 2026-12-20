@@ -25,5 +25,5 @@ pub(crate) use registry::TypeRegistry;
 pub(crate) use templates::{EnumLayout, StructLayout, UserFnInfo, unwrap_schema_alias, wasm_val_type};
 pub(crate) use type_evidence::{
   LocalEffTypeMap, classify_ownership, effective_ownership, extract_applied_type_args, extract_list_elem_type, extract_map_kv_types,
-  extract_set_elem_type, resolve_effective_expr_type, resolve_enum_variant_payload_type,
+  extract_set_elem_type, resolve_effective_expr_type, resolve_enum_variant_payload_type, resolve_union_def,
 };

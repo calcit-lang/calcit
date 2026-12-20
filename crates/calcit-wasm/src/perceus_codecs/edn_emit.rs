@@ -8,8 +8,10 @@ use cirru_edn::EdnTag;
 use wasm_encoder::{BlockType, Function, Instruction, TypeSection, ValType};
 
 use crate::perceus_codegen::{
-  CompileEnv, EnumLayout, FN_ALLOC, FN_FREE, PerceusCodegenError, StructLayout, TypeRegistry, extract_applied_type_args,
-  extract_list_elem_type, extract_map_kv_types, extract_set_elem_type, mem_f64, mem_i32, mem_u8, unwrap_schema_alias, wasm_val_type,
+  CompileEnv, DESC_ANY, DESC_BUFFER, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_MAP_HH, DESC_MAP_SS, DESC_SET_HEAP, DESC_SET_SCALAR,
+  DESC_STRING, DESC_SYMBOL, EnumLayout, FN_ALLOC, FN_FREE, PerceusCodegenError, StructLayout, TypeRegistry, extract_applied_type_args,
+  extract_list_elem_type, extract_map_kv_types, extract_set_elem_type, mem_f64, mem_i32, mem_u8, resolve_union_def,
+  unwrap_schema_alias, wasm_val_type,
 };
 
 use super::{CodecModulePlan, EdnFormatSpec, emit_push_rodata_lit, is_nominal_named};
@@ -306,10 +308,145 @@ pub(super) fn build_fn_edn_formatter(
     CalcitTypeAnnotation::Nil
     | CalcitTypeAnnotation::EnumDef(_)
     | CalcitTypeAnnotation::StructDef(_)
-    | CalcitTypeAnnotation::Union(_)
     | CalcitTypeAnnotation::TraitDef(_)
     | CalcitTypeAnnotation::ImplDef(_)
     | CalcitTypeAnnotation::OpenFamily(_) => {
+      emit_push_rodata_lit(&mut f, env.registry, plan.fn_sb_push_bytes, 0, b"nil");
+    }
+    _ if resolve_union_def(ty).is_some() => {
+      let union_def = resolve_union_def(ty).unwrap();
+      if let Ok(members) = union_def.checked_members() {
+        f.instruction(&Instruction::LocalGet(1));
+        f.instruction(&Instruction::I32Load(mem_i32(4)));
+        f.instruction(&Instruction::I32Const(0xFFFF));
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::LocalSet(3));
+
+        // 1. Scalar union members boxed inside `DESC_ANY` (`+8 = type_tag_id`, `+16 = payload`).
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32Const(DESC_ANY));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        {
+          f.instruction(&Instruction::LocalGet(1));
+          f.instruction(&Instruction::I32Load(mem_i32(8)));
+          f.instruction(&Instruction::LocalSet(4));
+          for member in &members {
+            let scalar_key = match member.kind {
+              calcit_core::calcit::UnionMemberKind::Number => Some("number"),
+              calcit_core::calcit::UnionMemberKind::Bool => Some("bool"),
+              calcit_core::calcit::UnionMemberKind::Tag => Some("tag"),
+              _ => None,
+            };
+            if let Some(key) = scalar_key
+              && let Some(&tid) = env.registry.any_type_ids.get(key)
+            {
+              let m_fn = lookup_edn_fmt_fn(plan, env.registry, member.annotation.as_ref())?;
+              let m_vt = wasm_val_type(member.annotation.as_ref());
+              f.instruction(&Instruction::LocalGet(4));
+              f.instruction(&Instruction::I32Const(tid));
+              f.instruction(&Instruction::I32Eq);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              f.instruction(&Instruction::LocalGet(0));
+              f.instruction(&Instruction::LocalGet(1));
+              match m_vt {
+                ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(16))),
+                _ => f.instruction(&Instruction::I32Load(mem_i32(16))),
+              };
+              f.instruction(&Instruction::LocalGet(2));
+              f.instruction(&Instruction::Call(m_fn));
+              f.instruction(&Instruction::Return);
+              f.instruction(&Instruction::End);
+            }
+          }
+        }
+        f.instruction(&Instruction::End);
+
+        // 2. Direct heap-managed union members dispatched by heap descriptor ID.
+        for member in &members {
+          let emitted_cond = match member.kind {
+            calcit_core::calcit::UnionMemberKind::String => {
+              f.instruction(&Instruction::LocalGet(3));
+              f.instruction(&Instruction::I32Const(DESC_STRING));
+              f.instruction(&Instruction::I32Eq);
+              true
+            }
+            calcit_core::calcit::UnionMemberKind::Symbol => {
+              f.instruction(&Instruction::LocalGet(3));
+              f.instruction(&Instruction::I32Const(DESC_SYMBOL));
+              f.instruction(&Instruction::I32Eq);
+              true
+            }
+            calcit_core::calcit::UnionMemberKind::Buffer => {
+              f.instruction(&Instruction::LocalGet(3));
+              f.instruction(&Instruction::I32Const(DESC_BUFFER));
+              f.instruction(&Instruction::I32Eq);
+              true
+            }
+            calcit_core::calcit::UnionMemberKind::List => {
+              f.instruction(&Instruction::LocalGet(3));
+              f.instruction(&Instruction::I32Const(DESC_LIST_SCALAR));
+              f.instruction(&Instruction::I32GeU);
+              f.instruction(&Instruction::LocalGet(3));
+              f.instruction(&Instruction::I32Const(DESC_LIST_HEAP));
+              f.instruction(&Instruction::I32LeU);
+              f.instruction(&Instruction::I32And);
+              true
+            }
+            calcit_core::calcit::UnionMemberKind::Set => {
+              f.instruction(&Instruction::LocalGet(3));
+              f.instruction(&Instruction::I32Const(DESC_SET_SCALAR));
+              f.instruction(&Instruction::I32GeU);
+              f.instruction(&Instruction::LocalGet(3));
+              f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
+              f.instruction(&Instruction::I32LeU);
+              f.instruction(&Instruction::I32And);
+              true
+            }
+            calcit_core::calcit::UnionMemberKind::Map => {
+              f.instruction(&Instruction::LocalGet(3));
+              f.instruction(&Instruction::I32Const(DESC_MAP_SS));
+              f.instruction(&Instruction::I32GeU);
+              f.instruction(&Instruction::LocalGet(3));
+              f.instruction(&Instruction::I32Const(DESC_MAP_HH));
+              f.instruction(&Instruction::I32LeU);
+              f.instruction(&Instruction::I32And);
+              true
+            }
+            calcit_core::calcit::UnionMemberKind::Struct(_) => {
+              if let Some(s) = env.registry.lookup_struct_spec(None, member.annotation.as_ref(), None) {
+                f.instruction(&Instruction::LocalGet(3));
+                f.instruction(&Instruction::I32Const(s.desc_id));
+                f.instruction(&Instruction::I32Eq);
+                true
+              } else {
+                false
+              }
+            }
+            calcit_core::calcit::UnionMemberKind::Enum(_) => {
+              if let Some(e) = env.registry.lookup_enum_spec(None, member.annotation.as_ref(), None) {
+                f.instruction(&Instruction::LocalGet(3));
+                f.instruction(&Instruction::I32Const(e.desc_id));
+                f.instruction(&Instruction::I32Eq);
+                true
+              } else {
+                false
+              }
+            }
+            _ => false,
+          };
+          if emitted_cond {
+            let m_fn = lookup_edn_fmt_fn(plan, env.registry, member.annotation.as_ref())?;
+            f.instruction(&Instruction::If(BlockType::Empty));
+            f.instruction(&Instruction::LocalGet(0));
+            f.instruction(&Instruction::LocalGet(1));
+            f.instruction(&Instruction::LocalGet(2));
+            f.instruction(&Instruction::Call(m_fn));
+            f.instruction(&Instruction::Return);
+            f.instruction(&Instruction::End);
+          }
+        }
+      }
       emit_push_rodata_lit(&mut f, env.registry, plan.fn_sb_push_bytes, 0, b"nil");
     }
     CalcitTypeAnnotation::Unit => {

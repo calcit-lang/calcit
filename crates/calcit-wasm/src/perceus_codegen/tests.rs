@@ -3365,3 +3365,73 @@ fn perceus_nominal_struct_update_and_variadic_hof_zero_leak() {
     "zero leaks across nominal struct update and variadic HOF callbacks"
   );
 }
+
+#[test]
+fn perceus_heterogeneous_union_map_parity_zero_leak() {
+  let snapshot_cirru = r#"
+{} (:about "|Heterogeneous Map<Tag, Union(BranchJoin ...)> boxing, get, formatting, decode-map-as, and encode-map-as parity on WASM") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.union_map/main!) (:mode :native) (:reload-fn 'demo.union_map/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.union_map
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                m $ assert-type ({} (:a 1) (:b |x)) (Map Tag Dynamic)
+                got-a $ get m :a
+                got-miss $ get m :missing
+                decoded $ decode-map-as
+                  {} (:code 200) (:message |ok) (:body ({} (:kind :json)))
+                  RuntimeMapResponse (Map Tag Tag)
+                nested $ decode-map-as
+                  {} (:code 202) (:meta ({} (:kind :nested))) (:body ({} (:kind :json)))
+                  RuntimeMapResponse (Map Tag Tag)
+                full $ RuntimeMapResponse :code 202 :message (Some |ok) :body ({} (:kind :json)) :meta (Some (RuntimeMapMeta :kind :nested))
+                encoded $ encode-map-as full (RuntimeMapResponse (Map Tag Tag))
+                expected-map $ {} (:code 202) (:message |ok) (:body ({} (:kind :json))) (:meta ({} (:kind :nested)))
+                roundtrip $ decode-map-as encoded (RuntimeMapResponse (Map Tag Tag))
+                fmt-opt $ str got-a
+                fmt-map $ str expected-map
+              &+
+                if (&= (Some 1) got-a) 1 0
+                &+
+                  if (&= None got-miss) 2 0
+                  &+
+                    if (and (&= 200 (:code decoded)) (&= (Some |ok) (:message decoded))) 4 0
+                    &+
+                      if (&= (Some (RuntimeMapMeta :kind :nested)) (:meta nested)) 8 0
+                      &+
+                        if (&= expected-map encoded) 16 0
+                        &+
+                          if (&= full roundtrip) 32 0
+                          &+
+                            if (&= fmt-opt "|(%:: 'Option 'some 1)") 64 0
+                            if (&= fmt-map "|({} (:body ({} (:kind :json))) (:code 202) (:message |ok) (:meta ({} (:kind :nested))))") 128 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.union_map
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot_cirru, "demo.union_map", &["main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.union_map".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit heterogeneous union map parity wasm");
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(
+    metrics.result, 255.0,
+    "all 8 heterogeneous union-map boxing, get, decode-map-as, encode-map-as, and formatting checks must pass"
+  );
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "zero leaks across heterogeneous union-map boxing, codecs, equality, and formatting"
+  );
+}

@@ -537,6 +537,106 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
               cg.emit(Instruction::End);
               cg.block_depth -= 1;
             }
+            // Cross-compare single-payload Enum variants where one layout holds an unboxed
+            // scalar (`F64`, `Bool`, `Tag`) and the other holds a heap-managed pointer
+            // (e.g. `Option<Number>` vs `Option<Union(BranchJoin(Number, String))>`, which
+            // shares the `i32h` enum descriptor with other heap-managed `Option`s).
+            let heap_descs: Vec<i32> = group
+              .iter()
+              .filter(|l| {
+                l.variants.get(v_idx).is_some_and(|v| {
+                  v.payloads.len() == 1
+                    && classify_enum_payload_eq(v.payload_types[0].as_ref(), v.payloads[0].0, v.payloads[0].1)
+                      == EnumPayloadEqClass::HeapPtr
+                })
+              })
+              .map(|l| l.desc_id)
+              .collect();
+            if !heap_descs.is_empty() {
+              for (scalar_kind, any_key, is_f64) in [
+                (EnumPayloadEqClass::F64, "number", true),
+                (EnumPayloadEqClass::Bool, "bool", false),
+                (EnumPayloadEqClass::Tag, "tag", false),
+              ] {
+                let Some(&any_tid) = env.registry.any_type_ids.get(any_key) else {
+                  continue;
+                };
+                let scalar_descs: Vec<i32> = group
+                  .iter()
+                  .filter(|l| {
+                    l.variants.get(v_idx).is_some_and(|v| {
+                      v.payloads.len() == 1
+                        && classify_enum_payload_eq(v.payload_types[0].as_ref(), v.payloads[0].0, v.payloads[0].1) == scalar_kind
+                    })
+                  })
+                  .map(|l| l.desc_id)
+                  .collect();
+                if scalar_descs.is_empty() {
+                  continue;
+                }
+                let payload_off = EnumLayout::payload_offset(0);
+                for (scalar_loc, heap_loc, scalar_d, heap_d) in [(a_local, b_local, desc_a, desc_b), (b_local, a_local, desc_b, desc_a)]
+                {
+                  for (i, &did) in scalar_descs.iter().enumerate() {
+                    cg.emit(Instruction::LocalGet(scalar_d));
+                    cg.emit(Instruction::I32Const(did));
+                    cg.emit(Instruction::I32Eq);
+                    if i > 0 {
+                      cg.emit(Instruction::I32Or);
+                    }
+                  }
+                  for (i, &did) in heap_descs.iter().enumerate() {
+                    cg.emit(Instruction::LocalGet(heap_d));
+                    cg.emit(Instruction::I32Const(did));
+                    cg.emit(Instruction::I32Eq);
+                    if i > 0 {
+                      cg.emit(Instruction::I32Or);
+                    }
+                  }
+                  cg.emit(Instruction::I32And);
+                  cg.emit(Instruction::If(BlockType::Empty));
+                  cg.block_depth += 1;
+                  {
+                    let box_ptr = cg.alloc_local(ValType::I32);
+                    cg.emit(Instruction::LocalGet(heap_loc));
+                    cg.emit(Instruction::I32Load(mem_i32(payload_off)));
+                    cg.emit(Instruction::LocalTee(box_ptr));
+                    cg.emit(Instruction::I32Load(mem_i32(4)));
+                    cg.emit(Instruction::I32Const(0xFFFF));
+                    cg.emit(Instruction::I32And);
+                    cg.emit(Instruction::I32Const(DESC_ANY));
+                    cg.emit(Instruction::I32Eq);
+                    cg.emit(Instruction::LocalGet(box_ptr));
+                    cg.emit(Instruction::I32Load(mem_i32(8)));
+                    cg.emit(Instruction::I32Const(any_tid));
+                    cg.emit(Instruction::I32Eq);
+                    cg.emit(Instruction::I32And);
+                    cg.emit(Instruction::If(BlockType::Empty));
+                    cg.block_depth += 1;
+                    if is_f64 {
+                      cg.emit(Instruction::LocalGet(scalar_loc));
+                      cg.emit(Instruction::F64Load(mem_f64(payload_off)));
+                      cg.emit(Instruction::LocalGet(box_ptr));
+                      cg.emit(Instruction::F64Load(mem_f64(16)));
+                      cg.emit(Instruction::F64Eq);
+                    } else {
+                      cg.emit(Instruction::LocalGet(scalar_loc));
+                      cg.emit(Instruction::I32Load(mem_i32(payload_off)));
+                      cg.emit(Instruction::LocalGet(box_ptr));
+                      cg.emit(Instruction::I32Load(mem_i32(16)));
+                      cg.emit(Instruction::I32Eq);
+                    }
+                    cg.emit(Instruction::Return);
+                    cg.emit(Instruction::End);
+                    cg.block_depth -= 1;
+                    cg.emit(Instruction::I32Const(0));
+                    cg.emit(Instruction::Return);
+                  }
+                  cg.emit(Instruction::End);
+                  cg.block_depth -= 1;
+                }
+              }
+            }
             // Cross-compare Option<Nil> (`Some nil`) against Option<Nullable(T)> (`Some (Option::none)`).
             let nil_descs: Vec<i32> = group
               .iter()
@@ -605,6 +705,479 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
       }
       cg.emit(Instruction::End);
       cg.block_depth -= 1;
+    }
+
+    // Cross-compare `EdnValue` against native heap values (`DESC_ANY` boxed scalars,
+    // `DESC_STRING`, `DESC_SYMBOL`, `DESC_LIST_*`, `DESC_MAP_*`) so `encode-map-as`
+    // outputs compare equal to heterogeneous map/list literals.
+    let ev_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/EdnValue"), Arc::new(Vec::new()));
+    if let Some(ev_layout) = env.registry.lookup_enum_spec(None, &ev_ty, None) {
+      let ev_desc = ev_layout.desc_id;
+      let v_bool = ev_layout.resolve_variant_index(&EdnTag::new("bool"), None).unwrap_or(1) as i32;
+      let v_num = ev_layout.resolve_variant_index(&EdnTag::new("number"), None).unwrap_or(2) as i32;
+      let v_str = ev_layout.resolve_variant_index(&EdnTag::new("string"), None).unwrap_or(3) as i32;
+      let v_sym = ev_layout.resolve_variant_index(&EdnTag::new("symbol"), None).unwrap_or(4) as i32;
+      let v_tag = ev_layout.resolve_variant_index(&EdnTag::new("tag"), None).unwrap_or(5) as i32;
+      let v_list = ev_layout.resolve_variant_index(&EdnTag::new("list"), None).unwrap_or(6) as i32;
+      let v_map = ev_layout.resolve_variant_index(&EdnTag::new("map"), None).unwrap_or(8) as i32;
+
+      let emit_tag_id_eq_str_ptr = |cg: &mut FnCodegen<'_>, tag_id_loc: u32, str_ptr_loc: u32| {
+        let str_len = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::LocalGet(str_ptr_loc));
+        cg.emit(Instruction::I32Load(mem_i32(8)));
+        cg.emit(Instruction::LocalSet(str_len));
+        let mut open_ifs = 0usize;
+        for (tname, &tid) in &env.registry.tag_ids {
+          cg.emit(Instruction::LocalGet(tag_id_loc));
+          cg.emit(Instruction::I32Const(tid));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
+          cg.block_depth += 1;
+          open_ifs += 1;
+          let bytes = tname.as_bytes();
+          cg.emit(Instruction::LocalGet(str_len));
+          cg.emit(Instruction::I32Const(bytes.len() as i32));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
+          cg.block_depth += 1;
+          if bytes.is_empty() {
+            cg.emit(Instruction::I32Const(1));
+          } else {
+            for (k, &b) in bytes.iter().enumerate() {
+              cg.emit(Instruction::LocalGet(str_ptr_loc));
+              cg.emit(Instruction::I32Load8U(mem_u8(12 + k as u64)));
+              cg.emit(Instruction::I32Const(i32::from(b)));
+              cg.emit(Instruction::I32Eq);
+              if k > 0 {
+                cg.emit(Instruction::I32And);
+              }
+            }
+          }
+          cg.emit(Instruction::Else);
+          cg.emit(Instruction::I32Const(0));
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+          cg.emit(Instruction::Else);
+        }
+        cg.emit(Instruction::I32Const(0));
+        for _ in 0..open_ifs {
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+        }
+      };
+
+      for (ev_loc, other_loc, ev_d, other_d) in [(a_local, b_local, desc_a, desc_b), (b_local, a_local, desc_b, desc_a)] {
+        cg.emit(Instruction::LocalGet(ev_d));
+        cg.emit(Instruction::I32Const(ev_desc));
+        cg.emit(Instruction::I32Eq);
+        cg.emit(Instruction::If(BlockType::Empty));
+        cg.block_depth += 1;
+        {
+          let ev_tag = cg.alloc_local(ValType::I32);
+          cg.emit(Instruction::LocalGet(ev_loc));
+          cg.emit(Instruction::I32Load(mem_i32(8)));
+          cg.emit(Instruction::LocalSet(ev_tag));
+
+          // 1. Scalar EdnValue (:bool, :number, :tag) vs DESC_ANY boxed scalar
+          cg.emit(Instruction::LocalGet(other_d));
+          cg.emit(Instruction::I32Const(DESC_ANY));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::If(BlockType::Empty));
+          cg.block_depth += 1;
+          {
+            let any_tid_loc = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::LocalGet(other_loc));
+            cg.emit(Instruction::I32Load(mem_i32(8)));
+            cg.emit(Instruction::LocalSet(any_tid_loc));
+            for (v_idx_ev, any_key, is_f64) in [(v_num, "number", true), (v_bool, "bool", false)] {
+              if let Some(&tid) = env.registry.any_type_ids.get(any_key) {
+                cg.emit(Instruction::LocalGet(ev_tag));
+                cg.emit(Instruction::I32Const(v_idx_ev));
+                cg.emit(Instruction::I32Eq);
+                cg.emit(Instruction::LocalGet(any_tid_loc));
+                cg.emit(Instruction::I32Const(tid));
+                cg.emit(Instruction::I32Eq);
+                cg.emit(Instruction::I32And);
+                cg.emit(Instruction::If(BlockType::Empty));
+                cg.block_depth += 1;
+                if is_f64 {
+                  cg.emit(Instruction::LocalGet(ev_loc));
+                  cg.emit(Instruction::F64Load(mem_f64(16)));
+                  cg.emit(Instruction::LocalGet(other_loc));
+                  cg.emit(Instruction::F64Load(mem_f64(16)));
+                  cg.emit(Instruction::F64Eq);
+                } else {
+                  cg.emit(Instruction::LocalGet(ev_loc));
+                  cg.emit(Instruction::I32Load(mem_i32(16)));
+                  cg.emit(Instruction::LocalGet(other_loc));
+                  cg.emit(Instruction::I32Load(mem_i32(16)));
+                  cg.emit(Instruction::I32Eq);
+                }
+                cg.emit(Instruction::Return);
+                cg.emit(Instruction::End);
+                cg.block_depth -= 1;
+              }
+            }
+            if let Some(&tid) = env.registry.any_type_ids.get("tag") {
+              cg.emit(Instruction::LocalGet(ev_tag));
+              cg.emit(Instruction::I32Const(v_tag));
+              cg.emit(Instruction::I32Eq);
+              cg.emit(Instruction::LocalGet(any_tid_loc));
+              cg.emit(Instruction::I32Const(tid));
+              cg.emit(Instruction::I32Eq);
+              cg.emit(Instruction::I32And);
+              cg.emit(Instruction::If(BlockType::Empty));
+              cg.block_depth += 1;
+              let tag_id_loc = cg.alloc_local(ValType::I32);
+              let str_ptr_loc = cg.alloc_local(ValType::I32);
+              cg.emit(Instruction::LocalGet(other_loc));
+              cg.emit(Instruction::I32Load(mem_i32(16)));
+              cg.emit(Instruction::LocalSet(tag_id_loc));
+              cg.emit(Instruction::LocalGet(ev_loc));
+              cg.emit(Instruction::I32Load(mem_i32(16)));
+              cg.emit(Instruction::LocalSet(str_ptr_loc));
+              emit_tag_id_eq_str_ptr(&mut cg, tag_id_loc, str_ptr_loc);
+              cg.emit(Instruction::Return);
+              cg.emit(Instruction::End);
+              cg.block_depth -= 1;
+            }
+            cg.emit(Instruction::I32Const(0));
+            cg.emit(Instruction::Return);
+          }
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+
+          // 2. EdnValue::string vs DESC_STRING
+          cg.emit(Instruction::LocalGet(ev_tag));
+          cg.emit(Instruction::I32Const(v_str));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::LocalGet(other_d));
+          cg.emit(Instruction::I32Const(DESC_STRING));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::I32And);
+          cg.emit(Instruction::If(BlockType::Empty));
+          cg.block_depth += 1;
+          cg.emit(Instruction::LocalGet(ev_loc));
+          cg.emit(Instruction::I32Load(mem_i32(16)));
+          cg.emit(Instruction::LocalGet(other_loc));
+          cg.emit(Instruction::Call(FN_STR_EQ_BORROW));
+          cg.emit(Instruction::Return);
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+
+          // 3. EdnValue::symbol vs DESC_SYMBOL
+          cg.emit(Instruction::LocalGet(ev_tag));
+          cg.emit(Instruction::I32Const(v_sym));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::LocalGet(other_d));
+          cg.emit(Instruction::I32Const(DESC_SYMBOL));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::I32And);
+          cg.emit(Instruction::If(BlockType::Empty));
+          cg.block_depth += 1;
+          cg.emit(Instruction::LocalGet(ev_loc));
+          cg.emit(Instruction::I32Load(mem_i32(16)));
+          cg.emit(Instruction::LocalGet(other_loc));
+          cg.emit(Instruction::Call(FN_STR_EQ_BORROW));
+          cg.emit(Instruction::Return);
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+
+          // 4. EdnValue::list vs DESC_LIST_HEAP
+          cg.emit(Instruction::LocalGet(ev_tag));
+          cg.emit(Instruction::I32Const(v_list));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::LocalGet(other_d));
+          cg.emit(Instruction::I32Const(DESC_LIST_HEAP));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::I32And);
+          cg.emit(Instruction::If(BlockType::Empty));
+          cg.block_depth += 1;
+          {
+            let ev_xs = cg.alloc_local(ValType::I32);
+            let len = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::LocalGet(ev_loc));
+            cg.emit(Instruction::I32Load(mem_i32(16)));
+            cg.emit(Instruction::LocalTee(ev_xs));
+            cg.emit(Instruction::I32Load(mem_i32(8)));
+            cg.emit(Instruction::LocalTee(len));
+            cg.emit(Instruction::LocalGet(other_loc));
+            cg.emit(Instruction::I32Load(mem_i32(8)));
+            cg.emit(Instruction::I32Ne);
+            cg.emit(Instruction::If(BlockType::Empty));
+            cg.block_depth += 1;
+            cg.emit(Instruction::I32Const(0));
+            cg.emit(Instruction::Return);
+            cg.emit(Instruction::End);
+            cg.block_depth -= 1;
+
+            let i_tmp = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::I32Const(0));
+            cg.emit(Instruction::LocalSet(i_tmp));
+            cg.emit(Instruction::Block(BlockType::Empty));
+            cg.emit(Instruction::Loop(BlockType::Empty));
+            cg.block_depth += 2;
+            {
+              cg.emit(Instruction::LocalGet(i_tmp));
+              cg.emit(Instruction::LocalGet(len));
+              cg.emit(Instruction::I32GeU);
+              cg.emit(Instruction::BrIf(1));
+
+              let off = cg.alloc_local(ValType::I32);
+              cg.emit(Instruction::LocalGet(i_tmp));
+              cg.emit(Instruction::I32Const(3));
+              cg.emit(Instruction::I32Shl);
+              cg.emit(Instruction::LocalSet(off));
+
+              cg.emit(Instruction::LocalGet(ev_xs));
+              cg.emit(Instruction::LocalGet(off));
+              cg.emit(Instruction::I32Add);
+              cg.emit(Instruction::I32Load(mem_i32(16)));
+              cg.emit(Instruction::LocalGet(other_loc));
+              cg.emit(Instruction::LocalGet(off));
+              cg.emit(Instruction::I32Add);
+              cg.emit(Instruction::I32Load(mem_i32(16)));
+              cg.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
+              cg.emit(Instruction::I32Eqz);
+              cg.emit(Instruction::If(BlockType::Empty));
+              cg.block_depth += 1;
+              cg.emit(Instruction::I32Const(0));
+              cg.emit(Instruction::Return);
+              cg.emit(Instruction::End);
+              cg.block_depth -= 1;
+
+              cg.emit(Instruction::LocalGet(i_tmp));
+              cg.emit(Instruction::I32Const(1));
+              cg.emit(Instruction::I32Add);
+              cg.emit(Instruction::LocalSet(i_tmp));
+              cg.emit(Instruction::Br(0));
+            }
+            cg.emit(Instruction::End);
+            cg.emit(Instruction::End);
+            cg.block_depth -= 2;
+            cg.emit(Instruction::I32Const(1));
+            cg.emit(Instruction::Return);
+          }
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+
+          // 5. EdnValue::map (`DESC_MAP_HH` of EdnValue -> EdnValue) vs native `DESC_MAP_SS..=DESC_MAP_HH`
+          cg.emit(Instruction::LocalGet(ev_tag));
+          cg.emit(Instruction::I32Const(v_map));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::LocalGet(other_d));
+          cg.emit(Instruction::I32Const(DESC_MAP_SS));
+          cg.emit(Instruction::I32GeU);
+          cg.emit(Instruction::LocalGet(other_d));
+          cg.emit(Instruction::I32Const(DESC_MAP_HH));
+          cg.emit(Instruction::I32LeU);
+          cg.emit(Instruction::I32And);
+          cg.emit(Instruction::I32And);
+          cg.emit(Instruction::If(BlockType::Empty));
+          cg.block_depth += 1;
+          {
+            let ev_map = cg.alloc_local(ValType::I32);
+            let len = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::LocalGet(ev_loc));
+            cg.emit(Instruction::I32Load(mem_i32(16)));
+            cg.emit(Instruction::LocalTee(ev_map));
+            cg.emit(Instruction::I32Load(mem_i32(8)));
+            cg.emit(Instruction::LocalTee(len));
+            cg.emit(Instruction::LocalGet(other_loc));
+            cg.emit(Instruction::I32Load(mem_i32(8)));
+            cg.emit(Instruction::I32Ne);
+            cg.emit(Instruction::If(BlockType::Empty));
+            cg.block_depth += 1;
+            cg.emit(Instruction::I32Const(0));
+            cg.emit(Instruction::Return);
+            cg.emit(Instruction::End);
+            cg.block_depth -= 1;
+
+            let k_heap = cg.alloc_local(ValType::I32);
+            let v_heap = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::LocalGet(other_d));
+            cg.emit(Instruction::I32Const(DESC_MAP_HS));
+            cg.emit(Instruction::I32GeU);
+            cg.emit(Instruction::LocalSet(k_heap));
+            cg.emit(Instruction::LocalGet(other_d));
+            cg.emit(Instruction::I32Const(DESC_MAP_SH));
+            cg.emit(Instruction::I32Eq);
+            cg.emit(Instruction::LocalGet(other_d));
+            cg.emit(Instruction::I32Const(DESC_MAP_HH));
+            cg.emit(Instruction::I32Eq);
+            cg.emit(Instruction::I32Or);
+            cg.emit(Instruction::LocalSet(v_heap));
+
+            let i_tmp = cg.alloc_local(ValType::I32);
+            let j_tmp = cg.alloc_local(ValType::I32);
+            let matched = cg.alloc_local(ValType::I32);
+            let e_other = cg.alloc_local(ValType::I32);
+            let e_ev = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::I32Const(0));
+            cg.emit(Instruction::LocalSet(i_tmp));
+            cg.emit(Instruction::Block(BlockType::Empty));
+            cg.emit(Instruction::Loop(BlockType::Empty));
+            cg.block_depth += 2;
+            {
+              cg.emit(Instruction::LocalGet(i_tmp));
+              cg.emit(Instruction::LocalGet(len));
+              cg.emit(Instruction::I32GeU);
+              cg.emit(Instruction::BrIf(1));
+
+              cg.emit(Instruction::LocalGet(other_loc));
+              cg.emit(Instruction::LocalGet(i_tmp));
+              cg.emit(Instruction::I32Const(4));
+              cg.emit(Instruction::I32Shl);
+              cg.emit(Instruction::I32Add);
+              cg.emit(Instruction::LocalSet(e_other));
+
+              cg.emit(Instruction::I32Const(0));
+              cg.emit(Instruction::LocalSet(matched));
+              cg.emit(Instruction::I32Const(0));
+              cg.emit(Instruction::LocalSet(j_tmp));
+              cg.emit(Instruction::Block(BlockType::Empty));
+              cg.emit(Instruction::Loop(BlockType::Empty));
+              cg.block_depth += 2;
+              {
+                cg.emit(Instruction::LocalGet(j_tmp));
+                cg.emit(Instruction::LocalGet(len));
+                cg.emit(Instruction::I32GeU);
+                cg.emit(Instruction::BrIf(1));
+
+                cg.emit(Instruction::LocalGet(ev_map));
+                cg.emit(Instruction::LocalGet(j_tmp));
+                cg.emit(Instruction::I32Const(4));
+                cg.emit(Instruction::I32Shl);
+                cg.emit(Instruction::I32Add);
+                cg.emit(Instruction::LocalSet(e_ev));
+
+                let emit_slot_vs_ev = |cg: &mut FnCodegen<'_>, is_heap_loc: u32, slot_off: u64| {
+                  let ev_item = cg.alloc_local(ValType::I32);
+                  cg.emit(Instruction::LocalGet(e_ev));
+                  cg.emit(Instruction::I32Load(mem_i32(slot_off)));
+                  cg.emit(Instruction::LocalSet(ev_item));
+
+                  cg.emit(Instruction::LocalGet(is_heap_loc));
+                  cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
+                  cg.block_depth += 1;
+                  cg.emit(Instruction::LocalGet(e_other));
+                  cg.emit(Instruction::I32Load(mem_i32(slot_off)));
+                  cg.emit(Instruction::LocalGet(ev_item));
+                  cg.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
+                  cg.emit(Instruction::Else);
+                  {
+                    let item_tag = cg.alloc_local(ValType::I32);
+                    cg.emit(Instruction::LocalGet(ev_item));
+                    cg.emit(Instruction::I32Load(mem_i32(8)));
+                    cg.emit(Instruction::LocalTee(item_tag));
+                    cg.emit(Instruction::I32Const(v_num));
+                    cg.emit(Instruction::I32Eq);
+                    cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
+                    cg.block_depth += 1;
+                    cg.emit(Instruction::LocalGet(e_other));
+                    cg.emit(Instruction::F64Load(mem_f64(slot_off)));
+                    cg.emit(Instruction::LocalGet(ev_item));
+                    cg.emit(Instruction::F64Load(mem_f64(16)));
+                    cg.emit(Instruction::F64Eq);
+                    cg.emit(Instruction::Else);
+                    {
+                      cg.emit(Instruction::LocalGet(item_tag));
+                      cg.emit(Instruction::I32Const(v_bool));
+                      cg.emit(Instruction::I32Eq);
+                      cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
+                      cg.block_depth += 1;
+                      cg.emit(Instruction::LocalGet(e_other));
+                      cg.emit(Instruction::I32Load(mem_i32(slot_off)));
+                      cg.emit(Instruction::LocalGet(ev_item));
+                      cg.emit(Instruction::I32Load(mem_i32(16)));
+                      cg.emit(Instruction::I32Eq);
+                      cg.emit(Instruction::Else);
+                      {
+                        cg.emit(Instruction::LocalGet(item_tag));
+                        cg.emit(Instruction::I32Const(v_tag));
+                        cg.emit(Instruction::I32Eq);
+                        cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
+                        cg.block_depth += 1;
+                        let tag_id_loc = cg.alloc_local(ValType::I32);
+                        let str_ptr_loc = cg.alloc_local(ValType::I32);
+                        cg.emit(Instruction::LocalGet(e_other));
+                        cg.emit(Instruction::I32Load(mem_i32(slot_off)));
+                        cg.emit(Instruction::LocalSet(tag_id_loc));
+                        cg.emit(Instruction::LocalGet(ev_item));
+                        cg.emit(Instruction::I32Load(mem_i32(16)));
+                        cg.emit(Instruction::LocalSet(str_ptr_loc));
+                        emit_tag_id_eq_str_ptr(cg, tag_id_loc, str_ptr_loc);
+                        cg.emit(Instruction::Else);
+                        cg.emit(Instruction::I32Const(0));
+                        cg.emit(Instruction::End);
+                        cg.block_depth -= 1;
+                      }
+                      cg.emit(Instruction::End);
+                      cg.block_depth -= 1;
+                    }
+                    cg.emit(Instruction::End);
+                    cg.block_depth -= 1;
+                  }
+                  cg.emit(Instruction::End);
+                  cg.block_depth -= 1;
+                };
+
+                emit_slot_vs_ev(&mut cg, k_heap, 16);
+                cg.emit(Instruction::If(BlockType::Empty));
+                cg.block_depth += 1;
+                {
+                  emit_slot_vs_ev(&mut cg, v_heap, 24);
+                  cg.emit(Instruction::If(BlockType::Empty));
+                  cg.block_depth += 1;
+                  cg.emit(Instruction::I32Const(1));
+                  cg.emit(Instruction::LocalSet(matched));
+                  cg.emit(Instruction::Br(3));
+                  cg.emit(Instruction::End);
+                  cg.block_depth -= 1;
+                }
+                cg.emit(Instruction::End);
+                cg.block_depth -= 1;
+
+                cg.emit(Instruction::LocalGet(j_tmp));
+                cg.emit(Instruction::I32Const(1));
+                cg.emit(Instruction::I32Add);
+                cg.emit(Instruction::LocalSet(j_tmp));
+                cg.emit(Instruction::Br(0));
+              }
+              cg.emit(Instruction::End);
+              cg.emit(Instruction::End);
+              cg.block_depth -= 2;
+
+              cg.emit(Instruction::LocalGet(matched));
+              cg.emit(Instruction::I32Eqz);
+              cg.emit(Instruction::If(BlockType::Empty));
+              cg.block_depth += 1;
+              cg.emit(Instruction::I32Const(0));
+              cg.emit(Instruction::Return);
+              cg.emit(Instruction::End);
+              cg.block_depth -= 1;
+
+              cg.emit(Instruction::LocalGet(i_tmp));
+              cg.emit(Instruction::I32Const(1));
+              cg.emit(Instruction::I32Add);
+              cg.emit(Instruction::LocalSet(i_tmp));
+              cg.emit(Instruction::Br(0));
+            }
+            cg.emit(Instruction::End);
+            cg.emit(Instruction::End);
+            cg.block_depth -= 2;
+            cg.emit(Instruction::I32Const(1));
+            cg.emit(Instruction::Return);
+          }
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+
+          cg.emit(Instruction::I32Const(0));
+          cg.emit(Instruction::Return);
+        }
+        cg.emit(Instruction::End);
+        cg.block_depth -= 1;
+      }
     }
   }
   cg.emit(Instruction::I32Const(0));

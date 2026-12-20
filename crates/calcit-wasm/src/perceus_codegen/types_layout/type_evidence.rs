@@ -159,6 +159,16 @@ pub(in crate::perceus_codegen) fn contains_incomplete_type_slot(ty: &CalcitTypeA
 
 pub(crate) type LocalEffTypeMap = HashMap<PerceusLocal, Vec<Arc<CalcitTypeAnnotation>>>;
 
+pub(crate) fn resolve_union_def(ty: &CalcitTypeAnnotation) -> Option<Arc<calcit_core::calcit::CalcitUnionDef>> {
+  if let Some(expanded) = unwrap_schema_alias(ty) {
+    return resolve_union_def(expanded.as_ref());
+  }
+  match ty {
+    CalcitTypeAnnotation::Union(u) => Some(u.clone()),
+    _ => ty.resolve_to_union(),
+  }
+}
+
 pub(crate) fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
   if let Some(expanded) = unwrap_schema_alias(ty) {
     return classify_ownership(expanded.as_ref());
