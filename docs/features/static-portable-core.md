@@ -101,11 +101,14 @@ calcit calcit.cirru --check-only --all-defs --static-core --format edn
 # 对纯静态核心命名空间执行严格门禁（零 Dynamic、零 Opaque、零 :js-ffi 边界）
 calcit calcit.cirru analyze typed-ir --ns app.domain --strict --format edn
 
+# 大项目快速查看总定义数、两类目标就绪计数、阻断分类与 Perceus RC 复用摘要（省略逐定义明细）
+calcit calcit.cirru analyze typed-ir --summary-only --format edn
+
 # 检查含 :js-ffi 适配层的完整应用是否满足 Typed Core JS 切换条件
 calcit calcit.cirru analyze typed-ir --format edn
 ```
 
-`analyze typed-ir` 在 `--format edn`（及人类可读 / `--format json`）输出中区分两类后端目标就绪状态，并为每条发现附带 `:remedy` 修复指引：
+`analyze typed-ir` 在 `--format edn`（及人类可读 / `--format json`）输出中区分两类后端目标就绪状态，并为每条发现附带 `:remedy` 修复指引；传入 `--summary-only` 时保留 `:summary`（`:total-definitions`、`:portable-ready-definitions`、`:js-target-ready-definitions` 与按 `Dynamic` / `Opaque` / `:js-ffi` / `wasm-import` / Core Lint / Perceus 分类的 `:blockers` 计数）、优化与 Perceus RC 复用汇总，同时省略逐定义明细列表，且 `--strict` 退出码语义与全量模式一致：
 
 | 报告字段（EDN） | 适用目标 | 判定规则 |
 | --- | --- | --- |

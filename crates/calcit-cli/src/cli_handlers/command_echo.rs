@@ -588,6 +588,9 @@ fn render_analyze_explanation(cmd: &AnalyzeCommand) -> Option<String> {
       if opts.strict {
         desc.push_str(" (strict mode)");
       }
+      if opts.summary_only {
+        desc.push_str(", returning aggregate summary only");
+      }
       desc
     }
   })
@@ -855,6 +858,7 @@ fn push_analyze(tokens: &mut Vec<String>, cmd: &AnalyzeCommand) {
       tokens,
       opt "ns" => opts.ns.as_deref(); default "all",
       switch "strict" => opts.strict,
+      switch "summary-only" => opts.summary_only,
       value "format" => &opts.format; default "human"
     ),
   }
