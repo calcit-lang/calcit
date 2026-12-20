@@ -489,7 +489,7 @@ impl MapDecoder<'_> {
           }
         }
         let mut values = Vec::with_capacity(fields.len());
-        for (field, child) in fields {
+        for (idx, (field, child)) in fields.iter().enumerate() {
           let raw = items
             .get(&Calcit::Tag(field.clone()))
             .or_else(|| items.get(&Calcit::Str(Arc::from(field.ref_str()))));
@@ -501,10 +501,14 @@ impl MapDecoder<'_> {
               sum_type: Some(nominal.clone()),
             })),
             (None, _) => {
-              return Err(EdnDecodeError::at(
-                path,
-                format!("struct :{} is missing required field :{}", nominal.name, field.ref_str()),
-              ));
+              if let Some(default_val) = nominal.field_default(idx) {
+                values.push(default_val.clone());
+              } else {
+                return Err(EdnDecodeError::at(
+                  path,
+                  format!("struct :{} is missing required field :{}", nominal.name, field.ref_str()),
+                ));
+              }
             }
           }
         }
@@ -848,6 +852,11 @@ impl Decoder<'_> {
           }
 
           let expected_names: HashSet<&str> = fields.iter().map(|(field, _)| field.ref_str()).collect();
+          let required_names: HashSet<&str> = fields
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (field, _))| nominal.field_default(idx).is_none().then_some(field.ref_str()))
+            .collect();
           let actual_names: HashSet<&str> = pairs.iter().map(|(field, _)| field.ref_str()).collect();
           if actual_names.len() != pairs.len() {
             let duplicates = sorted_duplicate_names(pairs.iter().map(|(field, _)| field.ref_str()));
@@ -856,9 +865,9 @@ impl Decoder<'_> {
               format!("struct :{} has duplicate fields [{}]", nominal.name, duplicates.join(", ")),
             ));
           }
-          if expected_names != actual_names {
-            let missing = sorted_name_diff(&expected_names, &actual_names);
-            let unknown = sorted_name_diff(&actual_names, &expected_names);
+          let missing = sorted_name_diff(&required_names, &actual_names);
+          let unknown = sorted_name_diff(&actual_names, &expected_names);
+          if !missing.is_empty() || !unknown.is_empty() {
             return Err(EdnDecodeError::at(
               path,
               format!(
@@ -871,12 +880,14 @@ impl Decoder<'_> {
           }
 
           let mut values = Vec::with_capacity(fields.len());
-          for (field, field_node) in fields {
-            let (_, raw_value) = pairs
-              .iter()
-              .find(|(candidate, _)| candidate == field)
-              .expect("struct field sets were checked");
-            values.push(self.decode_node(*field_node, raw_value, &format!("{path}.{}", field.ref_str()), depth + 1)?);
+          for (idx, (field, field_node)) in fields.iter().enumerate() {
+            if let Some((_, raw_value)) = pairs.iter().find(|(candidate, _)| candidate == field) {
+              values.push(self.decode_node(*field_node, raw_value, &format!("{path}.{}", field.ref_str()), depth + 1)?);
+            } else if let Some(default_val) = nominal.field_default(idx) {
+              values.push(default_val.clone());
+            } else {
+              unreachable!("required struct fields were checked");
+            }
           }
           Ok(Calcit::Struct(CalcitStructValue::from_values(nominal.clone(), values)))
         }

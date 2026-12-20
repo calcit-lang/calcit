@@ -3599,3 +3599,132 @@ fn perceus_wasm_typed_json_codecs_roundtrip_and_errors() {
     "zero heap leaks after typed JSON codec roundtrip and rejections in WASM"
   );
 }
+
+#[test]
+fn perceus_wasm_defstruct_field_defaults_decoding() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot_text = r#"
+{} (:about |) (:package |app.defaults) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.defaults/main!) (:mode :native) (:reload-fn 'app.defaults/main!)
+  :files $ {}
+    |app.defaults $ %{} 'FileEntry
+      :defs $ {}
+        'Config $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Config
+            :a-label String |default-label
+            :count Number 42.5
+            :enabled Bool true
+            :id String
+            :items (List String) ([])
+            :meta (Map String Number) ({})
+            :mode Tag :auto
+            :note (Option String)
+            :tags (Set Tag) (#{})
+          :examples $ []
+          :schema $ quote StructDef
+        'run-test $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export run-test ()
+            let
+                expected-default $ Config :id |c1 :a-label |default-label :count 42.5 :enabled true :mode :auto :items ([]) :meta ({}) :tags (#{}) :note None
+                expected-override $ Config :id |c2 :a-label |custom :count 7 :enabled false :mode :manual :items ([] |x) :meta ({} (|k 1)) :tags (#{} :t1) :note (Some |hi)
+                edn-omit $ if (= (Result :ok expected-default) (try-parse-cirru-edn-as "|%{} :Config (:id |c1) (:note (%:: :Option :none))" Config)) 1 0
+                edn-over $ if (= (Result :ok expected-override) (try-parse-cirru-edn-as (format-cirru-edn expected-override) Config)) 2 0
+                edn-bad-type $ if (result:err? (try-parse-cirru-edn-as "|%{} :Config (:id |c1) (:count |bad) (:note (%:: :Option :none))" Config)) 4 0
+                edn-bad-nil $ if (result:err? (try-parse-cirru-edn-as "|%{} :Config (:id |c1) (:count nil) (:note (%:: :Option :none))" Config)) 8 0
+                edn-miss-req $ if (result:err? (try-parse-cirru-edn-as "|%{} :Config (:note (%:: :Option :none))" Config)) 16 0
+                json-omit $ if (= (Result :ok expected-default) (try-parse-json-as "|{\"id\":\"c1\"}" Config)) 32 0
+                json-over $ if (= (Result :ok expected-override) (try-parse-json-as (format-json-as expected-override Config) Config)) 64 0
+                json-bad-null $ if (result:err? (try-parse-json-as "|{\"id\":\"c1\",\"a-label\":null}" Config)) 128 0
+                json-bad-type $ if (result:err? (try-parse-json-as "|{\"id\":\"c1\",\"count\":\"bad\"}" Config)) 256 0
+                json-miss-req $ if (result:err? (try-parse-json-as "|{}" Config)) 512 0
+                ev-ok $ match (edn:parse "|{} (:id |c1)")
+                  (:ok doc) (if (= (Result :ok expected-default) (try-decode-map-as doc Config)) 1024 0)
+                  (:err _) 0
+                jv-ok $ match (json:parse "|{\"id\":\"c1\"}")
+                  (:ok doc) (if (= (Result :ok expected-default) (try-decode-map-as doc Config)) 2048 0)
+                  (:err _) 0
+                map-ok $ if (= (Result :ok expected-default) (try-decode-map-as ({} (:id |c1)) Config)) 4096 0
+                map-miss-req $ if (result:err? (try-decode-map-as ({} (:a-label |only-defaulted)) Config)) 8192 0
+              &+ edn-omit
+                &+ edn-over
+                  &+ edn-bad-type
+                    &+ edn-bad-nil
+                      &+ edn-miss-req
+                        &+ json-omit
+                          &+ json-over
+                            &+ json-bad-null
+                              &+ json-bad-type
+                                &+ json-miss-req
+                                  &+ ev-ok (&+ jv-ok (&+ map-ok map-miss-req))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            do (run-test) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.defaults
+"#;
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot edn");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "test.cirru").expect("load snapshot");
+  let core_snap = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core_snap.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["app.defaults".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  drop(preprocess::take_advisories());
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for def in ["Config", "run-test", "main!"] {
+    preprocess::ensure_ns_def_compiled("app.defaults", def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess app.defaults/{def} failed: {e}"));
+  }
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let typed = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to TypedProgram");
+  let wasm_bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("app.defaults".to_owned(), "main!".to_owned())),
+      wasi: false,
+      boundary: WasmBoundary::Component,
+      world: WasiWorld::Command,
+      emit_core: true,
+      ..Default::default()
+    },
+  )
+  .expect("emit Perceus WASM module for defstruct field defaults");
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile WASM module");
+  let mut store = Store::new(&engine, ());
+  let linker = Linker::new(&engine);
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate WASM module");
+  let run_test = instance
+    .get_typed_func::<(), f64>(&mut store, "run-test")
+    .expect("get run-test export");
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("get __perceus_live_allocs export");
+
+  // 1 + 2 + 4 + 8 + 16 + 32 + 64 + 128 + 256 + 512 + 1024 + 2048 + 4096 + 8192 = 16383
+  assert_eq!(run_test.call(&mut store, ()).expect("call run-test"), 16383.0);
+  assert_eq!(
+    live_allocs.call(&mut store, ()).expect("call __perceus_live_allocs"),
+    0,
+    "zero heap leaks after defstruct default decoding and error cleanup in WASM"
+  );
+}

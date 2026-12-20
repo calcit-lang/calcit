@@ -1275,8 +1275,12 @@ fn shape_fingerprint(root: usize, nodes: &[DataShapeNode]) -> String {
         fields,
       } => {
         update_nominal_fingerprint(&mut hasher, "struct", nominal.name.ref_str(), nominal_path.as_ref(), type_args);
-        for (field, child) in fields {
-          hasher.update(format!("field:{}:{child};", field.ref_str()).as_bytes());
+        for (idx, (field, child)) in fields.iter().enumerate() {
+          hasher.update(format!("field:{}:{child}", field.ref_str()).as_bytes());
+          if let Some(default_val) = nominal.field_default(idx) {
+            hasher.update(format!("={default_val}").as_bytes());
+          }
+          hasher.update(b";");
         }
       }
       DataShapeNode::Enum {

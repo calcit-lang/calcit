@@ -243,7 +243,7 @@ impl JsonDecoder<'_> {
           }
         }
         let mut values = Vec::with_capacity(fields.len());
-        for (field, child) in fields {
+        for (idx, (field, child)) in fields.iter().enumerate() {
           match (entries.get(field.ref_str()), self.shape.nodes.get(*child)) {
             (Some(raw_val), _) => {
               values.push(self.decode_node(*child, raw_val, &format!("{path}.{}", field.ref_str()), depth + 1)?);
@@ -256,10 +256,14 @@ impl JsonDecoder<'_> {
               }));
             }
             (None, _) => {
-              return Err(JsonCodecError::at(
-                path,
-                format!("struct :{} is missing required field :{}", nominal.name, field.ref_str()),
-              ));
+              if let Some(default_val) = nominal.field_default(idx) {
+                values.push(default_val.clone());
+              } else {
+                return Err(JsonCodecError::at(
+                  path,
+                  format!("struct :{} is missing required field :{}", nominal.name, field.ref_str()),
+                ));
+              }
             }
           }
         }

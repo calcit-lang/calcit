@@ -97,7 +97,7 @@ let
 
 `try-parse-json-as text T` 与 `format-json-as val T` 在 Native、JS 和 WASM/WASI 三个后端共享同一套编译期 `DataShapeGraph` 校验与 JSON 线协议，一步完成往返（round-trip），无需经过 `Dynamic` 或手工拼接两步转换：
 
-- **结构体**：JSON 对象 `{"field": value}`；解码时拒绝未知字段与缺失必填字段，`Option` 字段支持 `null` 或省略字段，均还原为 `Option :none`。
+- **结构体**：JSON 对象 `{"field": value}`；解码时拒绝未知字段与缺失必填字段，`Option` 字段支持 `null` 或省略字段（均还原为 `Option :none`），在 `defstruct` 中声明了字面量默认值的字段在缺失时自动回填默认值。
 - **`Option T`**：`Option :none` 编码为 `null`，`Option :some x` 直接编码为 `x`。
 - **枚举（`defenum` / `Result`）**：零载荷变体编码为变体名字符串（如 `"idle"`），带载荷变体编码为数组 `["variant", p0, ...]`；解码时严格检查变体名与载荷个数。
 - **集合与基础类型**：`List` / `Tuple` / `Set` 编码为 JSON 数组（`Set` 解码时拒绝重复元素），`Map String V` 与 `Map Tag V` 编码为 JSON 对象，`Tag` 编码为字符串，`JsonValue` 直接按原生 JSON 透传。
@@ -120,6 +120,35 @@ let
     Result :ok $ TaskPayload :id |job-2 :state (TaskState :idle) :note None
     , omitted-note
   assert= true $ bad-arity .err?
+```
+
+### `defstruct` 字段默认值与 Schema 演进
+
+在 `defstruct` 中声明的静态字面量默认值（`Number`、`String`、`Tag`、`Bool` 以及空容器 `[]`、`{}`、`#{}`）会自动编码进编译期 `DataShapeGraph`，并在 Native、JS、WASM/WASI 三个后端的 `try-parse-cirru-edn-as`、`try-decode-map-as`（含 `EdnValue`、`JsonValue` 与普通 `Map`）以及 `try-parse-json-as` 中保持一致行为：
+
+- **缺失字段自动回填**：旧版存档或外部载荷省略带有默认值的字段时，解码器自动填入声明的默认值，无需为每个新增演进字段包裹 `Option` 或手写迁移适配器。
+- **显式错误严格拒绝**：输入中**显式出现**了该字段但类型不匹配（包括向非 `Option` 默认字段传入 `nil` 或 JSON `null`）时，解码器依然严格返回 `Result :err`，绝不静默回退到默认值。
+- **无默认值字段保持必填**：未声明默认值的非 `Option` 字段缺失时继续严格报错。
+
+```cirru
+defstruct ServiceConfig
+  :host String
+  :port Number 8080
+  :tls? Bool false
+  :tags (List String) ([])
+
+let
+    from-json $ try-parse-json-as "|{\"host\":\"127.0.0.1\"}" ServiceConfig
+    from-edn $ try-parse-cirru-edn-as "|%{} :ServiceConfig (:host |127.0.0.1)" ServiceConfig
+    from-map $ try-decode-map-as ({} (:host |127.0.0.1)) ServiceConfig
+    expected $ ServiceConfig :host |127.0.0.1 :port 8080 :tls? false :tags ([])
+    bad-null $ try-parse-json-as "|{\"host\":\"127.0.0.1\",\"port\":null}" ServiceConfig
+    missing-host $ try-parse-json-as "|{}" ServiceConfig
+  assert= (Result :ok expected) from-json
+  assert= (Result :ok expected) from-edn
+  assert= (Result :ok expected) from-map
+  assert= true $ bad-null .err?
+  assert= true $ missing-host .err?
 ```
 
 ### `format-cirru-edn` 与名义持久化契约

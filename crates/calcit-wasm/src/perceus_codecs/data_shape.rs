@@ -3,8 +3,25 @@
 use std::sync::Arc;
 
 use calcit_core::calcit::{CalcitNumericRefinement, CalcitTypeAnnotation};
+use wasm_encoder::{Function, Ieee64, Instruction, ValType};
 
-use crate::perceus_codegen::TypeRegistry;
+use crate::perceus_codegen::{
+  CompileEnv, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, FN_ALLOC, FN_STR_FROM_RODATA, PerceusCodegenError,
+  TypeRegistry, classify_ownership, map_desc_id, mem_i32, wasm_val_type,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ShapeDefault {
+  Bool(bool),
+  /// IEEE 754 bit pattern of a finite `f64`.
+  Number(u64),
+  String(String),
+  Tag(String),
+  Nil,
+  EmptyList,
+  EmptyMap,
+  EmptySet,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ShapeNode {
@@ -34,6 +51,7 @@ pub(crate) enum ShapeNode {
     id: String,
     name: String,
     fields: Vec<(String, usize)>,
+    defaults: Vec<Option<ShapeDefault>>,
   },
   Enum {
     id: String,
@@ -80,9 +98,9 @@ impl ShapeGraph {
 #[derive(Clone, Debug)]
 enum MiniJson {
   Null,
-  #[allow(dead_code)]
   Bool(bool),
-  Num(i64),
+  Int(i64),
+  Float(f64),
   Str(String),
   Arr(Vec<MiniJson>),
   Obj(Vec<(String, MiniJson)>),
@@ -103,9 +121,24 @@ impl MiniJson {
     }
   }
 
+  fn as_bool(&self) -> Option<bool> {
+    match self {
+      MiniJson::Bool(b) => Some(*b),
+      _ => None,
+    }
+  }
+
   fn as_usize(&self) -> Option<usize> {
     match self {
-      MiniJson::Num(n) if *n >= 0 => Some(*n as usize),
+      MiniJson::Int(n) if *n >= 0 => Some(*n as usize),
+      _ => None,
+    }
+  }
+
+  fn as_f64(&self) -> Option<f64> {
+    match self {
+      MiniJson::Int(n) => Some(*n as f64),
+      MiniJson::Float(f) if f.is_finite() => Some(*f),
       _ => None,
     }
   }
@@ -207,9 +240,34 @@ impl<'a> MiniJsonParser<'a> {
         while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
           self.pos += 1;
         }
+        let mut is_float = false;
+        if self.bytes.get(self.pos) == Some(&b'.') {
+          is_float = true;
+          self.pos += 1;
+          while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+            self.pos += 1;
+          }
+        }
+        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+          is_float = true;
+          self.pos += 1;
+          if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+            self.pos += 1;
+          }
+          while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+            self.pos += 1;
+          }
+        }
         let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|e| e.to_string())?;
-        let n = s.parse::<i64>().map_err(|e| e.to_string())?;
-        Ok(MiniJson::Num(n))
+        if is_float {
+          let f = s.parse::<f64>().map_err(|e| e.to_string())?;
+          Ok(MiniJson::Float(f))
+        } else if let Ok(n) = s.parse::<i64>() {
+          Ok(MiniJson::Int(n))
+        } else {
+          let f = s.parse::<f64>().map_err(|e| e.to_string())?;
+          Ok(MiniJson::Float(f))
+        }
       }
       _ => Err(format!("unexpected byte `{}` in shape JSON", b as char)),
     }
@@ -317,7 +375,23 @@ pub(crate) fn parse_shape_graph_json(raw: &str) -> Result<ShapeGraph, String> {
           let fidx = pair.get(1).and_then(MiniJson::as_usize).ok_or("missing field node idx")?;
           fields.push((fname.to_owned(), fidx));
         }
-        ShapeNode::Struct { id, name, fields }
+        let defaults = match item.get("defaults") {
+          Some(raw_defaults) => {
+            let arr = raw_defaults.as_arr().ok_or("invalid struct `defaults`")?;
+            let mut out = Vec::with_capacity(arr.len());
+            for entry in arr {
+              out.push(parse_shape_default(entry)?);
+            }
+            out
+          }
+          None => Vec::new(),
+        };
+        ShapeNode::Struct {
+          id,
+          name,
+          fields,
+          defaults,
+        }
       }
       "enum" => {
         let id = item.get("id").and_then(MiniJson::as_str).unwrap_or("").to_owned();
@@ -437,7 +511,7 @@ pub(super) fn shape_node_to_type_annotation_with_opts(
       let vt = shape_node_to_type_annotation_with_opts(graph, *value, registry, depth + 1, allow_ref)?;
       Ok(Arc::new(CalcitTypeAnnotation::Map(kt, vt)))
     }
-    ShapeNode::Struct { id, name, fields } => {
+    ShapeNode::Struct { id, name, fields, .. } => {
       if let Some(def) = registry
         .named_structs
         .get(id.as_str())
@@ -549,4 +623,160 @@ pub(super) fn shape_node_to_type_annotation_with_opts(
       Arc::new(Vec::new()),
     ))),
   }
+}
+
+fn parse_shape_default(entry: &MiniJson) -> Result<Option<ShapeDefault>, String> {
+  if matches!(entry, MiniJson::Null) {
+    return Ok(None);
+  }
+  let kind = entry.get("k").and_then(MiniJson::as_str).ok_or("missing `k` in struct default")?;
+  match kind {
+    "bool" => entry
+      .get("v")
+      .and_then(MiniJson::as_bool)
+      .map(|b| Some(ShapeDefault::Bool(b)))
+      .ok_or_else(|| "missing bool `v` in struct default".to_owned()),
+    "number" => entry
+      .get("v")
+      .and_then(MiniJson::as_f64)
+      .map(|n| Some(ShapeDefault::Number(n.to_bits())))
+      .ok_or_else(|| "missing finite number `v` in struct default".to_owned()),
+    "string" => entry
+      .get("v")
+      .and_then(MiniJson::as_str)
+      .map(|s| Some(ShapeDefault::String(s.to_owned())))
+      .ok_or_else(|| "missing string `v` in struct default".to_owned()),
+    "tag" => entry
+      .get("v")
+      .and_then(MiniJson::as_str)
+      .map(|s| Some(ShapeDefault::Tag(s.to_owned())))
+      .ok_or_else(|| "missing tag `v` in struct default".to_owned()),
+    "nil" => Ok(Some(ShapeDefault::Nil)),
+    "empty_list" => Ok(Some(ShapeDefault::EmptyList)),
+    "empty_map" => Ok(Some(ShapeDefault::EmptyMap)),
+    "empty_set" => Ok(Some(ShapeDefault::EmptySet)),
+    other => Err(format!("unsupported struct default kind `{other}` in Perceus WASM backend")),
+  }
+}
+
+/// Emit Perceus WASM instructions that materialize a static `defstruct` field
+/// default into `val_i32_local` / `val_f64_local` (with rc=1 for heap values).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_materialize_shape_default(
+  f: &mut Function,
+  default: &ShapeDefault,
+  field_node: &ShapeNode,
+  node_types: &[Arc<CalcitTypeAnnotation>],
+  env: &CompileEnv<'_>,
+  io: u32,
+  tmp_i32_local: u32,
+  val_i32_local: u32,
+  val_f64_local: u32,
+) -> Result<(), PerceusCodegenError> {
+  match default {
+    ShapeDefault::Bool(b) => {
+      f.instruction(&Instruction::I32Const(i32::from(*b)));
+      f.instruction(&Instruction::LocalSet(val_i32_local));
+    }
+    ShapeDefault::Nil => {
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::LocalSet(val_i32_local));
+    }
+    ShapeDefault::Number(bits) => {
+      f.instruction(&Instruction::F64Const(Ieee64::from(f64::from_bits(*bits))));
+      f.instruction(&Instruction::LocalSet(val_f64_local));
+    }
+    ShapeDefault::String(s) => {
+      let (addr, len) = env.registry.lookup_string(s.as_bytes());
+      f.instruction(&Instruction::I32Const(addr));
+      f.instruction(&Instruction::I32Const(len));
+      f.instruction(&Instruction::Call(io + FN_STR_FROM_RODATA));
+      f.instruction(&Instruction::LocalSet(val_i32_local));
+    }
+    ShapeDefault::Tag(t) => {
+      let tid = env
+        .registry
+        .tag_ids
+        .get(t.as_str())
+        .copied()
+        .ok_or_else(|| PerceusCodegenError::new("$shape_default", format!("missing interned tag `{t}`")))?;
+      f.instruction(&Instruction::I32Const(tid));
+      f.instruction(&Instruction::LocalSet(val_i32_local));
+    }
+    ShapeDefault::EmptyList => {
+      let ShapeNode::List(inner) = field_node else {
+        return Err(PerceusCodegenError::new(
+          "$shape_default",
+          "empty_list default requires a List field shape",
+        ));
+      };
+      let inner_ty = &node_types[*inner];
+      let inner_heap = classify_ownership(inner_ty.as_ref()).is_heap_managed() && wasm_val_type(inner_ty.as_ref()) == ValType::I32;
+      let desc_id = if inner_heap { DESC_LIST_HEAP } else { DESC_LIST_SCALAR };
+      f.instruction(&Instruction::I32Const(16));
+      f.instruction(&Instruction::Call(io + FN_ALLOC));
+      f.instruction(&Instruction::LocalTee(tmp_i32_local));
+      f.instruction(&Instruction::I32Const((16 << 16) | (desc_id & 0xFFFF)));
+      f.instruction(&Instruction::I32Store(mem_i32(4)));
+      f.instruction(&Instruction::LocalGet(tmp_i32_local));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::I32Store(mem_i32(8)));
+      f.instruction(&Instruction::LocalGet(tmp_i32_local));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::I32Store(mem_i32(12)));
+      f.instruction(&Instruction::LocalGet(tmp_i32_local));
+      f.instruction(&Instruction::LocalSet(val_i32_local));
+    }
+    ShapeDefault::EmptySet => {
+      let ShapeNode::Set(inner) = field_node else {
+        return Err(PerceusCodegenError::new(
+          "$shape_default",
+          "empty_set default requires a Set field shape",
+        ));
+      };
+      let inner_ty = &node_types[*inner];
+      let inner_heap = classify_ownership(inner_ty.as_ref()).is_heap_managed() && wasm_val_type(inner_ty.as_ref()) == ValType::I32;
+      let desc_id = if inner_heap { DESC_SET_HEAP } else { DESC_SET_SCALAR };
+      f.instruction(&Instruction::I32Const(16));
+      f.instruction(&Instruction::Call(io + FN_ALLOC));
+      f.instruction(&Instruction::LocalTee(tmp_i32_local));
+      f.instruction(&Instruction::I32Const((16 << 16) | (desc_id & 0xFFFF)));
+      f.instruction(&Instruction::I32Store(mem_i32(4)));
+      f.instruction(&Instruction::LocalGet(tmp_i32_local));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::I32Store(mem_i32(8)));
+      f.instruction(&Instruction::LocalGet(tmp_i32_local));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::I32Store(mem_i32(12)));
+      f.instruction(&Instruction::LocalGet(tmp_i32_local));
+      f.instruction(&Instruction::LocalSet(val_i32_local));
+    }
+    ShapeDefault::EmptyMap => {
+      let ShapeNode::Map { key, value } = field_node else {
+        return Err(PerceusCodegenError::new(
+          "$shape_default",
+          "empty_map default requires a Map field shape",
+        ));
+      };
+      let kt = &node_types[*key];
+      let vt = &node_types[*value];
+      let k_heap = classify_ownership(kt.as_ref()).is_heap_managed() && wasm_val_type(kt.as_ref()) == ValType::I32;
+      let v_heap = classify_ownership(vt.as_ref()).is_heap_managed() && wasm_val_type(vt.as_ref()) == ValType::I32;
+      let m_desc = map_desc_id(k_heap, v_heap);
+      f.instruction(&Instruction::I32Const(16));
+      f.instruction(&Instruction::Call(io + FN_ALLOC));
+      f.instruction(&Instruction::LocalTee(tmp_i32_local));
+      f.instruction(&Instruction::I32Const((16 << 16) | (m_desc & 0xFFFF)));
+      f.instruction(&Instruction::I32Store(mem_i32(4)));
+      f.instruction(&Instruction::LocalGet(tmp_i32_local));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::I32Store(mem_i32(8)));
+      f.instruction(&Instruction::LocalGet(tmp_i32_local));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::I32Store(mem_i32(12)));
+      f.instruction(&Instruction::LocalGet(tmp_i32_local));
+      f.instruction(&Instruction::LocalSet(val_i32_local));
+    }
+  }
+  Ok(())
 }
