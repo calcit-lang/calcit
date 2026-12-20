@@ -175,3 +175,183 @@ fn ir_subcommand_accepts_emit_path_flag() {
   assert!(!has_member(&ir, Edn::tag("files")), "--sources-only skips lowered code");
   assert!(has_member(&ir, Edn::tag("sources")));
 }
+
+fn str_list(value: &Edn) -> Vec<String> {
+  let Edn::List(items) = value else {
+    panic!("expected a list of strings: {value}");
+  };
+  items
+    .iter()
+    .map(|item| match item {
+      Edn::Str(s) => s.to_string(),
+      _ => panic!("expected string item: {item}"),
+    })
+    .collect()
+}
+
+fn tag_list(value: &Edn) -> Vec<String> {
+  let Edn::List(items) = value else {
+    panic!("expected a list of tags: {value}");
+  };
+  items
+    .iter()
+    .map(|item| match item {
+      Edn::Tag(t) => t.ref_str().to_owned(),
+      _ => panic!("expected tag item: {item}"),
+    })
+    .collect()
+}
+
+#[test]
+fn ir_sources_emit_layer_and_features_metadata() {
+  let directory = tempfile::tempdir().expect("create emit directory");
+  let ir = emit_ir(directory.path(), &["--sources-only"]);
+
+  // `:schema-version` stays 1 and the artifact roundtrips losslessly as Cirru EDN.
+  assert_eq!(member(member(&ir, Edn::tag("meta")), Edn::tag("schema-version")), &Edn::Number(1.0));
+  let formatted = cirru_edn::format(&ir, true).expect("format IR as Cirru EDN");
+  let reparsed = cirru_edn::parse(&formatted).expect("reparse formatted IR");
+  assert_eq!(reparsed, ir);
+
+  let sources = member(&ir, Edn::tag("sources"));
+  let app_defs = member(member(sources, Edn::str("app.main")), Edn::tag("defs"));
+  let macro_defs = member(member(sources, Edn::str("app.macros")), Edn::tag("defs"));
+
+  // Pure static-core function omits `:features`.
+  let double = member(app_defs, Edn::str("double"));
+  assert_eq!(member(double, Edn::tag("layer")), &Edn::tag("static-core"));
+  assert!(!has_member(double, Edn::tag("features")));
+
+  // Effectful static-core function carries sorted `:features` tags.
+  let log_and_bump = member(app_defs, Edn::str("log-and-bump!"));
+  assert_eq!(member(log_and_bump, Edn::tag("layer")), &Edn::tag("static-core"));
+  assert_eq!(tag_list(member(log_and_bump, Edn::tag("features"))), vec!["io", "state"]);
+
+  // JS FFI boundary function carries `:js-ffi-boundary` layer and `:js-ffi` feature.
+  let js_now = member(app_defs, Edn::str("js-now"));
+  assert_eq!(member(js_now, Edn::tag("layer")), &Edn::tag("js-ffi-boundary"));
+  assert_eq!(tag_list(member(js_now, Edn::tag("features"))), vec!["js-ffi"]);
+
+  // Dynamic boundary function carries `:dynamic-boundary` layer and omits `:features`.
+  let read_point = member(app_defs, Edn::str("read-point"));
+  assert_eq!(member(read_point, Edn::tag("layer")), &Edn::tag("dynamic-boundary"));
+  assert!(!has_member(read_point, Edn::tag("features")));
+
+  // Compile-time macro carries `:compile-time-macro` layer.
+  let twice = member(macro_defs, Edn::str("twice"));
+  assert_eq!(member(twice, Edn::tag("layer")), &Edn::tag("compile-time-macro"));
+  assert!(!has_member(twice, Edn::tag("features")));
+}
+
+#[test]
+fn ir_sources_emit_nominal_shape_traits_and_implementors() {
+  let directory = tempfile::tempdir().expect("create emit directory");
+  let ir = emit_ir(directory.path(), &["--sources-only"]);
+
+  let defs = member(member(member(&ir, Edn::tag("sources")), Edn::str("app.main")), Edn::tag("defs"));
+
+  // Non-nominal functions omit `:shape`, `:traits`, and `:implementors`.
+  let double = member(defs, Edn::str("double"));
+  assert!(!has_member(double, Edn::tag("shape")));
+  assert!(!has_member(double, Edn::tag("traits")));
+  assert!(!has_member(double, Edn::tag("implementors")));
+
+  // Non-generic `defstruct` omits `:generics` and reports fields + traits.
+  let point = member(defs, Edn::str("Point"));
+  let point_shape = member(point, Edn::tag("shape"));
+  assert_eq!(member(point_shape, Edn::tag("kind")), &Edn::tag("struct"));
+  assert!(!has_member(point_shape, Edn::tag("generics")));
+  assert_eq!(
+    member(point_shape, Edn::tag("fields")),
+    &Edn::List(cirru_edn::EdnListView(vec![Edn::map_from_iter([
+      (Edn::tag("name"), Edn::str("x")),
+      (Edn::tag("type"), Edn::str("Number")),
+    ])]))
+  );
+  let point_traits = str_list(member(point, Edn::tag("traits")));
+  assert!(point_traits.contains(&"calcit.core/Eq".to_owned()), "{point_traits:?}");
+  assert!(!has_member(point, Edn::tag("implementors")));
+
+  // Generic `defstruct` implementing a custom trait reports `:generics`, `:fields`, and sorted `:traits`.
+  let boxed = member(defs, Edn::str("Boxed"));
+  let boxed_shape = member(boxed, Edn::tag("shape"));
+  assert_eq!(member(boxed_shape, Edn::tag("kind")), &Edn::tag("struct"));
+  assert_eq!(str_list(member(boxed_shape, Edn::tag("generics"))), vec!["T"]);
+  assert_eq!(
+    member(boxed_shape, Edn::tag("fields")),
+    &Edn::List(cirru_edn::EdnListView(vec![Edn::map_from_iter([
+      (Edn::tag("name"), Edn::str("value")),
+      (Edn::tag("type"), Edn::str("T")),
+    ])]))
+  );
+  let boxed_traits = str_list(member(boxed, Edn::tag("traits")));
+  let mut sorted_boxed_traits = boxed_traits.clone();
+  sorted_boxed_traits.sort();
+  assert_eq!(boxed_traits, sorted_boxed_traits);
+  assert!(boxed_traits.contains(&"app.main/Labelled".to_owned()), "{boxed_traits:?}");
+
+  // Generic `defenum` reports `:generics`, `:variants` with `:tag`/`:payload`, and `:traits`.
+  let choice = member(defs, Edn::str("Choice"));
+  let choice_shape = member(choice, Edn::tag("shape"));
+  assert_eq!(member(choice_shape, Edn::tag("kind")), &Edn::tag("enum"));
+  assert_eq!(str_list(member(choice_shape, Edn::tag("generics"))), vec!["T"]);
+  assert_eq!(
+    member(choice_shape, Edn::tag("variants")),
+    &Edn::List(cirru_edn::EdnListView(vec![
+      Edn::map_from_iter([
+        (Edn::tag("tag"), Edn::tag("some")),
+        (Edn::tag("payload"), Edn::List(cirru_edn::EdnListView(vec![Edn::str("T")]))),
+      ]),
+      Edn::map_from_iter([
+        (Edn::tag("tag"), Edn::tag("none")),
+        (Edn::tag("payload"), Edn::List(cirru_edn::EdnListView(vec![]))),
+      ]),
+    ]))
+  );
+  let choice_traits = str_list(member(choice, Edn::tag("traits")));
+  assert!(choice_traits.contains(&"app.main/Labelled".to_owned()), "{choice_traits:?}");
+
+  // `defunion` reports `:kind :union`, `:members`, omits `:generics`, and reports shared `:traits`.
+  let scalar = member(defs, Edn::str("Scalar"));
+  let scalar_shape = member(scalar, Edn::tag("shape"));
+  assert_eq!(member(scalar_shape, Edn::tag("kind")), &Edn::tag("union"));
+  assert!(!has_member(scalar_shape, Edn::tag("generics")));
+  assert_eq!(str_list(member(scalar_shape, Edn::tag("members"))), vec!["String", "Number"]);
+  let scalar_traits = str_list(member(scalar, Edn::tag("traits")));
+  assert!(scalar_traits.contains(&"calcit.core/Eq".to_owned()), "{scalar_traits:?}");
+
+  // `deftype` nominal alias reports instantiated `:shape` (no `:generics`) and `:traits`.
+  let num_box = member(defs, Edn::str("NumBox"));
+  let num_box_shape = member(num_box, Edn::tag("shape"));
+  assert_eq!(member(num_box_shape, Edn::tag("kind")), &Edn::tag("struct"));
+  assert!(!has_member(num_box_shape, Edn::tag("generics")));
+  assert_eq!(
+    member(num_box_shape, Edn::tag("fields")),
+    &Edn::List(cirru_edn::EdnListView(vec![Edn::map_from_iter([
+      (Edn::tag("name"), Edn::str("value")),
+      (Edn::tag("type"), Edn::str("Number")),
+    ])]))
+  );
+  let num_box_traits = str_list(member(num_box, Edn::tag("traits")));
+  assert!(num_box_traits.contains(&"app.main/Labelled".to_owned()), "{num_box_traits:?}");
+
+  // `deftrait` reports `:kind :trait`, `:methods`, and sorted `:implementors`, omitting `:traits`.
+  let labelled = member(defs, Edn::str("Labelled"));
+  let labelled_shape = member(labelled, Edn::tag("shape"));
+  assert_eq!(member(labelled_shape, Edn::tag("kind")), &Edn::tag("trait"));
+  let Edn::List(methods) = member(labelled_shape, Edn::tag("methods")) else {
+    panic!("expected trait methods list");
+  };
+  assert_eq!(methods.len(), 1);
+  let method0 = methods.get(0).expect("first trait method");
+  assert_eq!(member(method0, Edn::tag("name")), &Edn::str("label"));
+  assert!(
+    matches!(member(method0, Edn::tag("type")), Edn::Str(t) if t.contains("Fn Self") && t.contains("-> String")),
+    "unexpected method type: {method0}"
+  );
+  assert_eq!(
+    str_list(member(labelled, Edn::tag("implementors"))),
+    vec!["app.main/Boxed", "app.main/Choice"]
+  );
+  assert!(!has_member(labelled, Edn::tag("traits")));
+}
