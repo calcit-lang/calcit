@@ -449,9 +449,13 @@ impl TypeRegistry {
       _ => {}
     }
 
-    if let Some(union_def) = ty.resolve_to_union()
+    if let Some(union_def) = resolve_union_def(ty)
       && let Ok(members) = union_def.checked_members()
     {
+      let visit_key = self
+        .monomorphized_type_key(ty, 0)
+        .unwrap_or_else(|| format!("union:{}", union_def.name.ref_str()));
+      let should_recurse = self.collected_nominal_keys.insert(visit_key);
       for member in members {
         let scalar_ty = match member.kind {
           calcit_core::calcit::UnionMemberKind::Number => Some(CalcitTypeAnnotation::Number),
@@ -466,6 +470,9 @@ impl TypeRegistry {
             let tag_id = self.intern_any_type_id(key);
             self.boxed_any_types.entry(tag_id).or_insert_with(|| Arc::new(st));
           }
+        }
+        if should_recurse {
+          self.collect_type(member.annotation.as_ref());
         }
       }
     }

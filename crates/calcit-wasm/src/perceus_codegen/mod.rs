@@ -64,7 +64,7 @@ pub(crate) use types_layout::{
   FN_RC_DUP, FN_STR_EQ_BORROW, FN_STR_FROM_RODATA, FREE_LIST_MAX_BYTES, HEAP_BASE, LARGE_BLOCK_SIZE_TAG, LocalEffTypeMap,
   MIN_ALLOC_BYTES, StructLayout, TypeRegistry, UserFnInfo, classify_ownership, compute_header_size_tag, effective_ownership,
   extract_applied_type_args, extract_list_elem_type, extract_map_kv_types, extract_set_elem_type, map_desc_id, mem_f64, mem_i32,
-  mem_u8, resolve_effective_expr_type, resolve_enum_variant_payload_type, unwrap_schema_alias, wasm_val_type,
+  mem_u8, resolve_effective_expr_type, resolve_enum_variant_payload_type, resolve_union_def, unwrap_schema_alias, wasm_val_type,
 };
 
 // ---------------------------------------------------------------------------

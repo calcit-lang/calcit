@@ -7,8 +7,9 @@ use cirru_edn::EdnTag;
 use wasm_encoder::{BlockType, Function, Instruction, ValType};
 
 use crate::perceus_codegen::{
-  CompileEnv, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_MAP_PREPARE_INSERT, FN_RC_DROP, FN_RC_DUP, PerceusCodegenError, classify_ownership,
-  map_desc_id, mem_f64, mem_i32, wasm_val_type,
+  CompileEnv, DESC_ANY, DESC_BUFFER, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_MAP_HH, DESC_MAP_SS, DESC_SET_HEAP, DESC_SET_SCALAR,
+  DESC_STRING, DESC_SYMBOL, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_MAP_PREPARE_INSERT, FN_RC_DROP, FN_RC_DUP, PerceusCodegenError,
+  classify_ownership, extract_list_elem_type, extract_map_kv_types, map_desc_id, mem_f64, mem_i32, resolve_union_def, wasm_val_type,
 };
 
 use super::super::data_shape::{ShapeNode, emit_materialize_shape_default};
@@ -674,6 +675,160 @@ pub(super) fn emit_typed_map_node(
         f.instruction(&Instruction::End);
       }
       f.instruction(&Instruction::I32Const(0));
+    } else if resolve_union_def(val_ty.as_ref()).is_some() {
+      // Runtime-tagged union value (`local 0` is a heap ptr: `DESC_ANY` for boxed scalars,
+      // or direct heap descriptor for Strings/Symbols/Buffers/Lists/Sets/Maps/Structs/Enums).
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Load(mem_i32(4)));
+      f.instruction(&Instruction::I32Const(0xFFFF));
+      f.instruction(&Instruction::I32And);
+      f.instruction(&Instruction::LocalSet(2));
+
+      if classify_ownership(node_ty.as_ref()).is_scalar() {
+        let mut matching_ids: Vec<i32> = Vec::new();
+        if let Some(id) = env.registry.monomorphized_type_key(node_ty.as_ref(), 0)
+          && let Some(any_id) = lookup_any_id_in_registry(env.registry, &id)
+        {
+          matching_ids.push(any_id);
+        }
+        if matches!(node, ShapeNode::Numeric(_))
+          && let Some(num_id) = lookup_any_id_in_registry(env.registry, "number")
+          && !matching_ids.contains(&num_id)
+        {
+          matching_ids.push(num_id);
+        }
+        if matching_ids.is_empty() {
+          f.instruction(&Instruction::I32Const(0));
+        } else {
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(DESC_ANY));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          {
+            f.instruction(&Instruction::LocalGet(0));
+            f.instruction(&Instruction::I32Load(mem_i32(8)));
+            f.instruction(&Instruction::LocalSet(3));
+            f.instruction(&Instruction::I32Const(0));
+            for mid in matching_ids {
+              f.instruction(&Instruction::LocalGet(3));
+              f.instruction(&Instruction::I32Const(mid));
+              f.instruction(&Instruction::I32Eq);
+              f.instruction(&Instruction::I32Or);
+            }
+            f.instruction(&Instruction::If(BlockType::Empty));
+            {
+              match out_vt {
+                ValType::F64 => {
+                  f.instruction(&Instruction::LocalGet(0));
+                  f.instruction(&Instruction::F64Load(mem_f64(16)));
+                  f.instruction(&Instruction::LocalSet(num_f64));
+                  if let ShapeNode::Numeric(kind) = node {
+                    emit_validate_numeric_refinement(f, *kind, num_f64);
+                  }
+                  f.instruction(&Instruction::LocalGet(1));
+                  f.instruction(&Instruction::LocalGet(num_f64));
+                  f.instruction(&Instruction::F64Store(mem_f64(8)));
+                }
+                _ => {
+                  f.instruction(&Instruction::LocalGet(1));
+                  f.instruction(&Instruction::LocalGet(0));
+                  f.instruction(&Instruction::I32Load(mem_i32(16)));
+                  f.instruction(&Instruction::I32Store(mem_i32(8)));
+                }
+              }
+              f.instruction(&Instruction::I32Const(1));
+              f.instruction(&Instruction::Return);
+            }
+            f.instruction(&Instruction::End);
+          }
+          f.instruction(&Instruction::End);
+          f.instruction(&Instruction::I32Const(0));
+        }
+      } else {
+        // 1. Try pre-registered child decoders for composite union members (Map, List, JsonValue, EdnValue).
+        if let Some(entries) = spec.child_union_val_decoders.get(&node_idx) {
+          for (member_ty, ck) in entries {
+            let Some(child_spec) = plan.map_decoders.get(ck) else {
+              continue;
+            };
+            let matched = if extract_map_kv_types(member_ty.as_ref()).is_some() {
+              f.instruction(&Instruction::LocalGet(2));
+              f.instruction(&Instruction::I32Const(DESC_MAP_SS));
+              f.instruction(&Instruction::I32GeU);
+              f.instruction(&Instruction::LocalGet(2));
+              f.instruction(&Instruction::I32Const(DESC_MAP_HH));
+              f.instruction(&Instruction::I32LeU);
+              f.instruction(&Instruction::I32And);
+              true
+            } else if extract_list_elem_type(member_ty.as_ref()).is_some() {
+              f.instruction(&Instruction::LocalGet(2));
+              f.instruction(&Instruction::I32Const(DESC_LIST_SCALAR));
+              f.instruction(&Instruction::I32GeU);
+              f.instruction(&Instruction::LocalGet(2));
+              f.instruction(&Instruction::I32Const(DESC_LIST_HEAP));
+              f.instruction(&Instruction::I32LeU);
+              f.instruction(&Instruction::I32And);
+              true
+            } else if let Some(e) = env.registry.lookup_enum_spec(None, member_ty.as_ref(), None) {
+              f.instruction(&Instruction::LocalGet(2));
+              f.instruction(&Instruction::I32Const(e.desc_id));
+              f.instruction(&Instruction::I32Eq);
+              true
+            } else {
+              false
+            };
+            if matched {
+              f.instruction(&Instruction::If(BlockType::Empty));
+              f.instruction(&Instruction::LocalGet(0));
+              f.instruction(&Instruction::LocalGet(1));
+              f.instruction(&Instruction::Call(child_spec.node_fn_indices[child_spec.graph.root]));
+              f.instruction(&Instruction::Return);
+              f.instruction(&Instruction::End);
+            }
+          }
+        }
+        // 2. Direct heap-value pass-through when the union member matches the target type.
+        let direct_desc = match node {
+          ShapeNode::String => Some((DESC_STRING, DESC_STRING)),
+          ShapeNode::Symbol => Some((DESC_SYMBOL, DESC_SYMBOL)),
+          ShapeNode::Buffer => Some((DESC_BUFFER, DESC_BUFFER)),
+          ShapeNode::Set(_) => Some((DESC_SET_SCALAR, DESC_SET_HEAP)),
+          ShapeNode::Struct { .. } => env
+            .registry
+            .lookup_struct_spec(None, node_ty.as_ref(), None)
+            .map(|s| (s.desc_id, s.desc_id)),
+          ShapeNode::Enum { .. } => env
+            .registry
+            .lookup_enum_spec(None, node_ty.as_ref(), None)
+            .map(|e| (e.desc_id, e.desc_id)),
+          _ => None,
+        };
+        if let Some((lo, hi)) = direct_desc {
+          if lo == hi {
+            f.instruction(&Instruction::LocalGet(2));
+            f.instruction(&Instruction::I32Const(lo));
+            f.instruction(&Instruction::I32Eq);
+          } else {
+            f.instruction(&Instruction::LocalGet(2));
+            f.instruction(&Instruction::I32Const(lo));
+            f.instruction(&Instruction::I32GeU);
+            f.instruction(&Instruction::LocalGet(2));
+            f.instruction(&Instruction::I32Const(hi));
+            f.instruction(&Instruction::I32LeU);
+            f.instruction(&Instruction::I32And);
+          }
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::Call(io + FN_RC_DUP));
+          f.instruction(&Instruction::LocalGet(1));
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::I32Store(mem_i32(8)));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::Return);
+          f.instruction(&Instruction::End);
+        }
+        f.instruction(&Instruction::I32Const(0));
+      }
     } else if matches!(val_ty.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic) {
       // Unbox `DESC_ANY` (`+8` = type_tag_id, `+16` = payload)
       let target_key = env.registry.monomorphized_type_key(node_ty.as_ref(), 0).unwrap_or_default();

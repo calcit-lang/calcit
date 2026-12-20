@@ -10,7 +10,8 @@ use cirru_edn::EdnTag;
 
 use crate::perceus_codegen::{
   LocalEffTypeMap, PerceusCodegenError, TypeRegistry, classify_ownership, extract_applied_type_args, extract_list_elem_type,
-  extract_map_kv_types, extract_set_elem_type, resolve_effective_expr_type, resolve_enum_variant_payload_type, unwrap_schema_alias,
+  extract_map_kv_types, extract_set_elem_type, resolve_effective_expr_type, resolve_enum_variant_payload_type, resolve_union_def,
+  unwrap_schema_alias,
 };
 
 use super::data_shape::{ShapeDefault, ShapeGraph, ShapeNode, parse_shape_graph_json, shape_node_to_type_annotation_with_opts};
@@ -224,6 +225,12 @@ fn register_json_serializer_for_type(
     for s in slots.iter() {
       register_json_serializer_for_type(owner, s, pretty, plan, registry, depth + 1)?;
     }
+  } else if let Some(union_def) = resolve_union_def(norm.as_ref()) {
+    if let Ok(members) = union_def.checked_members() {
+      for member in members {
+        register_edn_formatter_for_type(owner, &member.annotation, plan, registry, depth + 1)?;
+      }
+    }
   } else if let Some(tmpl) = registry.resolve_struct_template(None, norm.as_ref()) {
     let applied = extract_applied_type_args(norm.as_ref());
     let mut bindings = HashMap::new();
@@ -311,6 +318,12 @@ fn register_edn_formatter_for_type(
   } else if let CalcitTypeAnnotation::Tuple(slots) = norm.as_ref() {
     for s in slots.iter() {
       register_edn_formatter_for_type(owner, s, plan, registry, depth + 1)?;
+    }
+  } else if let Some(union_def) = resolve_union_def(norm.as_ref()) {
+    if let Ok(members) = union_def.checked_members() {
+      for member in members {
+        register_edn_formatter_for_type(owner, &member.annotation, plan, registry, depth + 1)?;
+      }
     }
   } else if let Some(tmpl) = registry.resolve_struct_template(None, norm.as_ref()) {
     let short_name = tmpl.base_key.rsplit_once('/').map(|(_, s)| s).unwrap_or(&tmpl.base_key);
@@ -587,6 +600,7 @@ fn register_map_shape_decoder_graph(
   let mut child_val_decoder_key = None;
   let mut child_node_decoders = HashMap::new();
   let mut child_union_member_decoders = Vec::new();
+  let mut child_union_val_decoders: HashMap<usize, Vec<(Arc<CalcitTypeAnnotation>, String)>> = HashMap::new();
   let flatten_union_members = |graph: &ShapeGraph, root_members: &[usize]| -> Vec<usize> {
     let mut out = Vec::new();
     let mut stack: Vec<usize> = root_members.iter().rev().copied().collect();
@@ -699,6 +713,52 @@ fn register_map_shape_decoder_graph(
       }
       _ => {}
     }
+    if let Some(val_union) = resolve_union_def(val_ty.as_ref())
+      && let Ok(members) = val_union.checked_members()
+    {
+      for (node_idx, node) in graph.nodes.iter().enumerate() {
+        if node_idx == graph.root {
+          continue;
+        }
+        let mut entries: Vec<(Arc<CalcitTypeAnnotation>, String)> = Vec::new();
+        for member in &members {
+          let m_ty = &member.annotation;
+          let can_decode = match node {
+            ShapeNode::Struct { .. } | ShapeNode::Map { .. } => {
+              extract_map_kv_types(m_ty.as_ref()).is_some()
+                || is_nominal_named(m_ty.as_ref(), "JsonValue")
+                || is_nominal_named(m_ty.as_ref(), "EdnValue")
+            }
+            ShapeNode::List(_) => {
+              extract_list_elem_type(m_ty.as_ref()).is_some()
+                || is_nominal_named(m_ty.as_ref(), "JsonValue")
+                || is_nominal_named(m_ty.as_ref(), "EdnValue")
+            }
+            _ => is_nominal_named(m_ty.as_ref(), "JsonValue") || is_nominal_named(m_ty.as_ref(), "EdnValue"),
+          };
+          if can_decode && classify_map_decode_input(owner, m_ty.as_ref()).is_ok() {
+            let sub_graph = ShapeGraph {
+              nodes: graph.nodes.clone(),
+              root: node_idx,
+            };
+            let sub_shape_key = format!("{shape_key}#node:{node_idx}");
+            let ck = register_map_shape_decoder_graph(
+              owner,
+              m_ty.as_ref(),
+              &sub_shape_key,
+              sub_graph,
+              strict_struct_fields,
+              plan,
+              registry,
+            )?;
+            entries.push((m_ty.clone(), ck));
+          }
+        }
+        if !entries.is_empty() {
+          child_union_val_decoders.insert(node_idx, entries);
+        }
+      }
+    }
   } else if let MapDecodeInputKind::TypedList { elem_ty } = &input_kind {
     match &graph.nodes[graph.root] {
       ShapeNode::List(elem_node) => {
@@ -761,6 +821,7 @@ fn register_map_shape_decoder_graph(
       child_val_decoder_key,
       child_node_decoders,
       child_union_member_decoders,
+      child_union_val_decoders,
     },
   );
   Ok(key)
