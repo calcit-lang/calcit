@@ -27,12 +27,46 @@ use super::standalone::try_run_standalone_command;
 use super::test_runner::run_tests;
 use super::watch::{should_emit_js, watch_files};
 
+fn normalize_js_check_only_flags(cli_args: &mut ToplevelCalcit) -> Result<(), String> {
+  let Some(CalcitCommand::EmitJs(js_opts)) = &cli_args.subcommand else {
+    return Ok(());
+  };
+  let effective_check_only = cli_args.check_only || js_opts.check_only;
+  let has_check_only_subflags = js_opts.keep_going
+    || js_opts.all_defs
+    || js_opts.summary_only
+    || js_opts.failures_only
+    || js_opts.root_cause_only
+    || js_opts.include_schemas
+    || js_opts.format.is_some();
+  if has_check_only_subflags && !effective_check_only {
+    return Err(
+      "`calcit js` diagnostic flags (`--all-defs`, `--keep-going`, `--summary-only`, `--failures-only`, `--root-cause-only`, `--include-schemas`, `--format`) require `--check-only`."
+        .to_owned(),
+    );
+  }
+  if effective_check_only {
+    cli_args.check_only = true;
+    cli_args.keep_going |= js_opts.keep_going;
+    cli_args.all_defs |= js_opts.all_defs;
+    cli_args.summary_only |= js_opts.summary_only;
+    cli_args.failures_only |= js_opts.failures_only;
+    cli_args.root_cause_only |= js_opts.root_cause_only;
+    cli_args.include_schemas |= js_opts.include_schemas;
+    if let Some(format) = &js_opts.format {
+      cli_args.format = format.clone();
+    }
+  }
+  Ok(())
+}
+
 fn validate_cli_flags(cli_args: &ToplevelCalcit) -> Result<(bool, bool), String> {
+  let allows_direct_check_only = matches!(&cli_args.subcommand, None | Some(CalcitCommand::EmitJs(_)));
   if cli_args.keep_going && !cli_args.check_only {
     return Err("`--keep-going` requires `--check-only`.".to_owned());
   }
-  if cli_args.all_defs && (!cli_args.check_only || cli_args.subcommand.is_some()) {
-    return Err("`--all-defs` is only available with direct `--check-only`.".to_owned());
+  if cli_args.all_defs && (!cli_args.check_only || !allows_direct_check_only) {
+    return Err("`--all-defs` is only available with `--check-only` (or `js --check-only`).".to_owned());
   }
   if cli_args.all_defs && cli_args.incremental {
     return Err(
@@ -64,15 +98,15 @@ fn validate_cli_flags(cli_args: &ToplevelCalcit) -> Result<(bool, bool), String>
     );
   }
   if cli_args.failures_only
-    && (!cli_args.check_only || !cli_args.summary_only || !keep_going || public_check_scope || cli_args.subcommand.is_some())
+    && (!cli_args.check_only || !cli_args.summary_only || !keep_going || public_check_scope || !allows_direct_check_only)
   {
-    return Err("`--failures-only` requires direct `--check-only --summary-only` with `--all-defs` or `--keep-going`.".to_owned());
+    return Err("`--failures-only` requires `--check-only --summary-only` with `--all-defs` or `--keep-going`.".to_owned());
   }
-  if cli_args.root_cause_only && (!cli_args.check_only || !keep_going || public_check_scope || cli_args.subcommand.is_some()) {
-    return Err("`--root-cause-only` requires direct `--check-only` with `--all-defs` or `--keep-going`.".to_owned());
+  if cli_args.root_cause_only && (!cli_args.check_only || !keep_going || public_check_scope || !allows_direct_check_only) {
+    return Err("`--root-cause-only` requires `--check-only` with `--all-defs` or `--keep-going`.".to_owned());
   }
-  if cli_args.include_schemas && (!cli_args.check_only || !keep_going || public_check_scope || cli_args.subcommand.is_some()) {
-    return Err("`--include-schemas` requires direct `--check-only` with `--all-defs` or `--keep-going`.".to_owned());
+  if cli_args.include_schemas && (!cli_args.check_only || !keep_going || public_check_scope || !allows_direct_check_only) {
+    return Err("`--include-schemas` requires `--check-only` with `--all-defs` or `--keep-going`.".to_owned());
   }
   if public_check_scope && (keep_going || cli_args.incremental) {
     return Err(
@@ -272,7 +306,7 @@ pub(crate) fn run_cli() -> Result<(), String> {
   if let Some(error) = cli_handlers::removed_command_error(&raw_args) {
     return Err(error);
   }
-  let cli_args: ToplevelCalcit = argh::from_env();
+  let mut cli_args: ToplevelCalcit = argh::from_env();
   let active_input = match &cli_args.subcommand {
     Some(CalcitCommand::EmitWasm(command)) => command.input.as_deref().unwrap_or(&cli_args.input),
     Some(CalcitCommand::EmitWasi(command)) => command.input.as_deref().unwrap_or(&cli_args.input),
@@ -303,6 +337,7 @@ pub(crate) fn run_cli() -> Result<(), String> {
   let deny_migration_env = std::env::var("CALCIT_DENY_MIGRATION_WARNINGS").is_ok_and(|value| value == "1");
   runner::preprocess::set_deny_migration_warnings(cli_args.deny_migration_warnings || deny_migration_env);
 
+  normalize_js_check_only_flags(&mut cli_args)?;
   let (keep_going, public_check_scope) = validate_cli_flags(&cli_args)?;
 
   // Query/analyze commands may run preprocessing before the normal program-loading path.
