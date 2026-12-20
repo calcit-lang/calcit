@@ -229,6 +229,9 @@ pub struct EmitIrCommand {
   /// write only `:meta`, `:configs` and `:sources` (source, docs, types, deps) for program viewers
   #[argh(switch)]
   pub sources_only: bool,
+  /// emit path for generated IR file (overrides top-level --emit-path)
+  #[argh(option)]
+  pub emit_path: Option<String>,
 }
 
 /// evaluate snippet

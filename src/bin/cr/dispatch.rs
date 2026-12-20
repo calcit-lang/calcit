@@ -192,7 +192,7 @@ fn run_loaded_task(
     }
     run_codegen_with_timeout(
       entries,
-      &cli_args.emit_path,
+      js_emit_path,
       CodegenTarget::Ir(ir_emit_options(ir_options)),
       cli_args.timeout,
       cli_args.verbose,

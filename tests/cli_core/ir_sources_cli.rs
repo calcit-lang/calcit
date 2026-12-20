@@ -148,3 +148,30 @@ fn full_ir_keeps_lowered_files_next_to_sources() {
   assert!(matches!(member(defs, Edn::str("double")), Edn::Map(_)));
   assert!(has_member(&ir, Edn::tag("meta")));
 }
+
+#[test]
+fn ir_subcommand_accepts_emit_path_flag() {
+  let directory = tempfile::tempdir().expect("create emit directory");
+  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .arg("tests/fixtures/ir-sources.cirru")
+    .args([
+      "ir",
+      "--sources-only",
+      "--emit-path",
+      directory.path().to_str().expect("UTF-8 emit path"),
+    ])
+    .output()
+    .expect("run calcit ir --sources-only --emit-path");
+  assert!(
+    output.status.success(),
+    "{}{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  let ir_path = directory.path().join("program-ir.cirru");
+  assert!(ir_path.is_file(), "expected IR artifact at {}", ir_path.display());
+  let ir = cirru_edn::parse(&fs::read_to_string(&ir_path).expect("IR artifact")).expect("IR should be valid Cirru EDN");
+  assert!(!has_member(&ir, Edn::tag("files")), "--sources-only skips lowered code");
+  assert!(has_member(&ir, Edn::tag("sources")));
+}

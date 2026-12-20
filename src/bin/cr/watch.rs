@@ -175,7 +175,7 @@ pub fn watch_files(
           } else if let Some(CalcitCommand::EmitIr(ir_options)) = &settings.subcommand {
             if let Err(error) = run_codegen_with_timeout(
               &entries,
-              &settings.emit_path,
+              resolved_js_emit_path(&settings),
               CodegenTarget::Ir(ir_emit_options(ir_options)),
               settings.timeout,
               settings.verbose,
@@ -333,7 +333,7 @@ pub(crate) fn recall_program(
   } else if let Some(CalcitCommand::EmitIr(ir_options)) = &settings.subcommand {
     run_codegen_with_timeout(
       entries,
-      &settings.emit_path,
+      js_emit_path,
       CodegenTarget::Ir(ir_emit_options(ir_options)),
       settings.timeout,
       settings.verbose,
