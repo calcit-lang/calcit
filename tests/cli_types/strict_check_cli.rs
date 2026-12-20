@@ -2146,7 +2146,7 @@ fn all_defs_requires_direct_check_only_and_rejects_incremental() {
   for args in [
     vec!["--all-defs"],
     vec!["--check-only", "--all-defs", "--incremental"],
-    vec!["--all-defs", "--check-only", "js"],
+    vec!["--all-defs", "--check-only", "ir"],
   ] {
     let output = run_calcit(&snapshot, &args);
     assert!(!output.status.success(), "{args:?} should be rejected");
