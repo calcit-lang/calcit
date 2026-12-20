@@ -463,8 +463,9 @@ impl MapDecoder<'_> {
         let Calcit::Map(items) = input else {
           return Err(map_kind_mismatch(path, &format!("map for struct :{}", nominal.name), input));
         };
-        // Typed JS currently projects known fields for closed wire maps.
-        // Preserve the existing strict check for ordinary Native runtime maps.
+        // Closed wire maps (`EdnValue :map` / `JsonValue :object`) project known fields
+        // forward-compatibly, while ordinary runtime maps enforce strict field checking
+        // across both Native and JS.
         if !wire_input {
           let mut seen_fields = HashSet::new();
           for key in items.keys() {
