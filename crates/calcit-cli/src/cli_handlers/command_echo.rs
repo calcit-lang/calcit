@@ -330,6 +330,25 @@ fn render_query_explanation(cmd: &QueryCommand) -> Option<String> {
     }
     QuerySubcommand::Config(_) => "shows project configuration".to_string(),
     QuerySubcommand::Error(_) => "shows recent build errors".to_string(),
+    QuerySubcommand::Refs(opts) => {
+      let mut desc = format!("finds semantic references to `{}`", opts.target);
+      if let Some(field) = &opts.field {
+        desc.push_str(&format!(" (field `{field}`)"));
+      }
+      if let Some(variant) = &opts.variant {
+        desc.push_str(&format!(" (variant `{variant}`)"));
+      }
+      if let Some(method) = &opts.method {
+        desc.push_str(&format!(" (method `{method}`)"));
+      }
+      if let Some(ns) = &opts.ns {
+        desc.push_str(&format!(" in namespace `{ns}`"));
+      }
+      if opts.summary_only {
+        desc.push_str(" (summary only)");
+      }
+      desc
+    }
   })
 }
 
@@ -702,6 +721,18 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
       switch "summary-only" => opts.summary_only,
       value "format" => &opts.format; default "human",
       opt_owned "set-cursor" => opts.set_cursor.map(|value| value.to_string()); default "none"
+    ),
+    QuerySubcommand::Refs(opts) => echo_items!(
+      tokens,
+      pos "target" => &opts.target,
+      opt "field" => opts.field.as_deref(); default "none",
+      opt "variant" => opts.variant.as_deref(); default "none",
+      opt "method" => opts.method.as_deref(); default "none",
+      opt "ns" => opts.ns.as_deref(); default "none",
+      value "limit" => opts.limit; default "0",
+      switch "summary-only" => opts.summary_only,
+      switch "deps" => opts.deps,
+      value "format" => &opts.format; default "human"
     ),
   }
 }
@@ -1160,6 +1191,7 @@ fn query_name(subcommand: &QuerySubcommand) -> &'static str {
     QuerySubcommand::Type(_) => "type",
     QuerySubcommand::TypeAt(_) => "type-at",
     QuerySubcommand::Context(_) => "context",
+    QuerySubcommand::Refs(_) => "refs",
   }
 }
 

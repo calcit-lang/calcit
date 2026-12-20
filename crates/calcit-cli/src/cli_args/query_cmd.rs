@@ -39,6 +39,8 @@ pub enum QuerySubcommand {
   TypeAt(QueryTypeAtCommand),
   /// gather bounded semantic context for one definition
   Context(QueryContextCommand),
+  /// find project-wide semantic references to a definition, type, field, variant, or trait method
+  Refs(QueryRefsCommand),
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
@@ -131,6 +133,39 @@ pub struct QueryContextCommand {
   /// also list core macro/syntax dependencies and the generic Fn methods shared by every function
   #[argh(switch)]
   pub include_core: bool,
+}
+
+#[derive(FromArgs, PartialEq, Debug, Clone)]
+#[argh(subcommand, name = "refs")]
+/// find project-wide semantic references to a definition, nominal type, struct field, enum variant, or trait method
+pub struct QueryRefsCommand {
+  /// target: "ns/def", "ns/Type:field", "ns/Enum:variant", "ns/Trait:.method", or uniquely resolved bare name
+  #[argh(positional)]
+  pub target: String,
+  /// struct field name (e.g. "email" or ":email"), alternative to "ns/Type:field"
+  #[argh(option)]
+  pub field: Option<String>,
+  /// enum variant tag (e.g. "submit" or ":submit"), alternative to "ns/Enum:variant"
+  #[argh(option)]
+  pub variant: Option<String>,
+  /// trait method name (e.g. ".render" or "render"), alternative to "ns/Trait:.method"
+  #[argh(option)]
+  pub method: Option<String>,
+  /// restrict references to a specific namespace
+  #[argh(option)]
+  pub ns: Option<String>,
+  /// maximum number of reference items to return (0 = unlimited)
+  #[argh(option, default = "0")]
+  pub limit: usize,
+  /// show definition-level summary counts without individual reference items
+  #[argh(switch, long = "summary-only")]
+  pub summary_only: bool,
+  /// include references from dependency and core namespaces
+  #[argh(switch)]
+  pub deps: bool,
+  /// output format: Markdown-compatible human (default), edn, or json
+  #[argh(option, default = "String::from(\"human\")")]
+  pub format: String,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
