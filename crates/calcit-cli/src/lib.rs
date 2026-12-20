@@ -75,6 +75,24 @@ pub fn embedded_agents_doc() -> Option<&'static str> {
   }
 }
 
+/// Return the embedded `docs/diagnostic-codes.md` index used by `calcit docs error`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn embedded_diagnostic_codes_doc() -> Option<&'static str> {
+  if let Some(docs) = EMBEDDED_GUIDE_DOCS_OVERRIDE.get()
+    && let Some((_, content)) = docs.iter().find(|(path, _)| *path == "diagnostic-codes.md")
+  {
+    return Some(*content);
+  }
+  #[cfg(test)]
+  {
+    Some(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/diagnostic-codes.md")))
+  }
+  #[cfg(not(test))]
+  {
+    None
+  }
+}
+
 /// Tests load the same embedded core snapshot hundreds of times. Decode it once
 /// per test process and let each test clone the files it needs.
 #[cfg(not(target_arch = "wasm32"))]

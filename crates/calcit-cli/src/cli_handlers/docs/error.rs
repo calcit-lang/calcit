@@ -9,8 +9,6 @@ use serde::Serialize;
 use crate::cli_handlers::stdout::cli_println as println;
 use crate::cli_handlers::structured_output::StructuredOutputFormat;
 
-const BUNDLED_DIAGNOSTIC_CODES_MD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/diagnostic-codes.md"));
-
 const VALID_CATEGORIES: &[&str] = &["type", "boundary", "effect", "syntax", "backend", "cli"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +141,10 @@ pub(super) fn parse_diagnostic_codes_index(markdown: &str) -> Vec<DiagnosticCode
 }
 
 pub(super) fn load_diagnostic_code_records() -> Vec<DiagnosticCodeRecord> {
-  parse_diagnostic_codes_index(BUNDLED_DIAGNOSTIC_CODES_MD)
+  let Some(markdown) = crate::embedded_diagnostic_codes_doc() else {
+    return Vec::new();
+  };
+  parse_diagnostic_codes_index(markdown)
 }
 
 /// Guidance keyed by diagnostic stem (code without its 2-char channel prefix)
