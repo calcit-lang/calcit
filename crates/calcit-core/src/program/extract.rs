@@ -345,6 +345,7 @@ pub fn extract_program_data_silent(s: &Snapshot) -> Result<ProgramCodeData, Stri
 }
 
 pub(super) fn extract_program_data_with_advisories(s: &Snapshot, emit_advisories: bool) -> Result<ProgramCodeData, String> {
+  bump_compiled_program_invalidation_epoch();
   calcit::clear_type_slots();
 
   let entry = s.active_entry()?;

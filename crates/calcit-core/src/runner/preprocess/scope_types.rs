@@ -51,10 +51,18 @@ impl ScopeTypes {
   }
 
   pub fn insert(&mut self, name: Arc<str>, annotation: Annotation) -> Option<Annotation> {
-    self.defn_parameters.remove(&name);
-    self.parameter_shadowed_types.remove(&name);
-    self.refinements.remove(&name);
-    self.incomplete_impl_bindings.remove(&name);
+    if !self.defn_parameters.is_empty() {
+      self.defn_parameters.remove(&name);
+    }
+    if !self.parameter_shadowed_types.is_empty() {
+      self.parameter_shadowed_types.remove(&name);
+    }
+    if !self.refinements.is_empty() {
+      self.refinements.remove(&name);
+    }
+    if !self.incomplete_impl_bindings.is_empty() {
+      self.incomplete_impl_bindings.remove(&name);
+    }
     self.values.insert(name, annotation)
   }
 

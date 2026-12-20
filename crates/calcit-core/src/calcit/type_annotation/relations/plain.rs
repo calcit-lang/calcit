@@ -65,12 +65,17 @@ pub(crate) fn same_data_schema_annotation<'a>(actual: &'a CalcitTypeAnnotation, 
     }
   }
 
-  let mut worklist = vec![(actual, expected)];
-  let mut visited = HashSet::new();
+  let root_key = (actual as *const Type as usize, expected as *const Type as usize);
+  let mut worklist: Vec<(&'a Type, &'a Type)> = Vec::new();
+  let mut visited: foldhash::HashSet<(usize, usize)> = foldhash::HashSet::default();
+  let mut first = Some((actual, expected));
   let mut visits = 0usize;
-  while let Some((actual, expected)) = worklist.pop() {
-    if !visited.insert((actual as *const Type as usize, expected as *const Type as usize)) {
-      continue;
+  while let Some((actual, expected)) = first.take().or_else(|| worklist.pop()) {
+    if visits > 0 {
+      let key = (actual as *const Type as usize, expected as *const Type as usize);
+      if key == root_key || !visited.insert(key) {
+        continue;
+      }
     }
     visits += 1;
     if visits > TYPE_RELATION_NODE_LIMIT {
@@ -310,20 +315,24 @@ pub(in super::super) fn bounded_plain_type_relation<'a>(
     Some(true)
   }
 
-  let mut worklist = vec![(actual, expected, 0usize)];
-  let mut visited: HashSet<(usize, usize)> = HashSet::new();
+  let root_key = (actual as *const Type as usize, expected as *const Type as usize);
+  let mut worklist: Vec<(&'a CalcitTypeAnnotation, &'a CalcitTypeAnnotation, usize)> = Vec::new();
+  let mut visited: foldhash::HashSet<(usize, usize)> = foldhash::HashSet::default();
+  let mut first = Some((actual, expected, 0usize));
   let mut result = Proven;
   let mut stats = TypeRelationStats {
     max_worklist: 1,
     ..TypeRelationStats::default()
   };
 
-  while let Some((actual, expected, depth)) = worklist.pop() {
+  while let Some((actual, expected, depth)) = first.take().or_else(|| worklist.pop()) {
     stats.max_depth = stats.max_depth.max(depth);
-    let key = (actual as *const Type as usize, expected as *const Type as usize);
-    if !visited.insert(key) {
-      stats.memo_hits += 1;
-      continue;
+    if stats.node_visits > 0 {
+      let key = (actual as *const Type as usize, expected as *const Type as usize);
+      if key == root_key || !visited.insert(key) {
+        stats.memo_hits += 1;
+        continue;
+      }
     }
     stats.node_visits += 1;
     if stats.node_visits > TYPE_RELATION_NODE_LIMIT {

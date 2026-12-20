@@ -1873,20 +1873,21 @@ impl CalcitTypeAnnotation {
   fn type_ref_nominal_match(actual: &str, expected: &str) -> Option<bool> {
     let actual = actual.trim_start_matches('\'').trim_start_matches(':');
     let expected = expected.trim_start_matches('\'').trim_start_matches(':');
+    if actual == expected && actual.contains('/') {
+      return Some(true);
+    }
     let actual_ref = Self::TypeRef(Arc::from(actual), Arc::new(vec![]));
     let expected_ref = Self::TypeRef(Arc::from(expected), Arc::new(vec![]));
 
-    if let (Some(actual_def), Some(expected_def)) = (
-      actual_ref.resolve_to_struct().map(Arc::new),
-      expected_ref.resolve_to_struct().map(Arc::new),
-    ) && let Some(matches) = Self::struct_nominal_match(&actual_def, &expected_def)
+    if let Some(actual_def) = actual_ref.resolve_to_struct().map(Arc::new)
+      && let Some(expected_def) = expected_ref.resolve_to_struct().map(Arc::new)
+      && let Some(matches) = Self::struct_nominal_match(&actual_def, &expected_def)
     {
       return Some(matches);
     }
-    if let (Some(actual_def), Some(expected_def)) = (
-      actual_ref.resolve_to_enum().map(Arc::new),
-      expected_ref.resolve_to_enum().map(Arc::new),
-    ) && let Some(matches) = Self::enum_nominal_match(&actual_def, &expected_def)
+    if let Some(actual_def) = actual_ref.resolve_to_enum().map(Arc::new)
+      && let Some(expected_def) = expected_ref.resolve_to_enum().map(Arc::new)
+      && let Some(matches) = Self::enum_nominal_match(&actual_def, &expected_def)
     {
       return Some(matches);
     }

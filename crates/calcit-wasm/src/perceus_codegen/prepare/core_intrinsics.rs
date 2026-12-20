@@ -553,9 +553,6 @@ pub(in crate::perceus_codegen) fn is_perceus_core_intrinsic(name: &str) -> bool 
 }
 
 pub(in crate::perceus_codegen) fn pull_reachable_core_defs_for_perceus(out: &mut TypedProgram) {
-  let Ok(compiled) = calcit_core::program::clone_reachable_compiled_program_snapshot() else {
-    return;
-  };
   let is_pullable_builtin_ns =
     |ns: &str, def: &str| -> bool { (ns == "calcit.core" && !is_perceus_core_intrinsic(def)) || ns == "calcit.test" };
 
@@ -584,13 +581,6 @@ pub(in crate::perceus_codegen) fn pull_reachable_core_defs_for_perceus(out: &mut
     }
   }
 
-  let mut worklist: Vec<(Arc<str>, Arc<str>)> = refs
-    .into_iter()
-    .filter(|(ns, def)| is_pullable_builtin_ns(ns.as_ref(), def.as_ref()))
-    .collect();
-  worklist.sort();
-  worklist.dedup();
-
   let mut visited: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
   for ns_name in ["calcit.core", "calcit.test"] {
     if let Some(m) = out.modules.get(ns_name) {
@@ -600,6 +590,20 @@ pub(in crate::perceus_codegen) fn pull_reachable_core_defs_for_perceus(out: &mut
       }
     }
   }
+
+  let mut worklist: Vec<(Arc<str>, Arc<str>)> = refs
+    .into_iter()
+    .filter(|(ns, def)| is_pullable_builtin_ns(ns.as_ref(), def.as_ref()) && !visited.contains(&(ns.clone(), def.clone())))
+    .collect();
+  if worklist.is_empty() {
+    return;
+  }
+  worklist.sort();
+  worklist.dedup();
+
+  let Ok(compiled) = calcit_core::program::clone_entry_compiled_program_snapshot() else {
+    return;
+  };
   let mut pulled: BTreeMap<Arc<str>, BTreeMap<Arc<str>, TypedDef>> = BTreeMap::new();
 
   while let Some((ns, def_name)) = worklist.pop() {
