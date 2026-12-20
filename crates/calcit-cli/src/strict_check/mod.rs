@@ -3,6 +3,7 @@ mod graph;
 mod multi_entry;
 mod reachability;
 mod report;
+mod schema_context;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -23,8 +24,10 @@ use self::checker::{JsIsolationContext, advisory_diagnostic, apply_broad_type_er
 use self::graph::reachable_definitions;
 use self::multi_entry::run_multi_entry_all_defs;
 use self::report::{apply_root_cause_filter, compact_check_data, format_compact_diagnostic, print_human, print_human_compact};
+use self::schema_context::attach_schema_context;
 use self::types::{CheckData, CheckSummary};
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
   entries: &ProgramEntries,
   raw_format: &str,
@@ -32,6 +35,7 @@ pub fn run(
   summary_only: bool,
   failures_only: bool,
   root_cause_only: bool,
+  include_schemas: bool,
 ) -> Result<(), String> {
   let format = StructuredOutputFormat::parse(raw_format, "check-only")?;
   let _output_guard = crate::ProgramOutputGuard::new(format != StructuredOutputFormat::Human, false);
@@ -71,14 +75,19 @@ pub fn run(
     status: if passed { "passed" } else { "failed" },
     scope: if all_defs.is_some() { "all-defs" } else { "reachable" },
     root_cause_only: false,
+    include_schemas: false,
     suppressed_downstream: None,
     entries: checked_entries,
     summary,
     root_cause_groups: Vec::new(),
     definitions: results,
+    schemas: Vec::new(),
     advisories: advisories.iter().map(advisory_diagnostic).collect(),
   };
-  let data = if root_cause_only { apply_root_cause_filter(data) } else { data };
+  let mut data = if root_cause_only { apply_root_cause_filter(data) } else { data };
+  if include_schemas {
+    attach_schema_context(&mut data);
+  }
 
   if summary_only {
     let compact = compact_check_data(&data, failures_only);

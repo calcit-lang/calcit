@@ -52,6 +52,7 @@ pub use query::{
   load_snapshot_for_static_analysis, prepare_program_code_data_for_query, prepare_program_for_type_query, source_expression_type_at,
   type_at_confidence,
 };
+pub(crate) use query::{format_definition_schema_oneline, lookup_special_builtin_schema_oneline};
 pub use scaffold::handle_scaffold_command;
 pub use structured_output::{StructuredOutputFormat, format_json_value_as_edn};
 pub use tips::{set_tips_level, suppress_command_guidance};

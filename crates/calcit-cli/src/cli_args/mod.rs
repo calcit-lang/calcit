@@ -64,6 +64,9 @@ pub struct ToplevelCalcit {
   /// with --check-only and --all-defs or --keep-going, report only root-cause failures and grouped diagnostics while suppressing downstream blocked/cascaded rows
   #[argh(switch, long = "root-cause-only")]
   pub root_cause_only: bool,
+  /// with --check-only and --all-defs or --keep-going, attach compact call-site snippets and deduplicated caller/callee schemas to diagnostics
+  #[argh(switch, long = "include-schemas")]
+  pub include_schemas: bool,
   /// check-only report format: human, edn, or json
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,

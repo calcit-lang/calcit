@@ -314,6 +314,15 @@ calcit calcit.cirru --check-only --all-defs --summary-only --root-cause-only --f
 
 该选项只保留根因 `failed` 定义（省略 `passed`、`blocked` 与 `cascaded` 行；若无独立 `failed` 而仅有 `cascaded` 时保留 `cascaded` 避免空报告），同时保留完整的 `summary` 计数、advisory 与非零退出码；结构化输出新增 `root_cause_only`（EDN 为 `:root-cause-only`）、`suppressed_downstream`（被折叠的下游定义数，EDN 为 `:suppressed-downstream`）以及按 `(code, message, hint)` 聚合的 `root_cause_groups`（EDN 为 `:root-cause-groups`，保留出现次数与全部 `definition` / `path` 位置）。需要查看完整依赖链和下游诊断时，去掉 `--root-cause-only` 重跑。它要求直接 `--check-only` 配合 `--all-defs` 或 `--keep-going`，不适用于 `--ns`。
 
+若希望在单次检查报告中直接获取调用点片段以及调用者、被调符号的紧凑签名，可额外传入 `--include-schemas`（可与 `--root-cause-only`、`--summary-only` 组合，支持 `human`、`edn`、`json`）：
+
+```bash
+calcit calcit.cirru --check-only --all-defs --root-cause-only --include-schemas --format edn
+calcit calcit.cirru --check-only --all-defs --root-cause-only --include-schemas --format json
+```
+
+该选项在每条诊断上附带紧凑的 `snippet`（调用点 Cirru 片段）、`caller` 与 `callee` 符号键，并在报告顶层附带去重排序的 `schemas` 表（EDN 为 `:schemas`，每项为 `symbol` 与单行规范 `schema`），同时标记 `include_schemas: true`（EDN 为 `:include-schemas true`）；未传该选项时输出保持原样不变。它同样要求直接 `--check-only` 配合 `--all-defs` 或 `--keep-going`，不适用于 `--ns`。
+
 每个 definition 独立得出结论：根集合按命名空间与定义名排序，依赖图按强连通分量的依赖顺序检查，
 已确认失败的依赖让调用者标记为 `blocked`。因此结果与 Snapshot 中的定义顺序、命名空间加载顺序、其他无关 definition
 是否存在都无关；回归测试比较了不同创建顺序下的完整报告。core 内置 `&runtime-implementation` 占位符没有源码函数体，

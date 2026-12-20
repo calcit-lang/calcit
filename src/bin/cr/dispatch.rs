@@ -71,6 +71,9 @@ fn validate_cli_flags(cli_args: &ToplevelCalcit) -> Result<(bool, bool), String>
   if cli_args.root_cause_only && (!cli_args.check_only || !keep_going || public_check_scope || cli_args.subcommand.is_some()) {
     return Err("`--root-cause-only` requires direct `--check-only` with `--all-defs` or `--keep-going`.".to_owned());
   }
+  if cli_args.include_schemas && (!cli_args.check_only || !keep_going || public_check_scope || cli_args.subcommand.is_some()) {
+    return Err("`--include-schemas` requires direct `--check-only` with `--all-defs` or `--keep-going`.".to_owned());
+  }
   if public_check_scope && (keep_going || cli_args.incremental) {
     return Err(
       "`--check-only --ns` checks the selected namespaces cold and reports every definition; drop `--keep-going`, `--all-defs`, and `--incremental`."
@@ -143,6 +146,7 @@ fn run_loaded_task(
         cli_args.summary_only,
         cli_args.failures_only,
         cli_args.root_cause_only,
+        cli_args.include_schemas,
       )
     } else if matches!(&cli_args.subcommand, Some(CalcitCommand::EmitJs(_))) {
       run_js_check_only(entries).inspect(|_| print_open_family_summary())
