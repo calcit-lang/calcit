@@ -1374,9 +1374,8 @@ mod type_query_tests {
     let unknown_err = on_cli_stack(move || resolve_type_query_target(&snap, "Banana")).expect_err("unknown bare name should fail");
     assert!(unknown_err.contains("Unknown type `Banana`"), "{unknown_err}");
 
-    let snap = snapshot.clone();
     let unknown_param_err =
-      on_cli_stack(move || resolve_type_query_target(&snap, "Banana Number")).expect_err("unknown parameterized head should fail");
+      on_cli_stack(move || resolve_type_query_target(&snapshot, "Banana Number")).expect_err("unknown parameterized head should fail");
     assert!(
       unknown_param_err.contains("Unknown type `Banana` in `Banana Number`"),
       "{unknown_param_err}"
@@ -1442,9 +1441,8 @@ mod type_query_tests {
     assert!(ambiguous_err.contains("`mini.a/SharedItem`"), "{ambiguous_err}");
     assert!(ambiguous_err.contains("`mini.b/SharedItem`"), "{ambiguous_err}");
 
-    let snap = snapshot.clone();
     let suggestion_err =
-      on_cli_stack(move || resolve_type_query_target(&snap, "uniqueitem")).expect_err("wrong-case bare name should fail");
+      on_cli_stack(move || resolve_type_query_target(&snapshot, "uniqueitem")).expect_err("wrong-case bare name should fail");
     assert!(suggestion_err.contains("Did you mean:"), "{suggestion_err}");
     assert!(suggestion_err.contains("`mini.a/UniqueItem`"), "{suggestion_err}");
   }
