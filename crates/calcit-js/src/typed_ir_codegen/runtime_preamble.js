@@ -3108,6 +3108,66 @@ function $listUnzip(xs) {
   return [left, right];
 }
 
+function $listMinBy(xs, f) {
+  if (xs.length === 0) return $none;
+  let best = xs[0];
+  let bestKey = f(best);
+  for (let i = 1; i < xs.length; i++) {
+    const item = xs[i];
+    const k = f(item);
+    if (k < bestKey) {
+      best = item;
+      bestKey = k;
+    }
+  }
+  return $some(best);
+}
+
+function $listMaxBy(xs, f) {
+  if (xs.length === 0) return $none;
+  let best = xs[0];
+  let bestKey = f(best);
+  for (let i = 1; i < xs.length; i++) {
+    const item = xs[i];
+    const k = f(item);
+    if (k > bestKey) {
+      best = item;
+      bestKey = k;
+    }
+  }
+  return $some(best);
+}
+
+function $listSplitAt(xs, n) {
+  if (n <= 0) return [[], xs.slice()];
+  if (n >= xs.length) return [xs.slice(), []];
+  return [xs.slice(0, n), xs.slice(n)];
+}
+
+function $listWindows(xs, n) {
+  if (n <= 0 || n > xs.length) return [];
+  const out = [];
+  const lastStart = xs.length - n;
+  for (let i = 0; i <= lastStart; i++) {
+    out.push(xs.slice(i, i + n));
+  }
+  return out;
+}
+
+function $listDedup(xs) {
+  if (xs.length === 0) return [];
+  const out = [xs[0]];
+  let prev = xs[0];
+  for (let i = 1; i < xs.length; i++) {
+    const item = xs[i];
+    if (!$eq(item, prev)) {
+      out.push(item);
+      prev = item;
+    }
+  }
+  return out;
+}
+
 function $mapMapValues(m, f) {
   const out = new Map();
   for (const [k, v] of m) out.set(k, f(v));
@@ -3167,6 +3227,20 @@ function $mapOmit(m, keys) {
   for (const k of keys) {
     const hit = $mapFindKey(out, k);
     if (hit.found) out.delete(hit.key);
+  }
+  return out;
+}
+
+function $mapGetOr(m, k, fallback) {
+  const hit = $mapFindKey(m, k);
+  return hit.found ? m.get(hit.key) : fallback;
+}
+
+function $mapInvert(m) {
+  const out = new Map();
+  for (const [k, v] of m) {
+    const hit = $mapFindKey(out, v);
+    out.set(hit.found ? hit.key : v, k);
   }
   return out;
 }
@@ -3243,6 +3317,10 @@ function $strRsplitOnce(s, sep) {
   const idx = s.lastIndexOf(sep);
   if (idx < 0) return $none;
   return $some([s.slice(0, idx), s.slice(idx + sep.length)]);
+}
+
+function $strChars(s) {
+  return Array.from(s);
 }
 
 function $strRepeat(s, n) {
