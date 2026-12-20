@@ -120,10 +120,13 @@ fn render_command_echo(cli_args: &ToplevelCalcit) -> Option<String> {
       if let Some(target) = &opts.target {
         push_positional(&mut tokens, "target", target);
       }
+      push_optional(&mut tokens, "ns", opts.ns.as_deref(), "all project namespaces");
+      push_optional(&mut tokens, "def", opts.definition.as_deref(), "all definitions");
       push_optional(&mut tokens, "name", opts.name.as_deref(), "none");
       push_list(&mut tokens, "tag", &opts.tag);
       push_list(&mut tokens, "exclude-tag", &opts.exclude_tag);
       push_list(&mut tokens, "affected", &opts.affected);
+      push_value(&mut tokens, "backend", &opts.backend, Some("native"));
       push_switch(&mut tokens, "list", opts.list);
       push_switch(&mut tokens, "fail-fast", opts.fail_fast);
       push_switch(&mut tokens, "require-match", opts.require_match);

@@ -42,7 +42,7 @@ mod examples;
 mod snapshot_load;
 #[path = "cr/standalone.rs"]
 mod standalone;
-#[path = "cr/test_runner.rs"]
+#[path = "cr/test_runner/mod.rs"]
 mod test_runner;
 #[path = "cr/watch.rs"]
 mod watch;

@@ -106,6 +106,12 @@ pub struct TestCommand {
   /// optional namespace or namespace/definition scope
   #[argh(positional)]
   pub target: Option<String>,
+  /// restrict tests to one exact namespace
+  #[argh(option)]
+  pub ns: Option<String>,
+  /// restrict tests to one definition; requires --ns
+  #[argh(option, long = "def")]
+  pub definition: Option<String>,
   /// run only a test with this exact name
   #[argh(option)]
   pub name: Option<String>,
@@ -118,6 +124,9 @@ pub struct TestCommand {
   /// select tests that statically depend on this namespace/definition; repeat for multiple changed definitions
   #[argh(option)]
   pub affected: Vec<String>,
+  /// execution backend(s): native (default), js, wasm, all, or a comma-separated subset
+  #[argh(option, default = "String::from(\"native\")")]
+  pub backend: String,
   /// list selected tests without running them
   #[argh(switch)]
   pub list: bool,
