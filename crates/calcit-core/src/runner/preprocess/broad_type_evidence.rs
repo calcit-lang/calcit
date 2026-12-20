@@ -36,6 +36,37 @@ thread_local! {
   static CALL_OWNER: RefCell<Option<SlotKey>> = const { RefCell::new(None) };
 }
 
+pub(super) struct BroadTypeEvidenceCheckpoint {
+  pending_len: usize,
+  evidence: HashMap<SlotKey, BTreeSet<Option<String>>>,
+  committed: bool,
+}
+
+impl BroadTypeEvidenceCheckpoint {
+  pub(super) fn capture() -> Self {
+    let pending_len = PENDING.lock().expect("lock broad type notes").len();
+    let evidence = EVIDENCE.lock().expect("lock broad type evidence").clone();
+    Self {
+      pending_len,
+      evidence,
+      committed: false,
+    }
+  }
+
+  pub(super) fn commit(mut self) {
+    self.committed = true;
+  }
+}
+
+impl Drop for BroadTypeEvidenceCheckpoint {
+  fn drop(&mut self) {
+    if !self.committed {
+      PENDING.lock().expect("lock broad type notes").truncate(self.pending_len);
+      *EVIDENCE.lock().expect("lock broad type evidence") = std::mem::take(&mut self.evidence);
+    }
+  }
+}
+
 /// Queues a `E_BROAD_TYPE` note. `slot` names the function definition and
 /// the path of the broad type among its parameters and results.
 pub fn push_broad_type_advisory(advisory: LocatedWarning, slot: Option<(&str, &str, &[SchemaSlotStep])>) {

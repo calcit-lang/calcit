@@ -55,13 +55,14 @@ use self::{
 };
 
 pub use self::audit_tracing::{
-  IsolatedJsFfiScopeConfig, ResolvedSourceUsage, SourceExpressionEvidence, check_with_default_proof, default_proof_enabled,
-  drop_macro_owned_proof_warnings, dynamic_method_report_context, is_blocking_advisory, is_deny_migration_warnings_enabled,
-  is_project_namespace, is_strict_types_enabled, project_namespaces, push_advisory, set_default_proof_audit,
-  set_deny_migration_warnings, set_project_namespaces, set_strict_types, set_verbose_preprocess, split_blocking_advisories,
-  take_advisories, trace_definition_source_expressions, trace_definition_source_usages, trace_snapshot_source_expressions,
-  trace_source_expressions, trace_source_usages, unique_source_expression_at_path, verbose_preprocess, with_assertion_proof,
-  with_default_proof, with_isolated_js_ffi_scope, with_proof_error_collection, with_restored_compiled_program, with_visited_defs_trace,
+  CompiledProgramCheckpointGuard, DefaultProofPassOutcome, IsolatedJsFfiScopeConfig, ResolvedSourceUsage, SourceExpressionEvidence,
+  check_with_default_proof, default_proof_enabled, drop_macro_owned_proof_warnings, dynamic_method_report_context,
+  is_blocking_advisory, is_deny_migration_warnings_enabled, is_project_namespace, is_strict_types_enabled, project_namespaces,
+  push_advisory, run_default_proof_pass, set_default_proof_audit, set_deny_migration_warnings, set_project_namespaces,
+  set_strict_types, set_verbose_preprocess, split_blocking_advisories, take_advisories, trace_definition_source_expressions,
+  trace_definition_source_usages, trace_snapshot_source_expressions, trace_source_expressions, trace_source_usages,
+  unique_source_expression_at_path, verbose_preprocess, with_assertion_proof, with_default_proof, with_isolated_js_ffi_scope,
+  with_proof_error_collection, with_restored_compiled_program, with_visited_defs_trace,
 };
 pub use self::control_flow::preprocess_each_items;
 pub(super) use self::control_flow::static_type_predicate_truth;
@@ -724,41 +725,69 @@ fn ensure_ns_def_preprocessed(
       let _definition_replay_scope = source_replay::Scope::pause_definition();
       let next_stack = call_stack.extend(ns, def, StackKind::Fn, &code, &[]);
 
-      let mut scope_types = ScopeTypes::new();
-      let context_label = format!("{ns}/{def}");
-      let lowering_scope = post_lowering::Scope::enter();
-      let compile = || {
-        builtins::meta::with_compiling_def(ns, def, || {
-          calcit::with_type_annotation_warning_context(context_label, || {
-            preprocess_expr(&code, &HashSet::new(), &mut scope_types, ns, check_warnings, &next_stack)
-          })
-        })
-      };
       // Macro implementations produce source, not the runtime return evidence
       // of their expansion. Audit the expanded source in the caller's scope;
       // do not borrow or demand runtime proofs from compile-time helpers.
       let is_macro =
         matches!(&code, Calcit::List(forms) if matches!(forms.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "defmacro"));
-      let resolved_result = if is_macro || skips_default_proof(ns) {
-        with_assertion_proof_policy(false, compile)
-      } else {
-        compile()
+      let audit_this_def = REQUIRE_ASSERTION_PROOF.with(Cell::get) && !is_macro && !skips_default_proof(ns);
+      let single_pass = audit_this_def && SINGLE_PASS_PROOF_MODE.with(Cell::get);
+      let advisories_before = single_pass.then(advisories_len);
+      let warnings_before = check_warnings.borrow().len();
+
+      let compile_once = |proof_enabled: bool| -> Result<Calcit, CalcitErr> {
+        let mut scope_types = ScopeTypes::new();
+        let context_label = format!("{ns}/{def}");
+        let lowering_scope = post_lowering::Scope::enter();
+        let compile = || {
+          builtins::meta::with_compiling_def(ns, def, || {
+            calcit::with_type_annotation_warning_context(context_label, || {
+              preprocess_expr(&code, &HashSet::new(), &mut scope_types, ns, check_warnings, &next_stack)
+            })
+          })
+        };
+        let resolved_code = if proof_enabled {
+          compile()?
+        } else {
+          with_assertion_proof_policy(false, compile)?
+        };
+        let lowering_evidence = lowering_scope.finish();
+        if post_lowering::enabled() {
+          // Rechecking must resolve short nominal references in the same namespace
+          // as preprocessing, not in the caller that triggered this compilation.
+          calcit::with_type_annotation_warning_context(format!("{ns}/{def}"), || {
+            post_lowering::validate_definition(ns, def, &resolved_code, &check_warnings.borrow(), &lowering_evidence, &next_stack)
+          })?;
+        }
+        check_top_level_value_schema(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
+        object_safety::reject_non_object_safe_dyn_traits_in_deftype(ns, def, &code, &scope_types, &next_stack)?;
+        static_core::validate_definition(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
+        nominal_checks::reject_cyclic_ref_types_in_definition(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
+        nominal_checks::reject_non_hashable_collection_types_in_definition(ns, def, &code, &resolved_code, &next_stack)?;
+        static_core::reject_local_nominal_declarations_in_definition(ns, def, &code, &resolved_code, &next_stack)?;
+        Ok(resolved_code)
       };
-      let resolved_code = resolved_result?;
-      let lowering_evidence = lowering_scope.finish();
-      if post_lowering::enabled() {
-        // Rechecking must resolve short nominal references in the same namespace
-        // as preprocessing, not in the caller that triggered this compilation.
-        calcit::with_type_annotation_warning_context(format!("{ns}/{def}"), || {
-          post_lowering::validate_definition(ns, def, &resolved_code, &check_warnings.borrow(), &lowering_evidence, &next_stack)
-        })?;
+
+      let (mut resolved_code, def_diverged) = if single_pass {
+        let div_guard = CurrentDefDivergenceGuard::enter();
+        let code_out = compile_once(true)?;
+        let diverged = div_guard.finish();
+        (code_out, diverged)
+      } else {
+        (compile_once(audit_this_def)?, false)
+      };
+
+      if def_diverged && check_warnings.borrow().len() == warnings_before {
+        // Proof-mode inference diverged from ordinary compilation inside this
+        // definition (e.g. `unsafe-coerce` or unannotated/Dynamic callee return
+        // recovery). Re-compile only this definition in ordinary mode so
+        // ordinary diagnostics are verified and the cached AST matches ordinary
+        // compilation; already-compiled callees hit cache in O(1).
+        if let Some(since) = advisories_before {
+          rollback_body_advisories(since, ns, def);
+        }
+        resolved_code = compile_once(false)?;
       }
-      check_top_level_value_schema(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
-      object_safety::reject_non_object_safe_dyn_traits_in_deftype(ns, def, &code, &scope_types, &next_stack)?;
-      static_core::validate_definition(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
-      nominal_checks::reject_cyclic_ref_types_in_definition(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
-      nominal_checks::reject_non_hashable_collection_types_in_definition(ns, def, &code, &resolved_code, &next_stack)?;
-      static_core::reject_local_nominal_declarations_in_definition(ns, def, &code, &resolved_code, &next_stack)?;
       if ns != calcit::CORE_NS && should_emit_project_source_lint(ns) {
         emit_project_policy_advisories(ns, def, &code, &resolved_code);
       }

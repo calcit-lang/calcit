@@ -105,6 +105,16 @@ thread_local! {
   /// Set by the default preflight proof: dependencies outside the project
   /// (core and modules) compile ordinarily, since a user cannot fix them.
   pub(super) static PROOF_PROJECT_ONLY: Cell<bool> = const { Cell::new(false) };
+  /// Active during `run_default_proof_pass`: when a single definition's proof
+  /// pass takes a type-inference branch that differs from ordinary compilation,
+  /// `ensure_ns_def_compiled` immediately re-compiles only that definition in
+  /// ordinary mode so the cached AST and ordinary checks stay exact without
+  /// rolling back the entire program.
+  pub(super) static SINGLE_PASS_PROOF_MODE: Cell<bool> = const { Cell::new(false) };
+  /// Per-definition flag set when proof-mode inference took a branch
+  /// (`unsafe-coerce` or unannotated/Dynamic callee return recovery) that
+  /// differs from ordinary compilation. Saved/restored per definition frame.
+  pub(super) static AUDIT_CURRENT_DEF_DIVERGED: Cell<bool> = const { Cell::new(false) };
   /// Dependencies already re-proved within the current outer assertion audit.
   /// Reset with the compiled-program checkpoint so no audit result outlives it.
   pub(super) static AUDIT_PROVEN_DEFS: RefCell<HashSet<(Arc<str>, Arc<str>)>> = RefCell::new(HashSet::new());
@@ -132,17 +142,102 @@ pub(super) type CompiledDefTargetMap = HashMap<(Arc<str>, Arc<str>), (usize, Opt
 pub(super) static COMPILED_DEF_TARGETS: std::sync::LazyLock<std::sync::RwLock<CompiledDefTargetMap>> =
   std::sync::LazyLock::new(|| std::sync::RwLock::new(HashMap::new()));
 
-pub(super) struct CompiledDefTargetsCheckpoint(CompiledDefTargetMap);
+pub(super) struct CompiledDefTargetsCheckpoint {
+  previous: CompiledDefTargetMap,
+  committed: bool,
+}
 
 impl CompiledDefTargetsCheckpoint {
   pub(super) fn capture() -> Self {
-    Self(COMPILED_DEF_TARGETS.read().expect("read compiled def targets").clone())
+    Self {
+      previous: COMPILED_DEF_TARGETS.read().expect("read compiled def targets").clone(),
+      committed: false,
+    }
+  }
+
+  pub(super) fn commit(mut self) {
+    self.committed = true;
   }
 }
 
 impl Drop for CompiledDefTargetsCheckpoint {
   fn drop(&mut self) {
-    *COMPILED_DEF_TARGETS.write().expect("write compiled def targets") = std::mem::take(&mut self.0);
+    if !self.committed {
+      *COMPILED_DEF_TARGETS.write().expect("write compiled def targets") = std::mem::take(&mut self.previous);
+    }
+  }
+}
+
+pub(super) struct AdvisoryStateCheckpoint {
+  advisories: Vec<LocatedWarning>,
+  macro_erasure_sites: HashMap<String, Vec<String>>,
+  broad_type_evidence: Option<broad_type_evidence::BroadTypeEvidenceCheckpoint>,
+  committed: bool,
+}
+
+impl AdvisoryStateCheckpoint {
+  pub(super) fn capture() -> Self {
+    let advisories = ADVISORIES.lock().expect("lock advisories").clone();
+    let macro_erasure_sites = MACRO_ERASURE_SITES.lock().expect("lock macro erasure sites").clone();
+    let broad_type_evidence = Some(broad_type_evidence::BroadTypeEvidenceCheckpoint::capture());
+    Self {
+      advisories,
+      macro_erasure_sites,
+      broad_type_evidence,
+      committed: false,
+    }
+  }
+
+  pub(super) fn commit(mut self) {
+    self.committed = true;
+    if let Some(broad) = self.broad_type_evidence.take() {
+      broad.commit();
+    }
+  }
+}
+
+impl Drop for AdvisoryStateCheckpoint {
+  fn drop(&mut self) {
+    if !self.committed {
+      *ADVISORIES.lock().expect("lock advisories") = std::mem::take(&mut self.advisories);
+      *MACRO_ERASURE_SITES.lock().expect("lock macro erasure sites") = std::mem::take(&mut self.macro_erasure_sites);
+    }
+  }
+}
+
+/// Committable checkpoint over compiled definitions, targets, type-slot
+/// declarations, and advisory state. Dropping without calling [`Self::commit`]
+/// rolls back every captured store to its exact pre-pass state.
+pub struct CompiledProgramCheckpointGuard {
+  compiled: Option<program::CompiledProgramCheckpoint>,
+  targets: Option<CompiledDefTargetsCheckpoint>,
+  slots: Option<calcit::TypeSlotDeclarationsCheckpoint>,
+  advisories: Option<AdvisoryStateCheckpoint>,
+}
+
+impl CompiledProgramCheckpointGuard {
+  pub fn capture() -> Self {
+    Self {
+      compiled: Some(program::checkpoint_compiled_program()),
+      targets: Some(CompiledDefTargetsCheckpoint::capture()),
+      slots: Some(calcit::checkpoint_type_slot_declarations()),
+      advisories: Some(AdvisoryStateCheckpoint::capture()),
+    }
+  }
+
+  pub fn commit(mut self) {
+    if let Some(compiled) = self.compiled.take() {
+      compiled.commit();
+    }
+    if let Some(targets) = self.targets.take() {
+      targets.commit();
+    }
+    if let Some(slots) = self.slots.take() {
+      slots.commit();
+    }
+    if let Some(advisories) = self.advisories.take() {
+      advisories.commit();
+    }
   }
 }
 
@@ -367,6 +462,94 @@ pub fn default_proof_enabled() -> bool {
 /// Under the default proof, a dependency outside the project keeps ordinary checking.
 pub(super) fn skips_default_proof(ns: &str) -> bool {
   PROOF_PROJECT_ONLY.with(Cell::get) && !should_emit_project_source_lint(ns)
+}
+
+#[inline]
+pub(super) fn mark_audit_inference_diverged() {
+  AUDIT_CURRENT_DEF_DIVERGED.with(|diverged| diverged.set(true));
+}
+
+pub(super) struct CurrentDefDivergenceGuard {
+  previous: bool,
+  finished: bool,
+}
+
+impl CurrentDefDivergenceGuard {
+  pub(super) fn enter() -> Self {
+    let previous = AUDIT_CURRENT_DEF_DIVERGED.with(|diverged| diverged.replace(false));
+    Self { previous, finished: false }
+  }
+
+  pub(super) fn finish(mut self) -> bool {
+    self.finished = true;
+    AUDIT_CURRENT_DEF_DIVERGED.with(|diverged| diverged.replace(self.previous))
+  }
+}
+
+impl Drop for CurrentDefDivergenceGuard {
+  fn drop(&mut self) {
+    if !self.finished {
+      AUDIT_CURRENT_DEF_DIVERGED.with(|diverged| diverged.set(self.previous));
+    }
+  }
+}
+
+/// Outcome of an optimistic single-pass compilation run with default assertion
+/// proof active.
+pub struct DefaultProofPassOutcome<R> {
+  pub result: R,
+  /// `true` if any warning (including macro-owned warnings later dropped by
+  /// proof filtering) was emitted during the pass.
+  pub had_raw_warnings: bool,
+}
+
+/// Runs `f` with the default project-scoped assertion-proof policy active,
+/// without checkpointing or rolling back the compiled program itself.
+///
+/// Any definition whose proof-mode inference diverges from ordinary compilation
+/// (`unsafe-coerce` or unannotated/Dynamic callee return recovery) is
+/// immediately re-compiled in ordinary mode in-place so the cached AST and
+/// ordinary checks stay exact without discarding the rest of the program.
+///
+/// Callers should wrap this in [`CompiledProgramCheckpointGuard`] so they can
+/// commit the compiled program when the single pass succeeds cleanly (no errors
+/// and no raw warnings) or roll back and fall back to an ordinary pass
+/// otherwise.
+pub fn run_default_proof_pass<R>(check_warnings: &RefCell<Vec<LocatedWarning>>, f: impl FnOnce() -> R) -> DefaultProofPassOutcome<R> {
+  struct Restore {
+    prev_project_only: bool,
+    prev_require_proof: bool,
+    prev_single_pass: bool,
+    prev_diverged: bool,
+    outer: bool,
+  }
+  impl Drop for Restore {
+    fn drop(&mut self) {
+      PROOF_PROJECT_ONLY.with(|enabled| enabled.set(self.prev_project_only));
+      REQUIRE_ASSERTION_PROOF.with(|enabled| enabled.set(self.prev_require_proof));
+      SINGLE_PASS_PROOF_MODE.with(|enabled| enabled.set(self.prev_single_pass));
+      AUDIT_CURRENT_DEF_DIVERGED.with(|diverged| diverged.set(self.prev_diverged));
+      if self.outer {
+        AUDIT_PROVEN_DEFS.with(|proven| proven.borrow_mut().clear());
+      }
+    }
+  }
+  let outer = !REQUIRE_ASSERTION_PROOF.with(Cell::get);
+  if outer {
+    AUDIT_PROVEN_DEFS.with(|proven| proven.borrow_mut().clear());
+  }
+  let _restore = Restore {
+    prev_project_only: PROOF_PROJECT_ONLY.with(|enabled| enabled.replace(true)),
+    prev_require_proof: REQUIRE_ASSERTION_PROOF.with(|enabled| enabled.replace(true)),
+    prev_single_pass: SINGLE_PASS_PROOF_MODE.with(|enabled| enabled.replace(true)),
+    prev_diverged: AUDIT_CURRENT_DEF_DIVERGED.with(|diverged| diverged.replace(false)),
+    outer,
+  };
+  let start = check_warnings.borrow().len();
+  let result = f();
+  let had_raw_warnings = check_warnings.borrow().len() > start;
+  drop_macro_owned_proof_warnings(check_warnings, start);
+  DefaultProofPassOutcome { result, had_raw_warnings }
 }
 
 /// [`with_default_proof`] for one check that reports into `check_warnings`.

@@ -259,6 +259,7 @@ pub(crate) fn infer_return_type_from_compiled_callable(
       Some(invocation_return_type(signature, resolved, definition_marks_async(ns, def)))
     })
   {
+    super::super::mark_audit_inference_diverged();
     return Some(returned);
   }
   if let CalcitTypeAnnotation::Fn(info) = declared_schema.as_ref() {

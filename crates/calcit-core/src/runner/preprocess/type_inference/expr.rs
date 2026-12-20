@@ -314,6 +314,7 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
             && !(super::super::js_ffi::current_function_has_js_ffi_feature() && unsafe_coerce_targets_host_handle(xs.get(2)))
             && !super::super::js_ffi::current_function_has_erased_cache_feature() =>
         {
+          super::super::mark_audit_inference_diverged();
           xs.get(1).and_then(|input| resolve_type_value(input, scope_types))
         }
         Calcit::Syntax(CalcitSyntax::AssertType | CalcitSyntax::UnsafeCoerce | CalcitSyntax::JsCast, _) => {
