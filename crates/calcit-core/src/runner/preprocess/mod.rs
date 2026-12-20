@@ -68,6 +68,7 @@ pub use self::audit_tracing::{
 pub use self::control_flow::preprocess_each_items;
 pub(super) use self::control_flow::static_type_predicate_truth;
 pub use self::defn_lowering::preprocess_defn;
+pub use self::macro_expansion::{MacroExpansionInspection, expand_cirru_macros_in_ns};
 pub use self::method_resolution::{
   StaticMethodContract, StaticMethodDescriptor, core_function_accepts_receiver, static_method_contract, static_method_contracts,
   static_method_descriptors,

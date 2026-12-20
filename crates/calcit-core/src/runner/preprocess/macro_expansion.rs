@@ -513,3 +513,330 @@ pub(super) fn attach_macro_provenance_to_error(
     }
   }
 }
+
+/// Result of targeted macro expansion inspection for CLI tooling (`tree show --expanded`, `query def --expanded`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MacroExpansionInspection {
+  pub expanded: cirru_parser::Cirru,
+  pub changed: bool,
+  pub expansion_steps: usize,
+  pub macros_applied: Vec<String>,
+}
+
+const MAX_INSPECTION_EXPANSION_STEPS: usize = 1024;
+
+struct InspectionState {
+  expansion_steps: usize,
+  macros_applied: Vec<String>,
+  check_warnings: RefCell<Vec<LocatedWarning>>,
+  call_stack: CallStackList,
+}
+
+fn collect_param_bindings(params_node: &Calcit, target: &mut HashSet<Arc<str>>) {
+  if let Calcit::List(items) = params_node {
+    for item in items.iter() {
+      if let Calcit::Symbol { sym, .. } = item
+        && !matches!(sym.as_ref(), "&" | "?")
+      {
+        target.insert(Arc::clone(sym));
+      }
+    }
+  }
+}
+
+fn collect_pattern_bindings(pattern_node: &Calcit, target: &mut HashSet<Arc<str>>) {
+  match pattern_node {
+    Calcit::Symbol { sym, .. } => {
+      if !sym.starts_with(|c: char| c.is_ascii_uppercase()) && !matches!(sym.as_ref(), "_" | "&") {
+        target.insert(Arc::clone(sym));
+      }
+    }
+    Calcit::List(items) => {
+      for item in items.iter() {
+        collect_pattern_bindings(item, target);
+      }
+    }
+    _ => {}
+  }
+}
+
+fn extract_syntax_head(head: &Calcit, locals: &HashSet<Arc<str>>) -> Option<CalcitSyntax> {
+  match head {
+    Calcit::Syntax(syntax, _) => Some(*syntax),
+    Calcit::Symbol { sym, .. } if !locals.contains(sym) && CalcitSyntax::is_valid(sym) => sym.parse::<CalcitSyntax>().ok(),
+    _ => None,
+  }
+}
+
+fn lookup_macro_for_inspection(target_ns: &str, target_def: &str, state: &InspectionState) -> Result<Option<Arc<CalcitMacro>>, String> {
+  // Fast pre-check: only compile/resolve definitions whose source root is `defmacro`.
+  // This avoids failing when inspecting a form that references an unrelated function with type errors.
+  let Some(source_code) = program::lookup_def_code(target_ns, target_def) else {
+    return Ok(None);
+  };
+  let is_defmacro = matches!(
+    &source_code,
+    Calcit::List(forms) if matches!(forms.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "defmacro")
+  );
+  if !is_defmacro {
+    return Ok(None);
+  }
+  ensure_ns_def_compiled(target_ns, target_def, &state.check_warnings, &state.call_stack)
+    .map_err(|err| format!("Failed to compile macro `{target_ns}/{target_def}`: {}", err.msg))?;
+  match program::resolve_compiled_executable_def(target_ns, target_def, &state.call_stack)
+    .map_err(|err| format!("Failed to resolve macro `{target_ns}/{target_def}`: {err:?}"))?
+  {
+    Some(Calcit::Macro { info, .. }) => Ok(Some(info)),
+    _ => Ok(None),
+  }
+}
+
+fn resolve_macro_head_for_inspection(
+  head: &Calcit,
+  file_ns: &str,
+  locals: &HashSet<Arc<str>>,
+  state: &InspectionState,
+) -> Result<Option<Arc<CalcitMacro>>, String> {
+  match head {
+    Calcit::Macro { info, .. } => Ok(Some(Arc::clone(info))),
+    Calcit::Import(CalcitImport { ns, def, .. }) => lookup_macro_for_inspection(ns, def, state),
+    Calcit::Symbol { sym, info, .. } => {
+      if locals.contains(sym) || CalcitSyntax::is_valid(sym) {
+        return Ok(None);
+      }
+      if let Some((ns_alias, def_part)) = runner::parse_ns_def(sym) {
+        if ns_alias.as_ref() == "js" {
+          return Ok(None);
+        }
+        let target_ns = program::lookup_ns_target_in_import(&info.at_ns, &ns_alias)
+          .or_else(|| program::lookup_ns_target_in_import(file_ns, &ns_alias))
+          .unwrap_or(ns_alias);
+        return lookup_macro_for_inspection(&target_ns, &def_part, state);
+      }
+      if CalcitProc::parse_source_proc(sym).is_some() {
+        return Ok(None);
+      }
+      let def_ns = &info.at_ns;
+      if *sym == info.at_def {
+        return lookup_macro_for_inspection(def_ns, sym, state);
+      }
+      if program::has_def_code(calcit::CORE_NS, sym) {
+        return lookup_macro_for_inspection(calcit::CORE_NS, sym, state);
+      }
+      if program::has_def_code(def_ns, sym) {
+        return lookup_macro_for_inspection(def_ns, sym, state);
+      }
+      if let Some(target_ns) = program::lookup_def_target_in_import(def_ns, sym) {
+        return lookup_macro_for_inspection(&target_ns, sym, state);
+      }
+      if def_ns.as_ref() != file_ns {
+        if program::has_def_code(file_ns, sym) {
+          return lookup_macro_for_inspection(file_ns, sym, state);
+        }
+        if let Some(target_ns) = program::lookup_def_target_in_import(file_ns, sym) {
+          return lookup_macro_for_inspection(&target_ns, sym, state);
+        }
+      }
+      Ok(None)
+    }
+    _ => Ok(None),
+  }
+}
+
+fn expand_single_macro_step(info: &CalcitMacro, args: &CalcitList, file_ns: &str, state: &InspectionState) -> Result<Calcit, String> {
+  let macro_name = format!("{}/{}", info.def_ns, info.name);
+  if native_macros::is_bundled_core_macro(info)
+    && let Some(lowered) = native_macros::try_lower_core_macro(info.name.as_ref(), args, file_ns)
+  {
+    return Ok(lowered);
+  }
+  let mut current_values = args.to_vec();
+  let mut body_scope = CalcitScope::default();
+  let frame_checkpoint = body_scope.frame_checkpoint();
+  loop {
+    body_scope.restore_frame(frame_checkpoint);
+    runner::bind_marked_args(&mut body_scope, &info.args, &current_values, &state.call_stack)
+      .map_err(|err| format!("Failed to bind arguments for macro `{macro_name}`: {}", err.msg))?;
+    let evaluated = runner::macro_capability::with_compile_time_macro_context(
+      Arc::from(macro_name.as_str()),
+      info.signature.capabilities.clone(),
+      None,
+      || {
+        with_assertion_proof_policy(false, || {
+          runner::evaluate_lines(&info.body.to_vec(), &body_scope, file_ns, &state.call_stack)
+        })
+      },
+    )
+    .map_err(|err| format!("Failed to expand macro `{macro_name}`: {}", err.msg))?;
+    match evaluated {
+      Calcit::Recur(next_values) => {
+        current_values = next_values;
+      }
+      other => return Ok(other),
+    }
+  }
+}
+
+fn expand_calcit_node_for_inspection(
+  node: &Calcit,
+  file_ns: &str,
+  locals: &HashSet<Arc<str>>,
+  state: &mut InspectionState,
+) -> Result<Calcit, String> {
+  let Calcit::List(items) = node else {
+    return Ok(node.clone());
+  };
+  if items.is_empty() {
+    return Ok(node.clone());
+  }
+
+  let head = &items[0];
+  if let Some(syntax) = extract_syntax_head(head, locals) {
+    match syntax {
+      CalcitSyntax::Quote | CalcitSyntax::Quasiquote | CalcitSyntax::HintFn | CalcitSyntax::AssertType | CalcitSyntax::AssertTraits => {
+        return Ok(node.clone());
+      }
+      CalcitSyntax::Defn | CalcitSyntax::DefWasmExport | CalcitSyntax::Defmacro => {
+        let mut child_locals = locals.clone();
+        if let Some(params) = items.get(2) {
+          collect_param_bindings(params, &mut child_locals);
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for (idx, item) in items.iter().enumerate() {
+          if idx < 3 {
+            out.push(item.clone());
+          } else {
+            out.push(expand_calcit_node_for_inspection(item, file_ns, &child_locals, state)?);
+          }
+        }
+        return Ok(Calcit::from(CalcitList::Vector(out)));
+      }
+      CalcitSyntax::CoreLet => {
+        let mut out = Vec::with_capacity(items.len());
+        out.push(head.clone());
+        let mut child_locals = locals.clone();
+        if let Some(binding_node) = items.get(1) {
+          if let Calcit::List(binding) = binding_node
+            && binding.len() == 2
+          {
+            let expanded_val = expand_calcit_node_for_inspection(&binding[1], file_ns, locals, state)?;
+            if let Calcit::Symbol { sym, .. } = &binding[0] {
+              child_locals.insert(Arc::clone(sym));
+            }
+            out.push(Calcit::from(CalcitList::Vector(vec![binding[0].clone(), expanded_val])));
+          } else {
+            out.push(expand_calcit_node_for_inspection(binding_node, file_ns, locals, state)?);
+          }
+        }
+        for item in items.iter().skip(2) {
+          out.push(expand_calcit_node_for_inspection(item, file_ns, &child_locals, state)?);
+        }
+        return Ok(Calcit::from(CalcitList::Vector(out)));
+      }
+      CalcitSyntax::Match => {
+        let mut out = Vec::with_capacity(items.len());
+        out.push(head.clone());
+        if let Some(target) = items.get(1) {
+          out.push(expand_calcit_node_for_inspection(target, file_ns, locals, state)?);
+        }
+        for clause in items.iter().skip(2) {
+          if let Calcit::List(clause_items) = clause
+            && clause_items.len() >= 2
+          {
+            let mut clause_locals = locals.clone();
+            collect_pattern_bindings(&clause_items[0], &mut clause_locals);
+            let mut expanded_clause = Vec::with_capacity(clause_items.len());
+            expanded_clause.push(clause_items[0].clone());
+            for body_item in clause_items.iter().skip(1) {
+              expanded_clause.push(expand_calcit_node_for_inspection(body_item, file_ns, &clause_locals, state)?);
+            }
+            out.push(Calcit::from(CalcitList::Vector(expanded_clause)));
+          } else {
+            out.push(expand_calcit_node_for_inspection(clause, file_ns, locals, state)?);
+          }
+        }
+        return Ok(Calcit::from(CalcitList::Vector(out)));
+      }
+      _ => {
+        let mut out = Vec::with_capacity(items.len());
+        out.push(head.clone());
+        for item in items.iter().skip(1) {
+          out.push(expand_calcit_node_for_inspection(item, file_ns, locals, state)?);
+        }
+        return Ok(Calcit::from(CalcitList::Vector(out)));
+      }
+    }
+  }
+
+  if let Some(macro_info) = resolve_macro_head_for_inspection(head, file_ns, locals, state)? {
+    if state.expansion_steps >= MAX_INSPECTION_EXPANSION_STEPS {
+      return Err(format!(
+        "Macro expansion exceeded maximum step limit ({MAX_INSPECTION_EXPANSION_STEPS}); possible recursive macro `{}/{}`",
+        macro_info.def_ns, macro_info.name
+      ));
+    }
+    state.expansion_steps += 1;
+    state.macros_applied.push(format!("{}/{}", macro_info.def_ns, macro_info.name));
+    let args_vec = items
+      .view_from(1)
+      .map_err(|err| format!("Failed to extract macro arguments: {err}"))?
+      .to_vec();
+    let args_list = CalcitList::from(args_vec.as_slice());
+    let expanded_step = expand_single_macro_step(&macro_info, &args_list, file_ns, state)?;
+    return expand_calcit_node_for_inspection(&expanded_step, file_ns, locals, state);
+  }
+
+  let mut out = Vec::with_capacity(items.len());
+  for item in items.iter() {
+    out.push(expand_calcit_node_for_inspection(item, file_ns, locals, state)?);
+  }
+  Ok(Calcit::from(CalcitList::Vector(out)))
+}
+
+/// Recursively expand macros in `node` within `file_ns` / `def_name` without
+/// running full type checking or rejecting free local variables.
+///
+/// The caller must have populated `PROGRAM_CODE_DATA` (including `calcit.core`
+/// and any project dependencies) and initialized builtin impls.
+pub fn expand_cirru_macros_in_ns(
+  node: &cirru_parser::Cirru,
+  file_ns: &str,
+  def_name: &str,
+) -> Result<MacroExpansionInspection, String> {
+  if matches!(node, cirru_parser::Cirru::Leaf(_)) {
+    return Ok(MacroExpansionInspection {
+      expanded: node.clone(),
+      changed: false,
+      expansion_steps: 0,
+      macros_applied: vec![],
+    });
+  }
+
+  let calcit_node = crate::data::cirru::code_to_calcit(node, file_ns, def_name, vec![])?;
+  let mut state = InspectionState {
+    expansion_steps: 0,
+    macros_applied: vec![],
+    check_warnings: RefCell::new(vec![]),
+    call_stack: CallStackList::default(),
+  };
+  let locals = HashSet::new();
+  let expanded_calcit =
+    runner::with_stack_guard_suspended(|| expand_calcit_node_for_inspection(&calcit_node, file_ns, &locals, &mut state))?;
+
+  if state.expansion_steps == 0 {
+    return Ok(MacroExpansionInspection {
+      expanded: node.clone(),
+      changed: false,
+      expansion_steps: 0,
+      macros_applied: vec![],
+    });
+  }
+
+  let expanded_cirru = crate::data::cirru::calcit_to_cirru(&expanded_calcit)?;
+  Ok(MacroExpansionInspection {
+    expanded: expanded_cirru,
+    changed: true,
+    expansion_steps: state.expansion_steps,
+    macros_applied: state.macros_applied,
+  })
+}

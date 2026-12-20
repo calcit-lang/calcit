@@ -6,7 +6,7 @@ use super::schema::{
   format_schema_display, intrinsic_checker_rules, lookup_special_builtin_query_meta, render_proc_failure, render_runtime_call_arity,
   schema_cases_lines, write_intrinsic_checker_rules, write_schema_cases,
 };
-use super::type_query::prepare_program_code_data_for_query;
+use super::type_query::{prepare_program_code_data_for_query, prepare_program_for_type_query};
 use super::{
   QueryRenderFormat, SemanticQueryEnvelope, cirru_to_json, emit_query_structured, load_main_snapshot, load_snapshot,
   load_snapshot_for_namespace, load_snapshot_for_namespaces, parse_query_render_format, parse_target, semantic_revision,
@@ -525,6 +525,9 @@ fn validate_def_opts(opts: &QueryDefCommand, is_batch: bool) -> Result<(), Strin
   if is_batch && opts.format == "cirru" {
     return Err("`query def --format cirru` only supports a single target.".to_owned());
   }
+  if opts.expanded && (opts.summary || opts.only.is_some() || opts.format == "cirru") {
+    return Err("`query def --expanded` cannot be combined with `--summary`, `--only`, or `--format cirru`.".to_owned());
+  }
   Ok(())
 }
 
@@ -592,6 +595,12 @@ fn build_def_structured_item(
     };
     if let Some(arity) = meta.runtime_arity {
       data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to encode runtime arity: {error}"))?;
+    }
+    if opts.expanded {
+      data["expanded_code"] = serde_json::Value::Null;
+      data["expansion_changed"] = serde_json::json!(false);
+      data["expansion_steps"] = serde_json::json!(0);
+      data["macros_applied"] = serde_json::json!([]);
     }
     return Ok((data, None, None));
   }
@@ -664,6 +673,13 @@ fn build_def_structured_item(
       .and_then(|ffi| js_ffi_query_info(input_path, snapshot, namespace, ffi)),
   )
   .map_err(|error| format!("Failed to serialize JavaScript FFI provenance: {error}"))?;
+  if opts.expanded {
+    let expansion = runner::preprocess::expand_cirru_macros_in_ns(&code_entry.code, namespace, &resolved_definition)?;
+    data["expanded_code"] = cirru_to_json(&expansion.expanded);
+    data["expansion_changed"] = serde_json::json!(expansion.changed);
+    data["expansion_steps"] = serde_json::json!(expansion.expansion_steps);
+    data["macros_applied"] = serde_json::json!(expansion.macros_applied);
+  }
   Ok((data, revision, code_entry.ffi.clone()))
 }
 
@@ -824,6 +840,33 @@ fn render_def_human_section(
     out.push_str(&markdown_fenced_block("cirru", &cirru_str));
   }
 
+  if opts.expanded {
+    let expansion = runner::preprocess::expand_cirru_macros_in_ns(&code_entry.code, namespace, &resolved_definition)?;
+    let _ = writeln!(&mut out, "\n## Expanded Cirru\n");
+    let _ = writeln!(&mut out, "- Changed: `{}`", expansion.changed);
+    let _ = writeln!(&mut out, "- Expansion steps: {}", expansion.expansion_steps);
+    if !expansion.macros_applied.is_empty() {
+      let names = expansion
+        .macros_applied
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+      let _ = writeln!(&mut out, "- Macros applied: {names}");
+    }
+    let _ = writeln!(&mut out);
+    if expansion.changed {
+      let expanded_str = match &expansion.expanded {
+        Cirru::Leaf(s) => s.to_string(),
+        Cirru::List(_) => cirru_parser::format(std::slice::from_ref(&expansion.expanded), true.into())
+          .unwrap_or_else(|_| "(failed to format)".to_string()),
+      };
+      out.push_str(&markdown_fenced_block("cirru", &expanded_str));
+    } else {
+      let _ = writeln!(&mut out, "_Unchanged (same as source)._");
+    }
+  }
+
   Ok((out, render_to_stderr))
 }
 
@@ -839,9 +882,15 @@ pub(super) fn handle_def_batch(input_path: &str, opts: &QueryDefCommand, entry: 
     parsed_targets.push(parse_target(raw)?);
   }
   let namespaces: Vec<&str> = parsed_targets.iter().map(|(ns, _)| *ns).collect();
-  let snapshot = load_snapshot_for_namespaces(input_path, &namespaces, entry)?;
+  let snapshot = if opts.expanded {
+    std::borrow::Cow::Owned(super::load_snapshot_for_static_analysis(input_path, entry)?)
+  } else {
+    load_snapshot_for_namespaces(input_path, &namespaces, entry)?
+  };
 
-  if !structured || !matches!(opts.only.as_deref(), Some("examples" | "tests")) {
+  if opts.expanded {
+    prepare_program_for_type_query(&snapshot)?;
+  } else if !structured || !matches!(opts.only.as_deref(), Some("examples" | "tests")) {
     let _ = prepare_program_code_data_for_query(&snapshot);
   }
 
@@ -984,9 +1033,15 @@ pub(super) fn handle_def(
   }
 
   let structured = format != QueryRenderFormat::Human;
-  let snapshot = load_snapshot_for_namespace(input_path, namespace, entry)?;
+  let snapshot = if opts.expanded {
+    std::borrow::Cow::Owned(super::load_snapshot_for_static_analysis(input_path, entry)?)
+  } else {
+    load_snapshot_for_namespace(input_path, namespace, entry)?
+  };
 
-  if !structured || !matches!(opts.only.as_deref(), Some("examples" | "tests")) {
+  if opts.expanded {
+    prepare_program_for_type_query(&snapshot)?;
+  } else if !structured || !matches!(opts.only.as_deref(), Some("examples" | "tests")) {
     let _ = prepare_program_code_data_for_query(&snapshot);
   }
 

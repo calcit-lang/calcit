@@ -62,6 +62,9 @@ pub struct TreeShowCommand {
   /// annotate each nested list with its path index
   #[argh(switch)]
   pub path_annotations: bool,
+  /// expand macros in the selected node and show both source and expanded Cirru trees
+  #[argh(switch)]
+  pub expanded: bool,
 }
 
 /// rewrite node using references; requires `--with name=path` (use `replace` if no references)

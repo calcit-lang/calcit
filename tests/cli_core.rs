@@ -18,6 +18,8 @@ mod human_markdown_cli;
 mod include_content_cli;
 #[path = "cli_core/ir_sources_cli.rs"]
 mod ir_sources_cli;
+#[path = "cli_core/macro_expanded_cli.rs"]
+mod macro_expanded_cli;
 #[path = "cli_core/macro_purity_and_provenance_cli.rs"]
 mod macro_purity_and_provenance_cli;
 #[path = "cli_core/native_async_exit_cli.rs"]

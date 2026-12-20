@@ -265,6 +265,17 @@ Local metadata queries (`ns <name>`, `defs`, `def`, `def --summary`, `def --only
 calcit query def calcit.core/map --summary
 ```
 
+### 宏展开查看（`def --expanded`）
+
+需要一次性查看整个定义的宏展开结果时，可向 `query def` 传入 `--expanded`（支持单目标与多目标批量查询，支持 `--format human|edn|json`）：
+
+```bash
+calcit query def app.main/classify --expanded
+calcit query def app.main/classify app.main/helper --expanded --format edn
+```
+
+`--expanded` 在该定义所属命名空间上下文中加载核心与依赖宏，递归展开定义体中的宏调用（保留 `quote`、`quasiquote` 与类型标注），并在输出中附带 `expanded_code`、`expansion_changed`、`expansion_steps` 与 `macros_applied`（human 模式附带 `## Expanded Cirru` 小节）。`--expanded` 不可与 `--summary`、`--only` 或 `--format cirru` 同时使用。
+
 ### Check Examples and Tests (`def --only`)
 
 ```bash
