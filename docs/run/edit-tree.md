@@ -345,6 +345,19 @@ calcit calcit.cirru test app.main/main! --require-match
 
 `tree`、`cursor apply` 与 `fix` 的 human preview 都使用同一组 Markdown 边界：operation、path、revision、changed 等控制信息位于 fence 外，Before/After 源码位于 `cirru` fence 内。guard 失败也以 Expected/Actual 两个 fence 输出到 stderr。不要把 heading、列表项或截断提示复制回 Snapshot。
 
+### 定点宏展开探测（`tree show --expanded`）
+
+当诊断指向宏展开内部（例如 `cond`、`->`、`defstruct` 或项目自定义 `defmacro`）时，可以直接用 `tree show --expanded` 查看指定节点展开前后的 Cirru 树，无需手写 `calcit eval '(macroexpand ...)'`：
+
+```bash
+# 展开定义中指定路径的宏节点
+calcit tree show app.main/classify --path @3 --expanded
+# 输出结构化 Cirru EDN（或 --format json）
+calcit tree show app.main/classify --path @3 --expanded --format edn
+```
+
+结构化输出包含展开前节点 `source`（与 `tree` 保持兼容）、展开后节点 `expanded`、`expanded_type`、`changed`、`expansion_steps` 与 `macros_applied`（EDN 为对应 kebab-case 键）。对不含宏的普通表达式或叶子节点，`changed` 为 `false` 且 `expanded` 与原节点一致。
+
 ### 命名空间数据写回（`edit ns`）
 
 `calcit edit ns <ns> --file <data>` 接收 `query ns <ns> --format cirru` 输出的 `%{} 'FileEntry` 数据（也可用 `--code` 或

@@ -456,7 +456,11 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
     }
   };
 
-  let snapshot = load_snapshot(snapshot_file)?;
+  let snapshot = if opts.expanded {
+    super::query::load_snapshot_for_static_analysis(snapshot_file, None)?
+  } else {
+    load_snapshot(snapshot_file)?
+  };
 
   let file_data = snapshot
     .files
@@ -567,6 +571,17 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
     }
   };
 
+  let expansion = if opts.expanded {
+    super::query::prepare_program_for_type_query(&snapshot)?;
+    Some(calcit_core::runner::preprocess::expand_cirru_macros_in_ns(
+      &node,
+      namespace,
+      &resolved_definition,
+    )?)
+  } else {
+    None
+  };
+
   // Apply path annotations if requested
   if opts.path_annotations {
     annotate_paths(&mut node, &path, !path.is_empty());
@@ -574,6 +589,23 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
 
   if output_format != StructuredOutputFormat::Human {
     let tree = cirru_to_json_value(&node);
+    if let Some(expansion) = expansion {
+      let expanded_tree = cirru_to_json_value(&expansion.expanded);
+      return output_format.print_value(&serde_json::json!({
+        "schema_version": 1,
+        "command": "tree.show",
+        "target": resolved_target,
+        "path": format_path(&path),
+        "type": if matches!(node, Cirru::Leaf(_)) { "leaf" } else { "list" },
+        "tree": tree,
+        "source": tree,
+        "expanded": expanded_tree,
+        "expanded_type": if matches!(expansion.expanded, Cirru::Leaf(_)) { "leaf" } else { "list" },
+        "changed": expansion.changed,
+        "expansion_steps": expansion.expansion_steps,
+        "macros_applied": expansion.macros_applied,
+      }));
+    }
     return output_format.print_value(&serde_json::json!({
       "schema_version": 1,
       "command": "tree.show",
@@ -582,6 +614,51 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
       "type": if matches!(node, Cirru::Leaf(_)) { "leaf" } else { "list" },
       "tree": tree,
     }));
+  }
+
+  if let Some(expansion) = expansion {
+    let mut out = String::new();
+    let _ = writeln!(&mut out, "# Tree node `{resolved_target}` (expanded)\n");
+    let _ = writeln!(&mut out, "- Path: `{}`", format_path(&path));
+    let _ = writeln!(
+      &mut out,
+      "- Type: `{}`",
+      if matches!(node, Cirru::Leaf(_)) { "leaf" } else { "list" }
+    );
+    let _ = writeln!(&mut out, "- Changed: `{}`", expansion.changed);
+    let _ = writeln!(&mut out, "- Expansion steps: {}", expansion.expansion_steps);
+    if !expansion.macros_applied.is_empty() {
+      let names = expansion
+        .macros_applied
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+      let _ = writeln!(&mut out, "- Macros applied: {names}");
+    }
+    let _ = writeln!(&mut out, "\n## Source\n");
+    let source_text = match &node {
+      Cirru::Leaf(s) => s.to_string(),
+      Cirru::List(_) => cirru_parser::format(std::slice::from_ref(&node), cirru_parser::CirruWriterOptions { use_inline: true })
+        .map_err(|e| format!("Failed to format source Cirru: {e}"))?,
+    };
+    out.push_str(&markdown_fenced_block("cirru", &source_text));
+    let _ = writeln!(&mut out, "\n## Expanded\n");
+    if expansion.changed {
+      let expanded_text = match &expansion.expanded {
+        Cirru::Leaf(s) => s.to_string(),
+        Cirru::List(_) => cirru_parser::format(
+          std::slice::from_ref(&expansion.expanded),
+          cirru_parser::CirruWriterOptions { use_inline: true },
+        )
+        .map_err(|e| format!("Failed to format expanded Cirru: {e}"))?,
+      };
+      out.push_str(&markdown_fenced_block("cirru", &expanded_text));
+    } else {
+      let _ = writeln!(&mut out, "_Unchanged (same as source)._");
+    }
+    emit_cli_output(&out, render_to_stderr);
+    return Ok(());
   }
 
   let node_type = match &node {

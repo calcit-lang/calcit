@@ -648,7 +648,8 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
         value "chunk-target-nodes" => opts.chunk_target_nodes; default "56",
         value "chunk-max-nodes" => opts.chunk_max_nodes; default "68",
         value "chunk-trigger-nodes" => opts.chunk_trigger_nodes; default "88",
-        switch "raw" => opts.raw
+        switch "raw" => opts.raw,
+        switch "expanded" => opts.expanded
       );
     }
     QuerySubcommand::Find(opts) => echo_items!(
@@ -954,7 +955,8 @@ fn push_tree(tokens: &mut Vec<String>, cmd: &TreeCommand) {
       value "chunk-max-nodes" => opts.chunk_max_nodes; default "68",
       value "chunk-trigger-nodes" => opts.chunk_trigger_nodes; default "88",
       value "chunk-expand-depth" => opts.chunk_expand_depth; default "1",
-      switch "raw" => opts.raw
+      switch "raw" => opts.raw,
+      switch "expanded" => opts.expanded
     ),
     TreeSubcommand::Replace(opts) => {
       echo_items!(tokens, pos "target" => &opts.target, value "path" => &opts.path, code_input opts, value "input-format" => &opts.input_format; default "auto", opt "expect" => opts.expect.as_deref(); default "none", value "depth" => opts.depth; default "2")

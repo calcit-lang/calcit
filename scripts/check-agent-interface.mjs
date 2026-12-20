@@ -36,6 +36,32 @@ const scenarios = [
     },
   },
   {
+    name: "targeted tree show --expanded macro inspection",
+    args: ["calcit/test-macro.cirru", "tree", "show", "test-macro.main/test-thread-macros", "--path", "@5.2", "--expanded", "--format", "json"],
+    check(result) {
+      assert.equal(result.schema_version, 1);
+      assert.equal(result.command, "tree.show");
+      assert.equal(result.path, "@5.2");
+      assert.equal(result.changed, true);
+      assert.ok(result.expansion_steps >= 1);
+      assert.ok(result.macros_applied.includes("calcit.core/->%"));
+      assert.equal(result.source[0], "->%");
+      assert.equal(result.expanded[0], "&let");
+    },
+  },
+  {
+    name: "query def --expanded macro inspection",
+    args: ["calcit/test-macro.cirru", "query", "def", "test-macro.main/test-thread-macros", "--expanded", "--format", "json"],
+    check(result) {
+      assert.equal(result.schema_version, 1);
+      assert.equal(result.command, "query.def");
+      assert.equal(result.data.expansion_changed, true);
+      assert.ok(result.data.expansion_steps >= 1);
+      assert.ok(Array.isArray(result.data.expanded_code));
+      assert.ok(result.data.macros_applied.includes("calcit.core/->%"));
+    },
+  },
+  {
     name: "builtin definition metadata",
     args: ["calcit/test.cirru", "query", "def", "calcit.core/to-js-data", "--format", "json"],
     check(result) {
@@ -1900,6 +1926,12 @@ const viewTasks = [
     snapshot: "calcit/test-types.cirru",
     args: ["query", "context", "test-types.main/chained-return-type", "--format", "edn"],
     answer: /test-types\.main\/add-numbers/,
+  },
+  {
+    task: "macro inspection: targeted thread macro expansion",
+    snapshot: "calcit/test-macro.cirru",
+    args: ["tree", "show", "test-macro.main/test-thread-macros", "--path", "@5.2", "--expanded", "--format", "edn"],
+    answer: /:changed true[\s\S]*:expanded \$ \[\] \|&let/,
   },
 ];
 const viewRows = viewTasks.map(({ task, snapshot, args, answer }) => {

@@ -214,6 +214,9 @@ pub struct QueryDefCommand {
   /// non-chunked Markdown output; use --format cirru for source that can be written back
   #[argh(switch)]
   pub raw: bool,
+  /// include macro-expanded Cirru code alongside the raw definition source
+  #[argh(switch)]
+  pub expanded: bool,
 }
 
 impl QueryDefCommand {
