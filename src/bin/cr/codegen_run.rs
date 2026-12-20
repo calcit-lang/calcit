@@ -34,6 +34,7 @@ pub(crate) fn js_codegen_target(_subcommand: &Option<CalcitCommand>) -> CodegenT
 pub(crate) fn resolved_js_emit_path(cli_args: &ToplevelCalcit) -> &str {
   match &cli_args.subcommand {
     Some(CalcitCommand::EmitJs(options)) => options.emit_path.as_deref().unwrap_or(&cli_args.emit_path),
+    Some(CalcitCommand::EmitIr(options)) => options.emit_path.as_deref().unwrap_or(&cli_args.emit_path),
     _ => cli_args.emit_path.as_str(),
   }
 }

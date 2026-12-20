@@ -98,7 +98,7 @@
           :code $ quote $ defn main! () (&init-builtin-impls!)
             println $ &get-os
             println "|gen id:" $ generate-id!
-            inside-js: $ load-console-formatter!
+            inside-js: $ calcit.js/load-console-formatter!
             log-title "|Testing tag function"
             test-tag
             util.core/log-title "|Testing detects"
