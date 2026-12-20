@@ -27,6 +27,8 @@ mod native_async_exit_cli;
 #[cfg(feature = "wasm")]
 #[path = "cli_core/native_typed_ir_cli.rs"]
 mod native_typed_ir_cli;
+#[path = "cli_core/test_backend_cli.rs"]
+mod test_backend_cli;
 #[cfg(feature = "wasm")]
 #[path = "cli_core/typed_ir_parity_cli.rs"]
 mod typed_ir_parity_cli;

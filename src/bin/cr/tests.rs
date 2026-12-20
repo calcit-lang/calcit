@@ -1624,10 +1624,13 @@ fn affected_test_selection_uses_transitive_compiled_dependencies() {
 
   let options = TestCommand {
     target: None,
+    ns: None,
+    definition: None,
     name: None,
     tag: vec![],
     exclude_tag: vec![],
     affected: vec![format!("{namespace}/add")],
+    backend: "native".to_owned(),
     list: false,
     fail_fast: false,
     require_match: false,
@@ -1687,10 +1690,13 @@ fn default_test_scope_excludes_core_and_dependency_namespaces() {
 
   let default_options = TestCommand {
     target: None,
+    ns: None,
+    definition: None,
     name: None,
     tag: vec![],
     exclude_tag: vec![],
     affected: vec![],
+    backend: "native".to_owned(),
     list: false,
     fail_fast: false,
     require_match: false,
@@ -1752,10 +1758,13 @@ fn test_filters_can_exclude_tags_and_require_a_match() {
 
   let options = TestCommand {
     target: None,
+    ns: None,
+    definition: None,
     name: None,
     tag: vec![],
     exclude_tag: vec!["slow".to_owned()],
     affected: vec![],
+    backend: "native".to_owned(),
     list: false,
     fail_fast: false,
     require_match: false,
@@ -1782,6 +1791,7 @@ fn summary_test_report_omits_rows_and_tracks_executed_count() {
     name: "guard".to_owned(),
     synthetic_definition: "&calcit:test:0".to_owned(),
     code: leaf("true"),
+    tags: HashSet::new(),
     expect_trap: None,
   }];
   let report = make_test_report("run", &tests, 1, 0, 1.5, true, vec![]);
@@ -1819,10 +1829,13 @@ fn expect_trap_tests_pass_on_matching_trap_and_fail_on_normal_return_or_mismatch
     run_tests(
       &TestCommand {
         target: Some(format!("{namespace}/demo")),
+        ns: None,
+        definition: None,
         name: Some(test_name),
         tag: vec![],
         exclude_tag: vec![],
         affected: vec![],
+        backend: "native".to_owned(),
         list: false,
         fail_fast: false,
         require_match: true,

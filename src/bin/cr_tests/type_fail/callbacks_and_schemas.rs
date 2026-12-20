@@ -1251,10 +1251,13 @@ fn strict_mode_runs_definition_tests_with_generated_function_schemas() {
     runner::preprocess::set_project_namespaces(&project_namespaces);
     let options = TestCommand {
       target: None,
+      ns: None,
+      definition: None,
       name: None,
       tag: vec![],
       exclude_tag: vec![],
       affected: vec![],
+      backend: "native".to_owned(),
       list: false,
       fail_fast: false,
       require_match: false,

@@ -415,3 +415,46 @@ fn query_refs_subcommand_parses_inline_and_flag_options() {
   assert_eq!(refs_flagged.method.as_deref(), Some(".render"));
   assert!(refs_flagged.deps);
 }
+
+#[test]
+fn parses_test_backend_and_scope_flags() {
+  let default_cmd = ToplevelCalcit::from_args(&["calcit"], &["test"]).expect("parse default test");
+  let Some(CalcitCommand::Test(opts)) = default_cmd.subcommand else {
+    panic!("expected test subcommand");
+  };
+  assert_eq!(opts.backend, "native");
+  assert_eq!(opts.ns, None);
+  assert_eq!(opts.definition, None);
+  assert_eq!(opts.format, "human");
+
+  let all_cmd = ToplevelCalcit::from_args(
+    &["calcit"],
+    &[
+      "app.cirru",
+      "test",
+      "--ns",
+      "app.main",
+      "--def",
+      "add",
+      "--backend",
+      "all",
+      "--tag",
+      "unit",
+      "--require-match",
+      "--summary-only",
+      "--format",
+      "edn",
+    ],
+  )
+  .expect("parse test --backend all");
+  let Some(CalcitCommand::Test(opts)) = all_cmd.subcommand else {
+    panic!("expected test subcommand");
+  };
+  assert_eq!(opts.backend, "all");
+  assert_eq!(opts.ns.as_deref(), Some("app.main"));
+  assert_eq!(opts.definition.as_deref(), Some("add"));
+  assert_eq!(opts.tag, vec!["unit".to_owned()]);
+  assert!(opts.require_match);
+  assert!(opts.summary_only);
+  assert_eq!(opts.format, "edn");
+}

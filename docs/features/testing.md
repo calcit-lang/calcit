@@ -128,9 +128,16 @@ Snapshots written before this field existed load with an empty test list.
 # All project-owned tests
 calcit test
 
-# One namespace or definition
+# One namespace or definition (positional or explicit --ns / --def)
 calcit test app.main
 calcit test app.main/add
+calcit test --ns app.main --def add
+
+# Replay across native, JS, WASM, or all backends
+calcit test --backend native
+calcit test --backend js --require-match
+calcit test --backend wasm --require-match
+calcit test --backend all --format edn --require-match
 
 # Exact name and tags
 calcit test app.main --name adds-two-numbers
@@ -143,8 +150,27 @@ calcit test --tag unit --exclude-tag slow --exclude-tag integration --require-ma
 calcit test app.main --list
 
 # Emit a compact machine-readable report for large CI or agent runs
+calcit test --tag unit --summary-only --format edn
 calcit test --tag unit --summary-only --format json
 ```
+
+### 跨后端回放（`--backend`）
+
+`calcit test` 默认使用 `--backend native`（完全向后兼容）。可通过 `--backend native|js|wasm|all`（或逗号分隔子集如 `native,js`）在同一命令入口内复用相同的测试发现与过滤（`--ns`、`--def`、`--name`、`--tag`、`--exclude-tag`、`--affected`、`--require-match`、`--summary-only`、`--format human|edn|json`）：
+
+- **`native`**：在原生运行时逐项编译并执行测试。
+- **`js`**：通过 Typed Core IR 生成临时 ES Module 并在 Node.js 中执行，支持 `:expect-trap` 与 `--fail-fast`。
+- **`wasm`**：通过 Perceus WASM 编译为核心 `.wasm` 模块并在 WebAssembly 宿主中实例化执行，支持 `:expect-trap` 与 trap 后自动重建线性内存。
+- **`all`**：依次在 `native`、`js`、`wasm` 三个后端回放，并在 `human`、`edn`、`json` 报告中输出每个后端的 `passed` / `failed` / `skipped` 与耗时明细；任意后端存在失败或满足 `--require-match` 零匹配条件时返回非零退出码。
+
+对于标注了特定后端或宿主边界 tag 的测试，运行器会按规则显式跳过并计入 `skipped` 摘要及 `skip-reason`（JSON 为 `skip_reason`），而不是静默丢弃或误报失败：
+
+- `:native-only`：在 `js`、`wasm` 后端跳过。
+- `:js-only`：在 `native`、`wasm` 后端跳过。
+- `:wasm-only`：在 `native`、`js` 后端跳过。
+- `:wasi-only`：在 `native`、`js`、`wasm` 后端跳过。
+- `:js-ffi`、`:browser`、`:node`：在 `wasm` 后端以及多后端（如 `--backend all`）的 `native` 阶段跳过；单独运行 `--backend native` 时保留原有原生行为。
+- `:macro-runtime`：在 `js`、`wasm` 后端跳过。
 
 Each test is compiled as its own synthetic function and executed independently. Reports use the stable identifier `namespace/definition#test-name`.
 
