@@ -148,8 +148,16 @@ fn hash_file_md5(path: &Path) -> Option<String> {
   Some(md5_hex(&bytes))
 }
 
-fn canonical_path_string(path: &Path) -> Option<String> {
-  fs::canonicalize(path).ok().map(|p| p.to_string_lossy().into_owned())
+/// Canonicalize the containing directory while preserving file-only symlink identity,
+/// so a symlinked Snapshot in a distinct directory never aliases another module root.
+fn module_identity_string(path: &Path) -> Option<String> {
+  let parent = path
+    .parent()
+    .filter(|p| !p.as_os_str().is_empty())
+    .unwrap_or_else(|| Path::new("."));
+  let canonical_parent = fs::canonicalize(parent).ok()?;
+  let file_name = path.file_name()?;
+  Some(canonical_parent.join(file_name).to_string_lossy().into_owned())
 }
 
 /// Atomically write `bytes` into `dir/final_name` via a unique sibling temp file and rename.
@@ -229,11 +237,13 @@ fn restore_snapshot_ffi(snapshot: &mut snapshot::Snapshot, ffi_edn: &BTreeMap<(S
   Some(())
 }
 
-fn module_snapshot_cache_filename(root_canonical: &str, module_folder: &Path) -> String {
+fn module_snapshot_cache_filename(root_identity: &str, raw_fullpath: &str, module_folder: &Path) -> String {
   let mut hasher = Md5::new();
   hasher.update(compiler_fingerprint().as_bytes());
   hasher.update(b"\0");
-  hasher.update(root_canonical.as_bytes());
+  hasher.update(root_identity.as_bytes());
+  hasher.update(b"\0");
+  hasher.update(raw_fullpath.as_bytes());
   hasher.update(b"\0");
   hasher.update(module_folder.to_string_lossy().as_bytes());
   let digest = hex::encode(hasher.finalize());
@@ -270,9 +280,10 @@ pub(crate) fn load_cached_module_snapshot(
     return None;
   }
   let root_path = first_existing_module_candidate(path, base_dir, module_folder)?;
-  let root_canonical = canonical_path_string(&root_path)?;
+  let root_identity = module_identity_string(&root_path)?;
+  let raw_fullpath = root_path.to_string_lossy();
   let cache_dir = cache_directory_for_base(base_dir);
-  let cache_file = cache_dir.join(module_snapshot_cache_filename(&root_canonical, module_folder));
+  let cache_file = cache_dir.join(module_snapshot_cache_filename(&root_identity, &raw_fullpath, module_folder));
   let bytes = fs::read(&cache_file).ok()?;
   let cached: CachedModuleSnapshot = rmp_serde::from_slice(&bytes).ok()?;
 
@@ -283,11 +294,11 @@ pub(crate) fn load_cached_module_snapshot(
     return None;
   }
 
-  // Verify every transitive module request still resolves to the exact same canonical path.
-  for (request, expected_canonical) in &cached.module_resolutions {
+  // Verify every transitive module request still resolves to the exact same module identity.
+  for (request, expected_identity) in &cached.module_resolutions {
     let resolved = first_existing_module_candidate(request, base_dir, module_folder)?;
-    let actual_canonical = canonical_path_string(&resolved)?;
-    if &actual_canonical != expected_canonical {
+    let actual_identity = module_identity_string(&resolved)?;
+    if &actual_identity != expected_identity {
       return None;
     }
   }
@@ -351,16 +362,17 @@ pub(crate) fn store_cached_module_snapshot(
   let Some(root_path) = first_existing_module_candidate(path, base_dir, module_folder) else {
     return;
   };
-  let Some(root_canonical) = canonical_path_string(&root_path) else {
+  let Some(root_identity) = module_identity_string(&root_path) else {
     return;
   };
+  let raw_fullpath = root_path.to_string_lossy();
 
   let mut canonical_resolutions = BTreeMap::new();
   for (req, resolved) in &loaded.module_resolutions {
-    let Some(canon) = canonical_path_string(resolved) else {
+    let Some(identity) = module_identity_string(resolved) else {
       return;
     };
-    canonical_resolutions.insert(req.clone(), canon);
+    canonical_resolutions.insert(req.clone(), identity);
   }
 
   let namespace_sources: BTreeMap<String, CachedJsNamespaceSource> = loaded
@@ -396,7 +408,7 @@ pub(crate) fn store_cached_module_snapshot(
     return;
   };
   let cache_dir = cache_directory_for_base(base_dir);
-  let filename = module_snapshot_cache_filename(&root_canonical, module_folder);
+  let filename = module_snapshot_cache_filename(&root_identity, &raw_fullpath, module_folder);
   let _ = atomic_write_bytes(&cache_dir, &filename, &bytes);
 }
 
