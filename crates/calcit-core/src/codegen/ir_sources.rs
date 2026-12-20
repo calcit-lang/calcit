@@ -13,11 +13,13 @@ use cirru_edn::{Edn, EdnListView};
 use cirru_parser::Cirru;
 use md5::{Digest, Md5};
 
-use crate::calcit::{Calcit, CalcitImport, CalcitLocal, CalcitSyntax, CalcitTypeAnnotation, LocatedWarning};
+use crate::calcit::{
+  Calcit, CalcitImport, CalcitLocal, CalcitSyntax, CalcitTrait, CalcitTypeAnnotation, DYNAMIC_TYPE, LocatedWarning, OpenTypeFamily,
+};
 use crate::call_stack::CallStackList;
 use crate::program::{self, CompiledDefKind};
 use crate::runner::preprocess;
-use crate::snapshot::{self, ChangesDict, Snapshot};
+use crate::snapshot::{self, ChangesDict, CodeEntry, Snapshot};
 
 /// Where a namespace comes from, which decides how much is emitted for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,9 +47,8 @@ struct IrSourceFile {
   origin: IrSourceOrigin,
   ns_code: Cirru,
   ns_doc: Arc<str>,
-  defs: HashMap<Arc<str>, Cirru>,
-  /// Definition-attached tests as `(name, code)`, in Snapshot order.
-  tests: HashMap<Arc<str>, Vec<(String, Cirru)>>,
+  /// Full Snapshot `CodeEntry` per definition (source, schema, tags, ffi, tests).
+  defs: HashMap<Arc<str>, CodeEntry>,
 }
 
 impl IrSourceFile {
@@ -59,15 +60,21 @@ impl IrSourceFile {
       defs: file
         .defs
         .iter()
-        .map(|(def, entry)| (Arc::from(def.as_str()), entry.code.to_owned()))
-        .collect(),
-      tests: file
-        .defs
-        .iter()
-        .filter(|(_, entry)| !entry.tests.is_empty())
-        .map(|(def, entry)| (Arc::from(def.as_str()), test_pairs(&entry.tests)))
+        .map(|(def, entry)| (Arc::from(def.as_str()), entry.clone()))
         .collect(),
     }
+  }
+}
+
+fn code_only_entry(code: &Cirru) -> CodeEntry {
+  CodeEntry {
+    doc: String::new(),
+    examples: vec![],
+    tests: vec![],
+    tags: HashSet::new(),
+    code: code.to_owned(),
+    schema: DYNAMIC_TYPE.clone(),
+    ffi: None,
   }
 }
 
@@ -149,25 +156,31 @@ fn apply_changes_to(index: &mut IrSourceIndex, changes: &ChangesDict) {
     }
     for def in &info.removed_defs {
       file.defs.remove(def.as_str());
-      file.tests.remove(def.as_str());
     }
     // Tests follow `program::apply_code_changes`: a full CodeEntry replaces them, a
     // code-only change keeps the loaded ones, and a code-only addition starts without any.
     for (def, change) in &info.added_defs {
-      file.defs.insert(Arc::from(def.as_str()), change.code().to_owned());
       match change {
         snapshot::DefinitionChange::Entry(entry) => {
-          file.tests.insert(Arc::from(def.as_str()), test_pairs(&entry.tests));
+          file.defs.insert(Arc::from(def.as_str()), entry.clone());
         }
-        snapshot::DefinitionChange::Code(_) => {
-          file.tests.remove(def.as_str());
+        snapshot::DefinitionChange::Code(code) => {
+          file.defs.insert(Arc::from(def.as_str()), code_only_entry(code));
         }
       }
     }
     for (def, change) in &info.changed_defs {
-      file.defs.insert(Arc::from(def.as_str()), change.code().to_owned());
-      if let snapshot::DefinitionChange::Entry(entry) = change {
-        file.tests.insert(Arc::from(def.as_str()), test_pairs(&entry.tests));
+      match change {
+        snapshot::DefinitionChange::Entry(entry) => {
+          file.defs.insert(Arc::from(def.as_str()), entry.clone());
+        }
+        snapshot::DefinitionChange::Code(code) => {
+          if let Some(existing) = file.defs.get_mut(def.as_str()) {
+            code.clone_into(&mut existing.code);
+          } else {
+            file.defs.insert(Arc::from(def.as_str()), code_only_entry(code));
+          }
+        }
       }
     }
   }
@@ -224,8 +237,41 @@ pub(crate) fn dump_sources(compiled: &HashMap<Arc<str>, HashSet<Arc<str>>>) -> E
   let mut namespaces: Vec<&Arc<str>> = index.files.keys().collect();
   namespaces.sort();
 
+  // Pre-compile all project definitions before emitting so cross-namespace
+  // trait/implementor lookups see every nominal definition regardless of order.
+  let mut compile_errors: HashMap<(&str, &str), String> = HashMap::new();
+  let mut has_trait_defs = false;
+  for ns in &namespaces {
+    let file = &index.files[*ns];
+    let reached = compiled.get(*ns);
+    let mut def_names: Vec<&Arc<str>> = file
+      .defs
+      .keys()
+      .filter(|def| file.origin == IrSourceOrigin::Project || reached.is_some_and(|defs| defs.contains(*def)))
+      .collect();
+    def_names.sort();
+    for def in def_names {
+      let entry = &file.defs[def];
+      if is_trait_definition_entry(entry) {
+        has_trait_defs = true;
+      }
+      if file.origin == IrSourceOrigin::Project {
+        let warnings = RefCell::new(vec![]);
+        if let Err(failure) = preprocess::compile_source_def_for_snapshot(ns, def, &warnings, &CallStackList::default()) {
+          compile_errors.insert((ns.as_ref(), def.as_ref()), failure.msg);
+        }
+      }
+    }
+  }
+
+  let trait_implementors = if has_trait_defs {
+    build_trait_implementors_index(&index)
+  } else {
+    HashMap::new()
+  };
+
   let mut entries: Vec<(Edn, Edn)> = Vec::new();
-  for ns in namespaces {
+  for &ns in &namespaces {
     let file = &index.files[ns];
     let reached = compiled.get(ns);
     let mut def_names: Vec<&Arc<str>> = file
@@ -241,9 +287,12 @@ pub(crate) fn dump_sources(compiled: &HashMap<Arc<str>, HashSet<Arc<str>>>) -> E
     let defs = def_names
       .into_iter()
       .map(|def| {
-        let source = &file.defs[def];
-        let tests = file.tests.get(def).map(Vec::as_slice).unwrap_or(&[]);
-        (Edn::str(def.as_ref()), dump_def(ns, def, source, tests, file.origin))
+        let entry = &file.defs[def];
+        let error = compile_errors.get(&(ns.as_ref(), def.as_ref())).map(String::as_str);
+        (
+          Edn::str(def.as_ref()),
+          dump_def(ns, def, entry, file.origin, error, &trait_implementors),
+        )
       })
       .collect::<Vec<_>>();
     entries.push((
@@ -259,14 +308,16 @@ pub(crate) fn dump_sources(compiled: &HashMap<Arc<str>, HashSet<Arc<str>>>) -> E
   Edn::map_from_iter(entries)
 }
 
-fn dump_def(ns: &str, def: &str, source: &Cirru, tests: &[(String, Cirru)], origin: IrSourceOrigin) -> Edn {
-  let mut error: Option<String> = None;
-  if origin == IrSourceOrigin::Project {
-    let warnings = RefCell::new(vec![]);
-    if let Err(failure) = preprocess::compile_source_def_for_snapshot(ns, def, &warnings, &CallStackList::default()) {
-      error = Some(failure.msg);
-    }
-  }
+fn dump_def(
+  ns: &str,
+  def: &str,
+  entry: &CodeEntry,
+  origin: IrSourceOrigin,
+  error: Option<&str>,
+  trait_implementors: &HashMap<String, Vec<String>>,
+) -> Edn {
+  let source = &entry.code;
+  let tests = test_pairs(&entry.tests);
   let compiled = program::lookup_compiled_def(ns, def);
 
   let declared = program::lookup_def_schema(ns, def);
@@ -275,10 +326,10 @@ fn dump_def(ns: &str, def: &str, source: &Cirru, tests: &[(String, Cirru)], orig
   } else {
     Edn::str(type_display(&declared))
   };
-  let effective = compiled
+  let effective_annotation = compiled.as_ref().and_then(|_| program::lookup_codegen_type_hint(ns, def));
+  let effective = effective_annotation
     .as_ref()
-    .and_then(|_| program::lookup_codegen_type_hint(ns, def))
-    .map(|annotation| Edn::str(type_display(&annotation)))
+    .map(|annotation| Edn::str(type_display(annotation)))
     .unwrap_or(Edn::Nil);
   let doc = program::lookup_def_doc(ns, def).unwrap_or_default();
 
@@ -293,12 +344,16 @@ fn dump_def(ns: &str, def: &str, source: &Cirru, tests: &[(String, Cirru)], orig
     BTreeMap::new()
   };
 
+  let layer = preprocess::classify_code_entry(ns, def, entry);
+  let features = collect_def_features(&declared, effective_annotation.as_deref());
+  let topology = collect_nominal_topology(ns, def, entry, trait_implementors);
+
   let schema_text = match &schema {
     Edn::Str(text) => text.to_string(),
     _ => String::new(),
   };
   let mut entries = vec![
-    (Edn::tag("hash"), Edn::str(source_hash(source, &schema_text, &doc, tests))),
+    (Edn::tag("hash"), Edn::str(source_hash(source, &schema_text, &doc, &tests))),
     (Edn::tag("head"), source_head(source)),
     (
       Edn::tag("kind"),
@@ -312,6 +367,7 @@ fn dump_def(ns: &str, def: &str, source: &Cirru, tests: &[(String, Cirru)], orig
           .unwrap_or(Edn::Nil)
       },
     ),
+    (Edn::tag("layer"), Edn::tag(layer.as_str())),
     (Edn::tag("doc"), Edn::str(doc)),
     (Edn::tag("source"), Edn::Quote(source.to_owned())),
     (Edn::tag("schema"), schema),
@@ -327,6 +383,27 @@ fn dump_def(ns: &str, def: &str, source: &Cirru, tests: &[(String, Cirru)], orig
       )),
     ),
   ];
+  if !features.is_empty() {
+    entries.push((
+      Edn::tag("features"),
+      Edn::List(EdnListView(features.into_iter().map(Edn::tag).collect())),
+    ));
+  }
+  if let Some(shape) = topology.shape {
+    entries.push((Edn::tag("shape"), shape));
+  }
+  if !topology.traits.is_empty() {
+    entries.push((
+      Edn::tag("traits"),
+      Edn::List(EdnListView(topology.traits.into_iter().map(Edn::str).collect())),
+    ));
+  }
+  if !topology.implementors.is_empty() {
+    entries.push((
+      Edn::tag("implementors"),
+      Edn::List(EdnListView(topology.implementors.into_iter().map(Edn::str).collect())),
+    ));
+  }
   if !tests.is_empty() {
     entries.push((
       Edn::tag("tests"),
@@ -545,24 +622,342 @@ fn path_key(coord: &[u16]) -> String {
   coord.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(".")
 }
 
+/// Extract sorted, deduplicated effect/feature tags from declared and effective annotations.
+fn collect_def_features(declared: &Arc<CalcitTypeAnnotation>, effective: Option<&CalcitTypeAnnotation>) -> Vec<String> {
+  let mut features = BTreeSet::new();
+  let mut collect_from = |annotation: &CalcitTypeAnnotation| match annotation {
+    CalcitTypeAnnotation::Fn(fn_annot) => {
+      for feature in fn_annot.features.iter() {
+        features.insert(feature.ref_str().to_owned());
+      }
+    }
+    CalcitTypeAnnotation::Macro(signature) => {
+      for feature in signature.features.iter() {
+        features.insert(feature.ref_str().to_owned());
+      }
+    }
+    _ => {}
+  };
+  if !snapshot::schema_annotation_is_missing(declared) {
+    collect_from(declared.as_ref());
+  }
+  if let Some(annotation) = effective {
+    collect_from(annotation);
+  }
+  features.into_iter().collect()
+}
+
+#[derive(Default)]
+struct NominalTopology {
+  shape: Option<Edn>,
+  traits: Vec<String>,
+  implementors: Vec<String>,
+}
+
+fn code_has_definition_head(code: &Cirru, heads: &[&str]) -> bool {
+  let Cirru::List(items) = code else {
+    return false;
+  };
+  match items.first() {
+    Some(Cirru::Leaf(head)) if heads.contains(&head.as_ref()) => true,
+    Some(Cirru::Leaf(head)) if head.as_ref() == "def" => items.get(2).is_some_and(|rhs| code_has_definition_head(rhs, heads)),
+    _ => false,
+  }
+}
+
+fn is_trait_definition_entry(entry: &CodeEntry) -> bool {
+  if matches!(entry.schema.as_ref(), CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::TraitDef)) {
+    return true;
+  }
+  code_has_definition_head(&entry.code, &["deftrait", "defexternal", "&trait:new"])
+}
+
+fn is_nominal_type_definition_entry(entry: &CodeEntry) -> bool {
+  if matches!(
+    entry.schema.as_ref(),
+    CalcitTypeAnnotation::OpenFamily(OpenTypeFamily::StructDef | OpenTypeFamily::EnumDef | OpenTypeFamily::UnionDef)
+  ) {
+    return true;
+  }
+  code_has_definition_head(
+    &entry.code,
+    &[
+      "defstruct",
+      "defenum",
+      "defunion",
+      "&struct-def:new",
+      "&enum-def:new",
+      "&union-def:new",
+      "impl-traits",
+    ],
+  )
+}
+
+fn is_type_alias_definition_entry(entry: &CodeEntry) -> bool {
+  code_has_definition_head(&entry.code, &["deftype"])
+}
+
+fn applied_type_args(annotation: &CalcitTypeAnnotation) -> &[Arc<CalcitTypeAnnotation>] {
+  match annotation {
+    CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
+      args.as_slice()
+    }
+    _ => &[],
+  }
+}
+
+fn substitute_shape_type(
+  annotation: &Arc<CalcitTypeAnnotation>,
+  generics: &[Arc<str>],
+  args: &[Arc<CalcitTypeAnnotation>],
+) -> Arc<CalcitTypeAnnotation> {
+  if generics.is_empty() || args.is_empty() || generics.len() != args.len() {
+    return annotation.clone();
+  }
+  let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = generics.iter().cloned().zip(args.iter().cloned()).collect();
+  annotation.substitute_type_vars(&bindings)
+}
+
+fn nominal_shape_edn(annotation: &CalcitTypeAnnotation) -> Option<Edn> {
+  let args = applied_type_args(annotation);
+
+  if let Some(struct_def) = annotation.resolve_to_struct() {
+    let generics: Vec<Edn> = if args.is_empty() {
+      struct_def.generics.iter().map(|g| Edn::str(g.as_ref())).collect()
+    } else {
+      vec![]
+    };
+    let fields: Vec<Edn> = struct_def
+      .declaration_fields()
+      .iter()
+      .filter_map(|field_tag| {
+        let idx = struct_def.index_of(field_tag.ref_str())?;
+        let field_type = struct_def.field_types.get(idx)?;
+        let instantiated = substitute_shape_type(field_type, struct_def.generics.as_slice(), args);
+        Some(Edn::map_from_iter([
+          (Edn::tag("name"), Edn::str(field_tag.ref_str())),
+          (Edn::tag("type"), Edn::str(type_display(instantiated.as_ref()))),
+        ]))
+      })
+      .collect();
+    let mut entries = vec![(Edn::tag("kind"), Edn::tag("struct"))];
+    if !generics.is_empty() {
+      entries.push((Edn::tag("generics"), Edn::List(EdnListView(generics))));
+    }
+    entries.push((Edn::tag("fields"), Edn::List(EdnListView(fields))));
+    return Some(Edn::map_from_iter(entries));
+  }
+
+  if let Some(enum_def) = annotation.resolve_to_enum() {
+    let generics: Vec<Edn> = if args.is_empty() {
+      enum_def.generics().iter().map(|g| Edn::str(g.as_ref())).collect()
+    } else {
+      vec![]
+    };
+    let variants: Vec<Edn> = enum_def
+      .variants_in_declaration_order()
+      .into_iter()
+      .map(|variant| {
+        let payload: Vec<Edn> = variant
+          .payload_types()
+          .iter()
+          .map(|payload| {
+            let instantiated = substitute_shape_type(payload, enum_def.generics(), args);
+            Edn::str(type_display(instantiated.as_ref()))
+          })
+          .collect();
+        Edn::map_from_iter([
+          (Edn::tag("tag"), Edn::Tag(variant.tag.to_owned())),
+          (Edn::tag("payload"), Edn::List(EdnListView(payload))),
+        ])
+      })
+      .collect();
+    let mut entries = vec![(Edn::tag("kind"), Edn::tag("enum"))];
+    if !generics.is_empty() {
+      entries.push((Edn::tag("generics"), Edn::List(EdnListView(generics))));
+    }
+    entries.push((Edn::tag("variants"), Edn::List(EdnListView(variants))));
+    return Some(Edn::map_from_iter(entries));
+  }
+
+  let union_def = match annotation {
+    CalcitTypeAnnotation::Union(u) => Some(u.clone()),
+    _ => annotation.resolve_to_union(),
+  };
+  if let Some(union_def) = union_def {
+    let members: Vec<Edn> = union_def
+      .members()
+      .into_iter()
+      .map(|member| Edn::str(type_display(member.as_ref())))
+      .collect();
+    return Some(Edn::map_from_iter([
+      (Edn::tag("kind"), Edn::tag("union")),
+      (Edn::tag("members"), Edn::List(EdnListView(members))),
+    ]));
+  }
+
+  None
+}
+
+fn trait_shape_edn(trait_def: &CalcitTrait) -> Edn {
+  let methods: Vec<Edn> = trait_def
+    .methods
+    .iter()
+    .zip(trait_def.method_types.iter())
+    .map(|(method, method_type)| {
+      Edn::map_from_iter([
+        (Edn::tag("name"), Edn::str(method.ref_str())),
+        (Edn::tag("type"), Edn::str(type_display(method_type.as_ref()))),
+      ])
+    })
+    .collect();
+  let mut entries = vec![(Edn::tag("kind"), Edn::tag("trait"))];
+  if !methods.is_empty() {
+    entries.push((Edn::tag("methods"), Edn::List(EdnListView(methods))));
+  }
+  Edn::map_from_iter(entries)
+}
+
+/// Build a reverse map from trait origin label (`ns/Trait`) to sorted implementor names
+/// (both builtin types such as `List` and nominal definitions such as `ns/Type`).
+fn build_trait_implementors_index(index: &IrSourceIndex) -> HashMap<String, Vec<String>> {
+  let warnings = RefCell::new(vec![]);
+  let _ = preprocess::ensure_ns_def_compiled(
+    crate::calcit::CORE_NS,
+    crate::calcit::BUILTIN_IMPLS_ENTRY,
+    &warnings,
+    &CallStackList::default(),
+  );
+
+  let mut by_trait: HashMap<String, BTreeSet<String>> = HashMap::new();
+
+  let builtin_candidates: [(&str, CalcitTypeAnnotation); 17] = [
+    ("Any", CalcitTypeAnnotation::Any),
+    ("Bool", CalcitTypeAnnotation::Bool),
+    ("BufList", CalcitTypeAnnotation::BufList(DYNAMIC_TYPE.clone())),
+    ("Buffer", CalcitTypeAnnotation::Buffer),
+    ("CirruQuote", CalcitTypeAnnotation::CirruQuote),
+    ("Fn", CalcitTypeAnnotation::DynFn),
+    ("List", CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone())),
+    ("Map", CalcitTypeAnnotation::Map(DYNAMIC_TYPE.clone(), DYNAMIC_TYPE.clone())),
+    ("Nil", CalcitTypeAnnotation::Nil),
+    ("Number", CalcitTypeAnnotation::Number),
+    ("Ref", CalcitTypeAnnotation::from_tag_name("Ref")),
+    ("Set", CalcitTypeAnnotation::Set(DYNAMIC_TYPE.clone())),
+    ("String", CalcitTypeAnnotation::String),
+    ("Symbol", CalcitTypeAnnotation::Symbol),
+    ("Tag", CalcitTypeAnnotation::Tag),
+    ("Tuple", CalcitTypeAnnotation::Tuple(Arc::new(vec![DYNAMIC_TYPE.clone()]))),
+    ("Unit", CalcitTypeAnnotation::Unit),
+  ];
+
+  for (name, ty) in &builtin_candidates {
+    if let Some(traits) = preprocess::static_implemented_traits(ty) {
+      for trait_label in traits {
+        by_trait.entry(trait_label).or_default().insert((*name).to_owned());
+      }
+    }
+  }
+
+  for (ns, file) in &index.files {
+    for (def_name, entry) in &file.defs {
+      if def_name.starts_with('&') || !is_nominal_type_definition_entry(entry) {
+        continue;
+      }
+      let qualified = format!("{ns}/{def_name}");
+      let type_ref = CalcitTypeAnnotation::TypeRef(Arc::from(qualified.as_str()), Arc::new(vec![]));
+      if let Some(traits) = preprocess::static_implemented_traits(&type_ref) {
+        for trait_label in traits {
+          by_trait.entry(trait_label).or_default().insert(qualified.clone());
+        }
+      }
+    }
+  }
+
+  by_trait
+    .into_iter()
+    .map(|(trait_label, implementors)| (trait_label, implementors.into_iter().collect()))
+    .collect()
+}
+
+fn collect_nominal_topology(
+  ns: &str,
+  def: &str,
+  entry: &CodeEntry,
+  trait_implementors: &HashMap<String, Vec<String>>,
+) -> NominalTopology {
+  if is_trait_definition_entry(entry) {
+    let Some(trait_def) = preprocess::lookup_source_backed_trait_def(ns, def) else {
+      return NominalTopology::default();
+    };
+    let trait_def = trait_def.with_definition_ref(ns, def);
+    let implementors = trait_implementors.get(&trait_def.origin_label()).cloned().unwrap_or_default();
+    return NominalTopology {
+      shape: Some(trait_shape_edn(&trait_def)),
+      traits: vec![],
+      implementors,
+    };
+  }
+
+  if is_nominal_type_definition_entry(entry) {
+    let qualified = format!("{ns}/{def}");
+    let annotation = preprocess::resolve_core_nominal_instance_type(ns, def)
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(qualified.as_str()), Arc::new(vec![]))));
+    let shape = nominal_shape_edn(annotation.as_ref());
+    let traits = preprocess::static_implemented_traits(annotation.as_ref()).unwrap_or_default();
+    return NominalTopology {
+      shape,
+      traits,
+      implementors: vec![],
+    };
+  }
+
+  if is_type_alias_definition_entry(entry) {
+    let qualified = format!("{ns}/{def}");
+    let type_ref = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(qualified.as_str()), Arc::new(vec![])));
+    let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&type_ref);
+    if expanded.as_ref() != type_ref.as_ref()
+      && let Some(shape) = nominal_shape_edn(expanded.as_ref())
+    {
+      let traits = preprocess::static_implemented_traits(expanded.as_ref()).unwrap_or_default();
+      return NominalTopology {
+        shape: Some(shape),
+        traits,
+        implementors: vec![],
+      };
+    }
+  }
+
+  NominalTopology::default()
+}
+
 #[cfg(test)]
 mod tests {
-  use super::{IrSourceFile, IrSourceIndex, IrSourceOrigin, apply_changes_to};
-  use crate::snapshot::{ChangesDict, DefinitionChange, FileChangeInfo};
+  use super::{IrSourceFile, IrSourceIndex, IrSourceOrigin, apply_changes_to, code_only_entry};
+  use crate::snapshot::{ChangesDict, DefinitionChange, FileChangeInfo, TestEntry};
   use std::collections::{HashMap, HashSet};
   use std::sync::Arc;
 
   #[test]
   fn code_only_changes_keep_tests_but_code_only_additions_drop_them() {
     let code = |leaf: &str| Cirru::List(vec![Cirru::leaf("defn"), Cirru::leaf(leaf), Cirru::List(vec![])]);
+    let entry_with_test = |leaf: &str| {
+      let mut entry = code_only_entry(&code(leaf));
+      entry.tests = vec![TestEntry {
+        name: "t".to_owned(),
+        code: code("t"),
+        tags: HashSet::new(),
+        expect_trap: None,
+      }];
+      entry
+    };
     let file = IrSourceFile {
       origin: IrSourceOrigin::Project,
       ns_code: Cirru::List(vec![Cirru::leaf("ns"), Cirru::leaf("app.main")]),
       ns_doc: Arc::from(""),
-      defs: HashMap::from([(Arc::from("kept"), code("kept")), (Arc::from("replaced"), code("replaced"))]),
-      tests: HashMap::from([
-        (Arc::from("kept"), vec![("t".to_owned(), code("t"))]),
-        (Arc::from("replaced"), vec![("t".to_owned(), code("t"))]),
+      defs: HashMap::from([
+        (Arc::from("kept"), entry_with_test("kept")),
+        (Arc::from("replaced"), entry_with_test("replaced")),
       ]),
     };
     let mut index = IrSourceIndex {
@@ -583,8 +978,8 @@ mod tests {
     };
     apply_changes_to(&mut index, &changes);
     let file = &index.files["app.main"];
-    assert!(file.tests.contains_key("kept"), "a code-only change keeps loaded tests");
-    assert!(!file.tests.contains_key("replaced"), "a code-only addition starts without tests");
+    assert!(!file.defs["kept"].tests.is_empty(), "a code-only change keeps loaded tests");
+    assert!(file.defs["replaced"].tests.is_empty(), "a code-only addition starts without tests");
   }
 
   use super::{path_key, source_hash};
