@@ -318,6 +318,25 @@ pub(super) fn collect_docs_for_query(module_filter: Option<&str>) -> Result<Vec<
   Ok(docs)
 }
 
+pub(super) fn collect_all_docs_for_project(project_root: &Path) -> Result<(Vec<String>, Vec<GuideDoc>), String> {
+  let scopes = list_doc_scopes_for_project(project_root)?;
+  let mut docs = load_guidebook_docs()?;
+
+  let modules_dir = calcit_core::project_module_folder(project_root);
+  if modules_dir.is_dir() {
+    let mut module_docs = load_module_docs_from_dir(&modules_dir, None)?;
+    docs.append(&mut module_docs);
+  }
+
+  docs.sort_by(|a, b| a.scope.label().cmp(b.scope.label()).then_with(|| a.path.cmp(&b.path)));
+  Ok((scopes, docs))
+}
+
+pub(super) fn collect_all_docs_for_query() -> Result<(Vec<String>, Vec<GuideDoc>), String> {
+  let project_root = std::env::current_dir().map_err(|e| format!("Unable to get current directory: {e}"))?;
+  collect_all_docs_for_project(&project_root)
+}
+
 pub(super) fn list_doc_scopes() -> Result<Vec<String>, String> {
   let project_root = std::env::current_dir().map_err(|e| format!("Unable to get current directory: {e}"))?;
   list_doc_scopes_for_project(&project_root)

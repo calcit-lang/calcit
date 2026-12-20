@@ -1,9 +1,11 @@
 use super::{
-  AGENT_MUTATION_CONTRACT_VERSION, CirruCheckMode, GuideDoc, GuideDocFrontmatter, GuideDocScope, collect_check_md_module_paths,
-  collect_docs_for_query, collect_search_results, extract_agent_mutation_contract, extract_cirru_blocks, find_doc_by_query,
-  format_markdown_cirru_blocks, handle_check_md, handle_format_md, list_doc_scopes_for_project, load_agents_document,
-  load_entry_snapshot_for_check_md, load_module_docs_for_project, load_module_docs_from_dir, parse_doc_frontmatter,
-  parse_doc_knowledge_metadata, run_edn_parse_only, score_doc_query, score_doc_shape, validate_doc_frontmatter,
+  AGENT_MUTATION_CONTRACT_VERSION, CirruCheckMode, GuideDoc, GuideDocFrontmatter, GuideDocScope, build_card,
+  collect_all_docs_for_project, collect_check_md_module_paths, collect_docs_for_query, collect_search_results,
+  extract_agent_mutation_contract, extract_cirru_blocks, find_doc_by_query, format_markdown_cirru_blocks, guidance_for_stem,
+  handle_check_md, handle_format_md, list_doc_scopes_for_project, load_agents_document, load_diagnostic_code_records,
+  load_entry_snapshot_for_check_md, load_module_docs_for_project, load_module_docs_from_dir, lookup_diagnostic_card,
+  parse_doc_frontmatter, parse_doc_knowledge_metadata, run_edn_parse_only, score_doc_query, score_doc_shape, suggest_diagnostic_codes,
+  validate_doc_frontmatter,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1049,4 +1051,88 @@ fn search_results_identify_matching_section_and_format_read_command() {
     super::format_docs_read_command("docs/api.md", Some("Node's API"), Some("respo.calcit")),
     "calcit docs read --module respo.calcit docs/api.md 'Node'\\''s API'"
   );
+}
+
+#[test]
+fn diagnostic_codes_index_parses_all_codes_with_explicit_guidance_and_existing_docs() {
+  let records = load_diagnostic_code_records();
+  assert_eq!(records.len(), 99, "expected all 99 diagnostic codes from docs/diagnostic-codes.md");
+
+  let docs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+  for record in &records {
+    let stem = record.code.get(2..).expect("code should have 2-char channel prefix");
+    assert!(
+      guidance_for_stem(stem).is_some(),
+      "diagnostic code {} (stem {stem}) is missing explicit quick-fix guidance",
+      record.code
+    );
+    let card = build_card(record);
+    assert!(
+      docs_dir.join(&card.related_doc).is_file(),
+      "related_doc '{}' for {} does not exist under docs/",
+      card.related_doc,
+      card.code
+    );
+    let compact_len = card.summary.len() + card.typical_cause.len() + card.canonical_fix.len();
+    assert!(
+      compact_len <= 600,
+      "quick-fix card for {} should stay concise (got {compact_len} bytes)",
+      card.code
+    );
+  }
+}
+
+#[test]
+fn diagnostic_code_lookup_supports_case_insensitive_and_fuzzy_suggestions() {
+  let card = lookup_diagnostic_card("e_call_argument_unproven").expect("lowercase lookup should succeed");
+  assert_eq!(card.code, "E_CALL_ARGUMENT_UNPROVEN");
+  assert_eq!(card.category, "type");
+  assert_eq!(card.severity, "error");
+  assert_eq!(card.read_command, "calcit docs read type-guidance.md");
+
+  let warn_card = lookup_diagnostic_card("W_RUNTIME_TYPE_PREDICATE").expect("warning lookup should succeed");
+  assert_eq!(warn_card.category, "boundary");
+  assert_eq!(warn_card.severity, "warning");
+
+  let records = load_diagnostic_code_records();
+  let suggestions = suggest_diagnostic_codes("E_CALL_ARG_UNPROVEN", &records, 5);
+  assert!(
+    suggestions.iter().any(|item| item == "E_CALL_ARGUMENT_UNPROVEN"),
+    "suggestions should include E_CALL_ARGUMENT_UNPROVEN: {suggestions:?}"
+  );
+
+  let err = lookup_diagnostic_card("E_CALL_ARG_UNPROVEN").expect_err("unknown code should fail");
+  assert!(err.contains("E_CALL_ARGUMENT_UNPROVEN"), "{err}");
+  assert!(err.contains("calcit docs error --list"), "{err}");
+}
+
+#[test]
+fn collect_all_docs_for_project_combines_core_and_installed_modules() {
+  let root = unique_temp_dir("search-all-scopes");
+  write_file(
+    &root.join(".calcit/modules/alpha.mod/docs/guide.md"),
+    "---\ntitle: Alpha Guide\nsummary: Alpha helper docs\n---\n# Alpha Guide\nSharedKeyword alpha detail.\n",
+  );
+  write_file(
+    &root.join(".calcit/modules/beta.mod/Agents.md"),
+    "# Beta Agents\nSharedKeyword beta detail.\n",
+  );
+
+  let _home = TestHome::new(&root);
+  let _embedded = TestEmbeddedDocs::new(Some(vec![(
+    "core-language.md".to_string(),
+    "---\ntitle: Core Language\nsummary: Core guide\n---\n# Core Language\nSharedKeyword core detail.\n".to_string(),
+  )]));
+
+  let (scopes, docs) = collect_all_docs_for_project(&root).expect("all-scope doc collection should succeed");
+  assert_eq!(scopes, vec!["alpha.mod", "beta.mod", "calcit"]);
+
+  let hits = collect_search_results(&docs, "sharedkeyword", 2, None);
+  assert_eq!(hits.len(), 3);
+  let hit_scopes: Vec<&str> = hits.iter().map(|hit| docs[hit.doc_index].scope.label()).collect();
+  assert!(hit_scopes.contains(&"calcit"), "{hit_scopes:?}");
+  assert!(hit_scopes.contains(&"alpha.mod"), "{hit_scopes:?}");
+  assert!(hit_scopes.contains(&"beta.mod"), "{hit_scopes:?}");
+
+  fs::remove_dir_all(root).unwrap();
 }

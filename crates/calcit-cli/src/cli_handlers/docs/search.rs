@@ -1,12 +1,14 @@
 //! Documentation search, ranking, and query matching.
 
 use colored::Colorize;
-use std::collections::HashMap;
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
 
 use super::frontmatter::{GuideDoc, GuideDocScope};
-use super::loader::collect_docs_for_query;
+use super::loader::{collect_all_docs_for_query, collect_docs_for_query};
 use crate::cli_handlers::markdown_read::build_heading_sections;
 use crate::cli_handlers::stdout::cli_println as println;
+use crate::cli_handlers::structured_output::StructuredOutputFormat;
 use crate::cli_handlers::tips::command_guidance_enabled;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,57 +339,227 @@ pub(super) fn collect_search_results(
   results
 }
 
+#[derive(Debug, Serialize)]
+struct DocsSearchEnvelope {
+  schema_version: u32,
+  command: &'static str,
+  data: DocsSearchData,
+}
+
+#[derive(Debug, Serialize)]
+struct DocsSearchData {
+  query: String,
+  all_scopes: bool,
+  scopes_searched: Vec<String>,
+  total_matches: usize,
+  groups: Vec<DocsSearchScopeGroup>,
+}
+
+#[derive(Debug, Serialize)]
+struct DocsSearchScopeGroup {
+  scope: String,
+  match_count: usize,
+  matches: Vec<DocsSearchMatchEntry>,
+}
+
+#[derive(Debug, Serialize)]
+struct DocsSearchMatchEntry {
+  scope: String,
+  path: String,
+  title: String,
+  summary: Option<String>,
+  score: usize,
+  matched_section: Option<String>,
+  read_command: String,
+  snippets: Vec<DocsSearchSnippet>,
+}
+
+#[derive(Debug, Serialize)]
+struct DocsSearchSnippet {
+  start_line: usize,
+  end_line: usize,
+  lines: Vec<String>,
+}
+
+fn group_results_by_scope<'a>(guide_docs: &'a [GuideDoc], results: &'a [SearchResult]) -> Vec<(String, Vec<&'a SearchResult>)> {
+  let mut core_hits: Vec<&'a SearchResult> = Vec::new();
+  let mut module_hits: BTreeMap<String, Vec<&'a SearchResult>> = BTreeMap::new();
+
+  for result in results {
+    let doc = &guide_docs[result.doc_index];
+    match &doc.scope {
+      GuideDocScope::Core => core_hits.push(result),
+      GuideDocScope::Module(module) => module_hits.entry(module.clone()).or_default().push(result),
+    }
+  }
+
+  let mut groups = Vec::new();
+  if !core_hits.is_empty() {
+    groups.push(("calcit".to_owned(), core_hits));
+  }
+  for (module, hits) in module_hits {
+    groups.push((module, hits));
+  }
+  groups
+}
+
+fn print_single_result_human(
+  doc: &GuideDoc,
+  result: &SearchResult,
+  keyword_lower: &str,
+  summary_mode: bool,
+  module_for_read: Option<&str>,
+) {
+  let mut title = doc.display_title();
+  if doc.frontmatter.kind.as_deref() == Some("hub") {
+    title = format!("{} {}", "[Hub]", title);
+  }
+  println!("{} ({})", title.cyan().bold(), doc.path.dimmed());
+
+  if summary_mode {
+    if let Some(summary) = &doc.frontmatter.summary {
+      println!("  {}", summary.dimmed());
+    } else {
+      println!("  {}", "(no summary)".dimmed());
+    }
+    if let Some(section) = &result.matched_section {
+      println!("  {} {}", "Section:".dimmed(), section);
+    }
+    let read_cmd = format_docs_read_command(&doc.path, result.matched_section.as_deref(), module_for_read);
+    println!("  {} {}", "Read:".dimmed(), read_cmd.dimmed());
+    println!();
+    return;
+  }
+
+  println!("{}", "-".repeat(60).dimmed());
+
+  let lines: Vec<&str> = doc.content.lines().collect();
+  for (start, end) in &result.merged_ranges {
+    for (idx, line) in lines[*start..*end].iter().enumerate() {
+      let line_num = *start + idx + 1;
+      if line.to_lowercase().contains(keyword_lower) {
+        println!("{} {}", format!("{line_num:4}:").yellow(), line);
+      } else {
+        println!("{} {}", format!("{line_num:4}:").dimmed(), line.dimmed());
+      }
+    }
+    println!();
+  }
+}
+
+fn build_structured_search_envelope(
+  keyword: &str,
+  all_scopes: bool,
+  scopes_searched: Vec<String>,
+  guide_docs: &[GuideDoc],
+  results: &[SearchResult],
+  summary_mode: bool,
+) -> DocsSearchEnvelope {
+  let grouped = group_results_by_scope(guide_docs, results);
+  let groups = grouped
+    .into_iter()
+    .map(|(scope, hits)| {
+      let matches = hits
+        .into_iter()
+        .map(|result| {
+          let doc = &guide_docs[result.doc_index];
+          let module_for_read = doc.scope.module_name();
+          let snippets = if summary_mode {
+            Vec::new()
+          } else {
+            let lines: Vec<&str> = doc.content.lines().collect();
+            result
+              .merged_ranges
+              .iter()
+              .map(|(start, end)| DocsSearchSnippet {
+                start_line: start + 1,
+                end_line: *end,
+                lines: lines[*start..*end].iter().map(|line| (*line).to_owned()).collect(),
+              })
+              .collect()
+          };
+
+          DocsSearchMatchEntry {
+            scope: scope.clone(),
+            path: doc.path.clone(),
+            title: doc.frontmatter.title.clone().unwrap_or_else(|| doc.filename.clone()),
+            summary: doc.frontmatter.summary.clone(),
+            score: result.score,
+            matched_section: result.matched_section.clone(),
+            read_command: format_docs_read_command(&doc.path, result.matched_section.as_deref(), module_for_read),
+            snippets,
+          }
+        })
+        .collect::<Vec<_>>();
+
+      DocsSearchScopeGroup {
+        scope,
+        match_count: matches.len(),
+        matches,
+      }
+    })
+    .collect();
+
+  DocsSearchEnvelope {
+    schema_version: 1,
+    command: "docs.search",
+    data: DocsSearchData {
+      query: keyword.to_owned(),
+      all_scopes,
+      scopes_searched,
+      total_matches: results.len(),
+      groups,
+    },
+  }
+}
+
 pub(super) fn handle_search(
   keyword: &str,
   context_lines: usize,
   filename_filter: Option<&str>,
   module_filter: Option<&str>,
+  all_scopes: bool,
   summary_mode: bool,
+  raw_format: &str,
 ) -> Result<(), String> {
-  let guide_docs = collect_docs_for_query(module_filter)?;
+  if all_scopes && module_filter.is_some() {
+    return Err(
+      "Cannot combine `--all` with `--module`. Use `--all` to search all scopes or `--module <name>` for one module.".to_owned(),
+    );
+  }
+
+  let output_format = StructuredOutputFormat::parse(raw_format, "docs search")?;
+  let (scopes_searched, guide_docs) = if all_scopes {
+    collect_all_docs_for_query()?
+  } else {
+    let docs = collect_docs_for_query(module_filter)?;
+    let scope = module_filter.unwrap_or("calcit").to_owned();
+    (vec![scope], docs)
+  };
   let keyword_lower = keyword.to_lowercase();
 
   let results = collect_search_results(&guide_docs, &keyword_lower, context_lines, filename_filter);
 
-  for result in &results {
-    let doc = &guide_docs[result.doc_index];
+  if output_format != StructuredOutputFormat::Human {
+    let envelope = build_structured_search_envelope(keyword, all_scopes, scopes_searched, &guide_docs, &results, summary_mode);
+    let value = serde_json::to_value(&envelope).map_err(|e| format!("Failed to serialize docs.search output: {e}"))?;
+    return output_format.print_value(&value);
+  }
 
-    // Build title with optional [Hub] marker
-    let mut title = doc.display_title();
-    if doc.frontmatter.kind.as_deref() == Some("hub") {
-      title = format!("{} {}", "[Hub]", title);
+  if all_scopes {
+    let groups = group_results_by_scope(&guide_docs, &results);
+    for (scope, hits) in groups {
+      let match_word = if hits.len() == 1 { "match" } else { "matches" };
+      println!("{}", format!("=== Scope: {scope} ({} {match_word}) ===", hits.len()).green().bold());
+      for result in hits {
+        let doc = &guide_docs[result.doc_index];
+        print_single_result_human(doc, result, &keyword_lower, summary_mode, doc.scope.module_name());
+      }
     }
-    println!("{} ({})", title.cyan().bold(), doc.path.dimmed());
-
-    // Summary mode: show title, summary, best matching section, and a ready-to-run read command
-    if summary_mode {
-      if let Some(summary) = &doc.frontmatter.summary {
-        println!("  {}", summary.dimmed());
-      } else {
-        println!("  {}", "(no summary)".dimmed());
-      }
-      if let Some(section) = &result.matched_section {
-        println!("  {} {}", "Section:".dimmed(), section);
-      }
-      let read_cmd = format_docs_read_command(&doc.path, result.matched_section.as_deref(), module_filter);
-      println!("  {} {}", "Read:".dimmed(), read_cmd.dimmed());
-      println!();
-      continue;
-    }
-
-    println!("{}", "-".repeat(60).dimmed());
-
-    let lines: Vec<&str> = doc.content.lines().collect();
-    for (start, end) in &result.merged_ranges {
-      for (idx, line) in lines[*start..*end].iter().enumerate() {
-        let line_num = *start + idx + 1;
-        if line.to_lowercase().contains(&keyword_lower) {
-          println!("{} {}", format!("{line_num:4}:").yellow(), line);
-        } else {
-          println!("{} {}", format!("{line_num:4}:").dimmed(), line.dimmed());
-        }
-      }
-      println!();
+  } else {
+    for result in &results {
+      let doc = &guide_docs[result.doc_index];
+      print_single_result_human(doc, result, &keyword_lower, summary_mode, module_filter);
     }
   }
 
@@ -396,7 +568,7 @@ pub(super) fn handle_search(
     if command_guidance_enabled() {
       println!(
         "{}",
-        "Next: Try `calcit query schema <ns/def>`, `calcit query def <ns/def> --only examples`, `calcit docs list`, or `--module <name>`."
+        "Next: Try `calcit query schema <ns/def>`, `calcit query def <ns/def> --only examples`, `calcit docs list`, `--module <name>`, or `--all`."
           .dimmed()
       );
     }
@@ -414,7 +586,7 @@ pub(super) fn handle_search(
     }
     println!(
       "{}",
-      "    Use --filename <filename> to filter by filename. Use --module <name> to search module docs.".dimmed()
+      "    Use --filename <filename> to filter by filename. Use --module <name> or --all to search module docs.".dimmed()
     );
   }
 

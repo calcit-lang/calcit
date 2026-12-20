@@ -176,3 +176,208 @@ fn embedded_docs_precedence_preserves_custom_guides_and_module_scopes() {
   assert!(mod_out.status.success());
   assert!(mod_stdout.contains("MODULE_SENTINEL"), "module stdout:\n{mod_stdout}");
 }
+
+#[test]
+fn docs_error_quick_fix_cards_and_list_work_offline_in_human_edn_json() {
+  let work_dir = tempfile::tempdir().expect("temp work dir should create");
+  let empty_home = tempfile::tempdir().expect("temp home dir should create");
+  let empty_modules = tempfile::tempdir().expect("temp modules dir should create");
+
+  // 1. Human quick-fix card
+  let human_out = run_calcit_offline(
+    work_dir.path(),
+    empty_home.path(),
+    empty_modules.path(),
+    &["docs", "error", "E_CALL_ARGUMENT_UNPROVEN"],
+  );
+  let human_stdout = String::from_utf8_lossy(&human_out.stdout);
+  let human_stderr = String::from_utf8_lossy(&human_out.stderr);
+  assert!(
+    human_out.status.success(),
+    "docs error human failed:\nstdout:\n{human_stdout}\nstderr:\n{human_stderr}"
+  );
+  assert!(
+    human_stdout.contains("## E_CALL_ARGUMENT_UNPROVEN (`type` · error)"),
+    "{human_stdout}"
+  );
+  assert!(human_stdout.contains("**Summary**:"), "{human_stdout}");
+  assert!(human_stdout.contains("**Cause**:"), "{human_stdout}");
+  assert!(human_stdout.contains("**Fix**:"), "{human_stdout}");
+  assert!(human_stdout.contains("**Doc**: `calcit docs read "), "{human_stdout}");
+
+  // 2. JSON envelope (case-insensitive lookup)
+  let json_out = run_calcit_offline(
+    work_dir.path(),
+    empty_home.path(),
+    empty_modules.path(),
+    &["docs", "error", "e_call_argument_unproven", "--format", "json"],
+  );
+  let json_stdout = String::from_utf8_lossy(&json_out.stdout);
+  assert!(json_out.status.success(), "docs error json failed:\n{json_stdout}");
+  let json_val: serde_json::Value = serde_json::from_str(json_stdout.trim()).expect("docs error --format json should parse");
+  assert_eq!(json_val["schema_version"], 1);
+  assert_eq!(json_val["command"], "docs.error");
+  assert_eq!(json_val["data"]["code"], "E_CALL_ARGUMENT_UNPROVEN");
+  assert_eq!(json_val["data"]["category"], "type");
+  assert_eq!(json_val["data"]["severity"], "error");
+  assert!(json_val["data"]["canonical_fix"].as_str().is_some_and(|s| !s.is_empty()));
+
+  // 3. EDN envelope
+  let edn_out = run_calcit_offline(
+    work_dir.path(),
+    empty_home.path(),
+    empty_modules.path(),
+    &["docs", "error", "W_RUNTIME_TYPE_PREDICATE", "--format", "edn"],
+  );
+  let edn_stdout = String::from_utf8_lossy(&edn_out.stdout);
+  assert!(edn_out.status.success(), "docs error edn failed:\n{edn_stdout}");
+  let edn_val = cirru_edn::parse(edn_stdout.trim()).expect("docs error --format edn should parse");
+  let cirru_edn::Edn::Map(root) = edn_val else {
+    panic!("docs error EDN envelope should be a map");
+  };
+  assert_eq!(root.get(&cirru_edn::Edn::tag("schema-version")), Some(&cirru_edn::Edn::Number(1.0)));
+  assert_eq!(root.get(&cirru_edn::Edn::tag("command")), Some(&cirru_edn::Edn::str("docs.error")));
+  let Some(cirru_edn::Edn::Map(data)) = root.get(&cirru_edn::Edn::tag("data")) else {
+    panic!("docs error EDN data should be a map");
+  };
+  assert_eq!(
+    data.get(&cirru_edn::Edn::tag("code")),
+    Some(&cirru_edn::Edn::str("W_RUNTIME_TYPE_PREDICATE"))
+  );
+  assert_eq!(data.get(&cirru_edn::Edn::tag("category")), Some(&cirru_edn::Edn::str("boundary")));
+  assert_eq!(data.get(&cirru_edn::Edn::tag("severity")), Some(&cirru_edn::Edn::str("warning")));
+
+  // 4. --list --category json
+  let list_out = run_calcit_offline(
+    work_dir.path(),
+    empty_home.path(),
+    empty_modules.path(),
+    &["docs", "error", "--list", "--category", "syntax", "--format", "json"],
+  );
+  let list_stdout = String::from_utf8_lossy(&list_out.stdout);
+  assert!(list_out.status.success(), "docs error --list failed:\n{list_stdout}");
+  let list_val: serde_json::Value = serde_json::from_str(list_stdout.trim()).expect("docs error --list json should parse");
+  assert_eq!(list_val["data"]["category"], "syntax");
+  assert_eq!(list_val["data"]["count"], 8);
+  assert_eq!(list_val["data"]["codes"].as_array().map(Vec::len), Some(8));
+
+  // 5. Unknown code returns non-zero with fuzzy suggestions
+  let unknown_out = run_calcit_offline(
+    work_dir.path(),
+    empty_home.path(),
+    empty_modules.path(),
+    &["docs", "error", "E_CALL_ARG_UNPROVEN"],
+  );
+  assert!(!unknown_out.status.success(), "unknown code must exit non-zero");
+  let unknown_stderr = String::from_utf8_lossy(&unknown_out.stderr);
+  assert!(unknown_stderr.contains("E_CALL_ARGUMENT_UNPROVEN"), "stderr:\n{unknown_stderr}");
+  assert!(unknown_stderr.contains("calcit docs error --list"), "stderr:\n{unknown_stderr}");
+}
+
+#[test]
+fn docs_search_all_searches_bundled_guidebook_and_installed_modules() {
+  let work_dir = tempfile::tempdir().expect("temp work dir should create");
+  let empty_home = tempfile::tempdir().expect("temp home dir should create");
+  let empty_modules = tempfile::tempdir().expect("temp modules dir should create");
+
+  let project_module_docs = work_dir.path().join(".calcit/modules/demo.mod/docs");
+  fs::create_dir_all(&project_module_docs).unwrap();
+  fs::write(
+    project_module_docs.join("api.md"),
+    "---\ntitle: Demo Module API\nsummary: Typed Core integration guide\nscope: module\n---\n# Demo Module API\n\n## Typed Core\n\nDEMO_MOD_UNIQUE_TOKEN works with Typed Core.\n",
+  )
+  .unwrap();
+
+  // 1. Default search (without --all) stays scoped to bundled guidebook only
+  let default_out = run_calcit_offline(
+    work_dir.path(),
+    empty_home.path(),
+    empty_modules.path(),
+    &["docs", "search", "DEMO_MOD_UNIQUE_TOKEN"],
+  );
+  let default_stdout = String::from_utf8_lossy(&default_out.stdout);
+  assert!(default_out.status.success());
+  assert!(
+    default_stdout.contains("No matching content found."),
+    "default search must stay backward-compatible and not include module docs:\n{default_stdout}"
+  );
+
+  // 2. --all human summary groups by scope and emits --module read command for module matches
+  let all_human = run_calcit_offline(
+    work_dir.path(),
+    empty_home.path(),
+    empty_modules.path(),
+    &["docs", "search", "--all", "Typed Core", "--summary"],
+  );
+  let all_human_stdout = String::from_utf8_lossy(&all_human.stdout);
+  assert!(all_human.status.success(), "docs search --all failed:\n{all_human_stdout}");
+  assert!(all_human_stdout.contains("=== Scope: calcit"), "{all_human_stdout}");
+  assert!(all_human_stdout.contains("=== Scope: demo.mod"), "{all_human_stdout}");
+  assert!(
+    all_human_stdout.contains("calcit docs read --module demo.mod docs/api.md 'Typed Core'"),
+    "{all_human_stdout}"
+  );
+
+  // 3. --all --format json returns grouped single JSON envelope
+  let all_json = run_calcit_offline(
+    work_dir.path(),
+    empty_home.path(),
+    empty_modules.path(),
+    &["docs", "search", "--all", "Typed Core", "--summary", "--format", "json"],
+  );
+  let all_json_stdout = String::from_utf8_lossy(&all_json.stdout);
+  assert!(
+    all_json.status.success(),
+    "docs search --all --format json failed:\n{all_json_stdout}"
+  );
+  let json_val: serde_json::Value = serde_json::from_str(all_json_stdout.trim()).expect("docs search json should parse");
+  assert_eq!(json_val["schema_version"], 1);
+  assert_eq!(json_val["command"], "docs.search");
+  assert_eq!(json_val["data"]["all_scopes"], true);
+  let scopes: Vec<&str> = json_val["data"]["scopes_searched"]
+    .as_array()
+    .expect("scopes_searched array")
+    .iter()
+    .filter_map(|v| v.as_str())
+    .collect();
+  assert!(scopes.contains(&"calcit") && scopes.contains(&"demo.mod"), "{scopes:?}");
+  let group_scopes: Vec<&str> = json_val["data"]["groups"]
+    .as_array()
+    .expect("groups array")
+    .iter()
+    .filter_map(|g| g["scope"].as_str())
+    .collect();
+  assert!(
+    group_scopes.contains(&"calcit") && group_scopes.contains(&"demo.mod"),
+    "{group_scopes:?}"
+  );
+
+  // 4. --all --format edn returns valid single Cirru EDN envelope
+  let all_edn = run_calcit_offline(
+    work_dir.path(),
+    empty_home.path(),
+    empty_modules.path(),
+    &["docs", "search", "--all", "DEMO_MOD_UNIQUE_TOKEN", "--summary", "--format", "edn"],
+  );
+  let all_edn_stdout = String::from_utf8_lossy(&all_edn.stdout);
+  assert!(all_edn.status.success(), "docs search --all --format edn failed:\n{all_edn_stdout}");
+  let edn_val = cirru_edn::parse(all_edn_stdout.trim()).expect("docs search edn should parse");
+  let cirru_edn::Edn::Map(root) = edn_val else {
+    panic!("docs search EDN envelope should be a map");
+  };
+  assert_eq!(root.get(&cirru_edn::Edn::tag("command")), Some(&cirru_edn::Edn::str("docs.search")));
+  let Some(cirru_edn::Edn::Map(data)) = root.get(&cirru_edn::Edn::tag("data")) else {
+    panic!("docs search EDN data should be a map");
+  };
+  assert_eq!(data.get(&cirru_edn::Edn::tag("all-scopes")), Some(&cirru_edn::Edn::Bool(true)));
+  assert_eq!(data.get(&cirru_edn::Edn::tag("total-matches")), Some(&cirru_edn::Edn::Number(1.0)));
+
+  // 5. Conflicting --all and --module returns non-zero
+  let conflict_out = run_calcit_offline(
+    work_dir.path(),
+    empty_home.path(),
+    empty_modules.path(),
+    &["docs", "search", "--all", "--module", "demo.mod", "Typed Core"],
+  );
+  assert!(!conflict_out.status.success(), "--all with --module must fail");
+}
