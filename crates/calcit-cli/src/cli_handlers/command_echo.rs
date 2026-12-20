@@ -258,7 +258,11 @@ fn render_query_explanation(cmd: &QueryCommand) -> Option<String> {
       desc
     }
     QuerySubcommand::Def(opts) => {
-      let mut desc = format!("displays definition `{}` (namespace/definition format)", opts.target);
+      let mut desc = if opts.extra_targets.is_empty() {
+        format!("displays definition `{}` (namespace/definition format)", opts.target)
+      } else {
+        format!("displays {} definitions: {}", opts.targets().len(), opts.targets().join(", "))
+      };
       if opts.summary {
         desc.push_str(" (summary preview)");
       } else if let Some(only) = &opts.only {
@@ -269,9 +273,32 @@ fn render_query_explanation(cmd: &QueryCommand) -> Option<String> {
       }
       desc
     }
-    QuerySubcommand::Schema(opts) => format!("shows type schema for `{}`", opts.target),
+    QuerySubcommand::Schema(opts) => {
+      if opts.extra_targets.is_empty() {
+        format!("shows type schema for `{}`", opts.target)
+      } else {
+        format!(
+          "shows type schemas for {} definitions: {}",
+          opts.targets().len(),
+          opts.targets().join(", ")
+        )
+      }
+    }
     QuerySubcommand::Type(opts) => format!("lists statically available methods for type `{}`", opts.target),
-    QuerySubcommand::TypeAt(opts) => format!("inspects static type evidence for `{}` at `{}`", opts.target, opts.path),
+    QuerySubcommand::TypeAt(opts) => {
+      if opts.all_bindings {
+        format!("inspects static types of all bindings and return value for `{}`", opts.target)
+      } else if opts.path.len() == 1 {
+        format!("inspects static type evidence for `{}` at `{}`", opts.target, opts.path[0])
+      } else {
+        format!(
+          "inspects static type evidence for `{}` at {} paths ({})",
+          opts.target,
+          opts.path.len(),
+          opts.path.join(", ")
+        )
+      }
+    }
     QuerySubcommand::Context(opts) => format!("gathers bounded semantic context for definition `{}`", opts.target),
     QuerySubcommand::Usages(opts) => {
       let mut desc = format!("finds all usages of `{}` in codebase", opts.target);
@@ -562,14 +589,21 @@ fn render_cirru_explanation(cmd: &CirruCommand) -> Option<String> {
 
 fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
   match &cmd.subcommand {
-    QuerySubcommand::Schema(opts) => echo_items!(tokens, pos "target" => &opts.target),
+    QuerySubcommand::Schema(opts) => {
+      let targets = opts.targets().join(",");
+      echo_items!(tokens, pos "target" => &targets, value "format" => &opts.format; default "human");
+    }
     QuerySubcommand::Type(opts) => echo_items!(tokens, pos "target" => &opts.target, value "format" => &opts.format; default "human"),
-    QuerySubcommand::TypeAt(opts) => echo_items!(
-      tokens,
-      pos "target" => &opts.target,
-      value "path" => &opts.path,
-      value "format" => &opts.format; default "human"
-    ),
+    QuerySubcommand::TypeAt(opts) => {
+      let paths = opts.path.join(",");
+      echo_items!(
+        tokens,
+        pos "target" => &opts.target,
+        value "path" => &paths; default "",
+        switch "all-bindings" => opts.all_bindings,
+        value "format" => &opts.format; default "human"
+      );
+    }
     QuerySubcommand::Context(opts) => echo_items!(
       tokens,
       pos "target" => &opts.target,
@@ -588,17 +622,20 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
       echo_items!(tokens, pos "namespace" => &opts.namespace, opt "tag" => opts.tag.as_deref(); default "none", switch "signatures" => opts.signatures, value "format" => &opts.format; default "human")
     }
     QuerySubcommand::Config(_) | QuerySubcommand::Error(_) => {}
-    QuerySubcommand::Def(opts) => echo_items!(
-      tokens,
-      pos "target" => &opts.target,
-      value "format" => &opts.format; default "human",
-      switch "summary" => opts.summary,
-      opt "only" => opts.only.as_deref(); default "none",
-      value "chunk-target-nodes" => opts.chunk_target_nodes; default "56",
-      value "chunk-max-nodes" => opts.chunk_max_nodes; default "68",
-      value "chunk-trigger-nodes" => opts.chunk_trigger_nodes; default "88",
-      switch "raw" => opts.raw
-    ),
+    QuerySubcommand::Def(opts) => {
+      let targets = opts.targets().join(",");
+      echo_items!(
+        tokens,
+        pos "target" => &targets,
+        value "format" => &opts.format; default "human",
+        switch "summary" => opts.summary,
+        opt "only" => opts.only.as_deref(); default "none",
+        value "chunk-target-nodes" => opts.chunk_target_nodes; default "56",
+        value "chunk-max-nodes" => opts.chunk_max_nodes; default "68",
+        value "chunk-trigger-nodes" => opts.chunk_trigger_nodes; default "88",
+        switch "raw" => opts.raw
+      );
+    }
     QuerySubcommand::Find(opts) => echo_items!(
       tokens,
       pos "symbol" => &opts.symbol,

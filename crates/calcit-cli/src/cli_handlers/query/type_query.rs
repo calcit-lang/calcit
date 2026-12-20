@@ -79,6 +79,48 @@ pub(super) struct TypeAtData {
   pub(super) lowering: TypeAtLowering,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(super) enum TypeAtBatchItem {
+  Ok(Box<TypeAtData>),
+  Error { id: String, path: String, error: String },
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct TypeAtBatchData {
+  pub(super) id: String,
+  pub(super) count: usize,
+  pub(super) items: Vec<TypeAtBatchItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct AllBindingsEntry {
+  pub(super) name: String,
+  pub(super) r#type: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct NarrowedBindingEntry {
+  pub(super) name: String,
+  pub(super) r#type: String,
+  pub(super) from_type: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) path: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct TypeAtAllBindingsData {
+  pub(super) id: String,
+  pub(super) parameters: Vec<AllBindingsEntry>,
+  pub(super) locals: Vec<AllBindingsEntry>,
+  pub(super) narrowed: Vec<NarrowedBindingEntry>,
+  pub(super) return_type: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) declared_return_type: Option<String>,
+}
+
 /// Populate `PROGRAM_CODE_DATA` for static queries without eagerly compiling
 /// all builtin impl tables (`&init-builtin-impls!`). Preprocessing and method
 /// contract resolution compile only the specific impl tables they touch on demand.
@@ -623,10 +665,17 @@ fn type_at_evidence(node: &Calcit, path: &str, used_preprocessed: bool) -> TypeA
 /// Find the definition the compiler resolved for one source symbol. Lexically
 /// bound names never produce a resolved usage, and a source leaf that a macro
 /// resolved to different definitions stays unresolved.
-fn type_at_definition_reference(namespace: &str, definition: &str, path: &[usize]) -> Option<runner::preprocess::ResolvedSourceUsage> {
-  let usages =
-    runner::preprocess::trace_definition_source_usages(namespace, definition, &RefCell::new(vec![]), &CallStackList::default()).ok()?;
-  let mut matching = usages.into_iter().filter(|usage| {
+fn type_at_definition_reference_cached(
+  namespace: &str,
+  definition: &str,
+  path: &[usize],
+  cached_usages: &mut Option<Vec<runner::preprocess::ResolvedSourceUsage>>,
+) -> Option<runner::preprocess::ResolvedSourceUsage> {
+  let usages = cached_usages.get_or_insert_with(|| {
+    runner::preprocess::trace_definition_source_usages(namespace, definition, &RefCell::new(vec![]), &CallStackList::default())
+      .unwrap_or_default()
+  });
+  let mut matching = usages.iter().filter(|usage| {
     usage.location.as_ref().is_some_and(|location| {
       location.ns.as_ref() == namespace
         && location.def.as_ref() == definition
@@ -636,7 +685,7 @@ fn type_at_definition_reference(namespace: &str, definition: &str, path: &[usize
   let selected = matching.next()?;
   matching
     .all(|usage| usage.target_ns == selected.target_ns && usage.target_def == selected.target_def)
-    .then_some(selected)
+    .then(|| selected.clone())
 }
 
 fn type_at_definition_reference_evidence(reference: &runner::preprocess::ResolvedSourceUsage, path: &str) -> TypeAtEvidence {
@@ -1011,36 +1060,370 @@ pub(super) fn render_type_at_human(envelope: &SemanticQueryEnvelope<TypeAtData>)
   out
 }
 
-pub(super) fn handle_type_at(input_path: &str, opts: &QueryTypeAtCommand, selected_entry: Option<&str>) -> Result<(), String> {
-  let format = parse_query_render_format(&opts.format)?;
-  let target_path = parse_type_at_path(&opts.path)?;
-  let (namespace, requested_definition) = parse_target(&opts.target)?;
-  let snapshot = load_snapshot_or_core_for_namespace(input_path, namespace, selected_entry)?;
-  let file = snapshot
-    .files
-    .get(namespace)
-    .ok_or_else(|| format!("Namespace `{namespace}` not found"))?;
-  let lookup = resolve_definition_lookup(namespace, requested_definition, file.defs.keys().map(String::as_str), true)?;
-  if let Some(warning) = lookup.warning.as_deref() {
-    print_cli_warning_block(warning);
+fn is_source_binding_local(entry_code: &Cirru, namespace: &str, definition: &str, local: &calcit_core::calcit::CalcitLocal) -> bool {
+  if local.info.at_ns.as_ref() != namespace || local.info.at_def.as_ref() != definition {
+    return false;
   }
-  let definition = lookup.resolved;
-  let entry = file.defs.get(&definition).expect("resolved definition exists");
-  let target_node = navigate_to_path(&entry.code, &target_path)?;
-  let semantic_path = semantic_code_path(&target_path);
-  let expression = format_cirru_expression(&target_node);
-  let source_revision = snapshot::definition_revision(entry)?;
+  let Some(coord) = local.location.as_ref() else {
+    return false;
+  };
+  let path = coord.iter().map(|idx| usize::from(*idx)).collect::<Vec<_>>();
+  matches!(navigate_to_path(entry_code, &path), Ok(Cirru::Leaf(leaf)) if leaf.as_ref() == local.sym.as_ref())
+}
 
-  prepare_program_for_type_query(&snapshot)?;
-  let warnings = RefCell::<Vec<LocatedWarning>>::new(vec![]);
-  let compile_error =
-    runner::preprocess::compile_source_def_for_snapshot(namespace, &definition, &warnings, &CallStackList::default()).err();
-  let compiled = program::lookup_compiled_def(namespace, &definition);
-  let processed_root = compiled.as_ref().map(|compiled| &compiled.preprocessed_code);
+fn is_let_binding_position(entry_code: &Cirru, coord: &[u16]) -> bool {
+  if coord.len() < 2 {
+    return false;
+  }
+  let path: Vec<usize> = coord.iter().map(|idx| usize::from(*idx)).collect();
+  if *path.last().unwrap_or(&1) != 0 {
+    return false;
+  }
+  let pair_parent = &path[..path.len() - 1];
+  if let Some((_, grandparent)) = pair_parent.split_last()
+    && let Ok(Cirru::List(items)) = navigate_to_path(entry_code, grandparent)
+    && matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "&let" | "let"))
+  {
+    return true;
+  }
+  if pair_parent.len() >= 2
+    && let Some((_, bindings_parent)) = pair_parent.split_last()
+    && let Some((_, let_form)) = bindings_parent.split_last()
+    && let Ok(Cirru::List(items)) = navigate_to_path(entry_code, let_form)
+    && matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "let" | "let-sugar"))
+  {
+    return true;
+  }
+  false
+}
+
+fn format_local_path(local: &calcit_core::calcit::CalcitLocal) -> Option<String> {
+  local
+    .location
+    .as_ref()
+    .map(|coord| semantic_code_path(&coord.iter().map(|idx| usize::from(*idx)).collect::<Vec<_>>()))
+}
+
+struct AllBindingsCollector<'a> {
+  entry_code: &'a Cirru,
+  namespace: &'a str,
+  definition: &'a str,
+  parameters: Vec<AllBindingsEntry>,
+  locals: Vec<AllBindingsEntry>,
+  narrowed: Vec<NarrowedBindingEntry>,
+  seen_locals: std::collections::HashSet<(String, Option<String>)>,
+  seen_narrowed: std::collections::HashSet<(String, String, Option<String>)>,
+  scope: BTreeMap<String, String>,
+}
+
+impl<'a> AllBindingsCollector<'a> {
+  fn new(entry_code: &'a Cirru, namespace: &'a str, definition: &'a str) -> Self {
+    Self {
+      entry_code,
+      namespace,
+      definition,
+      parameters: Vec::new(),
+      locals: Vec::new(),
+      narrowed: Vec::new(),
+      seen_locals: std::collections::HashSet::new(),
+      seen_narrowed: std::collections::HashSet::new(),
+      scope: BTreeMap::new(),
+    }
+  }
+
+  fn record_local(&mut self, local: &calcit_core::calcit::CalcitLocal) -> Result<String, String> {
+    let rendered = format_type_query_annotation(local.type_info.as_ref())?;
+    let path = format_local_path(local);
+    let key = (local.sym.to_string(), path.clone());
+    if self.seen_locals.insert(key) {
+      self.locals.push(AllBindingsEntry {
+        name: local.sym.to_string(),
+        r#type: rendered.clone(),
+        path,
+      });
+    }
+    Ok(rendered)
+  }
+
+  fn record_narrowed(&mut self, name: &str, narrowed_type: &str, from_type: &str, path: Option<String>) {
+    let key = (name.to_owned(), narrowed_type.to_owned(), path.clone());
+    if self.seen_narrowed.insert(key) {
+      self.narrowed.push(NarrowedBindingEntry {
+        name: name.to_owned(),
+        r#type: narrowed_type.to_owned(),
+        from_type: from_type.to_owned(),
+        path,
+      });
+    }
+  }
+
+  fn walk(&mut self, node: &Calcit, is_root: bool) -> Result<(), String> {
+    match node {
+      Calcit::List(items) => {
+        if let Some(Calcit::Syntax(
+          calcit_core::CalcitSyntax::Defn
+          | calcit_core::CalcitSyntax::Defmacro
+          | calcit_core::CalcitSyntax::DefWasmExport
+          | calcit_core::CalcitSyntax::DefWasmImport,
+          _,
+        )) = items.first()
+        {
+          let mut saved: Vec<(String, Option<String>)> = Vec::new();
+          if let Some(Calcit::List(params)) = items.get(2) {
+            for param in params.iter() {
+              if let Calcit::Local(local) = param {
+                let rendered = format_type_query_annotation(local.type_info.as_ref())?;
+                let path = format_local_path(local);
+                if is_root {
+                  self.parameters.push(AllBindingsEntry {
+                    name: local.sym.to_string(),
+                    r#type: rendered.clone(),
+                    path,
+                  });
+                } else if is_source_binding_local(self.entry_code, self.namespace, self.definition, local) {
+                  let _ = self.record_local(local)?;
+                }
+                let prev = self.scope.insert(local.sym.to_string(), rendered);
+                saved.push((local.sym.to_string(), prev));
+              }
+            }
+          }
+          for body_expr in items.iter().skip(3) {
+            self.walk(body_expr, false)?;
+          }
+          for (name, prev) in saved.into_iter().rev() {
+            match prev {
+              Some(v) => {
+                self.scope.insert(name, v);
+              }
+              None => {
+                self.scope.remove(&name);
+              }
+            }
+          }
+          return Ok(());
+        }
+
+        if matches!(items.first(), Some(Calcit::Syntax(calcit_core::CalcitSyntax::CoreLet, _)))
+          && let Some(Calcit::List(pair)) = items.get(1)
+          && let Some(Calcit::Local(local)) = pair.first()
+        {
+          if let Some(init_expr) = pair.get(1) {
+            self.walk(init_expr, false)?;
+          }
+          let is_narrowing_rebind = matches!(
+            pair.get(1),
+            Some(Calcit::Local(prev)) if prev.sym == local.sym
+          );
+          let rendered = format_type_query_annotation(local.type_info.as_ref())?;
+          let mut saved_scope: Option<(String, Option<String>)> = None;
+          let is_non_let_narrowing = !is_narrowing_rebind
+            && self.scope.contains_key(local.sym.as_ref())
+            && !local
+              .location
+              .as_ref()
+              .is_some_and(|coord| is_let_binding_position(self.entry_code, coord));
+
+          if is_narrowing_rebind || is_non_let_narrowing {
+            if let Some(outer_type) = self.scope.get(local.sym.as_ref()).cloned()
+              && outer_type != rendered
+              && !matches!(local.type_info.as_ref(), CalcitTypeAnnotation::Dynamic)
+            {
+              self.record_narrowed(local.sym.as_ref(), &rendered, &outer_type, format_local_path(local));
+              let prev = self.scope.insert(local.sym.to_string(), rendered);
+              saved_scope = Some((local.sym.to_string(), prev));
+            }
+          } else if is_source_binding_local(self.entry_code, self.namespace, self.definition, local) {
+            let _ = self.record_local(local)?;
+            let prev = self.scope.insert(local.sym.to_string(), rendered);
+            saved_scope = Some((local.sym.to_string(), prev));
+          }
+
+          for body_expr in items.iter().skip(2) {
+            self.walk(body_expr, false)?;
+          }
+
+          if let Some((name, prev)) = saved_scope {
+            match prev {
+              Some(v) => {
+                self.scope.insert(name, v);
+              }
+              None => {
+                self.scope.remove(&name);
+              }
+            }
+          }
+          return Ok(());
+        }
+
+        for child in items.iter() {
+          self.walk(child, false)?;
+        }
+      }
+      Calcit::Local(local) => {
+        if is_source_binding_local(self.entry_code, self.namespace, self.definition, local)
+          && !matches!(local.type_info.as_ref(), CalcitTypeAnnotation::Dynamic)
+          && let Some(outer_type) = self.scope.get(local.sym.as_ref()).cloned()
+        {
+          let rendered = format_type_query_annotation(local.type_info.as_ref())?;
+          if rendered != outer_type {
+            self.record_narrowed(local.sym.as_ref(), &rendered, &outer_type, format_local_path(local));
+          }
+        }
+      }
+      _ => {}
+    }
+    Ok(())
+  }
+}
+
+fn infer_definition_return_type(
+  entry: &snapshot::CodeEntry,
+  processed_root: Option<&Calcit>,
+) -> Result<(Option<String>, Option<String>), String> {
+  let declared_return_type = if !snapshot::schema_annotation_is_missing(&entry.schema)
+    && let CalcitTypeAnnotation::Fn(fn_annot) = entry.schema.as_ref()
+  {
+    Some(format_type_query_annotation(fn_annot.return_type.as_ref())?)
+  } else {
+    None
+  };
+
+  let inferred_annotation = processed_root.and_then(|root| match root {
+    Calcit::List(items)
+      if matches!(
+        items.first(),
+        Some(Calcit::Syntax(
+          calcit_core::CalcitSyntax::Defn
+            | calcit_core::CalcitSyntax::Defmacro
+            | calcit_core::CalcitSyntax::DefWasmExport
+            | calcit_core::CalcitSyntax::DefWasmImport,
+          _,
+        ))
+      ) && items.len() >= 4 =>
+    {
+      items.iter().last().and_then(runner::preprocess::infer_static_type_from_expr)
+    }
+    other => runner::preprocess::infer_static_type_from_expr(other),
+  });
+
+  let inferred_rendered = inferred_annotation
+    .as_ref()
+    .map(|annotation| format_type_query_annotation(annotation.as_ref()))
+    .transpose()?;
+  let return_type = inferred_rendered.or_else(|| declared_return_type.clone());
+  Ok((return_type, declared_return_type))
+}
+
+fn render_type_at_all_bindings_human(envelope: &SemanticQueryEnvelope<TypeAtAllBindingsData>) -> String {
+  let data = &envelope.data;
+  let mut out = String::new();
+  let _ = writeln!(&mut out, "# All bindings for `{}`\n", data.id);
+  let _ = writeln!(&mut out, "- Revision: `{}`", envelope.revision);
+  match (&data.return_type, &data.declared_return_type) {
+    (Some(inferred), Some(declared)) if inferred != declared => {
+      let _ = writeln!(&mut out, "- Return type: `{inferred}` (declared: `{declared}`)");
+    }
+    (Some(inferred), _) => {
+      let _ = writeln!(&mut out, "- Return type: `{inferred}`");
+    }
+    (None, Some(declared)) => {
+      let _ = writeln!(&mut out, "- Return type: `unknown` (declared: `{declared}`)");
+    }
+    (None, None) => {
+      let _ = writeln!(&mut out, "- Return type: `unknown`");
+    }
+  }
+
+  let _ = writeln!(&mut out, "\n## Parameters\n");
+  if data.parameters.is_empty() {
+    let _ = writeln!(&mut out, "_None._");
+  } else {
+    for param in &data.parameters {
+      let location = param.path.as_deref().map(|path| format!(" @ {path}")).unwrap_or_default();
+      let _ = writeln!(&mut out, "- `{}`: `{}`{}", param.name, param.r#type, location);
+    }
+  }
+
+  let _ = writeln!(&mut out, "\n## Locals\n");
+  if data.locals.is_empty() {
+    let _ = writeln!(&mut out, "_None._");
+  } else {
+    for local in &data.locals {
+      let location = local.path.as_deref().map(|path| format!(" @ {path}")).unwrap_or_default();
+      let _ = writeln!(&mut out, "- `{}`: `{}`{}", local.name, local.r#type, location);
+    }
+  }
+
+  if !data.narrowed.is_empty() {
+    let _ = writeln!(&mut out, "\n## Narrowed bindings\n");
+    for item in &data.narrowed {
+      let location = item.path.as_deref().map(|path| format!(" @ {path}")).unwrap_or_default();
+      let _ = writeln!(&mut out, "- `{}`: `{}` → `{}`{}", item.name, item.from_type, item.r#type, location);
+    }
+  }
+
+  if !envelope.diagnostics.is_empty() {
+    let _ = writeln!(&mut out, "\n## Diagnostics\n\nCount: {}.", envelope.diagnostics.len());
+    for diagnostic in &envelope.diagnostics {
+      let location = diagnostic.path.as_deref().map(|path| format!(" @ {path}")).unwrap_or_default();
+      let _ = writeln!(
+        &mut out,
+        "- **{}** `{}`{}: {}",
+        diagnostic.severity, diagnostic.code, location, diagnostic.message
+      );
+    }
+  }
+
+  out
+}
+
+fn compile_error_to_diagnostic(error: &calcit_core::calcit::CalcitErr) -> ContextDiagnostic {
+  ContextDiagnostic {
+    code: error
+      .code
+      .clone()
+      .unwrap_or_else(|| format!("E_{}", error.kind.to_string().to_uppercase())),
+    phase: "preprocess",
+    severity: "error",
+    message: error.msg.clone(),
+    path: error
+      .location
+      .as_ref()
+      .map(|location| semantic_code_path(&location.coord.iter().map(|idx| *idx as usize).collect::<Vec<_>>())),
+    intent: None,
+    provenance: (*error.provenance).clone(),
+  }
+}
+
+struct TypeAtPathAnalysis {
+  data: TypeAtData,
+  diagnostics: Vec<ContextDiagnostic>,
+  next: Vec<String>,
+  method_fingerprint: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn analyze_type_at_path(
+  input_path: &str,
+  namespace: &str,
+  definition: &str,
+  entry: &snapshot::CodeEntry,
+  target_path: &[usize],
+  processed_root: Option<&Calcit>,
+  warnings: &[LocatedWarning],
+  compile_error: Option<&calcit_core::calcit::CalcitErr>,
+  cached_traced: &mut Option<Vec<runner::preprocess::SourceExpressionEvidence>>,
+  cached_usages: &mut Option<Vec<runner::preprocess::ResolvedSourceUsage>>,
+) -> Result<TypeAtPathAnalysis, String> {
+  let target_node = navigate_to_path(&entry.code, target_path)?;
+  let semantic_path = semantic_code_path(target_path);
+  let expression = format_cirru_expression(&target_node);
+
   let source_target = code_to_calcit(
     &target_node,
     namespace,
-    &definition,
+    definition,
     target_path
       .iter()
       .map(|idx| u16::try_from(*idx).map_err(|_| format!("Path index {idx} exceeds Snapshot coordinate range")))
@@ -1053,8 +1436,8 @@ pub(super) fn handle_type_at(input_path: &str, opts: &QueryTypeAtCommand, select
       root,
       &entry.code,
       namespace,
-      &definition,
-      &target_path,
+      definition,
+      target_path,
       matches!(target_node, Cirru::List(_)),
     )
   });
@@ -1071,20 +1454,22 @@ pub(super) fn handle_type_at(input_path: &str, opts: &QueryTypeAtCommand, select
     .and_then(|target| infer_type_at_target(&source_target, Some(target)))
     .is_some_and(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::TypeVar(_)));
   let needs_source_trace = reader_expanded || source_method_call || changed_call_head || generic_receiver;
-  let traced = if compile_error.is_none() && (needs_source_trace || (located_target.is_none() && matches!(target_node, Cirru::List(_))))
-  {
-    runner::preprocess::trace_snapshot_source_expressions(
-      &entry.code,
-      namespace,
-      &definition,
-      &RefCell::new(vec![]),
-      &CallStackList::default(),
-    )
-    .unwrap_or_default()
-  } else {
-    vec![]
-  };
-  let traced_target = runner::preprocess::unique_source_expression_at_path(&traced, namespace, &definition, &target_path);
+  let traced_target =
+    if compile_error.is_none() && (needs_source_trace || (located_target.is_none() && matches!(target_node, Cirru::List(_)))) {
+      let traced = cached_traced.get_or_insert_with(|| {
+        runner::preprocess::trace_snapshot_source_expressions(
+          &entry.code,
+          namespace,
+          definition,
+          &RefCell::new(vec![]),
+          &CallStackList::default(),
+        )
+        .unwrap_or_default()
+      });
+      runner::preprocess::unique_source_expression_at_path(traced, namespace, definition, target_path)
+    } else {
+      None
+    };
   let processed_target = if needs_source_trace {
     traced_target.map(|item| &item.processed)
   } else {
@@ -1097,7 +1482,7 @@ pub(super) fn handle_type_at(input_path: &str, opts: &QueryTypeAtCommand, select
   // Compiled imports carry no source coordinates, so a referenced definition
   // is recovered from the compiler's own resolution at this source leaf.
   let definition_reference = if inferred.is_none() && matches!(source_target, Calcit::Symbol { .. }) {
-    type_at_definition_reference(namespace, &definition, &target_path)
+    type_at_definition_reference_cached(namespace, definition, target_path, cached_usages)
   } else {
     None
   };
@@ -1106,7 +1491,7 @@ pub(super) fn handle_type_at(input_path: &str, opts: &QueryTypeAtCommand, select
       .as_ref()
       .and_then(|reference| runner::preprocess::infer_static_definition_type(&reference.target_ns, &reference.target_def))
   });
-  let expected = expected_type_at_path(entry, processed_root, namespace, &definition, &target_path);
+  let expected = expected_type_at_path(entry, processed_root, namespace, definition, target_path);
   let inferred_rendered = inferred
     .as_ref()
     .map(|annotation| format_type_query_annotation(annotation.as_ref()))
@@ -1127,7 +1512,6 @@ pub(super) fn handle_type_at(input_path: &str, opts: &QueryTypeAtCommand, select
       })
   });
   let method_fingerprint = method_contract_fingerprint(&methods)?;
-  let revision = semantic_revision(&[&source_revision, &method_fingerprint]);
 
   let fn_features = context_features(entry.schema.as_ref());
   let dynamic_intent = if inferred
@@ -1146,27 +1530,12 @@ pub(super) fn handle_type_at(input_path: &str, opts: &QueryTypeAtCommand, select
   };
 
   let mut diagnostics = warnings
-    .borrow()
     .iter()
-    .filter(|warning| warning_matches_type_at(warning, namespace, &definition, &target_path))
+    .filter(|warning| warning_matches_type_at(warning, namespace, definition, target_path))
     .map(warning_to_context_diagnostic)
     .collect::<Vec<_>>();
   if let Some(error) = compile_error {
-    diagnostics.push(ContextDiagnostic {
-      code: error
-        .code
-        .clone()
-        .unwrap_or_else(|| format!("E_{}", error.kind.to_string().to_uppercase())),
-      phase: "preprocess",
-      severity: "error",
-      message: error.msg,
-      path: error
-        .location
-        .as_ref()
-        .map(|location| semantic_code_path(&location.coord.iter().map(|idx| *idx as usize).collect::<Vec<_>>())),
-      intent: None,
-      provenance: *error.provenance,
-    });
+    diagnostics.push(compile_error_to_diagnostic(error));
   }
   if inferred.is_none() {
     diagnostics.push(ContextDiagnostic {
@@ -1223,7 +1592,7 @@ pub(super) fn handle_type_at(input_path: &str, opts: &QueryTypeAtCommand, select
   let tree_path = if target_path.is_empty() {
     String::new()
   } else {
-    format!(" --path {}", shell_quote(&format_path(&target_path)))
+    format!(" --path {}", shell_quote(&format_path(target_path)))
   };
   let mut next = vec![format!("{command_prefix} tree show {quoted_target}{tree_path}")];
   if let Some(reference) = definition_reference.as_ref() {
@@ -1239,18 +1608,220 @@ pub(super) fn handle_type_at(input_path: &str, opts: &QueryTypeAtCommand, select
       shell_quote(namespace)
     ));
   }
+
+  Ok(TypeAtPathAnalysis {
+    data,
+    diagnostics,
+    next,
+    method_fingerprint,
+  })
+}
+
+pub(super) fn handle_type_at(input_path: &str, opts: &QueryTypeAtCommand, selected_entry: Option<&str>) -> Result<(), String> {
+  if opts.all_bindings && !opts.path.is_empty() {
+    return Err("`query type-at` accepts either `--path` or `--all-bindings`, not both.".to_owned());
+  }
+  if !opts.all_bindings && opts.path.is_empty() {
+    return Err("`query type-at` requires at least one `--path` or `--all-bindings`.".to_owned());
+  }
+
+  let format = parse_query_render_format(&opts.format)?;
+  let (namespace, requested_definition) = parse_target(&opts.target)?;
+  let snapshot = load_snapshot_or_core_for_namespace(input_path, namespace, selected_entry)?;
+  let file = snapshot
+    .files
+    .get(namespace)
+    .ok_or_else(|| format!("Namespace `{namespace}` not found"))?;
+  let lookup = resolve_definition_lookup(namespace, requested_definition, file.defs.keys().map(String::as_str), true)?;
+  if let Some(warning) = lookup.warning.as_deref() {
+    print_cli_warning_block(warning);
+  }
+  let definition = lookup.resolved;
+  let entry = file.defs.get(&definition).expect("resolved definition exists");
+  let source_revision = snapshot::definition_revision(entry)?;
+
+  // Validate single-path navigation before preprocessing so invalid paths fail fast just like before.
+  let parsed_paths: Vec<Vec<usize>> = if opts.all_bindings {
+    vec![]
+  } else {
+    opts.path.iter().map(|raw| parse_type_at_path(raw)).collect::<Result<Vec<_>, _>>()?
+  };
+  if parsed_paths.len() == 1 {
+    let _ = navigate_to_path(&entry.code, &parsed_paths[0])?;
+  }
+
+  prepare_program_for_type_query(&snapshot)?;
+  let warnings = RefCell::<Vec<LocatedWarning>>::new(vec![]);
+  let compile_error =
+    runner::preprocess::compile_source_def_for_snapshot(namespace, &definition, &warnings, &CallStackList::default()).err();
+  let compiled = program::lookup_compiled_def(namespace, &definition);
+  let processed_root = compiled.as_ref().map(|compiled| &compiled.preprocessed_code);
+  let warnings_list = warnings.borrow();
+
+  if opts.all_bindings {
+    let mut collector = AllBindingsCollector::new(&entry.code, namespace, &definition);
+    if let Some(root) = processed_root {
+      collector.walk(root, true)?;
+    }
+    let (return_type, declared_return_type) = infer_definition_return_type(entry, processed_root)?;
+    let mut diagnostics = warnings_list
+      .iter()
+      .filter(|warning| {
+        let loc = warning.location();
+        loc.ns.as_ref() == namespace && loc.def.as_ref() == definition
+      })
+      .map(warning_to_context_diagnostic)
+      .collect::<Vec<_>>();
+    if let Some(error) = compile_error.as_ref() {
+      diagnostics.push(compile_error_to_diagnostic(error));
+    }
+
+    let data = TypeAtAllBindingsData {
+      id: format!("{namespace}/{definition}"),
+      parameters: collector.parameters,
+      locals: collector.locals,
+      narrowed: collector.narrowed,
+      return_type,
+      declared_return_type,
+    };
+    let fingerprint = serde_json::to_string(&data).map_err(|error| format!("Failed to encode all-bindings data: {error}"))?;
+    let revision = semantic_revision(&[&source_revision, &fingerprint]);
+    let envelope = SemanticQueryEnvelope {
+      schema_version: TYPE_AT_SCHEMA_VERSION,
+      command: "query.type-at",
+      revision,
+      data,
+      diagnostics,
+      next: vec![],
+    };
+    match format {
+      QueryRenderFormat::Human => print!("{}", render_type_at_all_bindings_human(&envelope)),
+      QueryRenderFormat::Edn | QueryRenderFormat::Json => emit_query_structured(&envelope, format, "type-at all-bindings result")?,
+    }
+    return Ok(());
+  }
+
+  let mut cached_traced = None;
+  let mut cached_usages = None;
+
+  if parsed_paths.len() == 1 {
+    let analysis = analyze_type_at_path(
+      input_path,
+      namespace,
+      &definition,
+      entry,
+      &parsed_paths[0],
+      processed_root,
+      &warnings_list,
+      compile_error.as_ref(),
+      &mut cached_traced,
+      &mut cached_usages,
+    )?;
+    let revision = semantic_revision(&[&source_revision, &analysis.method_fingerprint]);
+    let envelope = SemanticQueryEnvelope {
+      schema_version: TYPE_AT_SCHEMA_VERSION,
+      command: "query.type-at",
+      revision,
+      data: analysis.data,
+      diagnostics: analysis.diagnostics,
+      next: analysis.next,
+    };
+    match format {
+      QueryRenderFormat::Human => print!("{}", render_type_at_human(&envelope)),
+      QueryRenderFormat::Edn | QueryRenderFormat::Json => emit_query_structured(&envelope, format, "type-at result")?,
+    }
+    return Ok(());
+  }
+
+  let mut items = Vec::with_capacity(parsed_paths.len());
+  let mut all_diagnostics = Vec::new();
+  let mut all_next = Vec::new();
+  let mut seen_next = std::collections::HashSet::new();
+  let mut fingerprints = vec![source_revision.clone()];
+  let mut human_sections = Vec::with_capacity(parsed_paths.len());
+
+  for target_path in &parsed_paths {
+    let semantic_path = semantic_code_path(target_path);
+    match analyze_type_at_path(
+      input_path,
+      namespace,
+      &definition,
+      entry,
+      target_path,
+      processed_root,
+      &warnings_list,
+      compile_error.as_ref(),
+      &mut cached_traced,
+      &mut cached_usages,
+    ) {
+      Ok(analysis) => {
+        fingerprints.push(analysis.method_fingerprint.clone());
+        if format == QueryRenderFormat::Human {
+          let item_rev = semantic_revision(&[&source_revision, &analysis.method_fingerprint]);
+          let item_envelope = SemanticQueryEnvelope {
+            schema_version: TYPE_AT_SCHEMA_VERSION,
+            command: "query.type-at",
+            revision: item_rev,
+            data: analysis.data,
+            diagnostics: analysis.diagnostics,
+            next: analysis.next,
+          };
+          human_sections.push(render_type_at_human(&item_envelope));
+        } else {
+          all_diagnostics.extend(analysis.diagnostics);
+          for cmd in analysis.next {
+            if seen_next.insert(cmd.clone()) {
+              all_next.push(cmd);
+            }
+          }
+          items.push(TypeAtBatchItem::Ok(Box::new(analysis.data)));
+        }
+      }
+      Err(error) => {
+        fingerprints.push(format!("err:{semantic_path}:{error}"));
+        if format == QueryRenderFormat::Human {
+          human_sections.push(format!(
+            "# Type at `{namespace}/{definition}`\n\n- Path: `{semantic_path}`\n\n> Error: {error}\n"
+          ));
+        } else {
+          all_diagnostics.push(ContextDiagnostic {
+            code: "E_QUERY_FAILED".to_owned(),
+            phase: "query",
+            severity: "error",
+            message: error.clone(),
+            path: Some(semantic_path.clone()),
+            intent: None,
+            provenance: vec![],
+          });
+          items.push(TypeAtBatchItem::Error {
+            id: format!("{namespace}/{definition}"),
+            path: semantic_path,
+            error,
+          });
+        }
+      }
+    }
+  }
+
+  if format == QueryRenderFormat::Human {
+    print!("{}", human_sections.join("\n---\n\n"));
+    return Ok(());
+  }
+
+  let fp_refs: Vec<&str> = fingerprints.iter().map(String::as_str).collect();
+  let revision = semantic_revision(&fp_refs);
   let envelope = SemanticQueryEnvelope {
     schema_version: TYPE_AT_SCHEMA_VERSION,
     command: "query.type-at",
     revision,
-    data,
-    diagnostics,
-    next,
+    data: TypeAtBatchData {
+      id: format!("{namespace}/{definition}"),
+      count: items.len(),
+      items,
+    },
+    diagnostics: all_diagnostics,
+    next: all_next,
   };
-
-  match format {
-    QueryRenderFormat::Human => print!("{}", render_type_at_human(&envelope)),
-    QueryRenderFormat::Edn | QueryRenderFormat::Json => emit_query_structured(&envelope, format, "type-at result")?,
-  }
+  emit_query_structured(&envelope, format, "batch type-at result")?;
   Ok(())
 }

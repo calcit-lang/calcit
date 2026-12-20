@@ -1,6 +1,7 @@
 //! Schema formatting and builtin metadata helpers for `calcit query`.
 
-use super::{load_snapshot_for_namespace, namespace_source, semantic_revision};
+use super::{load_snapshot_for_namespace, load_snapshot_for_namespaces, namespace_source, parse_target, semantic_revision};
+use crate::cli_args::QuerySchemaCommand;
 use crate::cli_handlers::common::{
   cirru_to_json_value, emit_cli_output, markdown_fenced_block, print_cli_warning_block, resolve_definition_lookup,
 };
@@ -347,6 +348,178 @@ pub(super) fn format_schema_cirru_query_json(
       serde_json::to_value(arity).map_err(|error| format!("Failed to encode runtime arity: {error}"))?;
   }
   serde_json::to_string_pretty(&envelope).map_err(|error| format!("Failed to encode schema query JSON: {error}"))
+}
+
+fn resolve_schema_item(
+  snapshot: &snapshot::Snapshot,
+  namespace: &str,
+  definition: &str,
+) -> Result<(serde_json::Value, String, String, bool), String> {
+  let file_data = snapshot
+    .files
+    .get(namespace)
+    .ok_or_else(|| format!("Namespace '{namespace}' not found"))?;
+
+  if !file_data.defs.contains_key(definition)
+    && let Some(meta) = lookup_special_builtin_query_meta(namespace, definition)?
+  {
+    let id = format!("{namespace}/{definition}");
+    let schema = query_schema_cirru(meta.schema.as_ref(), true)?;
+    let canonical_schema = schema.as_ref().map(format_query_schema_oneline).transpose()?;
+    let tree = schema.as_ref().map(cirru_to_json_value);
+    let schema_fingerprint = format_query_schema(meta.schema.as_ref(), true);
+    let arity_fingerprint = meta.runtime_arity.map(render_runtime_call_arity).unwrap_or_default();
+    let revision = semantic_revision(&[meta.doc, &schema_fingerprint, &arity_fingerprint]);
+    let mut item = serde_json::json!({
+      "id": id,
+      "source": "core-builtin",
+      "canonical_schema": canonical_schema,
+      "tree": tree,
+      "revision": revision,
+    });
+    if let Some(arity) = meta.runtime_arity {
+      item["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to encode runtime arity: {error}"))?;
+    }
+    let mut human = String::new();
+    let _ = writeln!(&mut human, "# Schema for `{namespace}/{definition}`\n");
+    if let Some(arity) = meta.runtime_arity {
+      let _ = writeln!(&mut human, "- Runtime Proc arity: `{}`\n", render_runtime_call_arity(arity));
+    }
+    human.push_str(&markdown_fenced_block("cirru", &schema_fingerprint));
+    return Ok((item, revision, human, false));
+  }
+
+  let lookup = resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), true)?;
+  let render_to_stderr = lookup.warning.is_some();
+  if let Some(warning) = lookup.warning.as_deref() {
+    print_cli_warning_block(warning);
+  }
+  let resolved_definition = lookup.resolved;
+  let code_entry = file_data
+    .defs
+    .get(resolved_definition.as_str())
+    .expect("resolved definition exists");
+
+  let schema_cases = schema_cases_lines(code_entry.schema.as_ref())?;
+  let checker_rules = intrinsic_checker_rules(namespace, resolved_definition.as_str(), code_entry.schema.as_ref());
+  let schema_cirru = definition_schema_cirru(&code_entry.schema, true)?;
+  let canonical_schema = schema_cirru.as_ref().map(format_query_schema_oneline).transpose()?;
+  let tree = schema_cirru.as_ref().map(cirru_to_json_value);
+  let revision = snapshot::definition_revision(code_entry)?;
+  let id = format!("{namespace}/{resolved_definition}");
+
+  let mut item = serde_json::json!({
+    "id": id,
+    "source": namespace_source(snapshot, namespace),
+    "canonical_schema": canonical_schema,
+    "tree": tree,
+    "revision": revision,
+  });
+  if let Some(cases) = &schema_cases {
+    item["cases"] = serde_json::json!(cases);
+  }
+  if let Some(rules) = checker_rules {
+    item["checker_rules"] = serde_json::json!(rules);
+  }
+
+  let mut human = String::new();
+  if let Some(cirru) = schema_cirru {
+    let _ = writeln!(&mut human, "# Schema for `{namespace}/{resolved_definition}`\n");
+    human.push_str(&markdown_fenced_block("cirru", &format_query_schema_oneline(&cirru)?));
+    if let Some(cases) = &schema_cases {
+      write_schema_cases(&mut human, cases);
+    }
+    if let Some(rules) = checker_rules {
+      write_intrinsic_checker_rules(&mut human, rules);
+    }
+  } else {
+    let _ = writeln!(
+      &mut human,
+      "# Schema for `{namespace}/{resolved_definition}`\n\n_No explicit schema._"
+    );
+  }
+
+  Ok((item, revision, human, render_to_stderr))
+}
+
+/// Show multiple definition schemas in a single Snapshot load pass.
+pub(super) fn handle_schema_batch(
+  input_path: &str,
+  opts: &QuerySchemaCommand,
+  format: StructuredOutputFormat,
+  entry: Option<&str>,
+) -> Result<(), String> {
+  let structured = format != StructuredOutputFormat::Human;
+  let raw_targets = opts.targets();
+  let mut parsed_targets = Vec::with_capacity(raw_targets.len());
+  for raw in &raw_targets {
+    parsed_targets.push(parse_target(raw)?);
+  }
+  let namespaces: Vec<&str> = parsed_targets.iter().map(|(ns, _)| *ns).collect();
+  let snapshot = load_snapshot_for_namespaces(input_path, &namespaces, entry)?;
+
+  if structured {
+    let mut items = Vec::with_capacity(parsed_targets.len());
+    let mut diagnostics = Vec::new();
+    let mut revision_parts = Vec::with_capacity(parsed_targets.len());
+
+    for &(namespace, definition) in &parsed_targets {
+      match resolve_schema_item(&snapshot, namespace, definition) {
+        Ok((item, rev, _, _)) => {
+          revision_parts.push(rev);
+          items.push(item);
+        }
+        Err(error) => {
+          let id = format!("{namespace}/{definition}");
+          revision_parts.push(format!("err:{id}:{error}"));
+          items.push(serde_json::json!({
+            "id": id,
+            "error": error,
+          }));
+          diagnostics.push(serde_json::json!({
+            "code": "E_QUERY_FAILED",
+            "phase": "query",
+            "severity": "error",
+            "message": error,
+            "target": id,
+          }));
+        }
+      }
+    }
+
+    let rev_refs: Vec<&str> = revision_parts.iter().map(String::as_str).collect();
+    let revision = semantic_revision(&rev_refs);
+    let envelope = serde_json::json!({
+      "schema_version": 1,
+      "command": "query.schema",
+      "revision": revision,
+      "data": {
+        "count": items.len(),
+        "items": items,
+      },
+      "diagnostics": diagnostics,
+    });
+    let text = serde_json::to_string_pretty(&envelope).map_err(|error| format!("Failed to encode batch schema query JSON: {error}"))?;
+    format.print_json_text(&text)?;
+    return Ok(());
+  }
+
+  let mut sections = Vec::with_capacity(parsed_targets.len());
+  let mut any_warning = false;
+  for &(namespace, definition) in &parsed_targets {
+    match resolve_schema_item(&snapshot, namespace, definition) {
+      Ok((_, _, human, warn)) => {
+        any_warning |= warn;
+        sections.push(human);
+      }
+      Err(error) => {
+        sections.push(format!("# Schema for `{namespace}/{definition}`\n\n> Error: {error}\n"));
+      }
+    }
+  }
+  let combined = sections.join("\n---\n\n");
+  emit_cli_output(&combined, any_warning);
+  Ok(())
 }
 
 /// Show definition schema

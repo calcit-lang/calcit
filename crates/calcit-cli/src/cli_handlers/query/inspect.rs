@@ -9,7 +9,8 @@ use super::schema::{
 use super::type_query::prepare_program_code_data_for_query;
 use super::{
   QueryRenderFormat, SemanticQueryEnvelope, cirru_to_json, emit_query_structured, load_main_snapshot, load_snapshot,
-  load_snapshot_for_namespace, parse_query_render_format, semantic_revision, truncate_chars_with_dots,
+  load_snapshot_for_namespace, load_snapshot_for_namespaces, parse_query_render_format, parse_target, semantic_revision,
+  truncate_chars_with_dots,
 };
 use crate::cli_args::{ConfigCommand, ConfigShowCommand, ConfigSubcommand, QueryConfigCommand, QueryDefCommand, QueryDefsCommand};
 use crate::cli_handlers::chunk_display::{ChunkDisplayOptions, ChunkedDisplay, maybe_chunk_node};
@@ -504,16 +505,7 @@ pub(super) fn handle_def_cirru_view(input_path: &str, namespace: &str, definitio
   Ok(())
 }
 
-/// Show one definition as Markdown (chunked only when large), a summary preview
-/// (`--summary`), an isolated section (`--only examples|tests`), a structured
-/// envelope (`--format edn|json`), or writable source (`--format cirru`).
-pub(super) fn handle_def(
-  input_path: &str,
-  namespace: &str,
-  definition: &str,
-  opts: &QueryDefCommand,
-  entry: Option<&str>,
-) -> Result<(), String> {
+fn validate_def_opts(opts: &QueryDefCommand, is_batch: bool) -> Result<(), String> {
   if opts.summary && opts.only.is_some() {
     return Err("`query def` accepts either `--summary` or `--only`, not both.".to_owned());
   }
@@ -527,36 +519,169 @@ pub(super) fn handle_def(
   if opts.summary && (opts.format == "cirru" || opts.raw) {
     return Err("`query def --summary` cannot be combined with `--format cirru` or `--raw`.".to_owned());
   }
-  if let Some(only) = opts.only.as_deref() {
-    if opts.raw {
-      return Err("`query def --only` cannot be combined with `--raw`.".to_owned());
+  if opts.only.is_some() && opts.raw {
+    return Err("`query def --only` cannot be combined with `--raw`.".to_owned());
+  }
+  if is_batch && opts.format == "cirru" {
+    return Err("`query def --format cirru` only supports a single target.".to_owned());
+  }
+  Ok(())
+}
+
+fn build_def_structured_item(
+  input_path: &str,
+  snapshot: &snapshot::Snapshot,
+  namespace: &str,
+  definition: &str,
+  opts: &QueryDefCommand,
+) -> Result<(serde_json::Value, Option<String>, Option<cirru_edn::Edn>), String> {
+  let file_data = snapshot
+    .files
+    .get(namespace)
+    .ok_or_else(|| format!("Namespace '{namespace}' not found"))?;
+
+  if !file_data.defs.contains_key(definition)
+    && let Some(meta) = lookup_special_builtin_query_meta(namespace, definition)?
+  {
+    let schema = meta
+      .schema
+      .as_function()
+      .map(|annot| annot.to_schema_edn())
+      .unwrap_or(cirru_edn::Edn::Nil);
+    let layer = runner::preprocess::classify_special_builtin(namespace, definition, meta.semantic_tags).as_str();
+    let mut data = match opts.only.as_deref() {
+      Some("examples") => serde_json::json!({
+        "id": format!("{namespace}/{definition}"),
+        "examples": meta.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
+        "builtin": true,
+        "kind": "special-proc",
+      }),
+      Some("tests") => serde_json::json!({
+        "id": format!("{namespace}/{definition}"),
+        "tests": [],
+        "builtin": true,
+        "kind": "special-proc",
+      }),
+      _ if opts.summary => serde_json::json!({
+        "id": format!("{namespace}/{definition}"),
+        "doc": meta.doc,
+        "tags": meta.semantic_tags,
+        "examples_count": meta.examples.len(),
+        "tests_count": 0,
+        "schema": cirru_to_json(&snapshot::schema_edn_to_cirru(&schema)?),
+        "cases": schema_cases_lines(meta.schema.as_ref())?,
+        "checker_rules": intrinsic_checker_rules(namespace, definition, meta.schema.as_ref()),
+        "builtin": true,
+        "kind": "special-proc",
+        "layer": layer,
+      }),
+      _ => serde_json::json!({
+        "id": format!("{namespace}/{definition}"),
+        "doc": meta.doc,
+        "tags": meta.semantic_tags,
+        "examples": meta.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
+        "tests": [],
+        "code": null,
+        "schema": cirru_to_json(&snapshot::schema_edn_to_cirru(&schema)?),
+        "ffi": null,
+        "ffi_edn": null,
+        "builtin": true,
+        "kind": "special-proc",
+        "layer": layer,
+      }),
+    };
+    if let Some(arity) = meta.runtime_arity {
+      data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to encode runtime arity: {error}"))?;
     }
-    if opts.format == "cirru" {
-      return match only {
-        "examples" => handle_examples_cirru_view(input_path, namespace, definition, entry),
-        _ => Err(
-          "`query def --only tests` cannot be combined with `--format cirru`; default human output already renders Cirru without JSON AST."
-            .to_owned(),
-        ),
-      };
-    }
+    return Ok((data, None, None));
   }
 
-  if opts.format == "cirru" {
-    return handle_def_cirru_view(input_path, namespace, definition, entry);
+  let lookup = resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), true)?;
+  if let Some(warning) = lookup.warning.as_deref() {
+    print_cli_warning_block(warning);
   }
-  let format = parse_query_render_format(&opts.format)?;
-  if opts.summary && format == QueryRenderFormat::Human {
-    return handle_peek(input_path, namespace, definition, entry);
+  let resolved_definition = lookup.resolved;
+  let code_entry = file_data
+    .defs
+    .get(resolved_definition.as_str())
+    .expect("resolved definition exists");
+
+  let revision = Some(snapshot::definition_revision(code_entry)?);
+  if opts.only.as_deref() == Some("examples") {
+    let data = serde_json::json!({
+      "id": format!("{namespace}/{resolved_definition}"),
+      "examples": code_entry.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
+    });
+    return Ok((data, revision, None));
+  }
+  if opts.only.as_deref() == Some("tests") {
+    let data = serde_json::json!({
+      "id": format!("{namespace}/{resolved_definition}"),
+      "tests": code_entry.tests.iter().map(test_entry_to_json).collect::<Vec<_>>(),
+    });
+    return Ok((data, revision, None));
+  }
+  if opts.summary {
+    let mut tags: Vec<String> = code_entry.tags.iter().map(|tag| tag.ref_str().to_string()).collect();
+    tags.sort();
+    let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
+    let mut data = serde_json::json!({
+      "id": format!("{namespace}/{resolved_definition}"),
+      "layer": layer,
+      "doc": code_entry.doc,
+      "tags": tags,
+      "schema": definition_schema_cirru(&code_entry.schema, false)?.map(|cirru| cirru_to_json(&cirru)),
+      "cases": schema_cases_lines(code_entry.schema.as_ref())?,
+      "checker_rules": intrinsic_checker_rules(namespace, resolved_definition.as_str(), code_entry.schema.as_ref()),
+      "examples_count": code_entry.examples.len(),
+      "tests_count": code_entry.tests.len(),
+    });
+    if let Some(arity) = core_runtime_call_arity(namespace, &resolved_definition, code_entry) {
+      data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to serialize runtime arity: {error}"))?;
+    }
+    if let Some(failure) = core_proc_failure(namespace, &resolved_definition, code_entry) {
+      data["failure"] = serde_json::to_value(failure).map_err(|error| format!("Failed to serialize failure class: {error}"))?;
+    }
+    return Ok((data, revision, None));
+  }
+
+  let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
+  let mut data = code_entry_to_json(code_entry)?;
+  data["id"] = serde_json::json!(format!("{namespace}/{resolved_definition}"));
+  data["layer"] = serde_json::json!(layer);
+  if let Some(arity) = core_runtime_call_arity(namespace, &resolved_definition, code_entry) {
+    data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to serialize runtime arity: {error}"))?;
+  }
+  if let Some(failure) = core_proc_failure(namespace, &resolved_definition, code_entry) {
+    data["failure"] = serde_json::to_value(failure).map_err(|error| format!("Failed to serialize failure class: {error}"))?;
+  }
+  data["ffi_edn"] = data["ffi"].take();
+  data["ffi"] = serde_json::to_value(&code_entry.ffi).map_err(|e| format!("Failed to serialize FFI metadata: {e}"))?;
+  data["js_ffi"] = serde_json::to_value(
+    code_entry
+      .ffi
+      .as_ref()
+      .and_then(|ffi| js_ffi_query_info(input_path, snapshot, namespace, ffi)),
+  )
+  .map_err(|error| format!("Failed to serialize JavaScript FFI provenance: {error}"))?;
+  Ok((data, revision, code_entry.ffi.clone()))
+}
+
+fn render_def_human_section(
+  input_path: &str,
+  snapshot: &snapshot::Snapshot,
+  namespace: &str,
+  definition: &str,
+  opts: &QueryDefCommand,
+) -> Result<(String, bool), String> {
+  if opts.summary {
+    return render_peek_human(snapshot, namespace, definition);
   }
   match opts.only.as_deref() {
-    Some("examples") if format == QueryRenderFormat::Human => return handle_examples(input_path, namespace, definition, entry),
-    Some("tests") if format == QueryRenderFormat::Human => return handle_tests(input_path, namespace, definition, entry),
+    Some("examples") => return render_examples_human_from_snapshot(snapshot, namespace, definition),
+    Some("tests") => return render_tests_human_from_snapshot(snapshot, namespace, definition),
     _ => {}
   }
-
-  let structured = format != QueryRenderFormat::Human;
-  let snapshot = load_snapshot_for_namespace(input_path, namespace, entry)?;
 
   let file_data = snapshot
     .files
@@ -566,59 +691,6 @@ pub(super) fn handle_def(
   if !file_data.defs.contains_key(definition)
     && let Some(meta) = lookup_special_builtin_query_meta(namespace, definition)?
   {
-    if structured {
-      let schema = meta
-        .schema
-        .as_function()
-        .map(|annot| annot.to_schema_edn())
-        .unwrap_or(cirru_edn::Edn::Nil);
-      let layer = runner::preprocess::classify_special_builtin(namespace, definition, meta.semantic_tags).as_str();
-      let mut data = match opts.only.as_deref() {
-        Some("examples") => serde_json::json!({
-          "id": format!("{namespace}/{definition}"),
-          "examples": meta.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
-          "builtin": true,
-          "kind": "special-proc",
-        }),
-        Some("tests") => serde_json::json!({
-          "id": format!("{namespace}/{definition}"),
-          "tests": [],
-          "builtin": true,
-          "kind": "special-proc",
-        }),
-        _ if opts.summary => serde_json::json!({
-          "id": format!("{namespace}/{definition}"),
-          "doc": meta.doc,
-          "tags": meta.semantic_tags,
-          "examples_count": meta.examples.len(),
-          "tests_count": 0,
-          "schema": cirru_to_json(&snapshot::schema_edn_to_cirru(&schema)?),
-          "cases": schema_cases_lines(meta.schema.as_ref())?,
-          "checker_rules": intrinsic_checker_rules(namespace, definition, meta.schema.as_ref()),
-          "builtin": true,
-          "kind": "special-proc",
-          "layer": layer,
-        }),
-        _ => serde_json::json!({
-          "id": format!("{namespace}/{definition}"),
-          "doc": meta.doc,
-          "tags": meta.semantic_tags,
-          "examples": meta.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
-          "tests": [],
-          "code": null,
-          "schema": cirru_to_json(&snapshot::schema_edn_to_cirru(&schema)?),
-          "ffi": null,
-          "ffi_edn": null,
-          "builtin": true,
-          "kind": "special-proc",
-          "layer": layer,
-        }),
-      };
-      if let Some(arity) = meta.runtime_arity {
-        data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to encode runtime arity: {error}"))?;
-      }
-      return emit_def_query(data, None, format, None);
-    }
     let layer = runner::preprocess::classify_special_builtin(namespace, definition, meta.semantic_tags).as_str();
     let mut out = String::new();
     let _ = writeln!(&mut out, "# Definition `{namespace}/{definition}`\n");
@@ -633,9 +705,7 @@ pub(super) fn handle_def(
     out.push_str(&markdown_fenced_block("cirru", &format_query_schema(meta.schema.as_ref(), true)));
     let _ = writeln!(&mut out, "\n## Cirru\n");
     out.push_str(&markdown_fenced_block("text", meta.cirru_note));
-
-    emit_cli_output(&out, false);
-    return Ok(());
+    return Ok((out, false));
   }
 
   let lookup = resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), true)?;
@@ -644,76 +714,10 @@ pub(super) fn handle_def(
     print_cli_warning_block(warning);
   }
   let resolved_definition = lookup.resolved;
-
   let code_entry = file_data
     .defs
     .get(resolved_definition.as_str())
     .expect("resolved definition exists");
-
-  if !structured || !matches!(opts.only.as_deref(), Some("examples" | "tests")) {
-    let _ = prepare_program_code_data_for_query(&snapshot);
-  }
-
-  if structured {
-    let revision = Some(snapshot::definition_revision(code_entry)?);
-    if opts.only.as_deref() == Some("examples") {
-      let data = serde_json::json!({
-        "id": format!("{namespace}/{resolved_definition}"),
-        "examples": code_entry.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
-      });
-      return emit_def_query(data, revision, format, None);
-    }
-    if opts.only.as_deref() == Some("tests") {
-      let data = serde_json::json!({
-        "id": format!("{namespace}/{resolved_definition}"),
-        "tests": code_entry.tests.iter().map(test_entry_to_json).collect::<Vec<_>>(),
-      });
-      return emit_def_query(data, revision, format, None);
-    }
-    if opts.summary {
-      let mut tags: Vec<String> = code_entry.tags.iter().map(|tag| tag.ref_str().to_string()).collect();
-      tags.sort();
-      let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
-      let mut data = serde_json::json!({
-        "id": format!("{namespace}/{resolved_definition}"),
-        "layer": layer,
-        "doc": code_entry.doc,
-        "tags": tags,
-        "schema": definition_schema_cirru(&code_entry.schema, false)?.map(|cirru| cirru_to_json(&cirru)),
-        "cases": schema_cases_lines(code_entry.schema.as_ref())?,
-        "checker_rules": intrinsic_checker_rules(namespace, resolved_definition.as_str(), code_entry.schema.as_ref()),
-        "examples_count": code_entry.examples.len(),
-        "tests_count": code_entry.tests.len(),
-      });
-      if let Some(arity) = core_runtime_call_arity(namespace, &resolved_definition, code_entry) {
-        data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to serialize runtime arity: {error}"))?;
-      }
-      if let Some(failure) = core_proc_failure(namespace, &resolved_definition, code_entry) {
-        data["failure"] = serde_json::to_value(failure).map_err(|error| format!("Failed to serialize failure class: {error}"))?;
-      }
-      return emit_def_query(data, revision, format, None);
-    }
-    let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
-    let mut data = code_entry_to_json(code_entry)?;
-    data["id"] = serde_json::json!(format!("{namespace}/{resolved_definition}"));
-    data["layer"] = serde_json::json!(layer);
-    if let Some(arity) = core_runtime_call_arity(namespace, &resolved_definition, code_entry) {
-      data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to serialize runtime arity: {error}"))?;
-    }
-    if let Some(failure) = core_proc_failure(namespace, &resolved_definition, code_entry) {
-      data["failure"] = serde_json::to_value(failure).map_err(|error| format!("Failed to serialize failure class: {error}"))?;
-    }
-    data["ffi_edn"] = data["ffi"].take();
-    data["ffi"] = serde_json::to_value(&code_entry.ffi).map_err(|e| format!("Failed to serialize FFI metadata: {e}"))?;
-    data["js_ffi"] = serde_json::to_value(
-      code_entry
-        .ffi
-        .as_ref()
-        .and_then(|ffi| js_ffi_query_info(input_path, &snapshot, namespace, ffi)),
-    )
-    .map_err(|error| format!("Failed to serialize JavaScript FFI provenance: {error}"))?;
-    return emit_def_query(data, revision, format, code_entry.ffi.as_ref());
-  }
 
   let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
   let mut out = String::new();
@@ -763,7 +767,7 @@ pub(super) fn handle_def(
     };
     let _ = writeln!(&mut out, "\n## {}\n", label.trim_end_matches(':'));
     out.push_str(&markdown_fenced_block("cirru", &text));
-    if let Some(info) = js_ffi_query_info(input_path, &snapshot, namespace, ffi) {
+    if let Some(info) = js_ffi_query_info(input_path, snapshot, namespace, ffi) {
       let inline_source = parse_js_source(ffi)
         .ok()
         .flatten()
@@ -820,6 +824,178 @@ pub(super) fn handle_def(
     out.push_str(&markdown_fenced_block("cirru", &cirru_str));
   }
 
+  Ok((out, render_to_stderr))
+}
+
+/// Show multiple definitions in a single Snapshot load pass.
+pub(super) fn handle_def_batch(input_path: &str, opts: &QueryDefCommand, entry: Option<&str>) -> Result<(), String> {
+  validate_def_opts(opts, true)?;
+  let format = parse_query_render_format(&opts.format)?;
+  let structured = format != QueryRenderFormat::Human;
+
+  let raw_targets = opts.targets();
+  let mut parsed_targets = Vec::with_capacity(raw_targets.len());
+  for raw in &raw_targets {
+    parsed_targets.push(parse_target(raw)?);
+  }
+  let namespaces: Vec<&str> = parsed_targets.iter().map(|(ns, _)| *ns).collect();
+  let snapshot = load_snapshot_for_namespaces(input_path, &namespaces, entry)?;
+
+  if !structured || !matches!(opts.only.as_deref(), Some("examples" | "tests")) {
+    let _ = prepare_program_code_data_for_query(&snapshot);
+  }
+
+  if structured {
+    let mut items = Vec::with_capacity(parsed_targets.len());
+    let mut diagnostics = Vec::new();
+    let mut revision_parts: Vec<String> = Vec::with_capacity(parsed_targets.len());
+    let mut native_ffis: Vec<(usize, cirru_edn::Edn)> = Vec::new();
+
+    for (index, &(namespace, definition)) in parsed_targets.iter().enumerate() {
+      match build_def_structured_item(input_path, &snapshot, namespace, definition, opts) {
+        Ok((mut item_data, item_revision, item_ffi)) => {
+          if let Some(rev) = &item_revision {
+            item_data["revision"] = serde_json::json!(rev);
+            revision_parts.push(rev.clone());
+          } else {
+            revision_parts.push(format!("{namespace}/{definition}"));
+          }
+          if format == QueryRenderFormat::Edn
+            && let Some(ffi) = item_ffi
+          {
+            if let Some(obj) = item_data.as_object_mut() {
+              obj.remove("ffi");
+            }
+            native_ffis.push((index, ffi));
+          }
+          items.push(item_data);
+        }
+        Err(error) => {
+          let id = format!("{namespace}/{definition}");
+          revision_parts.push(format!("err:{id}:{error}"));
+          items.push(serde_json::json!({
+            "id": id,
+            "error": error,
+          }));
+          diagnostics.push(serde_json::json!({
+            "code": "E_QUERY_FAILED",
+            "phase": "query",
+            "severity": "error",
+            "message": error,
+            "target": id,
+          }));
+        }
+      }
+    }
+
+    let rev_refs: Vec<&str> = revision_parts.iter().map(String::as_str).collect();
+    let revision = semantic_revision(&rev_refs);
+    let envelope = serde_json::json!({
+      "schema_version": 1,
+      "command": "query.def",
+      "revision": revision,
+      "data": {
+        "count": items.len(),
+        "items": items,
+      },
+      "diagnostics": diagnostics,
+    });
+
+    match format {
+      QueryRenderFormat::Json => {
+        let json = serde_json::to_string(&envelope).map_err(|e| format!("Failed to encode batch definition query JSON: {e}"))?;
+        println!("{json}");
+      }
+      QueryRenderFormat::Edn => {
+        let mut value = json_value_to_edn(&envelope)?;
+        if !native_ffis.is_empty()
+          && let cirru_edn::Edn::Map(root) = &mut value
+          && let Some(cirru_edn::Edn::Map(data)) = root.0.get_mut(&cirru_edn::Edn::tag("data"))
+          && let Some(cirru_edn::Edn::List(edn_items)) = data.0.get_mut(&cirru_edn::Edn::tag("items"))
+        {
+          for (idx, ffi) in native_ffis {
+            if let Some(cirru_edn::Edn::Map(item_map)) = edn_items.0.get_mut(idx) {
+              item_map.insert(cirru_edn::Edn::tag("ffi"), ffi);
+            }
+          }
+        }
+        println!(
+          "{}",
+          cirru_edn::format(&value, true).map_err(|error| format!("Failed to format batch definition EDN: {error}"))?
+        );
+      }
+      QueryRenderFormat::Human => unreachable!(),
+    }
+    return Ok(());
+  }
+
+  let mut sections = Vec::with_capacity(parsed_targets.len());
+  let mut any_warning = false;
+  for &(namespace, definition) in &parsed_targets {
+    match render_def_human_section(input_path, &snapshot, namespace, definition, opts) {
+      Ok((section, warn)) => {
+        any_warning |= warn;
+        sections.push(section);
+      }
+      Err(error) => {
+        sections.push(format!("# Definition `{namespace}/{definition}`\n\n> Error: {error}\n"));
+      }
+    }
+  }
+  let combined = sections.join("\n---\n\n");
+  emit_cli_output(&combined, any_warning);
+  Ok(())
+}
+
+/// Show one definition as Markdown (chunked only when large), a summary preview
+/// (`--summary`), an isolated section (`--only examples|tests`), a structured
+/// envelope (`--format edn|json`), or writable source (`--format cirru`).
+pub(super) fn handle_def(
+  input_path: &str,
+  namespace: &str,
+  definition: &str,
+  opts: &QueryDefCommand,
+  entry: Option<&str>,
+) -> Result<(), String> {
+  validate_def_opts(opts, false)?;
+  if let Some(only) = opts.only.as_deref()
+    && opts.format == "cirru"
+  {
+    return match only {
+      "examples" => handle_examples_cirru_view(input_path, namespace, definition, entry),
+      _ => Err(
+        "`query def --only tests` cannot be combined with `--format cirru`; default human output already renders Cirru without JSON AST."
+          .to_owned(),
+      ),
+    };
+  }
+
+  if opts.format == "cirru" {
+    return handle_def_cirru_view(input_path, namespace, definition, entry);
+  }
+  let format = parse_query_render_format(&opts.format)?;
+  if opts.summary && format == QueryRenderFormat::Human {
+    return handle_peek(input_path, namespace, definition, entry);
+  }
+  match opts.only.as_deref() {
+    Some("examples") if format == QueryRenderFormat::Human => return handle_examples(input_path, namespace, definition, entry),
+    Some("tests") if format == QueryRenderFormat::Human => return handle_tests(input_path, namespace, definition, entry),
+    _ => {}
+  }
+
+  let structured = format != QueryRenderFormat::Human;
+  let snapshot = load_snapshot_for_namespace(input_path, namespace, entry)?;
+
+  if !structured || !matches!(opts.only.as_deref(), Some("examples" | "tests")) {
+    let _ = prepare_program_code_data_for_query(&snapshot);
+  }
+
+  if structured {
+    let (data, revision, ffi) = build_def_structured_item(input_path, &snapshot, namespace, definition, opts)?;
+    return emit_def_query(data, revision, format, ffi.as_ref());
+  }
+
+  let (out, render_to_stderr) = render_def_human_section(input_path, &snapshot, namespace, definition, opts)?;
   emit_cli_output(&out, render_to_stderr);
   Ok(())
 }
@@ -997,9 +1173,11 @@ pub(super) fn render_examples_human(target: &str, examples: &[Cirru]) -> String 
 // Progressive disclosure commands
 // ═══════════════════════════════════════════════════════════════════════════════
 
-pub(super) fn handle_examples(input_path: &str, namespace: &str, definition: &str, entry: Option<&str>) -> Result<(), String> {
-  let snapshot = load_snapshot_for_namespace(input_path, namespace, entry)?;
-
+fn render_examples_human_from_snapshot(
+  snapshot: &snapshot::Snapshot,
+  namespace: &str,
+  definition: &str,
+) -> Result<(String, bool), String> {
   let file_data = snapshot
     .files
     .get(namespace)
@@ -1008,9 +1186,7 @@ pub(super) fn handle_examples(input_path: &str, namespace: &str, definition: &st
   if !file_data.defs.contains_key(definition)
     && let Some(meta) = lookup_special_builtin_query_meta(namespace, definition)?
   {
-    let out = render_examples_human(&format!("{namespace}/{definition}"), &meta.examples);
-    emit_cli_output(&out, false);
-    return Ok(());
+    return Ok((render_examples_human(&format!("{namespace}/{definition}"), &meta.examples), false));
   }
 
   let lookup = resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), true)?;
@@ -1025,21 +1201,30 @@ pub(super) fn handle_examples(input_path: &str, namespace: &str, definition: &st
     .get(resolved_definition.as_str())
     .expect("resolved definition exists");
 
-  let out = render_examples_human(&format!("{namespace}/{resolved_definition}"), &code_entry.examples);
+  Ok((
+    render_examples_human(&format!("{namespace}/{resolved_definition}"), &code_entry.examples),
+    render_to_stderr,
+  ))
+}
+
+pub(super) fn handle_examples(input_path: &str, namespace: &str, definition: &str, entry: Option<&str>) -> Result<(), String> {
+  let snapshot = load_snapshot_for_namespace(input_path, namespace, entry)?;
+  let (out, render_to_stderr) = render_examples_human_from_snapshot(&snapshot, namespace, definition)?;
   emit_cli_output(&out, render_to_stderr);
   Ok(())
 }
 
-pub(super) fn handle_tests(input_path: &str, namespace: &str, definition: &str, entry: Option<&str>) -> Result<(), String> {
-  let snapshot = load_snapshot_for_namespace(input_path, namespace, entry)?;
+fn render_tests_human_from_snapshot(
+  snapshot: &snapshot::Snapshot,
+  namespace: &str,
+  definition: &str,
+) -> Result<(String, bool), String> {
   let file = snapshot
     .files
     .get(namespace)
     .ok_or_else(|| format!("Namespace '{namespace}' not found"))?;
   if !file.defs.contains_key(definition) && lookup_special_builtin_query_meta(namespace, definition)?.is_some() {
-    let out = format!("# Tests for `{namespace}/{definition}`\n\n_No tests._\n");
-    emit_cli_output(&out, false);
-    return Ok(());
+    return Ok((format!("# Tests for `{namespace}/{definition}`\n\n_No tests._\n"), false));
   }
   let lookup = resolve_definition_lookup(namespace, definition, file.defs.keys().map(|name| name.as_str()), true)?;
   let render_to_stderr = lookup.warning.is_some();
@@ -1071,14 +1256,17 @@ pub(super) fn handle_tests(input_path: &str, namespace: &str, definition: &str, 
       let _ = writeln!(&mut out);
     }
   }
+  Ok((out, render_to_stderr))
+}
+
+pub(super) fn handle_tests(input_path: &str, namespace: &str, definition: &str, entry: Option<&str>) -> Result<(), String> {
+  let snapshot = load_snapshot_for_namespace(input_path, namespace, entry)?;
+  let (out, render_to_stderr) = render_tests_human_from_snapshot(&snapshot, namespace, definition)?;
   emit_cli_output(&out, render_to_stderr);
   Ok(())
 }
 
-/// Peek definition - show signature/params/doc without full body
-pub(super) fn handle_peek(input_path: &str, namespace: &str, definition: &str, entry: Option<&str>) -> Result<(), String> {
-  let snapshot = load_snapshot_for_namespace(input_path, namespace, entry)?;
-
+fn render_peek_human(snapshot: &snapshot::Snapshot, namespace: &str, definition: &str) -> Result<(String, bool), String> {
   let file_data = snapshot
     .files
     .get(namespace)
@@ -1100,8 +1288,7 @@ pub(super) fn handle_peek(input_path: &str, namespace: &str, definition: &str, e
     out.push_str(&markdown_fenced_block("cirru", meta.expr_preview));
     let _ = writeln!(&mut out, "\n## Schema\n");
     out.push_str(&markdown_fenced_block("cirru", &format_query_schema(meta.schema.as_ref(), true)));
-    emit_cli_output(&out, false);
-    return Ok(());
+    return Ok((out, false));
   }
 
   let lookup = resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), true)?;
@@ -1163,6 +1350,13 @@ pub(super) fn handle_peek(input_path: &str, namespace: &str, definition: &str, e
     write_intrinsic_checker_rules(&mut out, rules);
   }
 
+  Ok((out, render_to_stderr))
+}
+
+/// Peek definition - show signature/params/doc without full body
+pub(super) fn handle_peek(input_path: &str, namespace: &str, definition: &str, entry: Option<&str>) -> Result<(), String> {
+  let snapshot = load_snapshot_for_namespace(input_path, namespace, entry)?;
+  let (out, render_to_stderr) = render_peek_human(&snapshot, namespace, definition)?;
   emit_cli_output(&out, render_to_stderr);
   Ok(())
 }
