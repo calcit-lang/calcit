@@ -1205,7 +1205,7 @@
           :tags $ #{} :internal
         '&core-list-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-list-methods
-            &impl::new :&core-list-methods (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :drop drop) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten)
+            &impl::new :&core-list-methods (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :drop drop) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten) (:: :chunks chunks) (:: :zip zip) (:: :enumerate enumerate) (:: :find-map find-map) (:: :partition partition) (:: :frequencies frequencies)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -1255,7 +1255,7 @@
           :tags $ #{} :internal
         '&core-map-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-map-methods
-            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values)
+            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values) (:: :map-values map-values) (:: :filter-values filter-values) (:: :merge-with merge-with)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -6986,11 +6986,15 @@
               Fn T $ -> U
               -> U
               :generics T U
+            .flatten $ Fn
+              Option $ Option T
+              -> $ Option T
+              :generics T
           :examples $ []
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'OptionOpsImpl $ %{} 'CodeEntry (:doc "|Internal Option method implementation.")
-          :code $ quote $ defimpl Option OptionOps (.some? option:some?) (.none? option:none?) (.unwrap option:unwrap) (.unwrap-or option:unwrap-or) (.unwrap-or-else option:unwrap-or-else) (.and-then option:and-then) (.or option:or) (.or-else option:or-else) (.filter option:filter) (.zip option:zip) (.ok-or option:ok-or) (.ok-or-else option:ok-or-else) (.fold option:fold)
+          :code $ quote $ defimpl Option OptionOps (.some? option:some?) (.none? option:none?) (.unwrap option:unwrap) (.unwrap-or option:unwrap-or) (.unwrap-or-else option:unwrap-or-else) (.and-then option:and-then) (.or option:or) (.or-else option:or-else) (.filter option:filter) (.zip option:zip) (.ok-or option:ok-or) (.ok-or-else option:ok-or-else) (.fold option:fold) (.flatten option:flatten)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
@@ -7113,11 +7117,15 @@
               Fn T (-> U) (:features :pass)
               -> U
               :generics T E U
+            .flatten $ Fn
+              Result (Result T E) E
+              -> $ Result T E
+              :generics T E
           :examples $ []
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'ResultOpsImpl $ %{} 'CodeEntry (:doc "|Internal Result method implementation.")
-          :code $ quote $ defimpl Result ResultOps (.ok? result:ok?) (.err? result:err?) (.ok result:ok) (.err result:err) (.unwrap result:unwrap) (.unwrap-err result:unwrap-err) (.unwrap-or result:unwrap-or) (.unwrap-or-else result:unwrap-or-else) (.and-then result:and-then) (.map-err result:map-err) (.or result:or) (.or-else result:or-else) (.fold result:fold)
+          :code $ quote $ defimpl Result ResultOps (.ok? result:ok?) (.err? result:err?) (.ok result:ok) (.err result:err) (.unwrap result:unwrap) (.unwrap-err result:unwrap-err) (.unwrap-or result:unwrap-or) (.unwrap-or-else result:unwrap-or-else) (.and-then result:and-then) (.map-err result:map-err) (.or result:or) (.or-else result:or-else) (.fold result:fold) (.flatten result:flatten)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
@@ -8078,6 +8086,15 @@
             %{} 'TestEntry (:name |empty-list-has-no-sections)
               :code $ quote $ assert= ([])
                 chunks ([]) 3
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-list-method-syntax)
+              :code $ quote $ let
+                  xs $ [] 1 2 3 4 5
+                  res $ .chunks xs 2
+                assert-type res $ List $ List Number
+                assert=
+                  [] ([] 1 2) ([] 3 4) ([] 5)
+                  , res
               :tags $ #{} :core :unit
         'cirru-quote:leaf-text $ %{} 'CodeEntry
           :doc "|CirruQuote 的内部方法实现；公开代码使用 .leaf-text。根节点为 leaf 时返回 (:some text)，text 为原 token 文本，不解析前导冒号或竖线；根节点为 list 时返回 :none。"
@@ -10886,18 +10903,28 @@
           :schema $ quote $ Fn (List T)
             -> $ List $ Tuple Number T
             :generics T
-          :tests $ [] $ %{} 'TestEntry (:name |pairs-elements-with-zero-based-indices)
-            :code $ quote $ let
-                indexed $ enumerate $ [] |a |b |c
-                empty-res $ enumerate $ assert-type ([]) (List String)
-              assert-type indexed $ List $ Tuple Number String
-              assert-type empty-res $ List $ Tuple Number String
-              assert= 3 $ .len indexed
-              let[] (i0 v0) (&list:nth indexed 0) (assert= 0 i0) (assert= |a v0)
-              let[] (i1 v1) (&list:nth indexed 1) (assert= 1 i1) (assert= |b v1)
-              let[] (i2 v2) (&list:nth indexed 2) (assert= 2 i2) (assert= |c v2)
-              assert= ([]) empty-res
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |pairs-elements-with-zero-based-indices)
+              :code $ quote $ let
+                  indexed $ enumerate $ [] |a |b |c
+                  empty-res $ enumerate $ assert-type ([]) (List String)
+                assert-type indexed $ List $ Tuple Number String
+                assert-type empty-res $ List $ Tuple Number String
+                assert= 3 $ .len indexed
+                let[] (i0 v0) (&list:nth indexed 0) (assert= 0 i0) (assert= |a v0)
+                let[] (i1 v1) (&list:nth indexed 1) (assert= 1 i1) (assert= |b v1)
+                let[] (i2 v2) (&list:nth indexed 2) (assert= 2 i2) (assert= |c v2)
+                assert= ([]) empty-res
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-list-method-syntax)
+              :code $ quote $ let
+                  xs $ [] |x |y
+                  res $ .enumerate xs
+                assert-type res $ List $ Tuple Number String
+                assert=
+                  [] ([] 0 |x) ([] 1 |y)
+                  , res
+              :tags $ #{} :core :unit
         'even? $ %{} 'CodeEntry (:doc "|check if number is even?")
           :code $ quote $ defn even? (n)
             &= 0 $ &number:rem n 2
@@ -11450,24 +11477,34 @@
             Fn V (-> Bool) (:features :pass)
             -> $ Map K V
             :generics K V
-          :tests $ [] $ %{} 'TestEntry (:name |keeps-entries-matching-value-predicate)
-            :code $ quote $ let
-                input $ {} (:a 1) (:b 2) (:c 3)
-                kept $ filter-values input $ fn (v) (> v 1)
-                none-kept $ filter-values input $ fn (v) (> v 10)
-                empty-res $ filter-values
-                  assert-type ({}) (Map Tag Number)
-                  fn (_v) (raise |empty-filter-values) true
-              assert-type kept $ Map Tag Number
-              assert=
-                {} (:b 2) (:c 3)
-                , kept
-              assert= ({}) none-kept
-              assert= ({}) empty-res
-              assert=
-                {} (:a 1) (:b 2) (:c 3)
-                , input
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |keeps-entries-matching-value-predicate)
+              :code $ quote $ let
+                  input $ {} (:a 1) (:b 2) (:c 3)
+                  kept $ filter-values input $ fn (v) (> v 1)
+                  none-kept $ filter-values input $ fn (v) (> v 10)
+                  empty-res $ filter-values
+                    assert-type ({}) (Map Tag Number)
+                    fn (_v) (raise |empty-filter-values) true
+                assert-type kept $ Map Tag Number
+                assert=
+                  {} (:b 2) (:c 3)
+                  , kept
+                assert= ({}) none-kept
+                assert= ({}) empty-res
+                assert=
+                  {} (:a 1) (:b 2) (:c 3)
+                  , input
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-map-method-syntax)
+              :code $ quote $ let
+                  input $ {} (:a 1) (:b 2) (:c 3)
+                  res $ .filter-values input $ fn (v) (>= v 2)
+                assert-type res $ Map Tag Number
+                assert=
+                  {} (:b 2) (:c 3)
+                  , res
+              :tags $ #{} :core :unit
         'find $ %{} 'CodeEntry (:doc "|Find the first matching list item as Option<T>.")
           :code $ quote $ defn find (xs f)
             match (&list:find-index-from xs f 0)
@@ -11532,30 +11569,45 @@
               :features :pass
             -> $ Option U
             :generics T U
-          :tests $ [] $ %{} 'TestEntry (:name |returns-first-some-and-short-circuits)
-            :code $ quote $ let
-                hit $ find-map ([] 1 2 3)
-                  fn (x)
-                    cond
-                        = x 1
+          :tests $ []
+            %{} 'TestEntry (:name |returns-first-some-and-short-circuits)
+              :code $ quote $ let
+                  hit $ find-map ([] 1 2 3)
+                    fn (x)
+                      cond
+                          = x 1
+                          , None
+                        (= x 2)
+                          Some $ str |hit: x
+                        true $ raise |find-map-must-short-circuit
+                  miss $ find-map ([] 1 2)
+                    fn (x)
+                      if (> x 10)
+                        Some $ str x
                         , None
-                      (= x 2)
-                        Some $ str |hit: x
-                      true $ raise |find-map-must-short-circuit
-                miss $ find-map ([] 1 2)
-                  fn (x)
-                    if (> x 10)
-                      Some $ str x
+                  empty-res $ find-map
+                    assert-type ([]) (List Number)
+                    fn (_x) (raise |empty-find-map) (Some |never)
+                assert-type hit $ Option String
+                assert-type miss $ Option String
+                assert= (Some |hit:2) hit
+                assert= None miss
+                assert= None empty-res
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-list-method-syntax)
+              :code $ quote $ let
+                  xs $ [] 1 2 3 4
+                  found $ .find-map xs $ fn (x)
+                    if (> x 2)
+                      Some $ &* x 10
                       , None
-                empty-res $ find-map
-                  assert-type ([]) (List Number)
-                  fn (_x) (raise |empty-find-map) (Some |never)
-              assert-type hit $ Option String
-              assert-type miss $ Option String
-              assert= (Some |hit:2) hit
-              assert= None miss
-              assert= None empty-res
-            :tags $ #{} :core :unit
+                  missing $ .find-map xs $ fn (x)
+                    if (> x 10) (Some x) None
+                assert-type found $ Option Number
+                assert-type missing $ Option Number
+                assert= (Some 30) found
+                assert= None missing
+              :tags $ #{} :core :unit
         'first $ %{} 'CodeEntry
           :doc "|Return the first item as Option<T>; empty collections produce none."
           :code $ quote $ defn first (x) (.first x)
@@ -12444,13 +12496,23 @@
             -> $ Map T Number
             :generics T
             :where $ T Eq Hash
-          :tests $ [] $ %{} 'TestEntry (:name |counts-repeated-list-members)
-            :code $ quote $ do
-              assert= (&{} 1 1 2 2 3 3)
-                frequencies $ [] 1 2 2 3 3 3
-              assert= (&{})
-                frequencies $ []
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |counts-repeated-list-members)
+              :code $ quote $ do
+                assert= (&{} 1 1 2 2 3 3)
+                  frequencies $ [] 1 2 2 3 3 3
+                assert= (&{})
+                  frequencies $ []
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-list-method-syntax)
+              :code $ quote $ let
+                  xs $ [] :a :b :a :c :b :a
+                  res $ .frequencies xs
+                assert-type res $ Map Tag Number
+                assert=
+                  {} (:a 3) (:b 2) (:c 1)
+                  , res
+              :tags $ #{} :core :unit
         'fs-path:read-bytes $ %{} 'CodeEntry
           :doc "|读取 FsPath 指向的原始字节并返回 Result<Buffer,String>；WASI 只访问 host 显式授予的 preopen。"
           :code $ quote $ defn fs-path:read-bytes (self)
@@ -14460,22 +14522,32 @@
             Fn V (-> U) (:features :pass)
             -> $ Map K U
             :generics K V U
-          :tests $ [] $ %{} 'TestEntry (:name |transforms-values-preserving-keys-and-types)
-            :code $ quote $ let
-                input $ {} (:a 1) (:b 2)
-                mapped $ map-values input $ fn (v) (str |v= v)
-                empty-mapped $ map-values
-                  assert-type ({}) (Map Tag Number)
-                  fn (_v) (raise |empty-map-values) |never
-              assert-type mapped $ Map Tag String
-              assert=
-                {} (:a |v=1) (:b |v=2)
-                , mapped
-              assert=
-                {} (:a 1) (:b 2)
-                , input
-              assert= ({}) empty-mapped
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |transforms-values-preserving-keys-and-types)
+              :code $ quote $ let
+                  input $ {} (:a 1) (:b 2)
+                  mapped $ map-values input $ fn (v) (str |v= v)
+                  empty-mapped $ map-values
+                    assert-type ({}) (Map Tag Number)
+                    fn (_v) (raise |empty-map-values) |never
+                assert-type mapped $ Map Tag String
+                assert=
+                  {} (:a |v=1) (:b |v=2)
+                  , mapped
+                assert=
+                  {} (:a 1) (:b 2)
+                  , input
+                assert= ({}) empty-mapped
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-map-method-syntax)
+              :code $ quote $ let
+                  input $ {} (:a 1) (:b 2)
+                  res $ .map-values input $ fn (v) (&* v 10)
+                assert-type res $ Map Tag Number
+                assert=
+                  {} (:a 10) (:b 20)
+                  , res
+              :tags $ #{} :core :unit
         'map? $ %{} 'CodeEntry (:doc "|Predicate that checks whether a value is a map")
           :code $ quote &runtime-implementation
           :examples $ []
@@ -14610,6 +14682,50 @@
                   assert= (Some false)
                     get (merge input defaults) :done?
               :tags $ #{} :core :unit
+        'merge-with $ %{} 'CodeEntry
+          :doc "|合并两个同型 Map<K, V>；当键在两个 Map 中都存在时，使用 (f old-v new-v) 合并值，不修改原 Map。"
+          :code $ quote $ defn merge-with (m1 m2 f)
+            &map:fold-kv m2 m1 $ fn (acc key value)
+              fn-type $ Fn (Map K V) K V $ -> (Map K V)
+              match (&map:get acc key)
+                (:some existing)
+                  &map:assoc acc key $ f existing value
+                (:none) (&map:assoc acc key value)
+          :examples $ [] $ quote
+            merge-with
+              {} (:a 1) (:b 2)
+              {} (:b 3) (:c 4)
+              , &+
+          :schema $ quote $ Fn (Map K V) (Map K V)
+            Fn V V (-> V) (:features :pass)
+            -> $ Map K V
+            :generics K V
+          :tests $ [] $ %{} 'TestEntry (:name |merges-maps-combining-colliding-values)
+            :code $ quote $ let
+                m1 $ {} (:a 1) (:b 2)
+                m2 $ {} (:b 3) (:c 4)
+                merged $ merge-with m1 m2 $ fn (old-v new-v) (&+ old-v new-v)
+                via-method $ .merge-with m1 m2 $ fn (old-v new-v) (&- old-v new-v)
+                empty-map $ assert-type ({}) (Map Tag Number)
+                left-empty $ .merge-with empty-map m2 $ fn (old-v new-v) (&+ old-v new-v)
+                right-empty $ .merge-with m1 empty-map $ fn (old-v new-v) (&+ old-v new-v)
+              assert-type merged $ Map Tag Number
+              assert-type via-method $ Map Tag Number
+              assert=
+                {} (:a 1) (:b 5) (:c 4)
+                , merged
+              assert=
+                {} (:a 1) (:b -1) (:c 4)
+                , via-method
+              assert= m2 left-empty
+              assert= m1 right-empty
+              assert=
+                {} (:a 1) (:b 2)
+                , m1
+              assert=
+                {} (:b 3) (:c 4)
+                , m2
+            :tags $ #{} :core :unit
         'min $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn min (xs)
             &let
@@ -15280,21 +15396,37 @@
             Option $ Option T
             -> $ Option T
             :generics T
-          :tests $ [] $ %{} 'TestEntry (:name |flattens-one-layer-of-option)
-            :code $ quote $ let
-                nested-some $ Some $ Some |ok
-                nested-none $ Some $ assert-type None (Option String)
-                outer-none $ assert-type None $ Option (Option String)
-                r1 $ option:flatten nested-some
-                r2 $ option:flatten nested-none
-                r3 $ option:flatten outer-none
-              assert-type r1 $ Option String
-              assert-type r2 $ Option String
-              assert-type r3 $ Option String
-              assert= (Some |ok) r1
-              assert= None r2
-              assert= None r3
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |flattens-one-layer-of-option)
+              :code $ quote $ let
+                  nested-some $ Some $ Some |ok
+                  nested-none $ Some $ assert-type None (Option String)
+                  outer-none $ assert-type None $ Option (Option String)
+                  r1 $ option:flatten nested-some
+                  r2 $ option:flatten nested-none
+                  r3 $ option:flatten outer-none
+                assert-type r1 $ Option String
+                assert-type r2 $ Option String
+                assert-type r3 $ Option String
+                assert= (Some |ok) r1
+                assert= None r2
+                assert= None r3
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |flattens-via-method-syntax)
+              :code $ quote $ let
+                  nested-some $ Some $ Some 99
+                  nested-none $ Some $ assert-type None (Option Number)
+                  outer-none $ assert-type None $ Option (Option Number)
+                  m1 $ .flatten nested-some
+                  m2 $ .flatten nested-none
+                  m3 $ .flatten outer-none
+                assert-type m1 $ Option Number
+                assert-type m2 $ Option Number
+                assert-type m3 $ Option Number
+                assert= (Some 99) m1
+                assert= None m2
+                assert= None m3
+              :tags $ #{} :core :unit
         'option:fold $ %{} 'CodeEntry
           :doc "|Eliminate an Option by evaluating on-none for none or on-some with the payload."
           :code $ quote $ defn option:fold (opt on-none on-some)
@@ -15800,28 +15932,39 @@
             Fn T (-> Bool) (:features :pass)
             -> $ Tuple (List T) (List T)
             :generics T
-          :tests $ [] $ %{} 'TestEntry (:name |splits-list-by-predicate-preserving-order)
-            :code $ quote $ let
-                res $ partition ([] 1 2 3 4 5)
-                  fn (x)
-                    = 0 $ .rem x 2
-                empty-res $ partition
-                  assert-type ([]) (List Number)
-                  fn (_x) (raise |empty-partition) true
-                str-res $ partition ([] |a |bb |ccc |d)
-                  fn (s)
-                    > (.len s) 1
-              assert-type res $ Tuple (List Number) (List Number)
-              let[] (evens odds) res
-                assert= ([] 2 4) evens
-                assert= ([] 1 3 5) odds
-              let[] (e1 e2) empty-res
-                assert= ([]) e1
-                assert= ([]) e2
-              let[] (long short) str-res
-                assert= ([] |bb |ccc) long
-                assert= ([] |a |d) short
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |splits-list-by-predicate-preserving-order)
+              :code $ quote $ let
+                  res $ partition ([] 1 2 3 4 5)
+                    fn (x)
+                      = 0 $ .rem x 2
+                  empty-res $ partition
+                    assert-type ([]) (List Number)
+                    fn (_x) (raise |empty-partition) true
+                  str-res $ partition ([] |a |bb |ccc |d)
+                    fn (s)
+                      > (.len s) 1
+                assert-type res $ Tuple (List Number) (List Number)
+                let[] (evens odds) res
+                  assert= ([] 2 4) evens
+                  assert= ([] 1 3 5) odds
+                let[] (e1 e2) empty-res
+                  assert= ([]) e1
+                  assert= ([]) e2
+                let[] (long short) str-res
+                  assert= ([] |bb |ccc) long
+                  assert= ([] |a |d) short
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-list-method-syntax)
+              :code $ quote $ let
+                  xs $ [] 1 2 3 4 5
+                  res $ .partition xs $ fn (x)
+                    &= 0 $ &number:rem x 2
+                assert-type res $ Tuple (List Number) (List Number)
+                assert=
+                  [] ([] 2 4) ([] 1 3 5)
+                  , res
+              :tags $ #{} :core :unit
         'pow $ %{} 'CodeEntry
           :doc "|公开的指数函数。pow base exponent 接收两个 Number，返回 base 的 exponent 次幂；保留原有非有限数语义。"
           :code $ quote &runtime-implementation
@@ -16295,6 +16438,47 @@
               , .err?
           :schema $ quote $ Fn (Result T E) (-> Bool) (:generics T E)
           :tags $ #{} :internal
+        'result:flatten $ %{} 'CodeEntry
+          :doc "|展平一层嵌套的 Result<Result<T, E>, E> 为 Result<T, E>：Result :ok (Result :ok v) 返回 Result :ok v，Result :ok (Result :err e) 与 Result :err e 均返回 Result :err e。"
+          :code $ quote $ defn result:flatten (res)
+            match res
+              (:ok inner) inner
+              (:err e) (Result :err e)
+          :examples $ [] $ quote
+            result:flatten $ Result :ok $ Result :ok 42
+          :schema $ quote $ Fn
+            Result (Result T E) E
+            -> $ Result T E
+            :generics T E
+          :tests $ [] $ %{} 'TestEntry (:name |flattens-one-layer-of-result)
+            :code $ quote $ let
+                inner-ok $ assert-type (Result :ok 42) (Result Number String)
+                inner-err $ assert-type (Result :err |inner-fail) (Result Number String)
+                nested-ok $ assert-type (Result :ok inner-ok)
+                  Result (Result Number String) String
+                nested-err $ assert-type (Result :ok inner-err)
+                  Result (Result Number String) String
+                outer-err $ assert-type (Result :err |outer-fail)
+                  Result (Result Number String) String
+                r1 $ result:flatten nested-ok
+                r2 $ result:flatten nested-err
+                r3 $ result:flatten outer-err
+                m1 $ .flatten nested-ok
+                m2 $ .flatten nested-err
+                m3 $ .flatten outer-err
+              assert-type r1 $ Result Number String
+              assert-type r2 $ Result Number String
+              assert-type r3 $ Result Number String
+              assert-type m1 $ Result Number String
+              assert-type m2 $ Result Number String
+              assert-type m3 $ Result Number String
+              assert= (Result :ok 42) r1
+              assert= (Result :err |inner-fail) r2
+              assert= (Result :err |outer-fail) r3
+              assert= (Result :ok 42) m1
+              assert= (Result :err |inner-fail) m2
+              assert= (Result :err |outer-fail) m3
+            :tags $ #{} :core :unit
         'result:fold $ %{} 'CodeEntry
           :doc "|消除 Result<T, E>：为 :err 时调用 (on-err err)，为 :ok 时调用 (on-ok value)，两分支返回统一类型 U。推荐在接收者上调用 .fold。"
           :code $ quote $ defn result:fold (res on-err on-ok)
@@ -18615,21 +18799,32 @@
           :schema $ quote $ Fn (List A) (List B)
             -> $ List $ Tuple A B
             :generics A B
-          :tests $ [] $ %{} 'TestEntry (:name |pairs-elements-and-stops-at-shorter)
-            :code $ quote $ let
-                paired $ zip ([] 1 2 3) ([] |a |b)
-                empty-left $ zip
-                  assert-type ([]) (List Number)
-                  [] |a
-                empty-right $ zip ([] 1)
-                  assert-type ([]) (List String)
-              assert-type paired $ List $ Tuple Number String
-              assert= 2 $ .len paired
-              let[] (n0 s0) (&list:nth paired 0) (assert= 1 n0) (assert= |a s0)
-              let[] (n1 s1) (&list:nth paired 1) (assert= 2 n1) (assert= |b s1)
-              assert= ([]) empty-left
-              assert= ([]) empty-right
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |pairs-elements-and-stops-at-shorter)
+              :code $ quote $ let
+                  paired $ zip ([] 1 2 3) ([] |a |b)
+                  empty-left $ zip
+                    assert-type ([]) (List Number)
+                    [] |a
+                  empty-right $ zip ([] 1)
+                    assert-type ([]) (List String)
+                assert-type paired $ List $ Tuple Number String
+                assert= 2 $ .len paired
+                let[] (n0 s0) (&list:nth paired 0) (assert= 1 n0) (assert= |a s0)
+                let[] (n1 s1) (&list:nth paired 1) (assert= 2 n1) (assert= |b s1)
+                assert= ([]) empty-left
+                assert= ([]) empty-right
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-list-method-syntax)
+              :code $ quote $ let
+                  xs $ [] 1 2 3
+                  ys $ [] |a |b
+                  res $ .zip xs ys
+                assert-type res $ List $ Tuple Number String
+                assert=
+                  [] ([] 1 |a) ([] 2 |b)
+                  , res
+              :tags $ #{} :core :unit
         'zip-with $ %{} 'CodeEntry
           :doc "|Combine two lists position by position with a callback (A, B) -> U. The result has the shorter input's length. Two homogeneous tuples of the same length, such as two `Tuple Number Number Number` vectors, give a tuple of that length."
           :code $ quote $ defn zip-with (xs0 ys0 f)

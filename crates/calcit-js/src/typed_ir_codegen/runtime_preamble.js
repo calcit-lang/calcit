@@ -3044,6 +3044,10 @@ function $resultOr(res, fallback) {
   return res && res.tag === "ok" ? $ok(res.fields[0]) : fallback;
 }
 
+function $resultFlatten(res) {
+  return res && res.tag === "ok" ? res.fields[0] : res;
+}
+
 function $flatMap(xs, f) {
   const out = [];
   for (const item of xs) {
@@ -3122,6 +3126,16 @@ function $mapFilterKeys(m, pred) {
   const out = new Map();
   for (const [k, v] of m) {
     if (pred(k)) out.set(k, v);
+  }
+  return out;
+}
+
+function $mapMergeWith(m1, m2, f) {
+  const out = new Map(m1);
+  for (const [k, v] of m2) {
+    const hit = $mapFindKey(out, k);
+    if (hit.found) out.set(hit.key, f(out.get(hit.key), v));
+    else out.set(k, v);
   }
   return out;
 }
