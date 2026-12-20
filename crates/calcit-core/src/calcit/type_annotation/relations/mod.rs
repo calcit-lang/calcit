@@ -4,8 +4,9 @@ mod generics;
 mod guards;
 mod joins;
 mod plain;
+mod subtype;
 
-pub(crate) use bounds::{family_of_bound_trait, proves_trait_bound};
+pub(crate) use bounds::{TraitImplContext, family_of_bound_trait, proves_trait_bound, type_implements_trait_with};
 pub(crate) use call_proof::CallTypeProof;
 pub(super) use generics::type_variable_names;
 pub(crate) use generics::{
@@ -27,3 +28,4 @@ pub(crate) use joins::{
 pub(crate) use plain::same_data_schema_annotation;
 pub(super) use plain::{PlainRelationMode, bounded_plain_type_relation};
 pub use plain::{TypeBoundaryReason, TypeProof};
+pub(crate) use subtype::{SubtypeContext, is_subtype_with, types_equivalent_with};

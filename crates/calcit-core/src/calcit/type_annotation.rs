@@ -41,12 +41,13 @@ pub use self::nominal_source::declared_type_form;
 pub use self::nominal_source::resolve_type_def_from_code;
 pub(crate) use self::nominal_source::{code_declares_data_definition, code_resolves_to_nominal_type_def, dedup_generic_names};
 pub(crate) use self::relations::{
-  CallTypeProof, GenericBindContext, OpenPeerJoinOptions, StructuralJoinContext, StructuralJoinOutcome, bind_generic_vars_with,
-  build_type_var_subst, collect_bare_type_var_names, collect_raw_type_var_names, collect_template_type_var_names,
-  family_of_bound_trait, finalize_nominal_generic_args, free_type_variable_names, insert_type_var_binding,
-  instantiate_nominal_member_type, instantiate_poly_fn_with, join_nominal_family, join_open_peer_supertype, join_structural_with,
-  join_type_slices_with, lexical_type_variables_in_forms, lookup_type_var_binding, lookup_type_var_bounds, mentions_any_type_var,
-  proves_trait_bound, same_data_schema_annotation, synthesize_fs_read_dir_type_from_prototypes, synthesize_fs_read_dir_type_with,
+  CallTypeProof, GenericBindContext, OpenPeerJoinOptions, StructuralJoinContext, StructuralJoinOutcome, SubtypeContext,
+  TraitImplContext, bind_generic_vars_with, build_type_var_subst, collect_bare_type_var_names, collect_raw_type_var_names,
+  collect_template_type_var_names, family_of_bound_trait, finalize_nominal_generic_args, free_type_variable_names,
+  insert_type_var_binding, instantiate_nominal_member_type, instantiate_poly_fn_with, is_subtype_with, join_nominal_family,
+  join_open_peer_supertype, join_structural_with, join_type_slices_with, lexical_type_variables_in_forms, lookup_type_var_binding,
+  lookup_type_var_bounds, mentions_any_type_var, proves_trait_bound, same_data_schema_annotation,
+  synthesize_fs_read_dir_type_from_prototypes, synthesize_fs_read_dir_type_with, type_implements_trait_with, types_equivalent_with,
   unsolved_generic_names,
 };
 pub use self::relations::{TypeBoundaryReason, TypeProof};
@@ -1602,7 +1603,8 @@ impl CalcitTypeAnnotation {
 
   /// Whether this annotation denotes the open `AnyEnum` family header.
   pub fn is_any_enum_family(&self) -> bool {
-    matches!(self, Self::Enum(def, args) if args.is_empty() && Self::is_anonymous_enum_def(def) && def.variants().is_empty())
+    matches!(self, Self::OpenFamily(OpenTypeFamily::Enum))
+      || matches!(self, Self::Enum(def, args) if args.is_empty() && Self::is_anonymous_enum_def(def) && def.variants().is_empty())
   }
 
   /// Whether this annotation denotes the open `AnyFn` / `DynFn` family header.
