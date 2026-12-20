@@ -4368,3 +4368,296 @@ fn edit_meta_rejects_uncovered_scoped_revision_and_keeps_verbose_structured_stdo
     }
   }
 }
+
+#[test]
+fn edit_apply_verify_passes_writes_disk_and_reports_summary() {
+  let directory = TestDirectory::create();
+  let snapshot = prepare_minimal_snapshot(&directory);
+  let before_bytes = fs::read(&snapshot).expect("read snapshot before apply");
+
+  let batch_edn = r#"
+[]
+  {}
+    :op :set-def
+    :target |app.main/double-num
+    :code $ quote $ defn double-num (x) (+ x x)
+  {}
+    :op :set-schema
+    :target |app.main/double-num
+    :schema $ quote $ Fn Number (-> Number)
+"#;
+
+  let output = run_calcit(&snapshot, &["edit", "apply", "--ops", batch_edn, "--verify", "--format", "json"]);
+  assert_success(&output, "edit apply --verify (pass)");
+  let payload: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout must be a single JSON document");
+  assert_eq!(payload["command"], "edit.apply");
+  assert_eq!(payload["dry_run"], false);
+  assert_eq!(payload["changed"], true);
+  assert_eq!(payload["applied_count"], 2);
+  assert_eq!(payload["verification"]["status"], "passed");
+  assert_eq!(payload["verification"]["mode"], "check");
+  assert_eq!(payload["verification"]["error_count"], 0);
+  assert_eq!(payload["verification"]["warning_count"], 0);
+  assert!(
+    payload["verification"]["checked_targets"]
+      .as_array()
+      .is_some_and(|targets| targets.iter().any(|t| t == "app.main/double-num")),
+    "checked_targets should include touched def: {payload}"
+  );
+
+  let after_bytes = fs::read(&snapshot).expect("read snapshot after apply");
+  assert_ne!(after_bytes, before_bytes, "passing --verify must persist snapshot to disk");
+  let def_json = query_definition(&snapshot, "app.main/double-num");
+  assert!(def_json["data"]["code"].is_string() || def_json["data"]["code"].is_array());
+}
+
+#[test]
+fn edit_apply_verify_rolls_back_on_type_error_in_edn_and_json() {
+  let directory = TestDirectory::create();
+  let snapshot = prepare_minimal_snapshot(&directory);
+  let before_bytes = fs::read(&snapshot).expect("read snapshot before failing apply");
+
+  let bad_batch_edn = r#"
+[]
+  {}
+    :op :set-def
+    :target |app.main/broken-fn
+    :code $ quote $ defn broken-fn (x) (+ x |not-a-number)
+  {}
+    :op :set-schema
+    :target |app.main/broken-fn
+    :schema $ quote $ Fn Number (-> Number)
+"#;
+
+  // Verify JSON failure envelope + byte-for-byte rollback.
+  let json_out = run_calcit(
+    &snapshot,
+    &["edit", "apply", "--ops", bad_batch_edn, "--verify", "--format", "json"],
+  );
+  assert!(!json_out.status.success(), "edit apply --verify with type error must exit non-zero");
+  let json_payload: serde_json::Value =
+    serde_json::from_slice(&json_out.stdout).expect("failed --verify JSON stdout must be a single JSON document");
+  assert_eq!(json_payload["ok"], false);
+  assert_eq!(json_payload["code"], "E_APPLY_VERIFY_FAILED");
+  assert_eq!(json_payload["rolled_back"], true);
+  assert_eq!(json_payload["dry_run"], false);
+  assert_eq!(json_payload["verification"]["status"], "failed");
+  assert!(
+    json_payload["diagnostics"].as_array().is_some_and(|d| !d.is_empty()),
+    "diagnostics should be non-empty: {json_payload}"
+  );
+  assert_eq!(
+    fs::read(&snapshot).expect("read snapshot after JSON rollback"),
+    before_bytes,
+    "failed --verify must leave calcit.cirru byte-for-byte unchanged"
+  );
+
+  // Verify Cirru EDN failure envelope + byte-for-byte rollback.
+  let edn_out = run_calcit(&snapshot, &["edit", "apply", "--ops", bad_batch_edn, "--verify", "--format", "edn"]);
+  assert!(
+    !edn_out.status.success(),
+    "edit apply --verify with type error must exit non-zero in EDN mode"
+  );
+  let edn_stdout = String::from_utf8_lossy(&edn_out.stdout);
+  let edn_parsed = cirru_edn::parse(&edn_stdout)
+    .unwrap_or_else(|err| panic!("failed --verify EDN stdout must be a single EDN document: {err}\n{edn_stdout}"));
+  let cirru_edn::Edn::Map(map) = edn_parsed else {
+    panic!("EDN error payload must be a map: {edn_stdout}");
+  };
+  assert_eq!(map.get(&cirru_edn::Edn::tag("ok")), Some(&cirru_edn::Edn::Bool(false)));
+  assert_eq!(
+    map.get(&cirru_edn::Edn::tag("code")),
+    Some(&cirru_edn::Edn::str("E_APPLY_VERIFY_FAILED"))
+  );
+  assert_eq!(map.get(&cirru_edn::Edn::tag("rolled-back")), Some(&cirru_edn::Edn::Bool(true)));
+  assert_eq!(
+    fs::read(&snapshot).expect("read snapshot after EDN rollback"),
+    before_bytes,
+    "failed --verify (EDN) must leave calcit.cirru byte-for-byte unchanged"
+  );
+}
+
+#[test]
+fn edit_apply_dry_run_verify_composes_with_expected_revision_without_touching_disk() {
+  let directory = TestDirectory::create();
+  let snapshot = prepare_minimal_snapshot(&directory);
+  let before_bytes = fs::read(&snapshot).expect("read snapshot before dry-run");
+
+  let valid_batch = r#"
+[]
+  {}
+    :op :set-def
+    :target |app.main/inc-num
+    :code $ quote $ defn inc-num (x) (+ x 1)
+  {}
+    :op :set-schema
+    :target |app.main/inc-num
+    :schema $ quote $ Fn Number (-> Number)
+"#;
+
+  // 1. Passing --dry-run --verify leaves disk untouched and returns projected revisions.
+  let preview = run_calcit(
+    &snapshot,
+    &["edit", "apply", "--ops", valid_batch, "--dry-run", "--verify", "--format", "json"],
+  );
+  assert_success(&preview, "edit apply --dry-run --verify (pass)");
+  let preview_json: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("dry-run JSON");
+  assert_eq!(preview_json["dry_run"], true);
+  assert_eq!(preview_json["changed"], true);
+  assert_eq!(preview_json["verification"]["status"], "passed");
+  let prev_rev = preview_json["previous_revision"].as_str().expect("previous_revision");
+  let projected_rev = preview_json["new_revision"].as_str().expect("new_revision");
+  assert_eq!(
+    fs::read(&snapshot).expect("read snapshot after passing dry-run"),
+    before_bytes,
+    "--dry-run --verify must not modify disk"
+  );
+
+  // 2. Failing --dry-run --verify exits non-zero with rolled_back: true and leaves disk untouched.
+  let invalid_batch = r#"
+[]
+  {}
+    :op :set-def
+    :target |app.main/bad-inc
+    :code $ quote $ defn bad-inc (x) (+ x |oops)
+  {}
+    :op :set-schema
+    :target |app.main/bad-inc
+    :schema $ quote $ Fn Number (-> Number)
+"#;
+  let bad_preview = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "apply",
+      "--ops",
+      invalid_batch,
+      "--dry-run",
+      "--verify",
+      "--expected-revision",
+      prev_rev,
+      "--format",
+      "json",
+    ],
+  );
+  assert!(!bad_preview.status.success(), "failing --dry-run --verify must exit non-zero");
+  let bad_json: serde_json::Value = serde_json::from_slice(&bad_preview.stdout).expect("failing dry-run JSON");
+  assert_eq!(bad_json["code"], "E_APPLY_VERIFY_FAILED");
+  assert_eq!(bad_json["rolled_back"], true);
+  assert_eq!(bad_json["dry_run"], true);
+  assert_eq!(fs::read(&snapshot).expect("read snapshot after failing dry-run"), before_bytes);
+
+  // 3. Committing the valid batch with --expected-revision + --verify succeeds and matches projected revision.
+  let commit = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "apply",
+      "--ops",
+      valid_batch,
+      "--expected-revision",
+      prev_rev,
+      "--verify",
+      "--format",
+      "json",
+    ],
+  );
+  assert_success(&commit, "edit apply --expected-revision --verify");
+  let commit_json: serde_json::Value = serde_json::from_slice(&commit.stdout).expect("commit JSON");
+  assert_eq!(commit_json["new_revision"], projected_rev);
+  assert_eq!(commit_json["verification"]["status"], "passed");
+}
+
+#[test]
+fn edit_apply_verify_tests_passes_and_rolls_back_on_test_failure() {
+  let directory = TestDirectory::create();
+  let snapshot = prepare_minimal_snapshot(&directory);
+
+  // Add a typed helper and attach a `:tests` case to it.
+  let setup_batch = r#"
+[]
+  {}
+    :op :set-def
+    :target |app.main/add-ten
+    :code $ quote $ defn add-ten (x) (+ x 10)
+  {}
+    :op :set-schema
+    :target |app.main/add-ten
+    :schema $ quote $ Fn Number (-> Number)
+"#;
+  let setup = run_calcit(&snapshot, &["edit", "apply", "--ops", setup_batch, "--verify"]);
+  assert_success(&setup, "setup add-ten");
+
+  let add_test = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "add-test",
+      "app.main/add-ten",
+      "basic",
+      "--input-format",
+      "cirru",
+      "--code",
+      "quote $ assert= (add-ten 5) 15",
+    ],
+  );
+  assert_success(&add_test, "attach :tests case to app.main/add-ten");
+
+  // 1. Passing edit: refactor `(+ x 10)` -> `(+ 10 x)` and verify with `--verify-tests`.
+  let pass_batch = r#"
+[]
+  {}
+    :op :set-def
+    :target |app.main/add-ten
+    :code $ quote $ defn add-ten (x) (+ 10 x)
+"#;
+  let pass_out = run_calcit(
+    &snapshot,
+    &["edit", "apply", "--ops", pass_batch, "--verify-tests", "--format", "json"],
+  );
+  assert_success(&pass_out, "edit apply --verify-tests (pass)");
+  let pass_json: serde_json::Value = serde_json::from_slice(&pass_out.stdout).expect("pass JSON");
+  assert_eq!(pass_json["verification"]["status"], "passed");
+  assert_eq!(pass_json["verification"]["mode"], "check+tests");
+  assert_eq!(pass_json["verification"]["tests"]["selected"], 1);
+  assert_eq!(pass_json["verification"]["tests"]["executed"], 1);
+  assert_eq!(pass_json["verification"]["tests"]["passed"], 1);
+  assert_eq!(pass_json["verification"]["tests"]["failed"], 0);
+
+  let before_fail_bytes = fs::read(&snapshot).expect("read snapshot before failing test edit");
+
+  // 2. Failing edit: break the logic (`+ 99 x`) while keeping types valid -> `--verify-tests` rolls back!
+  let fail_batch = r#"
+[]
+  {}
+    :op :set-def
+    :target |app.main/add-ten
+    :code $ quote $ defn add-ten (x) (+ 99 x)
+"#;
+  let fail_out = run_calcit(
+    &snapshot,
+    &["edit", "apply", "--ops", fail_batch, "--verify-tests", "--format", "json"],
+  );
+  assert!(
+    !fail_out.status.success(),
+    "edit apply --verify-tests must fail when an affected test fails"
+  );
+  let fail_json: serde_json::Value = serde_json::from_slice(&fail_out.stdout).expect("fail JSON");
+  assert_eq!(fail_json["ok"], false);
+  assert_eq!(fail_json["code"], "E_APPLY_VERIFY_FAILED");
+  assert_eq!(fail_json["rolled_back"], true);
+  assert_eq!(fail_json["verification"]["status"], "failed");
+  assert_eq!(fail_json["verification"]["mode"], "check+tests");
+  assert_eq!(fail_json["verification"]["tests"]["failed"], 1);
+  assert!(
+    fail_json["diagnostics"].as_array().is_some_and(|diags| diags
+      .iter()
+      .any(|d| d["code"] == "E_APPLY_VERIFY_TEST_FAILED" && d["phase"] == "test")),
+    "expected E_APPLY_VERIFY_TEST_FAILED diagnostic: {fail_json}"
+  );
+  assert_eq!(
+    fs::read(&snapshot).expect("read snapshot after test failure rollback"),
+    before_fail_bytes,
+    "failed --verify-tests must leave calcit.cirru byte-for-byte unchanged"
+  );
+}

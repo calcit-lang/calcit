@@ -279,11 +279,17 @@ Cirru EDN 示例（代码节点直接写 `quote ...`，无需二次转义）：
 # 预检并读取 :previous-revision、预期 :new-revision 与 :scoped-revision（不写盘）。
 calcit edit apply --file batch.cirru --dry-run --format edn
 
-# 携带乐观锁守卫正式提交（支持整文件 md5:... 与定义粒度 scope:...）。
-calcit edit apply --file batch.cirru --expected-revision 'md5:...' --format edn
+# 预检并在内存中运行类型/预处理检查（不写盘）。
+calcit edit apply --file batch.cirru --dry-run --verify --format edn
+
+# 携带乐观锁守卫正式提交，并在写盘前运行内存类型检查（失败自动回滚不改盘）。
+calcit edit apply --file batch.cirru --expected-revision 'md5:...' --verify --format edn
+
+# 同时对受影响定义运行附带的 :tests（隐含 --verify，任一失败均自动回滚）。
+calcit edit apply --file batch.cirru --verify-tests --format edn
 ```
 
-`--format edn`（推荐）与 `--format json`（兼容）输出语义等价的结构化结果，包含 `command`（`edit.apply`）、`dry-run`、`changed`、`previous-revision`、`new-revision`、`scoped-revision`、`applied-count` 与每条操作的摘要；失败时以非零状态退出并在结构化输出中附带 `code`、`index` 等诊断字段。
+`--format edn`（推荐）与 `--format json`（兼容）输出语义等价的结构化结果，包含 `command`（`edit.apply`）、`dry-run`、`changed`、`previous-revision`、`new-revision`、`scoped-revision`、`applied-count` 与每条操作的摘要；启用 `--verify` / `--verify-tests` 时还会附带 `verification`（含 `status`、`mode`、`checked-targets`、`error-count`、`warning-count`、`tests`、`diagnostics`）。校验或操作失败时以非零状态退出、不修改磁盘文件，并在同一结构化输出中附带 `code`（如 `E_APPLY_VERIFY_FAILED`）、`rolled-back`（`true`）与 `diagnostics` / `verification` 字段。
 
 ### Atomic Transactions
 

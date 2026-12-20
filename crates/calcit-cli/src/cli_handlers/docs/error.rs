@@ -687,6 +687,18 @@ pub(super) fn guidance_for_stem(stem: &str) -> Option<DiagnosticGuidance> {
       "Preview with `--dry-run` and verify the mutated definitions produce valid Cirru syntax.",
       "run/edit-tree.md",
     ),
+    "APPLY_VERIFY_FAILED" => g(
+      "In-memory verification (`--verify` / `--verify-tests`) failed for `calcit edit apply`; the batch was rolled back.",
+      "Preprocess/type checking or affected definition `:tests` reported errors against the mutated in-memory Snapshot.",
+      "Inspect the structured `:diagnostics` / `:verification` report, fix the batch operations, and retry `calcit edit apply --verify`.",
+      "run/edit-tree.md",
+    ),
+    "APPLY_VERIFY_TEST_FAILED" => g(
+      "An affected definition-attached `:tests` case failed during `calcit edit apply --verify-tests`.",
+      "The mutated in-memory Snapshot caused a test attached to or depending on a modified definition to fail.",
+      "Review the failing test diagnostic in `:verification`, fix the edit or test, and retry `calcit edit apply --verify-tests`.",
+      "run/edit-tree.md",
+    ),
     "REVISION_MISMATCH" => g(
       "The Snapshot revision changed before `calcit edit apply` committed its batch.",
       "The `--expected-revision` guard did not match the current `calcit.cirru` content revision (or a concurrent edit occurred).",
