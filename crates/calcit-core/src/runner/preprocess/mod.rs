@@ -1202,7 +1202,12 @@ fn preprocess_expr_unguarded(
       let resolved = match runner::parse_ns_def(def) {
         Some((ns_alias, def_part)) => {
           if ns_alias.as_ref() == calcit::CORE_NS
-            && let Some(err) = removed_surface_syntax_error(def_part.as_ref(), expr, call_stack)
+            && let Some(err) = removed_surface_syntax_error(
+              def_part.as_ref(),
+              if info.at_ns.is_empty() { file_ns } else { info.at_ns.as_ref() },
+              expr,
+              call_stack,
+            )
           {
             Err(err)
           } else if &*ns_alias == "js" {
@@ -1323,7 +1328,12 @@ fn preprocess_expr_unguarded(
               );
             }
             if target_ns.as_ref() == calcit::CORE_NS
-              && let Some(err) = removed_surface_syntax_error(def_part.as_ref(), expr, call_stack)
+              && let Some(err) = removed_surface_syntax_error(
+                def_part.as_ref(),
+                if info.at_ns.is_empty() { file_ns } else { info.at_ns.as_ref() },
+                expr,
+                call_stack,
+              )
             {
               return Err(err);
             }
@@ -1506,7 +1516,12 @@ fn preprocess_expr_unguarded(
               // referred to another namespace/def
               Some(target_ns) => {
                 if target_ns.as_ref() == calcit::CORE_NS
-                  && let Some(err) = removed_surface_syntax_error(def.as_ref(), expr, call_stack)
+                  && let Some(err) = removed_surface_syntax_error(
+                    def.as_ref(),
+                    if def_ns.is_empty() { file_ns } else { def_ns.as_ref() },
+                    expr,
+                    call_stack,
+                  )
                 {
                   return Err(err);
                 }
@@ -1569,7 +1584,12 @@ fn preprocess_expr_unguarded(
                   }
                   names.sort_unstable();
                   let node_location = NodeLocation::new(def_ns.to_owned(), at_def.to_owned(), location.to_owned().unwrap_or_default());
-                  if let Some(err) = removed_surface_syntax_error(def.as_ref(), expr, call_stack) {
+                  if let Some(err) = removed_surface_syntax_error(
+                    def.as_ref(),
+                    if def_ns.is_empty() { file_ns } else { def_ns.as_ref() },
+                    expr,
+                    call_stack,
+                  ) {
                     return Err(err);
                   } else if let Some(migration) = removed_data_api_migration(def) {
                     gen_check_warning_with_location_code(
@@ -1751,23 +1771,30 @@ fn current_compiling_def_name(file_ns: &str) -> Arc<str> {
   })
 }
 
-fn removed_surface_syntax_error(name: &str, expr: &Calcit, call_stack: &CallStackList) -> Option<CalcitErr> {
+fn removed_surface_syntax_error(name: &str, source_ns: &str, expr: &Calcit, call_stack: &CallStackList) -> Option<CalcitErr> {
   match name {
     "tag-match" => Some(removed_tag_match_error(expr, call_stack)),
     "eval" => Some(removed_runtime_eval_error(expr, call_stack)),
-    calcit::LEGACY_HINT_FN_SYNTAX_NAME => Some(removed_hint_fn_error(expr, call_stack)),
+    calcit::LEGACY_HINT_FN_SYNTAX_NAME => Some(removed_hint_fn_error(source_ns, expr, call_stack)),
     _ => None,
   }
 }
 
-fn removed_hint_fn_error(expr: &Calcit, call_stack: &CallStackList) -> CalcitErr {
-  CalcitErr::use_msg_stack_location_with_code(
-    CalcitErrKind::Syntax,
-    "`hint-fn` was retired in 0.69.0; migrate to `fn-type` (e.g. `fn-type $ Fn …` or `fn-type Async`), or run `calcit edit format` to rewrite the Snapshot",
-    "E_REMOVED_SYNTAX",
-    call_stack,
-    expr.get_location(),
-  )
+/// True when `source_ns` belongs to a loaded dependency module rather than the
+/// current project's own namespaces (or `calcit.core`).
+fn is_dependency_module_namespace(source_ns: &str) -> bool {
+  !should_emit_project_source_lint(source_ns) && source_ns != calcit::CORE_NS
+}
+
+fn removed_hint_fn_error(source_ns: &str, expr: &Calcit, call_stack: &CallStackList) -> CalcitErr {
+  let msg = if is_dependency_module_namespace(source_ns) {
+    format!(
+      "`hint-fn` was retired in 0.69.0; this definition comes from a dependency module (`{source_ns}`); run `caps` or update `deps.cirru` to refresh `.calcit/modules`"
+    )
+  } else {
+    "`hint-fn` was retired in 0.69.0; migrate to `fn-type` (e.g. `fn-type $ Fn …` or `fn-type Async`), or run `calcit edit format` to rewrite the Snapshot".to_owned()
+  };
+  CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Syntax, msg, "E_REMOVED_SYNTAX", call_stack, expr.get_location())
 }
 
 fn removed_tag_match_error(expr: &Calcit, call_stack: &CallStackList) -> CalcitErr {

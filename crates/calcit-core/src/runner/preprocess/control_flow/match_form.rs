@@ -40,6 +40,15 @@ pub(in crate::runner::preprocess) fn resolve_enum_type_for_match(
   }
 }
 
+fn format_enum_variant_tags(enum_def: &calcit::CalcitEnumDef) -> String {
+  enum_def
+    .variants()
+    .iter()
+    .map(|variant| format!(":{}", variant.tag.ref_str()))
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
 fn is_match_wildcard(pattern: &Calcit) -> bool {
   matches!(
     pattern,
@@ -165,22 +174,6 @@ pub(in crate::runner::preprocess) fn process_match(
     // `&let` / `if` chain forwards the offer to each branch body in Check mode.
     return union_types::lower_union_match(&union_def, &value_form, args, ctx, &mut phase, expected);
   }
-  if union_types::has_type_pattern(args) {
-    return Err(CalcitErr::use_msg_stack_location_with_code(
-      CalcitErrKind::Type,
-      format!(
-        "type patterns such as `(String s)` need a value whose static type is a defunion; this value has type {}",
-        inferred_match_type
-          .as_deref()
-          .map(|annotation| annotation.to_brief_string())
-          .unwrap_or_else(|| "unknown".to_owned())
-      ),
-      "E_MATCH_SHAPE",
-      ctx.call_stack,
-      args.first().and_then(|value| value.get_location()),
-    ));
-  }
-  let explicitly_open_match = explicit_open::reads_explicitly_open_local(&value_form);
   let resolve_match_enum =
     |annotation: &Arc<CalcitTypeAnnotation>| -> Option<(calcit::CalcitEnumDef, Arc<Vec<Arc<CalcitTypeAnnotation>>>)> {
       let qualified = match annotation.as_ref() {
@@ -209,6 +202,31 @@ pub(in crate::runner::preprocess) fn process_match(
     };
   let enum_match = inferred_match_type.as_ref().and_then(resolve_match_enum);
   let enum_def = enum_match.as_ref().map(|(enum_def, _)| enum_def);
+  if union_types::has_type_pattern(args) {
+    let variant_hint = enum_def
+      .filter(|def| !def.variants().is_empty())
+      .map(|def| {
+        format!(
+          "; use a tag pattern matching one of its variants: {}",
+          format_enum_variant_tags(def)
+        )
+      })
+      .unwrap_or_default();
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!(
+        "type patterns such as `(String s)` need a value whose static type is a defunion; this value has type {}{variant_hint}",
+        inferred_match_type
+          .as_deref()
+          .map(|annotation| annotation.to_brief_string())
+          .unwrap_or_else(|| "unknown".to_owned())
+      ),
+      "E_MATCH_SHAPE",
+      ctx.call_stack,
+      args.first().and_then(|value| value.get_location()),
+    ));
+  }
+  let explicitly_open_match = explicit_open::reads_explicitly_open_local(&value_form);
   let mut enum_bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
   if let Some((enum_def, applied_args)) = enum_match.as_ref() {
     for (name, applied) in enum_def.generics().iter().zip(applied_args.iter()) {
@@ -284,10 +302,14 @@ pub(in crate::runner::preprocess) fn process_match(
         let pat_tag = match &pat_xs[0] {
           Calcit::Tag(t) => t.ref_str(),
           other => {
+            let variant_hint = enum_def
+              .filter(|def| !def.variants().is_empty())
+              .map(|def| format!("; valid variants: {}", format_enum_variant_tags(def)))
+              .unwrap_or_default();
             return Err(
               CalcitErr::use_msg_stack_location(
                 CalcitErrKind::Syntax,
-                format!("match pattern expected a tag as first element, got: {other}"),
+                format!("match pattern expected a tag as first element, got: {other}{variant_hint}"),
                 ctx.call_stack,
                 other.get_location(),
               )
@@ -434,10 +456,14 @@ pub(in crate::runner::preprocess) fn process_match(
         ])));
       }
       other => {
+        let variant_hint = enum_def
+          .filter(|def| !def.variants().is_empty())
+          .map(|def| format!("; valid variants: {}", format_enum_variant_tags(def)))
+          .unwrap_or_default();
         return Err(
           CalcitErr::use_msg_stack_location(
             CalcitErrKind::Syntax,
-            format!("match pattern expected (:tag ...) or _, got: {other}"),
+            format!("match pattern expected (:tag ...) or _, got: {other}{variant_hint}"),
             ctx.call_stack,
             other.get_location(),
           )

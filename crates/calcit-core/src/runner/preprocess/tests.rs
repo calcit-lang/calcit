@@ -13412,6 +13412,93 @@ fn retired_hint_fn_alias_fails_with_e_removed_syntax_while_preserving_locals_and
 }
 
 #[test]
+fn retired_hint_fn_in_dependency_module_suggests_refreshing_deps() {
+  let _guard = program::lock_program_test_state();
+
+  let raw = r#"{} (:package |hint-fn-dep-test)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            dep.legacy/helper 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'local-legacy $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn local-legacy (x)
+            hint-fn $ Fn Number (-> Number)
+            , x
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+          :require
+            dep.legacy :as dep.legacy
+    'dep.legacy $ %{} 'FileEntry
+      :defs $ {}
+        'helper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn helper (x)
+            hint-fn $ Fn Number (-> Number)
+            , x
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns dep.legacy
+"#;
+
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  let parsed = cirru_edn::parse(raw).expect("parse snapshot");
+  let app = crate::snapshot::load_snapshot_data(&parsed, "hint-fn-dep.cirru").expect("load snapshot");
+  for (k, v) in app.files {
+    snap.files.insert(k, v);
+  }
+  // Only `app.main` belongs to the project; `dep.legacy` simulates a dependency in `.calcit/modules`.
+  set_project_namespaces(&HashSet::from(["app.main".to_owned()]));
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+
+  let dep_warnings = RefCell::new(vec![]);
+  let dep_err =
+    ensure_ns_def_compiled("app.main", "main!", &dep_warnings, &CallStackList::default()).expect_err("dependency hint-fn must fail");
+  assert_eq!(dep_err.code(), Some("E_REMOVED_SYNTAX"), "err: {dep_err}");
+  assert!(
+    dep_err.msg.contains("dep.legacy")
+      && dep_err.msg.contains("caps")
+      && dep_err.msg.contains("deps.cirru")
+      && dep_err.msg.contains(".calcit/modules"),
+    "dependency E_REMOVED_SYNTAX should suggest refreshing deps, got: {}",
+    dep_err.msg
+  );
+  assert!(
+    !dep_err.msg.contains("calcit edit format"),
+    "dependency E_REMOVED_SYNTAX should not suggest running calcit edit format on project Snapshot, got: {}",
+    dep_err.msg
+  );
+
+  let local_warnings = RefCell::new(vec![]);
+  let local_err = ensure_ns_def_compiled("app.main", "local-legacy", &local_warnings, &CallStackList::default())
+    .expect_err("project hint-fn must fail");
+  assert_eq!(local_err.code(), Some("E_REMOVED_SYNTAX"), "err: {local_err}");
+  assert!(
+    local_err.msg.contains("fn-type") && local_err.msg.contains("calcit edit format"),
+    "project E_REMOVED_SYNTAX should suggest fn-type and calcit edit format, got: {}",
+    local_err.msg
+  );
+  assert!(
+    !local_err.msg.contains(".calcit/modules"),
+    "project E_REMOVED_SYNTAX must not mention .calcit/modules, got: {}",
+    local_err.msg
+  );
+}
+
+#[test]
 fn cond_exhaustiveness_rejects_missing_true_and_else_aliases_while_allowing_true_fallbacks() {
   let _guard = lock_preprocess_test_state();
 
