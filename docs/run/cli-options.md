@@ -173,7 +173,12 @@ calcit --disable-stack
 ```bash
 calcit calcit.cirru js --emit-path dist/
 calcit calcit.cirru js --check-only
+calcit calcit.cirru js --check-only --all-defs
+calcit calcit.cirru js --check-only --all-defs --summary-only --format edn
+calcit calcit.cirru js --check-only --keep-going --root-cause-only --include-schemas --format json
 ```
+
+`calcit <snapshot> js --check-only` 同时支持与直接 `--check-only` 一致的批量诊断与格式化参数：`--all-defs`、`--keep-going`、`--summary-only`、`--failures-only`、`--root-cause-only`、`--include-schemas` 与 `--format human|edn|json`（这些诊断参数均要求同时传入 `--check-only`，未传 `--check-only` 时会明确报错）。
 
 **--emit-path**: 指定生成的 JavaScript ES Module 输出目录（默认 `js-out/`）：
 
@@ -274,7 +279,7 @@ envelope，Calcit 自动化优先使用 Cirru EDN，只有 JSON-only consumer �
 | `calcit <snapshot>` / `js`（运行与 codegen） | 从 `:init-fn` 起按调用实际预处理（执行前完成入口证明预检） | 不检查 |
 | `--check-only` | `:init-fn` 与 `:reload-fn` 的静态可达闭包，遇到第一个阻断错误即停止；对静态核心纯净入口同时运行 `TypedProgram` + `CoreLint`（JS 入口同时执行 JS 目标预演） | 不检查 |
 | `--check-only --keep-going` | 同一可达闭包，按依赖顺序逐 definition 收集 | 不检查 |
-| `--check-only --all-defs` | 可达闭包，加上项目命名空间中的全部 definition；依赖库仍只检查被项目 definition 引用到的部分 | 检查 |
+| `--check-only --all-defs`（含 `js --check-only --all-defs`） | 可达闭包，加上项目命名空间中的全部 definition；依赖库仍只检查被项目 definition 引用到的部分 | 检查 |
 | `calcit test` | 项目命名空间中带 `:tests` 的 definition，只预处理并执行被选中的测试 | 只覆盖有 `:tests` 的定义 |
 | `--check-only --ns <ns>` | 所选命名空间的全部 definition，默认需要 entry 声明 `:target`；加 `--static-core` 可跨端检查纯静态核心而无需 entry `:target`；`--deps` 才允许依赖命名空间 | 检查（仅所选命名空间） |
 | `--check-only --static-core` | 在当前检查范围（可达闭包、`--all-defs` 或 `--ns`）内强制执行 Static Portable Core 规则，拦截 JS/WASI/Native 宿主边界、未收口 `Dynamic` 与运行时反射；直接入口检查同时执行 `TypedProgram` Static Core 审计与 `CoreLint` | 按所选范围检查 |
@@ -286,7 +291,7 @@ envelope，Calcit 自动化优先使用 Cirru EDN，只有 JSON-only consumer �
 `--all-defs` 是 `--check-only` 的范围选项，不是新命令，也不改变运行时的激活语义：它只扩大检查范围，
 不执行任何 definition，也不让未引用的定义进入运行或代码生成。它与 `--keep-going` 使用同一套结构化报告
 （`--format` 可用，报告中的 `scope` 为 `all-defs`；默认范围为 `reachable`），因此隐含 keep-going，
-不能与 `--incremental` 或子命令组合。
+不能与 `--incremental` 或除 `js` 外的其他子命令组合。
 
 ```bash
 calcit calcit.cirru --check-only --all-defs
@@ -312,7 +317,7 @@ calcit calcit.cirru --check-only --all-defs --root-cause-only --format edn
 calcit calcit.cirru --check-only --all-defs --summary-only --root-cause-only --format json
 ```
 
-该选项只保留根因 `failed` 定义（省略 `passed`、`blocked` 与 `cascaded` 行；若无独立 `failed` 而仅有 `cascaded` 时保留 `cascaded` 避免空报告），同时保留完整的 `summary` 计数、advisory 与非零退出码；结构化输出新增 `root_cause_only`（EDN 为 `:root-cause-only`）、`suppressed_downstream`（被折叠的下游定义数，EDN 为 `:suppressed-downstream`）以及按 `(code, message, hint)` 聚合的 `root_cause_groups`（EDN 为 `:root-cause-groups`，保留出现次数与全部 `definition` / `path` 位置）。需要查看完整依赖链和下游诊断时，去掉 `--root-cause-only` 重跑。它要求直接 `--check-only` 配合 `--all-defs` 或 `--keep-going`，不适用于 `--ns`。
+该选项只保留根因 `failed` 定义（省略 `passed`、`blocked` 与 `cascaded` 行；若无独立 `failed` 而仅有 `cascaded` 时保留 `cascaded` 避免空报告），同时保留完整的 `summary` 计数、advisory 与非零退出码；结构化输出新增 `root_cause_only`（EDN 为 `:root-cause-only`）、`suppressed_downstream`（被折叠的下游定义数，EDN 为 `:suppressed-downstream`）以及按 `(code, message, hint)` 聚合的 `root_cause_groups`（EDN 为 `:root-cause-groups`，保留出现次数与全部 `definition` / `path` 位置）。需要查看完整依赖链和下游诊断时，去掉 `--root-cause-only` 重跑。它要求 `--check-only`（含 `js --check-only`）配合 `--all-defs` 或 `--keep-going`，不适用于 `--ns`。
 
 若希望在单次检查报告中直接获取调用点片段以及调用者、被调符号的紧凑签名，可额外传入 `--include-schemas`（可与 `--root-cause-only`、`--summary-only` 组合，支持 `human`、`edn`、`json`）：
 
@@ -321,7 +326,7 @@ calcit calcit.cirru --check-only --all-defs --root-cause-only --include-schemas 
 calcit calcit.cirru --check-only --all-defs --root-cause-only --include-schemas --format json
 ```
 
-该选项在每条诊断上附带紧凑的 `snippet`（调用点 Cirru 片段）、`caller` 与 `callee` 符号键，并在报告顶层附带去重排序的 `schemas` 表（EDN 为 `:schemas`，每项为 `symbol` 与单行规范 `schema`），同时标记 `include_schemas: true`（EDN 为 `:include-schemas true`）；未传该选项时输出保持原样不变。它同样要求直接 `--check-only` 配合 `--all-defs` 或 `--keep-going`，不适用于 `--ns`。
+该选项在每条诊断上附带紧凑的 `snippet`（调用点 Cirru 片段）、`caller` 与 `callee` 符号键，并在报告顶层附带去重排序的 `schemas` 表（EDN 为 `:schemas`，每项为 `symbol` 与单行规范 `schema`），同时标记 `include_schemas: true`（EDN 为 `:include-schemas true`）；未传该选项时输出保持原样不变。它同样要求 `--check-only`（含 `js --check-only`）配合 `--all-defs` 或 `--keep-going`，不适用于 `--ns`。
 
 每个 definition 独立得出结论：根集合按命名空间与定义名排序，依赖图按强连通分量的依赖顺序检查，
 已确认失败的依赖让调用者标记为 `blocked`。因此结果与 Snapshot 中的定义顺序、命名空间加载顺序、其他无关 definition

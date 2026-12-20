@@ -43,7 +43,7 @@ leads_to:
 - **受检读取**：`xs .get 0`、`xs .first`、`xs .last`（均返回 `Option<T>`）、`xs .len`
 - **判定**：`xs .contains-index? i`（检查下标越界）、`xs .includes? val`（检查成员存在）
 - **更新拼接**：`xs .append v`、`prepend xs v`、`assoc xs i v`、`dissoc xs i`、`xs .concat ys`
-- **转换聚合**：`.map`、`.filter`、`.find-map`、`.partition`、`.chunks`、`.zip`、`.unzip`、`.enumerate`、`.frequencies`、`.distinct`、`.take-while`、`.drop-while`、`.fold`、`fold-while`、`zip-with`、`group-by`、`&list:sort-by`
+- **转换聚合**：`.map`、`.filter`、`.find-map`、`.partition`、`.chunks`、`.windows`、`.split-at`、`.zip`、`.unzip`、`.enumerate`、`.frequencies`、`.distinct`、`.dedup`、`.min-by`、`.max-by`、`.take-while`、`.drop-while`、`.fold`、`fold-while`、`zip-with`、`group-by`、`&list:sort-by`
 
 ## 1. 构造、受检读取与成员判定
 
@@ -131,7 +131,7 @@ let
 
 ## 5. `zip-with`、组合辅助方法与集合互转
 
-`List` 提供 `.chunks`、`.zip`、`.unzip`、`.enumerate`、`.find-map`、`.partition`、`.frequencies`、`.distinct`、`.take-while`、`.drop-while` 等组合方法；`zip-with` 按位置组合两个列表（对同长度同构 `Tuple` 保留定长元组类型）：
+`List` 提供 `.chunks`、`.windows`、`.split-at`、`.zip`、`.unzip`、`.enumerate`、`.find-map`、`.partition`、`.frequencies`、`.distinct`、`.dedup`、`.min-by`、`.max-by`、`.take-while`、`.drop-while` 等组合方法；`zip-with` 按位置组合两个列表（对同长度同构 `Tuple` 保留定长元组类型）：
 
 ```cirru
 let
@@ -157,6 +157,13 @@ let
     .take-while ([] 1 2 3 1) $ fn (x) (< x 3)
   assert= ([] 3 1)
     .drop-while ([] 1 2 3 1) $ fn (x) (< x 3)
+  assert= (Some |a)
+    .min-by ([] |ccc |a |bb) $ fn (s) (&str:count s)
+  assert= (Some |ccc)
+    .max-by ([] |a |ccc |bb) $ fn (s) (&str:count s)
+  assert= ([] ([] 1 2) ([] 3 4)) (.split-at ([] 1 2 3 4) 2)
+  assert= ([] ([] 1 2) ([] 2 3) ([] 3 4)) (.windows ([] 1 2 3 4) 2)
+  assert= ([] 1 2 1 3) (.dedup $ [] 1 1 2 2 1 3 3)
 ```
 
 ## 复杂度与限制

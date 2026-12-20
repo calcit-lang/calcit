@@ -20,13 +20,13 @@ parent: core/features
 ## 快速速查 (Quick Recipes)
 
 - **构造**：`{} (:a 1) (:b 2)`、`foldl pairs ({}) $ fn (acc pair) ...`
-- **读取与判定**：`m .get k`（返回 `Option<V>`）、`m .contains-key? k`、`m .contains-value? v`
+- **读取与判定**：`m .get k`（返回 `Option<V>`）、`m .get-or k default`、`m .contains-key? k`、`m .contains-value? v`
 - **不可变更新**：`assoc m k v`、`dissoc m k`、`merge m1 m2`、`m1 .merge-with m2 f`、`update m k f`
-- **保类型转换**：`.map-values`、`.filter-values`、`.map-keys`、`.filter-keys`、`.pick`、`.omit`、`filter-map-kv`（返回新 `Map`）、`map-list-kv`（返回 `List<U>`）、`keys`、`distinct-values`、`to-pairs`
+- **保类型转换**：`.map-values`、`.filter-values`、`.map-keys`、`.filter-keys`、`.pick`、`.omit`、`.invert`、`filter-map-kv`（返回新 `Map`）、`map-list-kv`（返回 `List<U>`）、`keys`、`distinct-values`、`to-pairs`
 
 ## 1. 构造、单键读取与默认值终点
 
-`.get` 返回 `Option<V>`；需要默认值时接 `.unwrap-or`，需要区分缺失时用 `match` 或 `if-let`：
+`.get` 返回 `Option<V>`；需要默认值时可用 `.get-or` 或接 `.unwrap-or`，需要区分缺失时用 `match` 或 `if-let`：
 
 ```cirru
 let
@@ -36,6 +36,8 @@ let
   assert= (Some 8080) (cfg .get :port)
   assert= None $ cfg .get :missing
   assert= 3000 $ .unwrap-or (cfg .get :timeout) 3000
+  assert= 3000 $ cfg .get-or :timeout 3000
+  assert= 8080 $ cfg .get-or :port 3000
   assert= true $ cfg .contains-key? :host
   assert= true $ cfg .contains-value? 8080
   assert= 9000 $ .unwrap-or (cfg3 .get :port) 0
@@ -67,7 +69,7 @@ let
 
 ## 3. 保类型键值转换与子集投影
 
-- 常见单维转换与合并可直接使用 `Map` 方法：`.map-values`、`.filter-values`、`.map-keys`、`.filter-keys`、`.merge-with`、`.pick`、`.omit`。
+- 常见单维转换与合并可直接使用 `Map` 方法：`.map-values`、`.filter-values`、`.map-keys`、`.filter-keys`、`.merge-with`、`.pick`、`.omit`、`.invert`。
 - 同时改写键与值并过滤时使用 `filter-map-kv`（回调返回 `MapEntryDecision :keep k2 v2` 或 `MapEntryDecision :drop`，旧 `map-kv` 已移除）。
 - 结果收集为 `List<U>` 时使用 `map-list-kv`（迭代顺序不作语义承诺，展示时请 `sort`）。
 
@@ -97,6 +99,7 @@ let
   assert= ({} (:a 1) (:b 5) (:c 4)) merged
   assert= ({} (:alice 92) (:carol 85)) (.pick scores $ [] :alice :carol :missing)
   assert= ({} (:alice 92) (:carol 85)) (.omit scores $ [] :bob)
+  assert= ({} (1 :a) (2 :b)) (.invert $ {} (:a 1) (:b 2))
 ```
 
 ## 4. 键值对构造与词频统计
