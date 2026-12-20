@@ -1,6 +1,6 @@
 {
   "name": "@calcit/procs",
-  "version": "0.69.6",
+  "version": "0.69.7",
   "main": "./lib/calcit.procs.mjs",
   "files": [
     "lib/",
