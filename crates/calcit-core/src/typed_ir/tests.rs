@@ -3460,3 +3460,297 @@ fn js_promise_rejects_wrong_awaited_type_static_core_and_native_target() {
   crate::program::configure_entry_feature_policy(&prev_policy);
   *crate::program::PROGRAM_CODE_DATA.write().expect("restore program") = prev;
 }
+
+#[test]
+fn to_js_dict_lowers_to_typed_js_dict_encode_and_passes_js_core_lint() {
+  use crate::calcit::js_dict_plan::JsDictEncodeNode;
+
+  let snapshot = r#"{} (:package |to-js-dict-typed-ir)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.gpu/main!) (:mode :js) (:reload-fn 'demo.gpu/main!) (:target :node)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.gpu
+    %{} 'FileEntry
+      :defs $ {}
+        'GpuDeviceHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal GpuDeviceHost (:target :node)
+            :label String
+          :examples $ []
+          :schema $ quote Trait
+        'TextureUsage $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct TextureUsage (:bits Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'TextureUsageScalar $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl TextureUsage JsDictScalar
+            .to-js-scalar $ fn (self)
+              fn-type $ Fn TextureUsage (-> Number)
+              :bits self
+          :examples $ []
+          :schema $ quote Impl
+        'TextureFormat $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum TextureFormat (:rgba8unorm) (:bgra8unorm)
+          :examples $ []
+          :schema $ quote EnumDef
+        'TextureFormatScalar $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl TextureFormat JsDictScalar
+            .to-js-scalar $ fn (self)
+              fn-type $ Fn TextureFormat (-> String)
+              match self
+                (:rgba8unorm) |rgba8unorm
+                (:bgra8unorm) |bgra8unorm
+          :examples $ []
+          :schema $ quote Impl
+        'Extent3D $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Extent3D
+            :width Number
+            :height Number
+            :depth-or-array-layers Number
+          :examples $ []
+          :schema $ quote StructDef
+        'TextureDesc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct TextureDesc
+            :label $ Option String
+            :size Extent3D
+            :mip-level-count $ Option Number
+            :format TextureFormat
+            :usage TextureUsage
+            :view-formats $ List TextureFormat
+            :device GpuDeviceHost
+            :raw-extra JsObject
+            :on-ready JsCallable
+          :examples $ []
+          :schema $ quote StructDef
+        'encode-desc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn encode-desc (desc)
+            to-js-dict desc
+          :examples $ []
+          :schema $ quote $ Fn TextureDesc (-> JsObject) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ encode-desc
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.gpu
+"#;
+  let _guard = crate::program::lock_program_test_state();
+  let edn = cirru_edn::parse(snapshot).expect("parse to-js-dict snapshot");
+  let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load to-js-dict snapshot");
+  let core = crate::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let prev = crate::program::PROGRAM_CODE_DATA.read().expect("read program").clone();
+  {
+    let mut prgm = crate::program::PROGRAM_CODE_DATA.write().expect("write program");
+    *prgm = crate::program::extract_program_data(&snap).expect("extract program");
+  }
+  let warnings = std::cell::RefCell::new(vec![]);
+  let call_stack = crate::call_stack::CallStackList::default();
+  let typed_result = (|| -> Result<TypedProgram, String> {
+    crate::runner::preprocess::ensure_ns_def_compiled("demo.gpu", "main!", &warnings, &call_stack).map_err(|err| err.msg)?;
+    let compiled = crate::program::clone_compiled_program_snapshot().expect("clone compiled");
+    let ns_set = HashSet::from(["demo.gpu".to_owned()]);
+    lower_compiled_program(&compiled, Some(&ns_set))
+  })();
+  *crate::program::PROGRAM_CODE_DATA.write().expect("restore program") = prev;
+
+  let typed = typed_result.expect("lower to-js-dict typed program");
+  let demo = typed.modules.get("demo.gpu").expect("demo.gpu module");
+  let enc_def = demo.defs.get("encode-desc").expect("encode-desc def");
+  let TypedDefKind::Function(enc_fn) = &enc_def.kind else {
+    panic!("expected function def");
+  };
+  let TypedExprKind::JsHostBoundary(TypedJsHostOp::JsDictEncode { plan, .. }) = &enc_fn.body[0].kind else {
+    panic!("expected TypedJsHostOp::JsDictEncode, got: {:?}", enc_fn.body[0].kind);
+  };
+  let JsDictEncodeNode::Struct { fields, .. } = &plan.nodes[plan.root] else {
+    panic!("expected Struct root node");
+  };
+  let js_keys: Vec<&str> = fields.iter().map(|f| f.js_key.as_ref()).collect();
+  assert_eq!(
+    js_keys,
+    vec![
+      "device",
+      "format",
+      "label",
+      "mipLevelCount",
+      "onReady",
+      "rawExtra",
+      "size",
+      "usage",
+      "viewFormats"
+    ]
+  );
+  let field_node = |key: &str| {
+    let f = fields.iter().find(|f| f.js_key.as_ref() == key).expect("field present");
+    &plan.nodes[f.value_node]
+  };
+  assert!(matches!(field_node("label"), JsDictEncodeNode::Option { .. }));
+  assert!(matches!(field_node("size"), JsDictEncodeNode::Struct { .. }));
+  assert!(matches!(field_node("format"), JsDictEncodeNode::ScalarTrait { .. }));
+  assert!(matches!(field_node("usage"), JsDictEncodeNode::ScalarTrait { .. }));
+  assert!(matches!(field_node("viewFormats"), JsDictEncodeNode::List { .. }));
+  assert!(matches!(field_node("device"), JsDictEncodeNode::Passthrough));
+  assert!(matches!(field_node("rawExtra"), JsDictEncodeNode::Passthrough));
+  assert!(matches!(field_node("onReady"), JsDictEncodeNode::Passthrough));
+
+  // Pure static-core audit and portable CoreLint must reject JsDictEncode.
+  assert!(
+    !audit_static_core_ir(&typed).is_clean_static_core(),
+    "static-core audit must reject to-js-dict"
+  );
+  let portable_errs = crate::typed_ir_lint::verify_typed_program(&typed).expect_err("portable CoreLint must reject to-js-dict");
+  assert!(
+    portable_errs
+      .iter()
+      .any(|e| e.owner == "demo.gpu/encode-desc" && e.kind == crate::typed_ir_lint::CoreLintErrorKind::JsHostBoundary),
+    "expected JsHostBoundary error on encode-desc, got: {portable_errs:?}"
+  );
+
+  // Authorized JS-target audit and CoreLint must accept JsDictEncode.
+  assert!(
+    audit_typed_js_target_ir(&typed).is_clean_static_core(),
+    "JS target audit must accept authorized to-js-dict"
+  );
+  let (_lint_report, js_errs) = crate::typed_ir_lint::lint_typed_program_for_js(&typed);
+  assert!(js_errs.is_empty(), "JS target CoreLint must accept to-js-dict, got: {js_errs:?}");
+}
+
+#[test]
+fn to_js_dict_rejects_missing_js_ffi_and_invalid_field_types() {
+  fn compile_case(def_snippet: &str, target: &str) -> Result<(), crate::calcit::CalcitErr> {
+    let snapshot = format!(
+      r#"{{}} (:package |to-js-dict-reject)
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'demo.bad/probe) (:mode :js) (:reload-fn 'demo.bad/probe) (:target {target})
+      :feature-policy $ {{}} (:dynamic :allow) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}} $ 'demo.bad
+    %{{}} 'FileEntry
+      :defs $ {{}}
+        'PlainEnum $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defenum PlainEnum (:a) (:b)
+          :examples $ []
+          :schema $ quote EnumDef
+        'OkStruct $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct OkStruct (:x Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'BadDyn $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct BadDyn (:payload Dynamic)
+          :examples $ []
+          :schema $ quote StructDef
+        'BadFn $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct BadFn (:cb (Fn Number (-> Number)))
+          :examples $ []
+          :schema $ quote StructDef
+        'BadMap $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct BadMap (:m (Map String Number))
+          :examples $ []
+          :schema $ quote StructDef
+        'BadSet $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct BadSet (:s (Set String))
+          :examples $ []
+          :schema $ quote StructDef
+        'BadEnum $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct BadEnum (:e PlainEnum)
+          :examples $ []
+          :schema $ quote StructDef
+        'DupKeys $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct DupKeys (:foo-bar Number) (:fooBar Number)
+          :examples $ []
+          :schema $ quote StructDef
+{def_snippet}
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.bad
+"#
+    );
+    let _guard = crate::program::lock_program_test_state();
+    let edn = cirru_edn::parse(&snapshot).expect("parse reject snapshot");
+    let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load reject snapshot");
+    let core = crate::load_core_snapshot().expect("load core snapshot");
+    for (core_ns, file) in core.files {
+      snap.files.entry(core_ns).or_insert(file);
+    }
+    let prev = crate::program::PROGRAM_CODE_DATA.read().expect("read program").clone();
+    let prev_target = crate::program::active_entry_target();
+    {
+      let mut prgm = crate::program::PROGRAM_CODE_DATA.write().expect("write program");
+      *prgm = crate::program::extract_program_data(&snap).expect("extract program");
+    }
+    let entry_target = match target {
+      ":node" => Some(crate::snapshot::SnapshotTarget::Node),
+      ":native" => Some(crate::snapshot::SnapshotTarget::Native),
+      ":wasm" => Some(crate::snapshot::SnapshotTarget::Wasm),
+      _ => None,
+    };
+    crate::program::configure_entry_target(entry_target);
+    let warnings = std::cell::RefCell::new(vec![]);
+    let call_stack = crate::call_stack::CallStackList::default();
+    let res = crate::runner::preprocess::ensure_ns_def_compiled("demo.bad", "probe", &warnings, &call_stack).map(|_| ());
+    crate::program::configure_entry_target(prev_target);
+    *crate::program::PROGRAM_CODE_DATA.write().expect("restore program") = prev;
+    res
+  }
+
+  // 1. Missing :features :js-ffi
+  let err = compile_case(
+    r#"        'probe $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn probe (x) (to-js-dict x)
+          :examples $ []
+          :schema $ quote $ Fn OkStruct (-> JsObject)"#,
+    ":node",
+  )
+  .expect_err("missing :js-ffi must fail");
+  assert_eq!(err.code.as_deref(), Some("E_JS_FFI_FEATURE_REQUIRED"), "got: {err:?}");
+
+  // 2. Non-JS target (:native and :wasm)
+  for target in [":native", ":wasm"] {
+    let err = compile_case(
+      r#"        'probe $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn probe (x) (to-js-dict x)
+          :examples $ []
+          :schema $ quote $ Fn OkStruct (-> JsObject) (:features :js-ffi)"#,
+      target,
+    )
+    .expect_err("non-JS target must fail");
+    assert_eq!(err.code.as_deref(), Some("E_TARGET_MISMATCH"), "target {target} got: {err:?}");
+  }
+
+  // 3. Invalid field types & top-level non-struct & duplicate camelCase keys
+  let bad_cases = [
+    ("BadDyn", "dynamic"),
+    ("BadFn", "fn"),
+    ("BadMap", "map"),
+    ("BadSet", "set"),
+    ("BadEnum", "JsDictScalar"),
+    ("DupKeys", "fooBar"),
+    ("Number", "defstruct"),
+  ];
+  for (param_ty, expected_substr) in bad_cases {
+    let snippet = format!(
+      r#"        'probe $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn probe (x) (to-js-dict x)
+          :examples $ []
+          :schema $ quote $ Fn {param_ty} (-> JsObject) (:features :js-ffi)"#
+    );
+    let err = compile_case(&snippet, ":node").expect_err(&format!("to-js-dict must reject {param_ty}"));
+    assert_eq!(
+      err.code.as_deref(),
+      Some("E_JS_FFI_CONTRACT"),
+      "expected E_JS_FFI_CONTRACT for {param_ty}, got: {err:?}"
+    );
+    assert!(
+      err.msg.contains(expected_substr),
+      "expected `{expected_substr}` in diagnostic for {param_ty}, got: {}",
+      err.msg
+    );
+  }
+}

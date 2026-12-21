@@ -90,6 +90,9 @@ pub enum CalcitSyntax {
   /// Capture JavaScript host exceptions (sync throws, getter throws, async Promise rejections) as Result<T, String>.
   #[strum(serialize = "try-js")]
   TryJs,
+  /// Compile-time typed JS dictionary construction from a closed nominal defstruct (`to-js-dict value` -> `JsObject`).
+  #[strum(serialize = "to-js-dict")]
+  ToJsDict,
   /// Parse Cirru EDN and deeply validate/construct the declared closed type.
   #[strum(serialize = "parse-cirru-edn-as")]
   ParseCirruEdnAs,
@@ -201,6 +204,11 @@ impl CalcitSyntax {
               Arc::from("calcit.core/Result"),
               Arc::new(vec![Arc::clone(&value_t), Arc::clone(&string_t)]),
             )),
+          }),
+          ToJsDict => Some(SyntaxTypeSignature {
+            param_names: vec!["value"],
+            param_types: vec![Arc::clone(&value_t)],
+            return_type: Arc::new(CalcitTypeAnnotation::JsObject),
           }),
           Defref => Some(SyntaxTypeSignature {
             param_names: vec!["name", "init"],

@@ -29,8 +29,8 @@ use super::hof_specialize::{
 use super::js_ffi::{
   extract_external_traits_from_type, is_core_js_string_annotation, is_js_host_syntax_symbol, js_host_type_for_global,
   js_nullish_host_type, lookup_external_trait_field_type, lower_js_cast_expr, lower_js_method_expr, lower_js_module_import_ref,
-  lower_js_proc_expr, lower_js_syntax_symbol_call, lower_try_expr, lower_try_js_expr, resolve_external_js_property_name,
-  try_lower_core_js_ffi_import_call, try_lower_js_string_method_call,
+  lower_js_proc_expr, lower_js_syntax_symbol_call, lower_to_js_dict_expr, lower_try_expr, lower_try_js_expr,
+  resolve_external_js_property_name, try_lower_core_js_ffi_import_call, try_lower_js_string_method_call,
 };
 use super::lower_call::{
   build_adhoc_anonymous_enum_def, find_assert_type_for_local, infer_local_lambda_fn_schema_from_calls,
@@ -822,6 +822,7 @@ fn lower_list_expr(
     Calcit::Syntax(CalcitSyntax::JsCast, _) => lower_js_cast_expr(false, items, scope, compiled),
     Calcit::Syntax(CalcitSyntax::TryJsCast, _) => lower_js_cast_expr(true, items, scope, compiled),
     Calcit::Syntax(CalcitSyntax::TryJs, _) => lower_try_js_expr(items, scope, compiled),
+    Calcit::Syntax(CalcitSyntax::ToJsDict, _) => lower_to_js_dict_expr(items, scope, compiled),
     Calcit::Syntax(CalcitSyntax::Try, _) => lower_try_expr(items, scope, compiled),
     Calcit::RawCode(RawCodeType::Js, code) => {
       let args: Vec<TypedExpr> = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();

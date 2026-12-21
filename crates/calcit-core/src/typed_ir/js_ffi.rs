@@ -299,6 +299,39 @@ pub(super) fn lower_try_js_expr(
   }
 }
 
+pub(super) fn lower_to_js_dict_expr(
+  items: &CalcitList,
+  scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  compiled: &program::CompiledProgram,
+) -> TypedExpr {
+  let Some(raw_value) = items.get(1) else {
+    return TypedExpr {
+      ty: DYNAMIC_TYPE.clone(),
+      kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+      location: None,
+    };
+  };
+  let value_expr = lower_expr(raw_value, scope, compiled);
+  let lowering_ns = current_lowering_ns();
+  let default_ns = if lowering_ns.is_empty() { CORE_NS } else { lowering_ns.as_ref() };
+  let qualified_ty = qualify_schema_type_refs_in_ns(&value_expr.ty, default_ns);
+  match crate::calcit::js_dict_plan::JsDictEncodePlan::build(qualified_ty.as_ref(), default_ns) {
+    Ok(plan) => TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::JsObject),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsDictEncode {
+        value: Box::new(value_expr),
+        plan: Arc::new(plan),
+      }),
+      location: None,
+    },
+    Err(_) => TypedExpr {
+      ty: DYNAMIC_TYPE.clone(),
+      kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+      location: None,
+    },
+  }
+}
+
 fn collect_external_trait_host_members(trait_def: &Arc<CalcitTrait>) -> (Vec<Arc<str>>, Vec<Arc<str>>) {
   let mut fields = BTreeSet::new();
   let mut methods = BTreeSet::new();

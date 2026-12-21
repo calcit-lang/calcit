@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use cirru_edn::EdnTag;
 
+use crate::calcit::js_dict_plan::JsDictEncodePlan;
 use crate::calcit::{Calcit, CalcitEnumDef, CalcitImpl, CalcitProc, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation};
 use crate::js_ffi_source::JsFfiSource;
 use crate::snapshot::SnapshotTarget;
@@ -390,6 +391,11 @@ pub enum TypedJsHostOp {
   },
   /// Checked JS FFI host-exception capture (`try-js body` -> `Result<T, String>`).
   TryJs { body: Box<TypedExpr>, is_async: bool },
+  /// Compile-time typed JS dictionary encoding (`to-js-dict value` -> `JsObject`).
+  JsDictEncode {
+    value: Box<TypedExpr>,
+    plan: Arc<JsDictEncodePlan>,
+  },
   /// Checked JS string primitive assertion (`&js-str:check` -> `String`).
   JsStrCheck(Box<TypedExpr>),
   /// Trusted static re-annotation (`unsafe-coerce value Type`) that emits `value` unchanged.
@@ -490,6 +496,7 @@ impl TypedJsHostOp {
       | Self::TryJsCast { value: inner, .. }
       | Self::JsCastFn { value: inner, .. }
       | Self::TryJs { body: inner, .. }
+      | Self::JsDictEncode { value: inner, .. }
       | Self::ToCirruEdn(inner)
       | Self::PropGet { target: inner, .. } => f(inner),
       Self::New { ctor, args } => {
@@ -595,6 +602,7 @@ impl TypedJsHostOp {
       | Self::TryJsCast { value: inner, .. }
       | Self::JsCastFn { value: inner, .. }
       | Self::TryJs { body: inner, .. }
+      | Self::JsDictEncode { value: inner, .. }
       | Self::ToCirruEdn(inner)
       | Self::PropGet { target: inner, .. } => f(inner),
       Self::New { ctor, args } => {

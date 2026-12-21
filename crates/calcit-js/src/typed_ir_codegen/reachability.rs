@@ -200,6 +200,15 @@ pub(super) fn collect_type_owner_namespaces_in_expr(expr: &TypedExpr, program: &
     TypedExprKind::EnumConstruct { enum_def: Some(e), .. } => push_id(&enum_id(e, None, None)),
     TypedExprKind::TraitCall { trait_def: Some(t), .. } => push_id(&trait_id(t, "", t.name.ref_str())),
     TypedExprKind::DynBox { trait_def, .. } => push_id(&trait_id(trait_def, "", trait_def.name.ref_str())),
+    TypedExprKind::JsHostBoundary(calcit_core::typed_ir::TypedJsHostOp::JsDictEncode { plan, .. }) => {
+      for node in &plan.nodes {
+        match node {
+          calcit_core::calcit::js_dict_plan::JsDictEncodeNode::Struct { type_id, .. }
+          | calcit_core::calcit::js_dict_plan::JsDictEncodeNode::ScalarTrait { type_id } => push_id(type_id),
+          _ => {}
+        }
+      }
+    }
     TypedExprKind::CallDirect {
       callee_ns,
       callee_def,

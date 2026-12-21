@@ -12,6 +12,7 @@ mod enum_value;
 mod error;
 mod fns;
 mod hash;
+pub mod js_dict_plan;
 mod list;
 mod local;
 mod ordering;

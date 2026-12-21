@@ -966,6 +966,7 @@ pub(super) fn emit_js_host_boundary(op: &TypedJsHostOp, ctx: &mut EmitContext<'_
         format!("$tryJs(() => ({body_js}))")
       }
     }
+    TypedJsHostOp::JsDictEncode { value, plan } => emit_js_dict_encode(value, plan, ctx),
     TypedJsHostOp::JsStrCheck(val) => format!("$jsStrCheck({})", emit_expr(val, ctx)),
     TypedJsHostOp::UnsafeCoerce(val) => emit_expr(val, ctx),
     TypedJsHostOp::JsStringNew(val) => format!(
@@ -1521,5 +1522,139 @@ pub(super) fn expr_is_guaranteed_js_boolean(expr: &TypedExpr) -> bool {
         )
     }
     _ => false,
+  }
+}
+
+fn emit_js_dict_encode(
+  value: &TypedExpr,
+  plan: &calcit_core::calcit::js_dict_plan::JsDictEncodePlan,
+  ctx: &mut EmitContext<'_>,
+) -> String {
+  use calcit_core::calcit::js_dict_plan::JsDictEncodeNode;
+
+  for node in &plan.nodes {
+    match node {
+      JsDictEncodeNode::Struct { type_id, .. } | JsDictEncodeNode::ScalarTrait { type_id } => {
+        ctx.note_type_owner_module(type_id);
+      }
+      _ => {}
+    }
+  }
+
+  let val_js = emit_expr(value, ctx);
+  let cyclic = plan.cyclic_nodes();
+  if cyclic.is_empty() {
+    emit_js_dict_node(plan.root, &val_js, plan, &cyclic, 0, ctx)
+  } else {
+    let mut cyclic_structs: Vec<usize> = cyclic
+      .iter()
+      .copied()
+      .filter(|&idx| matches!(plan.nodes[idx], JsDictEncodeNode::Struct { .. }))
+      .collect();
+    cyclic_structs.sort_unstable();
+    let mut defs = Vec::with_capacity(cyclic_structs.len());
+    for idx in cyclic_structs {
+      let body = emit_js_dict_struct_body(idx, "$v", plan, &cyclic, 0, ctx);
+      defs.push(format!("const $jsDict{idx} = ($v) => {body};"));
+    }
+    let root_call = emit_js_dict_node(plan.root, &val_js, plan, &cyclic, 0, ctx);
+    format!("(() => {{ {} return {root_call}; }})()", defs.join(" "))
+  }
+}
+
+fn emit_js_dict_struct_body(
+  node_idx: usize,
+  val_var: &str,
+  plan: &calcit_core::calcit::js_dict_plan::JsDictEncodePlan,
+  cyclic: &std::collections::HashSet<usize>,
+  depth: usize,
+  ctx: &mut EmitContext<'_>,
+) -> String {
+  use calcit_core::calcit::js_dict_plan::JsDictEncodeNode;
+
+  let JsDictEncodeNode::Struct { fields, .. } = &plan.nodes[node_idx] else {
+    unreachable!("emit_js_dict_struct_body requires Struct node");
+  };
+  let mut required_entries = Vec::new();
+  let mut optional_stmts = Vec::new();
+  let obj_var = format!("$o{depth}");
+
+  for field in fields {
+    let field_access = format_prop_access(val_var, field.calcit_field.ref_str());
+    if let JsDictEncodeNode::Option { inner } = plan.nodes[field.value_node] {
+      let payload_access = format!("{field_access}.fields[0]");
+      let encoded = emit_js_dict_node(inner, &payload_access, plan, cyclic, depth + 1, ctx);
+      let target_prop = format_prop_access(&obj_var, &field.js_key);
+      optional_stmts.push(format!("if ({field_access}.tag === \"some\") {{ {target_prop} = {encoded}; }}"));
+    } else {
+      let encoded = emit_js_dict_node(field.value_node, &field_access, plan, cyclic, depth + 1, ctx);
+      let key = js_obj_literal_key(&field.js_key);
+      required_entries.push(format!("{key}: {encoded}"));
+    }
+  }
+
+  let lit = if required_entries.is_empty() {
+    "{}".to_owned()
+  } else {
+    format!("{{ {} }}", required_entries.join(", "))
+  };
+  if optional_stmts.is_empty() {
+    format!("({lit})")
+  } else {
+    format!("{{ const {obj_var} = {lit}; {} return {obj_var}; }}", optional_stmts.join(" "))
+  }
+}
+
+fn emit_js_dict_node(
+  node_idx: usize,
+  expr_js: &str,
+  plan: &calcit_core::calcit::js_dict_plan::JsDictEncodePlan,
+  cyclic: &std::collections::HashSet<usize>,
+  depth: usize,
+  ctx: &mut EmitContext<'_>,
+) -> String {
+  use calcit_core::calcit::js_dict_plan::JsDictEncodeNode;
+
+  match &plan.nodes[node_idx] {
+    JsDictEncodeNode::Primitive | JsDictEncodeNode::Passthrough => expr_js.to_owned(),
+    JsDictEncodeNode::ScalarTrait { type_id } => {
+      if let DevirtResolution::Unique(target) = ctx.devirt.resolve_trait_method(type_id, "calcit.core/JsDictScalar", "to-js-scalar") {
+        let callee_js = match &target {
+          DevirtTarget::GlobalFn { ns, def } if ctx.is_def_guaranteed_emitted(ns, def) => Some(ctx.top_level_ident(ns, def)),
+          DevirtTarget::ImplLambda { impl_ns, impl_def, method } if ctx.is_def_guaranteed_emitted(impl_ns, impl_def) => {
+            Some(ctx.ref_impl_method_ident(impl_ns, impl_def, method))
+          }
+          _ => None,
+        };
+        if let Some(callee_js) = callee_js {
+          return format!("{callee_js}({expr_js})");
+        }
+      }
+      format!("$traitCall(\"calcit.core/JsDictScalar\", \"to-js-scalar\", {expr_js})")
+    }
+    JsDictEncodeNode::Option { inner } => {
+      let opt_var = format!("$opt{depth}");
+      let payload = format!("{opt_var}.fields[0]");
+      let inner_js = emit_js_dict_node(*inner, &payload, plan, cyclic, depth + 1, ctx);
+      format!("(({opt_var}) => ({opt_var}.tag === \"some\" ? ({inner_js}) : undefined))({expr_js})")
+    }
+    JsDictEncodeNode::List { elem } => {
+      if matches!(plan.nodes[*elem], JsDictEncodeNode::Primitive | JsDictEncodeNode::Passthrough) {
+        format!("({expr_js}).slice()")
+      } else {
+        let elem_var = format!("$e{depth}");
+        let elem_js = emit_js_dict_node(*elem, &elem_var, plan, cyclic, depth + 1, ctx);
+        format!("({expr_js}).map(({elem_var}) => ({elem_js}))")
+      }
+    }
+    JsDictEncodeNode::Struct { .. } => {
+      if cyclic.contains(&node_idx) {
+        format!("$jsDict{node_idx}({expr_js})")
+      } else {
+        let val_var = format!("$d{depth}");
+        let body = emit_js_dict_struct_body(node_idx, &val_var, plan, cyclic, depth, ctx);
+        format!("(({val_var}) => {body})({expr_js})")
+      }
+    }
   }
 }

@@ -70,8 +70,8 @@ fn walk<'a>(expr: &'a Calcit, parent: &'a Calcit, in_tail: bool, found: &mut Vec
             walk(item, expr, in_tail && idx == 1, found);
           }
         }
-        // `(try-js body)` wraps `body` in `Result :ok`, so `body` is not in tail position
-        Calcit::Syntax(CalcitSyntax::TryJs, _) => {
+        // `(try-js body)` wraps `body` in `Result :ok`, and `(to-js-dict val)` encodes `val`
+        Calcit::Syntax(CalcitSyntax::TryJs | CalcitSyntax::ToJsDict, _) => {
           for item in xs.iter().skip(1) {
             walk(item, expr, false, found);
           }

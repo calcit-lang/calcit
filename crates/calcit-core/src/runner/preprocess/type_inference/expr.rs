@@ -336,6 +336,8 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
           ))
         }
 
+        Calcit::Syntax(CalcitSyntax::ToJsDict, _) => Some(Arc::new(CalcitTypeAnnotation::JsObject)),
+
         Calcit::Syntax(CalcitSyntax::ParseCirruEdnAs | CalcitSyntax::DecodeMapAs, _) => xs.get(2).map(|form| {
           let desugared = desugar_type_form(form);
           CalcitTypeAnnotation::parse_type_annotation_form_with_generics(desugared.as_ref().unwrap_or(form), &[])

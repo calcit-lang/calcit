@@ -205,6 +205,7 @@ pub(super) fn preprocess_syntax_call(
     CalcitSyntax::UnsafeCoerce => preprocess_unsafe_coerce(name, name_ns, args, ctx),
     CalcitSyntax::JsCast | CalcitSyntax::TryJsCast => preprocess_js_cast(*name, name_ns, args, ctx),
     CalcitSyntax::TryJs => preprocess_try_js(*name, name_ns, args, ctx),
+    CalcitSyntax::ToJsDict => preprocess_to_js_dict(*name, name_ns, args, ctx),
     CalcitSyntax::ParseCirruEdnAs | CalcitSyntax::TryParseCirruEdnAs => {
       ctx.call_location = call_location;
       preprocess_parse_cirru_edn_as(name, name_ns, args, ctx)

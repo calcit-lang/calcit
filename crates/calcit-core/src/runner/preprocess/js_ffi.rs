@@ -323,6 +323,70 @@ pub(super) fn preprocess_try_js(
   Ok(Calcit::from(vec![Calcit::Syntax(syntax, Arc::from(head_ns)), body]))
 }
 
+/// Compile-time typed JavaScript dictionary encoding `(to-js-dict value) -> JsObject`.
+pub(super) fn preprocess_to_js_dict(
+  syntax: CalcitSyntax,
+  head_ns: &str,
+  args: &CalcitList,
+  ctx: &mut PreprocessContext,
+) -> Result<Calcit, CalcitErr> {
+  let syntax_name = syntax.as_ref();
+  let location = args.first().and_then(Calcit::get_location);
+  let fail =
+    |kind, code: &str, message| CalcitErr::use_msg_stack_location_with_code(kind, message, code, ctx.call_stack, location.clone());
+  if args.len() != 1 {
+    return Err(fail(
+      CalcitErrKind::Arity,
+      "E_ARITY",
+      format!("{syntax_name} expects exactly 1 closed nominal defstruct value"),
+    ));
+  }
+  let def_name = super::current_compiling_def_name(ctx.file_ns);
+  super::static_core::check_js_ffi_operation(
+    &format!("`{syntax_name}`"),
+    ctx.file_ns,
+    &def_name,
+    location.clone(),
+    ctx.call_stack,
+  )?;
+  validate_js_backend_target(
+    &format!("`{syntax_name}`"),
+    location.clone(),
+    ctx.file_ns,
+    &def_name,
+    ctx.call_stack,
+  )?;
+  if !current_function_has_js_ffi_feature() {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!("{syntax_name} requires a lexical :js-ffi feature on the adapter function"),
+      "E_JS_FFI_FEATURE_REQUIRED",
+      ctx.call_stack,
+      location,
+    ));
+  }
+  let value = preprocess_expr(
+    args.first().expect("checked arity"),
+    ctx.scope_defs,
+    ctx.scope_types,
+    ctx.file_ns,
+    ctx.check_warnings,
+    ctx.call_stack,
+  )?;
+  let Some(value_ty) = resolve_type_value(&value, ctx.scope_types) else {
+    return Err(fail(
+      CalcitErrKind::Type,
+      "E_JS_FFI_CONTRACT",
+      format!("{syntax_name} expects a statically typed closed nominal defstruct value, but the argument type could not be determined"),
+    ));
+  };
+  let resolved_ty = resolve_program_trait_refs_for_body(resolve_namespace_type_refs_for_body(value_ty, ctx.file_ns));
+  if let Err(err) = crate::calcit::js_dict_plan::JsDictEncodePlan::build(resolved_ty.as_ref(), ctx.file_ns) {
+    return Err(fail(CalcitErrKind::Type, "E_JS_FFI_CONTRACT", err.message));
+  }
+  Ok(Calcit::from(vec![Calcit::Syntax(syntax, Arc::from(head_ns)), value]))
+}
+
 /// Capability validation for operations that lower directly to JavaScript.
 ///
 /// This deliberately runs after ordinary resolution and does not alter type

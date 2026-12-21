@@ -104,6 +104,7 @@ fn describe_js_host_op_for_audit(op: &TypedJsHostOp, ty: &CalcitTypeAnnotation) 
       let kind = if *is_async { "try-js-async" } else { "try-js" };
       format!("{kind} -> {ty_s}")
     }
+    TypedJsHostOp::JsDictEncode { .. } => format!("to-js-dict -> {ty_s}"),
     TypedJsHostOp::JsStrCheck(_) => format!("js-str:check -> {ty_s}"),
     TypedJsHostOp::UnsafeCoerce(inner) => format!("unsafe-coerce ({}) -> {ty_s}", inner.ty.to_brief_string()),
     TypedJsHostOp::JsStringNew(_) => format!("js-string -> {ty_s}"),
