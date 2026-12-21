@@ -95,7 +95,7 @@ pub(super) fn check_union_declaration(
   if is_external {
     super::static_core::check_js_ffi_operation("`defexternal-union`", file_ns, display_name, None, call_stack)?;
     super::js_ffi::validate_js_backend_target("`defexternal-union`", None, file_ns, display_name, call_stack)?;
-    if let Some(expected_target) = union_def.external_target() {
+    if let Some(expected_target) = union_def.effective_external_target() {
       super::js_ffi::validate_js_ffi_target(expected_target, "`defexternal-union`", None, file_ns, display_name, call_stack)?;
     }
   }
@@ -773,7 +773,7 @@ pub(super) fn validate_external_union_annotations(
   ) -> Result<(), CalcitErr> {
     super::static_core::check_js_ffi_operation("`defexternal-union`", file_ns, owner, location.clone(), call_stack)?;
     super::js_ffi::validate_js_backend_target("`defexternal-union`", location.clone(), file_ns, owner, call_stack)?;
-    if let Some(expected_target) = union_def.external_target() {
+    if let Some(expected_target) = union_def.effective_external_target() {
       super::js_ffi::validate_js_ffi_target(expected_target, "`defexternal-union`", location.clone(), file_ns, owner, call_stack)?;
     }
     union_def.checked_members().map(|_| ()).map_err(|message| {

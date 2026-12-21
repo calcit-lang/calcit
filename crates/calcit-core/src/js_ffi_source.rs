@@ -171,6 +171,7 @@ fn program_host_matches(value: &CalcitTypeAnnotation, target: SnapshotTarget, po
     && let Some((ns, def)) = union_def.definition_ref().and_then(|r| r.rsplit_once('/'))
   {
     return union_def.checked_members().is_ok()
+      && union_def.effective_external_target().is_none_or(|inferred| inferred == target)
       && crate::program::lookup_def_ffi(ns, def).is_some_and(|host| ffi_external_union_target_matches(&host, target));
   }
   false

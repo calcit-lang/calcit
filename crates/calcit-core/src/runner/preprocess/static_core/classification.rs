@@ -518,7 +518,10 @@ fn classify_source_cirru_boundary<'a>(namespace: &str, node: &'a Cirru, quoted: 
       if !quoted && matches!(head, Some("defwasm-import" | "defwasm-export")) {
         return Some(ApiLayer::WasiHostBoundary);
       }
-      if !quoted && matches!(head, Some("js-cast" | "try-js-cast" | "try-js" | "defexternal-union")) {
+      if !quoted
+        && matches!(head, Some("js-cast" | "try-js-cast" | "try-js" | "defexternal-union"))
+        && !head.is_some_and(|name| bound.contains(name))
+      {
         return Some(ApiLayer::JsFfiBoundary);
       }
       if !quoted && head.is_some_and(crate::calcit::CalcitSyntax::is_fn_type_head) {
