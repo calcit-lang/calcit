@@ -260,9 +260,12 @@ pub fn configure_active_entry_type_slots(s: &Snapshot) -> Result<(), String> {
 
 /// Validate against the assembled source graph, including simultaneous reload changes.
 pub(super) fn validate_program_js_sources(program: &ProgramCodeData) -> Result<(), String> {
-  use crate::js_ffi_source::{ffi_host_target_matches, ffi_host_type_path, is_core_js_ffi_opaque_type_in, validate_js_source_with};
+  use crate::js_ffi_source::{
+    JsAbiPosition, ffi_external_union_target_matches, ffi_host_target_matches, ffi_host_type_path, is_core_js_ffi_opaque_type_in,
+    validate_js_source_with,
+  };
   let has_head = |code: &Calcit, expected: &str| matches!(code, Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol {sym,..}) if sym.as_ref() == expected));
-  let resolve = |value: &CalcitTypeAnnotation, target, owner: &str, file: &ProgramFileData| {
+  let resolve = |value: &CalcitTypeAnnotation, target, position: JsAbiPosition, owner: &str, file: &ProgramFileData| {
     let has_def = |ns: &str, def: &str| program.get(ns).is_some_and(|f| f.defs.contains_key(def));
     if is_core_js_ffi_opaque_type_in(value, owner, &file.import_map, has_def) {
       return true;
@@ -270,17 +273,21 @@ pub(super) fn validate_program_js_sources(program: &ProgramCodeData) -> Result<(
     let Some((ns, name)) = ffi_host_type_path(value, owner, &file.import_map, has_def) else {
       return false;
     };
-    program
-      .get(ns)
-      .and_then(|file| file.defs.get(name))
-      .is_some_and(|host| has_head(&host.code, "deftrait") && host.ffi.as_ref().is_some_and(|ffi| ffi_host_target_matches(ffi, target)))
+    program.get(ns).and_then(|file| file.defs.get(name)).is_some_and(|host| {
+      (has_head(&host.code, "deftrait") && host.ffi.as_ref().is_some_and(|ffi| ffi_host_target_matches(ffi, target)))
+        || (position == JsAbiPosition::Input
+          && has_head(&host.code, "defunion")
+          && host.ffi.as_ref().is_some_and(|ffi| ffi_external_union_target_matches(ffi, target)))
+    })
   };
   for (ns, file) in program {
     for (name, entry) in &file.defs {
       let Some(ffi) = &entry.ffi else { continue };
-      if validate_js_source_with(ffi, &entry.schema, &|value, target| resolve(value, target, ns, file))
-        .map_err(|error| format!("{ns}/{name}: {error}"))?
-        .is_some()
+      if validate_js_source_with(ffi, &entry.schema, &|value, target, position| {
+        resolve(value, target, position, ns, file)
+      })
+      .map_err(|error| format!("{ns}/{name}: {error}"))?
+      .is_some()
         && !has_head(&entry.code, "defn")
       {
         return Err(format!("{ns}/{name}: `:ffi :js` requires a `defn` declaration"));

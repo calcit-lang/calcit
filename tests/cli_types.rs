@@ -13,6 +13,8 @@ mod control_flow_match_cli;
 mod core_return_types_0_35_cli;
 #[path = "cli_types/data_generics_clauses_cli.rs"]
 mod data_generics_clauses_cli;
+#[path = "cli_types/defexternal_union_cli.rs"]
+mod defexternal_union_cli;
 #[path = "cli_types/effect_features_cli.rs"]
 mod effect_features_cli;
 #[path = "cli_types/effects_graph_cli.rs"]

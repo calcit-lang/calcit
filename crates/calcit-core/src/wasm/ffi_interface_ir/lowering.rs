@@ -94,8 +94,8 @@ pub(super) fn canonical_edn_display(value: &Edn) -> String {
 /// they are not callable lowering entries for Interface IR.
 fn is_external_object_contract(metadata: &Edn) -> bool {
   match metadata_value(metadata, "kind") {
-    Some(Edn::Tag(value)) => value.ref_str() == "external-object",
-    Some(Edn::Str(value) | Edn::Symbol(value)) => value.trim_start_matches(':') == "external-object",
+    Some(Edn::Tag(value)) => matches!(value.ref_str(), "external-object" | "external-union"),
+    Some(Edn::Str(value) | Edn::Symbol(value)) => matches!(value.trim_start_matches(':'), "external-object" | "external-union"),
     _ => false,
   }
 }

@@ -271,7 +271,7 @@ pub(super) fn validate_snapshot_contracts_for_write(snapshot: &Snapshot) -> Resu
         continue;
       }
       let imports = crate::program::extract_import_map(&file_data.ns.code, ns_name)?;
-      crate::js_ffi_source::validate_js_definition_with(code_entry, &|value, target| {
+      crate::js_ffi_source::validate_js_definition_with(code_entry, &|value, target, position| {
         let has_def = |ns: &str, def: &str| snapshot.files.get(ns).is_some_and(|f| f.defs.contains_key(def));
         if crate::js_ffi_source::is_core_js_ffi_opaque_type_in(value, ns_name, &imports, has_def) {
           return true;
@@ -281,10 +281,10 @@ pub(super) fn validate_snapshot_contracts_for_write(snapshot: &Snapshot) -> Resu
         };
         // Rendering has only the project snapshot. Imported names are checked when modules are assembled.
         snapshot.files.get(ns).is_none_or(|file| {
-          file
-            .defs
-            .get(def)
-            .is_some_and(|host| crate::js_ffi_source::is_ffi_host_entry(host, target))
+          file.defs.get(def).is_some_and(|host| match position {
+            crate::js_ffi_source::JsAbiPosition::Input => crate::js_ffi_source::is_ffi_host_input_entry(host, target),
+            crate::js_ffi_source::JsAbiPosition::Output => crate::js_ffi_source::is_ffi_host_entry(host, target),
+          })
         })
       })
       .map_err(|error| format!("{ns_name}/{def_name}: {error}"))?;
@@ -1279,6 +1279,7 @@ pub(super) fn normalize_schema_for_code(code: &Cirru, schema: &Arc<CalcitTypeAnn
     let marker = match head.as_ref() {
       "defstruct" => Some(crate::calcit::OpenTypeFamily::StructDef),
       "defenum" => Some(crate::calcit::OpenTypeFamily::EnumDef),
+      "defunion" | "defexternal-union" => Some(crate::calcit::OpenTypeFamily::UnionDef),
       "deftrait" | "defexternal" => Some(crate::calcit::OpenTypeFamily::TraitDef),
       "defimpl" => Some(crate::calcit::OpenTypeFamily::ImplDef),
       _ => None,

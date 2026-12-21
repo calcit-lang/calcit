@@ -321,27 +321,163 @@ pub fn code_declares_defexternal(code: &Cirru) -> bool {
   matches!(code, Cirru::List(items) if matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "defexternal"))
 }
 
-/// Apply the `defexternal` shorthand, if present, to a parsed entry. Explicit
-/// `:ffi` metadata wins over the shorthand's generated metadata.
-pub(super) fn normalize_entry_external(code: Cirru, ffi: Option<Edn>, owner: &str) -> Result<(Cirru, Option<Edn>), String> {
-  if !code_declares_defexternal(&code) {
-    return Ok((code, ffi));
-  }
-  let (trait_code, generated_ffi) = normalize_defexternal_code(code, owner)?;
-  if ffi.is_some() {
-    return Err(format!(
-      "{owner}: `defexternal` already declares external-object metadata; remove the explicit `:ffi` or use `deftrait` instead"
-    ));
-  }
-  Ok((trait_code, Some(generated_ffi)))
+/// Whether a definition body uses the `defexternal-union` shorthand head.
+pub fn code_declares_defexternal_union(code: &Cirru) -> bool {
+  matches!(code, Cirru::List(items) if matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "defexternal-union"))
 }
 
-/// Validate a `defexternal` shorthand body before it is written to a Snapshot,
+/// Parse a `defexternal-union` `:target` value into a canonical JS target tag (`:browser` or `:node`).
+pub(super) fn parse_defexternal_union_target(value: &Cirru, owner: &str) -> Result<Edn, String> {
+  let Cirru::Leaf(value) = value else {
+    return Err(format!(
+      "{owner}: `defexternal-union` `:target` expects a tag, got {}",
+      format_cirru_preview(Some(value))
+    ));
+  };
+  let name = value.trim_start_matches(':');
+  match name {
+    "browser" | "node" => Ok(Edn::tag(name)),
+    _ => Err(format!(
+      "{owner}: `defexternal-union` `:target` only supports `:browser` or `:node`, got `{name}`"
+    )),
+  }
+}
+
+/// Expand a `defexternal-union` authoring shorthand into canonical `defunion` code
+/// plus external-union `:ffi` metadata (`:backend :js`, `:kind :external-union`,
+/// optional `:target :browser`/`:node`).
+pub(super) fn normalize_defexternal_union_code(code: Cirru, owner: &str) -> Result<(Cirru, Edn), String> {
+  let Cirru::List(items) = &code else {
+    return Err(format!("{owner}: expected `defexternal-union` form to be a list"));
+  };
+  if items.len() < 2 {
+    return Err(format!("{owner}: `defexternal-union` requires a union name and member types"));
+  }
+  let name = match items.get(1) {
+    Some(Cirru::Leaf(name)) if !name.is_empty() => name.clone(),
+    other => {
+      return Err(format!(
+        "{owner}: `defexternal-union` expects a union name symbol, got {}",
+        format_cirru_preview(other)
+      ));
+    }
+  };
+
+  let mut target: Option<Edn> = None;
+  let mut members: Vec<Cirru> = vec![];
+
+  let push_member_leaf = |leaf: &Arc<str>, members: &mut Vec<Cirru>| -> Result<(), String> {
+    let text = leaf.as_ref();
+    if text.is_empty() || text.starts_with([':', '|', '"', '\'']) {
+      return Err(format!(
+        "{owner}: `defexternal-union` members must be named `defexternal` host traits or nested `defexternal-union` types, got `{text}`"
+      ));
+    }
+    members.push(Cirru::Leaf(leaf.clone()));
+    Ok(())
+  };
+
+  for item in &items[2..] {
+    match item {
+      Cirru::Leaf(leaf) => {
+        push_member_leaf(leaf, &mut members)?;
+      }
+      Cirru::List(parts) => {
+        let Some(first) = parts.first() else {
+          return Err(format!("{owner}: `defexternal-union` cannot contain an empty member list"));
+        };
+        if let Cirru::Leaf(head) = first
+          && head.starts_with(':')
+        {
+          match head.as_ref() {
+            ":target" => {
+              if parts.len() != 2 {
+                return Err(format!(
+                  "{owner}: `defexternal-union` `:target` expects exactly one value, got {} part(s)",
+                  parts.len()
+                ));
+              }
+              if target.is_some() {
+                return Err(format!("{owner}: `defexternal-union` declares `:target` more than once"));
+              }
+              target = Some(parse_defexternal_union_target(&parts[1], owner)?);
+            }
+            ":backend" | ":kind" => {
+              return Err(format!(
+                "{owner}: `defexternal-union` does not accept `{head}`; it always produces `:backend :js` and `:kind :external-union`"
+              ));
+            }
+            other => {
+              return Err(format!("{owner}: unknown `defexternal-union` option `{other}`"));
+            }
+          }
+        } else {
+          for member in parts {
+            match member {
+              Cirru::Leaf(leaf) => push_member_leaf(leaf, &mut members)?,
+              other => {
+                return Err(format!(
+                  "{owner}: `defexternal-union` members must be named `defexternal` host traits or nested `defexternal-union` types, got {}",
+                  format_cirru_preview(Some(other))
+                ));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if members.len() < 2 {
+    return Err(format!("{owner}: `defexternal-union` requires at least two member types"));
+  }
+
+  let mut union_items: Vec<Cirru> = vec![Cirru::Leaf(Arc::from("defunion")), Cirru::Leaf(name)];
+  union_items.extend(members);
+  let union_code = Cirru::List(union_items);
+
+  let mut ffi_pairs: Vec<(Edn, Edn)> = vec![
+    (Edn::tag("backend"), Edn::tag("js")),
+    (Edn::tag("kind"), Edn::tag("external-union")),
+  ];
+  if let Some(target) = target {
+    ffi_pairs.push((Edn::tag("target"), target));
+  }
+
+  Ok((union_code, Edn::Map(EdnMapView(HashMap::from_iter(ffi_pairs)))))
+}
+
+/// Apply the `defexternal` or `defexternal-union` shorthand, if present, to a parsed entry.
+pub(super) fn normalize_entry_external(code: Cirru, ffi: Option<Edn>, owner: &str) -> Result<(Cirru, Option<Edn>), String> {
+  if code_declares_defexternal(&code) {
+    let (trait_code, generated_ffi) = normalize_defexternal_code(code, owner)?;
+    if ffi.is_some() {
+      return Err(format!(
+        "{owner}: `defexternal` already declares external-object metadata; remove the explicit `:ffi` or use `deftrait` instead"
+      ));
+    }
+    return Ok((trait_code, Some(generated_ffi)));
+  }
+  if code_declares_defexternal_union(&code) {
+    let (union_code, generated_ffi) = normalize_defexternal_union_code(code, owner)?;
+    if ffi.is_some() {
+      return Err(format!(
+        "{owner}: `defexternal-union` already declares external-union metadata; remove the explicit `:ffi` or use `defunion` instead"
+      ));
+    }
+    return Ok((union_code, Some(generated_ffi)));
+  }
+  Ok((code, ffi))
+}
+
+/// Validate a `defexternal` or `defexternal-union` shorthand body before it is written to a Snapshot,
 /// so malformed declarations fail at the edit boundary instead of at the next
 /// load. Non-shorthand code is left untouched.
 pub fn validate_defexternal_shorthand(code: &Cirru, owner: &str) -> Result<(), String> {
   if code_declares_defexternal(code) {
     normalize_defexternal_code(code.clone(), owner)?;
+  } else if code_declares_defexternal_union(code) {
+    normalize_defexternal_union_code(code.clone(), owner)?;
   }
   Ok(())
 }
@@ -592,6 +728,7 @@ pub(super) const TOP_LEVEL_DEF_HEADS: &[&str] = &[
   "defunion",
   "deftrait",
   "defexternal",
+  "defexternal-union",
   "defimpl",
   "deftype",
   "defmacro",

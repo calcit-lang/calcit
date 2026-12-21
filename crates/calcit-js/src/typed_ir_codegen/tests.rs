@@ -3876,3 +3876,163 @@ console.log("OK");
   let stdout = run_in_node(&js, driver).expect("node must be available to verify to-js-dict runtime");
   assert_eq!(stdout, "OK");
 }
+
+#[test]
+fn emits_and_executes_defexternal_union_zero_copy_passthrough() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-defexternal-union-unit)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.gpu/main!) (:mode :js) (:reload-fn 'demo.gpu/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.gpu
+    %{} 'FileEntry
+      :defs $ {}
+        'ArrayBufferHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal ArrayBufferHost (:target :node)
+            :names $ {} (:byte-length |byteLength)
+            :byte-length Number
+          :examples $ []
+          :schema $ quote Trait
+        'Float32ArrayHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal Float32ArrayHost (:target :node)
+            :names $ {} (:byte-length |byteLength)
+            :byte-length Number
+          :examples $ []
+          :schema $ quote Trait
+        'DataViewHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal DataViewHost (:target :node)
+            :names $ {} (:byte-length |byteLength)
+            :byte-length Number
+          :examples $ []
+          :schema $ quote Trait
+        'BufferSource $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal-union BufferSource (:target :node)
+            ArrayBufferHost Float32ArrayHost
+          :examples $ []
+          :schema $ quote UnionDef
+        'ExtendedSource $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal-union ExtendedSource (:target :node)
+            BufferSource DataViewHost
+          :examples $ []
+          :schema $ quote UnionDef
+        'BindGroupEntry $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct BindGroupEntry
+            :binding Number
+            :resource BufferSource
+          :examples $ []
+          :schema $ quote StructDef
+        'QueueHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal QueueHost (:target :node)
+            :names $ {} (:write-buffer! |writeBuffer)
+            .write-buffer! $ Fn QueueHost Number ExtendedSource (-> Number)
+          :examples $ []
+          :schema $ quote Trait
+        'measure-source $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn measure-source (src) (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|(src) => src.byteLength")
+          :schema $ quote $ Fn BufferSource (-> Number) (:features :js-ffi)
+        'make-bind-entry $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-bind-entry (binding src)
+            to-js-dict $ BindGroupEntry :binding binding :resource src
+          :examples $ []
+          :schema $ quote $ Fn Number BufferSource (-> JsObject) (:features :js-ffi)
+        'forward-buffer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn forward-buffer (queue offset src)
+            .write-buffer! queue offset src
+          :examples $ []
+          :schema $ quote $ Fn QueueHost Number BufferSource (-> Number) (:features :js-ffi)
+        'make-queue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-queue () (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => ({ last: null, writeBuffer(offset, src) { this.last = src; return offset + src.byteLength; } })")
+          :schema $ quote $ Fn (-> QueueHost) (:features :js-ffi)
+        'make-ab $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-ab () (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => new ArrayBuffer(16)")
+          :schema $ quote $ Fn (-> ArrayBufferHost) (:features :js-ffi)
+        'make-f32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-f32 () (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => new Float32Array(3)")
+          :schema $ quote $ Fn (-> Float32ArrayHost) (:features :js-ffi)
+        'make-dv $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-dv () (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => new DataView(new ArrayBuffer(8))")
+          :schema $ quote $ Fn (-> DataViewHost) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                q $ make-queue
+                ab $ make-ab
+                f32 $ make-f32
+                dv $ make-dv
+                a $ forward-buffer q 10 ab
+                b $ forward-buffer q 20 f32
+                c $ .write-buffer! q 30 dv
+                d $ measure-source ab
+                e $ measure-source f32
+              + a b c d e
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.gpu
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.gpu",
+    &[
+      "ArrayBufferHost",
+      "Float32ArrayHost",
+      "DataViewHost",
+      "BufferSource",
+      "ExtendedSource",
+      "BindGroupEntry",
+      "QueueHost",
+      "measure-source",
+      "make-bind-entry",
+      "forward-buffer",
+      "make-queue",
+      "make-ab",
+      "make-f32",
+      "make-dv",
+      "main!",
+    ],
+  );
+  assert!(
+    !calcit_core::typed_ir::audit_static_core_ir(&ir).is_clean_static_core(),
+    "pure static-core audit must reject :js-ffi defexternal-union boundaries"
+  );
+  assert!(
+    audit_typed_js_target_ir(&ir).is_clean_static_core(),
+    "typed JS target audit must accept authorized defexternal-union boundaries"
+  );
+
+  let js = emit_typed_program_to_js(&ir).expect("emit defexternal-union typed JS");
+  // Verify zero-wrapper, zero-copy passthrough in emitted JS and real Node.js execution
+  // for defexternal methods, :ffi :js functions, AND to-js-dict descriptor fields:
+  // a = 10 + 16 = 26, b = 20 + 12 = 32, c = 30 + 8 = 38, d = 16, e = 12 => total = 124
+  let driver = r#"
+const total = main$bang();
+const q = make_queue();
+const ab = new ArrayBuffer(4);
+forward_buffer(q, 0, ab);
+const sameRef = q.last === ab;
+const entry = make_bind_entry(2, ab);
+const dictSameRef = entry.binding === 2 && entry.resource === ab;
+console.log(JSON.stringify({ total, sameRef, dictSameRef }));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(stdout, r#"{"total":124,"sameRef":true,"dictSameRef":true}"#);
+  }
+}

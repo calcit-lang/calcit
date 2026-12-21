@@ -561,7 +561,7 @@ pub fn analyze_code_entry(ns: &str, def_name: &str, entry: &snapshot::CodeEntry)
       Some(Cirru::Leaf(head))
         if matches!(
           head.as_ref(),
-          "defstruct" | "defenum" | "defunion" | "deftype" | "deftrait" | "defimpl" | "defexternal"
+          "defstruct" | "defenum" | "defunion" | "defexternal-union" | "deftype" | "deftrait" | "defimpl" | "defexternal"
         ) =>
       {
         (

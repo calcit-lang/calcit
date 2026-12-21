@@ -158,6 +158,84 @@ fn defexternal_conflicts_with_explicit_ffi_metadata() {
 }
 
 #[test]
+fn defexternal_union_expands_to_defunion_and_external_union_ffi_metadata() {
+  let source = r#"defexternal-union BufferSource (:target :browser)
+  ArrayBufferHost Float32ArrayHost Uint8ArrayHost"#;
+  let (code, ffi) = normalize_defexternal_union_code(parse_one(source), "demo/BufferSource").expect("defexternal-union should expand");
+
+  let Cirru::List(items) = &code else {
+    panic!("expanded code should be a list");
+  };
+  assert!(matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "defunion"));
+  assert!(matches!(items.get(1), Some(Cirru::Leaf(name)) if name.as_ref() == "BufferSource"));
+  assert!(matches!(items.get(2), Some(Cirru::Leaf(m)) if m.as_ref() == "ArrayBufferHost"));
+  assert!(matches!(items.get(3), Some(Cirru::Leaf(m)) if m.as_ref() == "Float32ArrayHost"));
+  assert!(matches!(items.get(4), Some(Cirru::Leaf(m)) if m.as_ref() == "Uint8ArrayHost"));
+  assert_eq!(items.len(), 5);
+
+  let ffi = ffi.view_map().expect("ffi should be a map");
+  assert_eq!(ffi.get(&Edn::tag("backend")), Some(&Edn::tag("js")));
+  assert_eq!(ffi.get(&Edn::tag("kind")), Some(&Edn::tag("external-union")));
+  assert_eq!(ffi.get(&Edn::tag("target")), Some(&Edn::tag("browser")));
+
+  // Inline form and omitted :target
+  let inline_source = "defexternal-union NodeSource (:target :node) StreamHost BufferHost";
+  let (inline_code, inline_ffi) =
+    normalize_defexternal_union_code(parse_one(inline_source), "demo/NodeSource").expect("inline defexternal-union");
+  let Cirru::List(inline_items) = &inline_code else {
+    panic!("inline code should be a list");
+  };
+  assert_eq!(inline_items.len(), 4);
+  assert_eq!(inline_ffi.view_map().unwrap().get(&Edn::tag("target")), Some(&Edn::tag("node")));
+
+  let untargeted = "defexternal-union AnyJsSource\n  HostA HostB";
+  let (_, untargeted_ffi) =
+    normalize_defexternal_union_code(parse_one(untargeted), "demo/AnyJsSource").expect("untargeted defexternal-union");
+  let untargeted_ffi = untargeted_ffi.view_map().unwrap();
+  assert_eq!(untargeted_ffi.get(&Edn::tag("kind")), Some(&Edn::tag("external-union")));
+  assert!(untargeted_ffi.get(&Edn::tag("target")).is_none());
+}
+
+#[test]
+fn defexternal_union_rejects_invalid_target_options_arity_and_explicit_ffi() {
+  for bad_target in [":native", ":wasm", ":deno"] {
+    let err = normalize_defexternal_union_code(
+      parse_one(&format!("defexternal-union U (:target {bad_target})\n  HostA HostB")),
+      "demo/U",
+    )
+    .expect_err("non-JS target should fail");
+    assert!(
+      err.contains("only supports `:browser` or `:node`"),
+      "unexpected error for {bad_target}: {err}"
+    );
+  }
+
+  let dup_target = normalize_defexternal_union_code(
+    parse_one("defexternal-union U (:target :browser) (:target :node)\n  HostA HostB"),
+    "demo/U",
+  )
+  .expect_err("duplicate target should fail");
+  assert!(dup_target.contains("more than once"), "error: {dup_target}");
+
+  let bad_backend = normalize_defexternal_union_code(parse_one("defexternal-union U (:backend :js)\n  HostA HostB"), "demo/U")
+    .expect_err("explicit backend should fail");
+  assert!(bad_backend.contains("does not accept `:backend`"), "error: {bad_backend}");
+
+  let too_few = normalize_defexternal_union_code(parse_one("defexternal-union U (:target :browser)\n  HostA"), "demo/U")
+    .expect_err("single member should fail");
+  assert!(too_few.contains("at least two member types"), "error: {too_few}");
+
+  let ffi = Edn::Map(EdnMapView(HashMap::from_iter([(Edn::tag("backend"), Edn::tag("js"))])));
+  let conflict = normalize_entry_external(
+    parse_one("defexternal-union U (:target :browser)\n  HostA HostB"),
+    Some(ffi),
+    "demo/U",
+  )
+  .expect_err("explicit ffi should conflict");
+  assert!(conflict.contains("remove the explicit `:ffi`"), "error: {conflict}");
+}
+
+#[test]
 fn binary_code_entry_normalizes_defexternal_schema_and_ffi() {
   let raw = RawCodeEntry {
     doc: String::new(),

@@ -102,7 +102,7 @@ fn replace_definition_code(entry: &mut CodeEntry, code: Cirru, derived_macro_sch
   // The shorthand fully determines external-object metadata, and the loader
   // regenerates it. Carrying a retained `:ffi` would write an invalid
   // `defexternal` + explicit `:ffi` pair that the next load rejects.
-  if snapshot::code_declares_defexternal(&entry.code) {
+  if snapshot::code_declares_defexternal(&entry.code) || snapshot::code_declares_defexternal_union(&entry.code) {
     entry.ffi = None;
   }
   // A macro gets a conservative schema unless it already declares a Macro contract.

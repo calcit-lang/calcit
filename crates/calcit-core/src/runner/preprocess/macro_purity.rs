@@ -80,7 +80,7 @@ fn classify_node(node: &Calcit) -> Option<PurityFinding> {
       } else if let Some(ffi) = program::lookup_def_ffi(&import.ns, &import.def)
         && !matches!(
           crate::snapshot::ffi_metadata_value(&ffi, "kind"),
-          Some(cirru_edn::Edn::Tag(tag)) if tag.ref_str() == "external-object"
+          Some(cirru_edn::Edn::Tag(tag)) if matches!(tag.ref_str(), "external-object" | "external-union")
         )
       {
         Some(PurityFinding::Impure(format!("{}/{}", import.ns, import.def)))

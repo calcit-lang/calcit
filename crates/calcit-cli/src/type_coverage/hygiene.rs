@@ -374,7 +374,7 @@ fn scan_cirru_hygiene(
         && type_context == WeakTypeContext::Code
         && matches!(
           core_head,
-          Some("defstruct" | "defenum" | "deftrait" | "defexternal" | "defunion" | "deftype")
+          Some("defstruct" | "defenum" | "deftrait" | "defexternal" | "defunion" | "defexternal-union" | "deftype")
         )
       {
         return;

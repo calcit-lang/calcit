@@ -164,11 +164,44 @@ fn validate_js_cast_fn_abi_type(
     CalcitTypeAnnotation::TypeRef(..) => {
       if let Some((trait_def, _)) = expanded.resolve_to_external_object_trait_with_ref() {
         validate_external_object_trait_target(&trait_def, syntax_name, location, ctx)
+      } else if let Some(union_def) = expanded.resolve_to_union().filter(|u| u.is_external_union()) {
+        if role == "return" {
+          return Err(CalcitErr::use_msg_stack_location_with_code(
+            CalcitErrKind::Type,
+            format!(
+              "{syntax_name} `Fn` target return cannot use `defexternal-union` `{}`; `defexternal-union` is input/passthrough-only",
+              ty.to_brief_string()
+            ),
+            "E_JS_FFI_CONTRACT",
+            ctx.call_stack,
+            location.clone(),
+          ));
+        }
+        union_def.checked_members().map_err(|message| {
+          CalcitErr::use_msg_stack_location_with_code(
+            CalcitErrKind::Type,
+            message,
+            "E_JS_FFI_CONTRACT",
+            ctx.call_stack,
+            location.clone(),
+          )
+        })?;
+        if let Some(target) = union_def.external_target() {
+          validate_js_ffi_target(
+            target,
+            syntax_name,
+            location.clone(),
+            ctx.file_ns,
+            union_def.name.ref_str(),
+            ctx.call_stack,
+          )?;
+        }
+        Ok(())
       } else {
         Err(CalcitErr::use_msg_stack_location_with_code(
           CalcitErrKind::Type,
           format!(
-            "{syntax_name} `Fn` target {role} has unsupported ABI type `{}`; expected closed JS FFI ABI types (`Bool`, `Number`, `String`, `Unit`, `JsObject`, `JsNullish`, `JsPromise`, `JsValue`, `JsCallable`, `defexternal`, or closed JS-ABI `Fn`)",
+            "{syntax_name} `Fn` target {role} has unsupported ABI type `{}`; expected closed JS FFI ABI types (`Bool`, `Number`, `String`, `Unit`, `JsObject`, `JsNullish`, `JsPromise`, `JsValue`, `JsCallable`, `defexternal`, `defexternal-union` in parameter position, or closed JS-ABI `Fn`)",
             ty.to_brief_string()
           ),
           "E_JS_FFI_CONTRACT",

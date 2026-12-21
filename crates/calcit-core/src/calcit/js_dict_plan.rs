@@ -54,7 +54,7 @@ pub struct JsDictEncodeField {
 pub enum JsDictEncodeNode {
   /// `Number` / `Numeric` / `String` / `Bool` — emit as JS primitive unchanged.
   Primitive,
-  /// `defexternal` / `JsObject` / `JsCallable` — zero-copy passthrough.
+  /// `defexternal` / `defexternal-union` / `JsObject` / `JsCallable` — zero-copy passthrough.
   Passthrough,
   /// Nominal `defstruct` or `defenum` implementing `calcit.core/JsDictScalar`.
   /// Emits a call to `.to-js-scalar` (devirtualized when unique).
@@ -204,8 +204,12 @@ impl JsDictPlanBuilder {
       return Ok(self.push_node(JsDictEncodeNode::Primitive));
     }
 
-    // 2. Zero-copy JS host passthrough: JsObject, JsCallable, defexternal
-    if matches!(ty, CalcitTypeAnnotation::JsObject) || is_core_js_callable(ty) || is_external_object_type(ty, default_ns) {
+    // 2. Zero-copy JS host passthrough: JsObject, JsCallable, defexternal, defexternal-union
+    if matches!(ty, CalcitTypeAnnotation::JsObject)
+      || is_core_js_callable(ty)
+      || is_external_object_type(ty, default_ns)
+      || is_external_union_type(ty, default_ns)
+    {
       return Ok(self.push_node(JsDictEncodeNode::Passthrough));
     }
 
@@ -416,6 +420,27 @@ fn is_external_object_type(ty: &CalcitTypeAnnotation, default_ns: &str) -> bool 
         .is_some()
     }
     _ => ty.resolve_to_external_object_trait_with_ref().is_some(),
+  }
+}
+
+fn is_external_union_type(ty: &CalcitTypeAnnotation, default_ns: &str) -> bool {
+  match ty {
+    CalcitTypeAnnotation::Union(u) => u.is_external_union(),
+    CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
+      if ty.resolve_to_union().is_some_and(|u| u.is_external_union()) {
+        return true;
+      }
+      let trimmed = name.trim_start_matches('\'');
+      let qualified_name: Arc<str> = if trimmed.contains('/') || default_ns.is_empty() {
+        Arc::from(trimmed)
+      } else {
+        Arc::from(format!("{default_ns}/{trimmed}"))
+      };
+      CalcitTypeAnnotation::TypeRef(qualified_name, Arc::new(vec![]))
+        .resolve_to_union()
+        .is_some_and(|u| u.is_external_union())
+    }
+    _ => ty.resolve_to_union().is_some_and(|u| u.is_external_union()),
   }
 }
 

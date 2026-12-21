@@ -127,7 +127,7 @@ pub(super) fn code_declares_embedded_type_schema(code: &Cirru) -> bool {
     Cirru::List(items)
       if matches!(
         items.first(),
-        Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "defstruct" | "defenum" | "deftrait" | "defimpl" | "defexternal")
+        Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "defstruct" | "defenum" | "deftrait" | "defimpl" | "defexternal" | "defexternal-union")
       )
   )
 }
@@ -237,7 +237,7 @@ impl WeakTypeContext {
       Self::Code | Self::DeclarationMember => match head {
         Some("assert-type" | "unsafe-coerce") if index == 2 => Self::Type,
         Some(op) if calcit_core::calcit::CalcitSyntax::is_fn_type_head(op) && index > 0 && index + 1 == count => Self::Type,
-        Some("defstruct" | "defenum" | "deftrait" | "defexternal") if index >= 2 => Self::DeclarationMember,
+        Some("defstruct" | "defenum" | "deftrait" | "defexternal" | "defexternal-union") if index >= 2 => Self::DeclarationMember,
         _ => Self::Code,
       },
     }
