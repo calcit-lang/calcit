@@ -531,11 +531,18 @@ impl CalcitTrait {
 
   /// Look up a method's type signature on this trait or any required supertrait.
   pub fn lookup_method_type(&self, name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
+    self.lookup_method_type_with_owner(name).map(|(ty, _)| ty)
+  }
+
+  /// Look up a method's declared type together with the `definition_ref` of the trait
+  /// (self or transitive `requires` parent) that declared it.
+  pub fn lookup_method_type_with_owner(&self, name: &str) -> Option<(Arc<CalcitTypeAnnotation>, Option<Arc<str>>)> {
     self
       .method_index(name)
       .or_else(|| self.method_index(&format!(".{name}")))
       .and_then(|idx| self.method_types.get(idx).cloned())
-      .or_else(|| self.requires.iter().find_map(|req| req.lookup_method_type(name)))
+      .map(|ty| (ty, self.definition_ref.clone()))
+      .or_else(|| self.requires.iter().find_map(|req| req.lookup_method_type_with_owner(name)))
   }
 
   /// Check whether this trait directly matches or transitively requires `expected`.

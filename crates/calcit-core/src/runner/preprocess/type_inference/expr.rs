@@ -578,10 +578,14 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
             && let Some((trait_def, field_type)) = find_trait_field_type(&traits, field_name.as_ref())
             && trait_is_external_object(trait_def)
           {
+            let qualified_field_type = match trait_def.definition_ref.as_deref().and_then(|r| r.rsplit_once('/')) {
+              Some((ns, _)) => crate::typed_ir::qualify_schema_type_refs_in_ns(field_type, ns),
+              None => field_type.clone(),
+            };
             return Some(if matches!(head, Calcit::Method(_, calcit::MethodKind::ExternalGet(_))) {
-              Arc::new(CalcitTypeAnnotation::Nullable(field_type.clone()))
+              Arc::new(CalcitTypeAnnotation::Nullable(qualified_field_type))
             } else {
-              field_type.clone()
+              qualified_field_type
             });
           }
           match head {

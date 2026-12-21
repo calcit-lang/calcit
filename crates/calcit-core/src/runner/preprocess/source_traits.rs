@@ -127,6 +127,37 @@ pub(super) fn parse_trait_member_kind_from_source(form: &Calcit) -> CalcitTraitM
 
 pub(super) type TraitMemberSpecs = (Vec<EdnTag>, Vec<Arc<CalcitTypeAnnotation>>, Vec<CalcitTraitMemberKind>);
 
+fn qualify_bare_field_type_refs(form: &Calcit, file_ns: &str) -> Calcit {
+  match form {
+    Calcit::Symbol { sym, info, location }
+      if !sym.starts_with('\'')
+        && !sym.contains('/')
+        && !sym.contains("::")
+        && !sym.starts_with('*')
+        && sym.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic())
+        && !CalcitTypeAnnotation::is_builtin_type_symbol_name(sym) =>
+    {
+      let ns = if info.at_ns.is_empty() { file_ns } else { info.at_ns.as_ref() };
+      if let Some((resolved_ns, resolved_def)) = program::resolve_type_name_in_ns(ns, sym.as_ref()) {
+        Calcit::Symbol {
+          sym: Arc::from(format!("{resolved_ns}/{resolved_def}")),
+          info: info.to_owned(),
+          location: location.to_owned(),
+        }
+      } else {
+        form.to_owned()
+      }
+    }
+    Calcit::List(list) => Calcit::from(
+      list
+        .iter()
+        .map(|item| qualify_bare_field_type_refs(item, file_ns))
+        .collect::<Vec<_>>(),
+    ),
+    _ => form.to_owned(),
+  }
+}
+
 pub(super) fn parse_trait_method_specs_from_source<'a>(
   items: impl Iterator<Item = &'a Calcit>,
   file_ns: &str,
@@ -150,7 +181,8 @@ pub(super) fn parse_trait_method_specs_from_source<'a>(
       if matches!(member_kind, CalcitTraitMemberKind::Method) {
         CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&type_form, &[])
       } else {
-        CalcitTypeAnnotation::parse_type_annotation_form(&type_form)
+        let field_form = qualify_bare_field_type_refs(&type_form, file_ns);
+        CalcitTypeAnnotation::parse_type_annotation_form(&field_form)
       }
     });
     methods.push(method_name);

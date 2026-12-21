@@ -436,7 +436,10 @@ pub(super) fn lookup_external_trait_field_type(hint: &CalcitTypeAnnotation, fiel
     for req in reachable {
       for ((member, kind), ty) in req.methods.iter().zip(req.member_kinds.iter()).zip(req.method_types.iter()) {
         if *kind == CalcitTraitMemberKind::Field && member.ref_str() == field_name {
-          return Some(ty.clone());
+          return Some(match req.definition_ref.as_deref().and_then(|r| r.rsplit_once('/')) {
+            Some((ns, _)) => super::qualify_schema_type_refs_in_ns(ty, ns),
+            None => ty.clone(),
+          });
         }
       }
     }
