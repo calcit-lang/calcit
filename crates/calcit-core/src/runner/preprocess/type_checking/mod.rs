@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use crate::calcit::{Calcit, CalcitGenericBound, CalcitList, CalcitTypeAnnotation, LocatedWarning, NodeLocation};
 
-use super::{ScopeTypes, gen_check_warning_code_at_with_types};
+use super::{ScopeTypes, gen_check_warning_code_at_with_types_and_hint};
 
 pub(super) use arg_loop::is_non_hashable_function_type;
 use arg_loop::{
@@ -125,6 +125,121 @@ fn append_option_migration_hint(
   message
 }
 
+pub(in super::super) struct CallbackEffectMismatch {
+  pub detail: String,
+  pub hint: String,
+}
+
+fn format_callee_name(head_form: &Calcit) -> Option<String> {
+  match head_form {
+    Calcit::Import(import) => Some(format!("{}/{}", import.ns, import.def)),
+    Calcit::Fn { info, .. } => Some(format!("{}/{}", info.def_ns, info.name)),
+    Calcit::Local(local) => Some(local.sym.to_string()),
+    Calcit::Symbol { sym, .. } => Some(sym.to_string()),
+    Calcit::Proc(proc) => Some(proc.as_ref().to_owned()),
+    Calcit::Method(name, _) => Some(format!(".{name}")),
+    _ => None,
+  }
+}
+
+pub(in super::super) fn callback_effect_mismatch_for_call(
+  expected_type: &CalcitTypeAnnotation,
+  actual_type: &CalcitTypeAnnotation,
+  head_form: &Calcit,
+  arg_idx: usize,
+) -> Option<CallbackEffectMismatch> {
+  let target = match format_callee_name(head_form) {
+    Some(callee) => format!("arg {arg_idx} of `{callee}`"),
+    None => format!("arg {arg_idx}"),
+  };
+  callback_effect_mismatch_for_target(expected_type, actual_type, &target, true)
+}
+
+pub(in super::super) fn callback_effect_mismatch_for_target(
+  expected_type: &CalcitTypeAnnotation,
+  actual_type: &CalcitTypeAnnotation,
+  target: &str,
+  allow_pass_hint: bool,
+) -> Option<CallbackEffectMismatch> {
+  let actual_fn = actual_type.resolve_to_fn()?;
+  let expected_expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(expected_type.clone()));
+  if matches!(expected_expanded.as_ref(), CalcitTypeAnnotation::DynFn) && actual_fn.is_pass_callback() {
+    let detail = "`:pass` callback cannot escape into an erased `AnyFn` slot".to_owned();
+    let hint = if allow_pass_hint {
+      format!(
+        "Replace `AnyFn` on {target} with a concrete `Fn` parameter marked `(:features :pass)` if it only invokes the callback while running without storing or returning it."
+      )
+    } else {
+      format!(
+        "A `:pass` callback cannot be stored in {target}; declare explicit `(:features ...)` on the callback parameter instead of `:pass`."
+      )
+    };
+    return Some(CallbackEffectMismatch { detail, hint });
+  }
+
+  let expected_fn = expected_type.resolve_to_fn()?;
+  let missing = expected_fn.unaccepted_effects_of(&actual_fn);
+  if !missing.is_empty() {
+    if actual_fn.is_pass_callback() && !expected_fn.is_pass_callback() {
+      let detail = "`:pass` callback cannot escape into a non-`:pass` callable slot".to_owned();
+      let hint = if allow_pass_hint {
+        format!(
+          "Mark the callback schema on {target} with `(:features :pass)` if it only invokes the callback while running without storing or returning it."
+        )
+      } else {
+        format!(
+          "A `:pass` callback cannot be stored in {target}; declare explicit `(:features ...)` on the callback parameter instead of `:pass`."
+        )
+      };
+      return Some(CallbackEffectMismatch { detail, hint });
+    }
+
+    let missing_tags = missing.iter().map(|effect| format!("`:{effect}`")).collect::<Vec<_>>().join(", ");
+    let combined = expected_fn.combined_effect_features_with(&actual_fn);
+    let features_clause = format!(
+      "(:features {})",
+      combined.iter().map(|effect| format!(":{effect}")).collect::<Vec<_>>().join(" ")
+    );
+    let effect_word = if missing.len() == 1 { "effect" } else { "effects" };
+    let detail = format!("callback carries disallowed {effect_word} {missing_tags}");
+    let hint = if allow_pass_hint {
+      format!(
+        "Add `{features_clause}` to the callback schema on {target} (or `(:features :pass)` if it only forwards the callback synchronously), or remove the disallowed {effect_word} from the callback."
+      )
+    } else {
+      format!("Add `{features_clause}` to the callback schema on {target}, or remove the disallowed {effect_word} from the callback.")
+    };
+    return Some(CallbackEffectMismatch { detail, hint });
+  }
+
+  if actual_fn.is_async_invocation() != expected_fn.is_async_invocation() {
+    if actual_fn.is_async_invocation() {
+      return Some(CallbackEffectMismatch {
+        detail: "callback is `:async`, but parameter expects a synchronous callback".to_owned(),
+        hint: format!(
+          "Add `(:async true)` to the callback schema on {target} if an async callback is intended, or pass a synchronous callback."
+        ),
+      });
+    }
+    return Some(CallbackEffectMismatch {
+      detail: "callback is synchronous, but parameter expects an `:async` callback".to_owned(),
+      hint: format!("Pass an async callback or remove `(:async true)` from the callback schema on {target}."),
+    });
+  }
+
+  None
+}
+
+pub(in super::super) fn append_callback_effect_mismatch_message(message: &mut String, mismatch: &CallbackEffectMismatch) {
+  if message.contains('\n') {
+    message.push_str("\n  Callback effect mismatch: ");
+    message.push_str(&mismatch.detail);
+  } else {
+    message.push_str("; ");
+    message.push_str(&mismatch.detail);
+  }
+}
+
 pub(crate) struct CallTypeCheckInfo<'a> {
   pub file_ns: &'a str,
   pub def_name: &'a str,
@@ -151,21 +266,27 @@ impl<'a> CheckContext<'a> {
       .get(arg_idx - 1)
       .and_then(Calcit::get_location)
       .or_else(|| self.call_location.clone());
-    gen_check_warning_code_at_with_types(
-      append_js_ffi_type_hint(
-        append_option_migration_hint(
-          make_warning(arg_idx, &expected_str, &actual_str, expr_str),
-          expected_type,
-          actual_type,
-        ),
+    let mut message = append_js_ffi_type_hint(
+      append_option_migration_hint(
+        make_warning(arg_idx, &expected_str, &actual_str, expr_str),
         expected_type,
         actual_type,
       ),
+      expected_type,
+      actual_type,
+    );
+    let effect_mismatch = callback_effect_mismatch_for_call(expected_type, actual_type, self.head_form, arg_idx);
+    if let Some(mismatch) = &effect_mismatch {
+      append_callback_effect_mismatch_message(&mut message, mismatch);
+    }
+    gen_check_warning_code_at_with_types_and_hint(
+      message,
       self.warning_code,
       self.file_ns,
       warning_location,
       expected_str,
       actual_str,
+      effect_mismatch.map(|mismatch| mismatch.hint),
       self.check_warnings,
     );
   }

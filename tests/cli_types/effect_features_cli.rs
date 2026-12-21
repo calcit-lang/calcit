@@ -368,3 +368,79 @@ fn fix_rule_effect_features_v1_fixes_variadic_cases_match_and_let_callbacks() {
     );
   }
 }
+
+#[test]
+fn hof_callback_effect_mismatch_reports_missing_effects_and_fix_hints() {
+  let dir = TestDir::create("hof-callback-effect-mismatch");
+  let snapshot = dir.snapshot();
+  let source = r#"
+{}
+  :about "|HOF callback effect mismatch diagnostic fixture"
+  :package |demo
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:mode :native) (:modules $ [])
+      :feature-policy $ {}
+  :files $ {} $ 'demo.main
+    %{} 'FileEntry
+      :defs $ {}
+        '*store $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *store 0
+          :schema $ quote $ Ref Number
+        'apply-op $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn apply-op (n cb)
+            cb n
+          :schema $ quote $ Fn Number (Fn Number (-> Unit)) (-> Unit)
+        'dispatch! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn dispatch! (n)
+            reset! *store n
+            println n
+          :schema $ quote $ Fn Number (-> Unit) (:features :state :io)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            apply-op 1 dispatch!
+          :schema $ quote $ Fn (-> Unit) (:features :state :io)
+      :ns $ %{} 'CodeEntry (:doc |) (:examples $ [])
+        :code $ quote $ ns demo.main
+        :schema $ quote $ {}
+"#;
+  fs::write(&snapshot, source).expect("write snapshot");
+
+  let json_output = run_calcit(&snapshot, &["--check-only", "--all-defs", "--format", "json"]);
+  assert!(
+    !json_output.status.success(),
+    "expected --check-only to fail on HOF callback effect mismatch"
+  );
+  let report = parse_json_stdout(&json_output);
+  let definitions = report["data"]["definitions"].as_array().expect("definitions array");
+  let mismatch = definitions
+    .iter()
+    .flat_map(|row| row["diagnostics"].as_array().into_iter().flatten())
+    .find(|diag| diag["code"] == "E_FN_ARG_TYPE_MISMATCH")
+    .unwrap_or_else(|| panic!("expected E_FN_ARG_TYPE_MISMATCH diagnostic, got: {report}"));
+  let message = mismatch["message"].as_str().expect("diagnostic message");
+  assert!(
+    message.contains(":state") && message.contains(":io"),
+    "message should explicitly name missing effects :state and :io: {message}"
+  );
+  let hint = mismatch["hint"].as_str().expect("diagnostic hint");
+  assert!(
+    hint.contains("(:features :state :io)"),
+    "hint should suggest concrete (:features :state :io): {hint}"
+  );
+  assert!(hint.contains("(:features :pass)"), "hint should suggest (:features :pass): {hint}");
+  assert!(
+    hint.contains("apply-op") && hint.contains("arg 2"),
+    "hint should name callee parameter position: {hint}"
+  );
+
+  let human_output = run_calcit(&snapshot, &["--check-only"]);
+  assert!(!human_output.status.success());
+  let human_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&human_output.stdout),
+    String::from_utf8_lossy(&human_output.stderr)
+  );
+  assert!(human_combined.contains("E_FN_ARG_TYPE_MISMATCH"), "{human_combined}");
+  assert!(human_combined.contains("(:features :state :io)"), "{human_combined}");
+  assert!(human_combined.contains("(:features :pass)"), "{human_combined}");
+}

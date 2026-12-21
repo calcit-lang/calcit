@@ -521,18 +521,29 @@ pub(in super::super) fn check_struct_construction_fields(
         let owner = location.as_ref().map(|location| location.def.as_ref()).unwrap_or(def_name);
         return Err(unbound_type_slot_error(file_ns, owner, &path, &slot, call_stack, location.clone()));
       }
-      gen_check_warning_code_at_with_types(
-        format!(
-          "[Error] struct `{}` field `:{field}` expects type `{}`, but got `{}` at {file_ns}/{def_name}",
-          value.struct_ref.name,
-          expected.to_brief_string(),
-          actual.to_brief_string(),
-        ),
+      let mut message = format!(
+        "[Error] struct `{}` field `:{field}` expects type `{}`, but got `{}` at {file_ns}/{def_name}",
+        value.struct_ref.name,
+        expected.to_brief_string(),
+        actual.to_brief_string(),
+      );
+      let effect_mismatch = type_checking::callback_effect_mismatch_for_target(
+        expected.as_ref(),
+        actual.as_ref(),
+        &format!("struct `{}` field `:{field}`", value.struct_ref.name),
+        false,
+      );
+      if let Some(mismatch) = &effect_mismatch {
+        type_checking::append_callback_effect_mismatch_message(&mut message, mismatch);
+      }
+      gen_check_warning_code_at_with_types_and_hint(
+        message,
         "E_FN_ARG_TYPE_MISMATCH",
         file_ns,
         location,
         expected.to_brief_string(),
         actual.to_brief_string(),
+        effect_mismatch.map(|mismatch| mismatch.hint),
         check_warnings,
       );
     }
@@ -662,7 +673,9 @@ pub(in super::super) fn reject_unproven_struct_update(
       .or_else(|| receiver.get_location());
     reject_strict_unproven_generic_relation(head, args, &signature, scope_types, file_ns, call_stack, value_location).map_err(
       |mut error| {
-        error.hint = Some(format!("Nominal field :{field_name}; prove the assigned value before updating this field. A wrapper or return declaration is not a checked conversion.").into_boxed_str());
+        if error.hint.is_none() {
+          error.hint = Some(format!("Nominal field :{field_name}; prove the assigned value before updating this field. A wrapper or return declaration is not a checked conversion.").into_boxed_str());
+        }
         error
       },
     )?;

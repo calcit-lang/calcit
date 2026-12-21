@@ -33,13 +33,28 @@ pub(crate) fn gen_check_warning_code_at_with_types(
   actual: String,
   check_warnings: &RefCell<Vec<LocatedWarning>>,
 ) {
+  gen_check_warning_code_at_with_types_and_hint(message, code, file_ns, location, expected, actual, None, check_warnings);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gen_check_warning_code_at_with_types_and_hint(
+  message: String,
+  code: &'static str,
+  file_ns: &str,
+  location: Option<NodeLocation>,
+  expected: String,
+  actual: String,
+  hint: Option<String>,
+  check_warnings: &RefCell<Vec<LocatedWarning>>,
+) {
   let location = location.unwrap_or_else(|| NodeLocation::new(Arc::from(file_ns), Arc::from(GENERATED_DEF), Arc::from(vec![])));
-  check_warnings.borrow_mut().push(LocatedWarning::new_with_types(
+  check_warnings.borrow_mut().push(LocatedWarning::new_with_types_and_hint(
     message,
     location,
     Some(code.to_owned()),
     expected,
     actual,
+    hint,
   ));
 }
 

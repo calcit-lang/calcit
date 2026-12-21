@@ -351,18 +351,26 @@ pub(crate) fn check_proc_arg_types(
   let emit_proc_mismatch = |arg_pos: usize, expected: &CalcitTypeAnnotation, actual: &CalcitTypeAnnotation, arg: &Calcit| {
     let expected_str = diagnostic_type_string(expected);
     let actual_str = diagnostic_type_string(actual);
-    gen_check_warning_code_at(
-      append_option_migration_hint(
-        format!(
-          "[Error] Proc `{}` arg {arg_pos} expects type `{expected_str}`, but got `{actual_str}` in call at {file_ns}/{def_name}",
-          proc.as_ref(),
-        ),
-        expected,
-        actual,
+    let mut message = append_option_migration_hint(
+      format!(
+        "[Error] Proc `{}` arg {arg_pos} expects type `{expected_str}`, but got `{actual_str}` in call at {file_ns}/{def_name}",
+        proc.as_ref(),
       ),
+      expected,
+      actual,
+    );
+    let effect_mismatch = callback_effect_mismatch_for_target(expected, actual, &format!("arg {arg_pos} of `{}`", proc.as_ref()), true);
+    if let Some(mismatch) = &effect_mismatch {
+      append_callback_effect_mismatch_message(&mut message, mismatch);
+    }
+    gen_check_warning_code_at_with_types_and_hint(
+      message,
       "E_FN_ARG_TYPE_MISMATCH",
       file_ns,
       arg.get_location().or_else(|| call_location.clone()),
+      expected_str,
+      actual_str,
+      effect_mismatch.map(|mismatch| mismatch.hint),
       check_warnings,
     );
   };

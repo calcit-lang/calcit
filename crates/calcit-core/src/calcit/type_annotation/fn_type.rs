@@ -454,6 +454,39 @@ impl CalcitFnTypeAnnotation {
     })
   }
 
+  /// Effect features carried by `actual` that `self` does not allow (#3746).
+  /// Returns an empty list when `self.accepts_effects_of(actual)` is `true`.
+  pub(crate) fn unaccepted_effects_of(&self, actual: &CalcitFnTypeAnnotation) -> Vec<&'static str> {
+    if self.is_pass_callback() {
+      return Vec::new();
+    }
+    let mut missing = Vec::new();
+    if actual.is_pass_callback() {
+      missing.push(PASS_EFFECTS_FEATURE);
+    }
+    for effect in EFFECT_FEATURES {
+      if actual.features.iter().any(|feature| feature.ref_str() == effect)
+        && !self.features.iter().any(|feature| feature.ref_str() == effect)
+      {
+        missing.push(effect);
+      }
+    }
+    missing
+  }
+
+  /// Concrete effect features `self` would need to declare to accept `actual`'s effects (#3746).
+  /// Preserves deterministic order (`:state`, `:io`).
+  pub(crate) fn combined_effect_features_with(&self, actual: &CalcitFnTypeAnnotation) -> Vec<&'static str> {
+    EFFECT_FEATURES
+      .iter()
+      .copied()
+      .filter(|effect| {
+        self.features.iter().any(|feature| feature.ref_str() == *effect)
+          || actual.features.iter().any(|feature| feature.ref_str() == *effect)
+      })
+      .collect()
+  }
+
   pub(crate) fn with_async_invocation(&self) -> Self {
     let mut cloned = self.clone();
     let mut features = cloned.features.as_ref().clone();

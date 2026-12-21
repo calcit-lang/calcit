@@ -622,3 +622,95 @@ fn specialize_assoc_uses_collection_key_and_value_types() {
     .expect("enum association should specialize its payload index");
   assert!(matches!(enum_specialized[1].as_ref(), CalcitTypeAnnotation::Number));
 }
+
+fn fn_type_with_features(features: &[&str]) -> Arc<CalcitTypeAnnotation> {
+  let CalcitTypeAnnotation::Fn(signature) =
+    CalcitTypeAnnotation::from_function_parts(vec![Arc::new(CalcitTypeAnnotation::Number)], Arc::new(CalcitTypeAnnotation::Unit))
+  else {
+    unreachable!("from_function_parts builds a Fn")
+  };
+  let mut updated = signature.as_ref().clone();
+  updated.features = Arc::new(features.iter().map(|feature| EdnTag::from(*feature)).collect());
+  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(updated)))
+}
+
+#[test]
+fn callback_effect_mismatch_reports_missing_effects_and_pass_hint() {
+  let pure_cb = fn_type_with_features(&[]);
+  let state_io_cb = fn_type_with_features(&["state", "io"]);
+  let hof = CalcitFn {
+    name: Arc::from("apply-op"),
+    def_ns: Arc::from("app.main"),
+    def_ref: None,
+    usage: Default::default(),
+    scope: Arc::new(Default::default()),
+    args: Arc::new(crate::calcit::CalcitFnArgs::Args(vec![0, 1])),
+    call_shape: crate::calcit::CalcitFnCallShape::fixed(2),
+    body: vec![],
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    return_type: Arc::new(CalcitTypeAnnotation::Unit),
+    arg_types: vec![Arc::new(CalcitTypeAnnotation::Number), pure_cb.clone()],
+    rest_type: None,
+  };
+  let head_form = Calcit::Import(crate::calcit::CalcitImport {
+    ns: Arc::from("app.main"),
+    def: Arc::from("apply-op"),
+    info: Arc::new(crate::calcit::ImportInfo::NsAs {
+      alias: Arc::from("main"),
+      at_ns: Arc::from("app.main"),
+      at_def: Arc::from("main!"),
+    }),
+    def_id: None,
+  });
+  let args = CalcitList::from(&[Calcit::Number(1.0), make_local("dispatch", state_io_cb.clone())]);
+  let warnings = RefCell::new(vec![]);
+  let call_info = CallTypeCheckInfo {
+    file_ns: "app.main",
+    def_name: "main!",
+    call_location: None,
+  };
+
+  check_user_fn_arg_types(&hof, &head_form, &args, &ScopeTypes::new(), &call_info, &warnings);
+
+  let warnings = warnings.borrow();
+  assert_eq!(warnings.len(), 1, "expected one E_FN_ARG_TYPE_MISMATCH: {warnings:?}");
+  assert_eq!(warnings[0].code(), Some("E_FN_ARG_TYPE_MISMATCH"));
+  assert!(
+    warnings[0].message().contains("`:state`, `:io`"),
+    "message should name disallowed effects: {}",
+    warnings[0].message()
+  );
+  let hint = warnings[0].hint().expect("effect mismatch should include fix hint");
+  assert!(
+    hint.contains("(:features :state :io)"),
+    "hint should suggest concrete features: {hint}"
+  );
+  assert!(hint.contains("(:features :pass)"), "hint should suggest :pass forwarding: {hint}");
+  assert!(
+    hint.contains("arg 2 of `app.main/apply-op`"),
+    "hint should identify callee parameter: {hint}"
+  );
+
+  // Partial overlap: expected allows :state, actual carries :state and :io.
+  let state_cb = fn_type_with_features(&["state"]);
+  let partial = callback_effect_mismatch_for_target(&state_cb, &state_io_cb, "arg 2 of `app.main/apply-op`", true)
+    .expect("partial effect overlap should still report missing :io");
+  assert!(partial.detail.contains("`:io`"), "{}", partial.detail);
+  assert!(!partial.detail.contains("`:state`"), "{}", partial.detail);
+  assert!(partial.hint.contains("(:features :state :io)"), "{}", partial.hint);
+  assert!(partial.hint.contains("(:features :pass)"), "{}", partial.hint);
+
+  // `:pass` callback escaping into a non-`:pass` slot.
+  let pass_cb = fn_type_with_features(&["pass"]);
+  let pass_escape = callback_effect_mismatch_for_target(&pure_cb, &pass_cb, "arg 2 of `app.main/apply-op`", true)
+    .expect(":pass callback into pure slot should report mismatch");
+  assert!(pass_escape.detail.contains(":pass"), "{}", pass_escape.detail);
+  assert!(pass_escape.hint.contains("(:features :pass)"), "{}", pass_escape.hint);
+
+  // Stored struct fields cannot use `:pass`; hint must only suggest concrete features.
+  let struct_field = callback_effect_mismatch_for_target(&pure_cb, &state_io_cb, "struct `Button` field `:on-click`", false)
+    .expect("struct field effect mismatch should report hint");
+  assert!(struct_field.hint.contains("(:features :state :io)"), "{}", struct_field.hint);
+  assert!(!struct_field.hint.contains("(:features :pass)"), "{}", struct_field.hint);
+}
