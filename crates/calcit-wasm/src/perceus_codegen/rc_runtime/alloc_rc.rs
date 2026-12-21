@@ -847,6 +847,55 @@ pub(in crate::perceus_codegen) fn build_rt_rc_drop_children(
     f.instruction(&Instruction::End);
   }
 
+  // DESC_CIRRU_QUOTE (19): kind @ 8 (0 = leaf with str_ptr @ 12; 1 = list with count @ 12 and 8-byte child ptrs @ 16..)
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(DESC_CIRRU_QUOTE));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  {
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(mem_i32(8)));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Load(mem_i32(12)));
+      f.instruction(&Instruction::Call(rc_drop_idx));
+    }
+    f.instruction(&Instruction::Else);
+    {
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Load(mem_i32(12)));
+      f.instruction(&Instruction::LocalSet(3));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::LocalSet(2));
+      f.instruction(&Instruction::Block(BlockType::Empty));
+      f.instruction(&Instruction::Loop(BlockType::Empty));
+      {
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::BrIf(1));
+
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::I32Const(3));
+        f.instruction(&Instruction::I32Shl);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Load(mem_i32(16)));
+        f.instruction(&Instruction::Call(rc_drop_idx));
+
+        emit_fn_inc_i32(&mut f, 2);
+        f.instruction(&Instruction::Br(0));
+      }
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::End);
+    }
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::Return);
+  }
+  f.instruction(&Instruction::End);
+
   for layout in &registry.closures {
     if !layout.has_heap_captures() {
       continue;

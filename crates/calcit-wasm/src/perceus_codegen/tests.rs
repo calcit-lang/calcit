@@ -3435,3 +3435,92 @@ fn perceus_heterogeneous_union_map_parity_zero_leak() {
     "zero leaks across heterogeneous union-map boxing, codecs, equality, and formatting"
   );
 }
+
+#[test]
+fn perceus_cirru_quote_lisp_format_and_turn_tag_zero_leaks() {
+  let snapshot_cirru = r#"
+{} (:about "|Perceus CirruQuote, format-to-lisp/to-lispy-string, and runtime to-tag parity") (:package |demo)
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.wave4/main!) (:mode :native) (:modules $ []) (:reload-fn 'demo.wave4/main!)
+      :type-slots $ {}
+  :files $ {} $ 'demo.wave4
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                q-leaf $ cirru-quote x
+                q-list $ cirru-quote (a (b c))
+                parsed $ parse-cirru "|a :b"
+                line $ &cirru-nth parsed 0
+                tok $ &cirru-nth line 1
+                err-res $ (char-from-code 41) .parse-cirru
+                ok-list $ .to-list line
+                lisp-str $ format-to-lisp "|中文/😀"
+                lisp-list $ format-to-lisp ([] 1 |a)
+                lispy-list $ to-lispy-string ([] 1 |a)
+                lispy-quote $ to-lispy-string (quote (+ 1 2))
+                t-static $ to-tag |ready
+                t-bmp $ &turn-tag (char-from-code 57344)
+                t-astral $ &turn-tag |😀
+                t-astral-2 $ &turn-tag |😀
+                t-dyn-str $ to-string (&turn-tag |dyn-tag-x)
+              +
+                if (and (&= (Some |x) (.leaf-text q-leaf)) (.leaf? q-leaf) (not (.list? q-leaf))) 1 0
+                if (and (.list? q-list) (&= None (.leaf-text q-list)) (&= :cirru-quote (&type-of parsed))) 2 0
+                if (&= (Some |:b) (.leaf-text tok)) 4 0
+                if (match ok-list ((:some rows) (&= 2 (count rows))) ((:none) false)) 8 0
+                if (result:err? err-res) 16 0
+                if (and (&= lisp-str "|\"|中文/\\u{1f600}\"") (&= lisp-list "|(1 |a)")) 32 0
+                if (and (&= lispy-list "|([] 1 |a)") (&= lispy-quote "|([] '+ 1 2)")) 64 0
+                if (and (&= :ready t-static) (&= t-astral t-astral-2) (&= -1 (&compare t-bmp t-astral)) (&= 1 (&compare t-astral t-bmp)) (&= 0 (&compare t-astral t-astral-2)) (&= t-dyn-str |dyn-tag-x)) 128 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.wave4
+"#;
+  let edn = cirru_edn::parse(snapshot_cirru).expect("parse snapshot");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["demo.wave4".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled("demo.wave4", "main!", &warnings, &CallStackList::default()).expect("preprocess demo.wave4/main!");
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let typed = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to Typed Core IR");
+  let prepared = prepare_typed_program_for_perceus(&typed).expect("prepare typed program for perceus");
+  let perceus = lower_perceus_program(&prepared);
+  verify_perceus_program(&perceus).expect("Perceus IR verification must succeed");
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.wave4".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit wave4 parity wasm");
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(
+    metrics.result, 255.0,
+    "all 8 CirruQuote, format-to-lisp, to-lispy-string, and runtime to-tag checks must pass"
+  );
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "zero leaks across CirruQuote, format-to-lisp/to-lispy-string, and dynamic tag interning"
+  );
+}

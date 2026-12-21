@@ -54,8 +54,10 @@ WASI command 和 HTTP handler 执行 `raise |订单不存在` 时，会先向宿
 | stderr 与多参数单行日志 | supported | core 以 `channel=1/2` 区分 stdout/stderr，每次表层调用只发出一次 host call；WASI 使用标准通道。全部参数先按从左到右顺序求值，再格式化输出 | `calcit.core/dbg#registered-stderr-returns-unit`、`registered-log-arguments-evaluate-once-in-order` |
 | 局部 `ref`、`deref` 与 `reset!` | supported-with-type-evidence | 可在函数间传递同一单元，闭包读取别名写入的新值。创建或写入时需要确定 payload 的存储类型 | `calcit.core/deref#closure-reads-shared-local-ref`、`calcit.core/reset!#returns-assigned-scalar` 和 arena 压实测试 |
 | `add-watch!` / `remove-watch!` | 已在 `0.63.0` 物理移除 | 全端移除（`E_REMOVED_CORE_FUNCTION`），与无环 Perceus RC 不兼容，改用显式状态更新函数 | `docs/run/upgrade.md` |
-| 运行时 quote 值、`macroexpand`、`format-to-lisp` 非静态表达式 | unsupported | 宏在编译前展开，不受影响 | `calcit.core/deftrait#requires-head-accepts-bare-and-quoted` 排除项 |
-| `to-tag` 运行时转换 | unsupported | 需要运行时 tag interning（`E_WASM_TARGET`；旧 `turn-tag` 已在 `0.62.0` 移除） | `calcit.core/filter-map-kv#preserves-captured-generic-relations` 排除项 |
+| 运行时 quote 值、`macroexpand` | unsupported | 宏在编译前展开，不受影响 | `calcit.core/deftrait#requires-head-accepts-bare-and-quoted` 排除项 |
+| `to-tag` / `&turn-tag` 运行时标签驻留与 Unicode 标量序比较 | supported | 先匹配静态 tag 表，未命中时驻留到运行时动态 tag 表（不计入 `live_allocs`）；`&compare` 按 UTF-8 / Unicode 标量字节序比较静态与动态 `Tag` | `calcit.core/to-tag#converts-string-to-tag`、`calcit.core/&compare#orders-unicode-scalars-for-tags` |
+| `CirruQuote`（`cirru-quote` 字面量、`parse-cirru`、`try-parse-cirru` / `.parse-cirru`、`&cirru-type`、`&cirru-nth`、`.leaf-text` / `.list?` / `.leaf?` / `.to-list`） | supported | 以 Perceus RC 堆对象 `DESC_CIRRU_QUOTE` 表示，复用纯 WASM Cirru 解析器与 `CirruNode` 转换，支持 `=` / `&=` / `&hash` / `&type-of` 并保持 `live_allocs == 0` | `calcit.core/parse-cirru#returns-cirru-quote-tree`、`calcit.core/try-parse-cirru#result-method-contract`、`calcit.core/cirru-quote:to-list#matches-parse-cirru-list` |
+| `format-to-lisp`、`to-lispy-string` | supported-with-type-evidence | 支持静态 `quote` 折叠及闭合运行时类型（含 `String` Display 转义、`List`/`Tuple`、`Map`、`Number`、`Symbol` 等），与 Native/JS 输出一致 | `calcit.core/format-to-lisp#uses-the-same-string-display-inside-containers`、`calcit.core/to-lispy-string#distinguishes-display-from-lisp-format` |
 | `format-cirru-edn`、`try-parse-cirru-edn-as` | supported-with-type-evidence | 需要闭合静态类型与数据形状（`E_WASM_TARGET`），见 [WASM 编译与验证](../../scripts/wasm-validation.md#cirru-edn-格式化边界) | `scripts/check-parse-boundary.mjs` |
 | `decode-map-as`、`try-decode-map-as`、`encode-map-as`、`parse-cirru-edn-as` | supported-with-type-evidence | `decode-map-as` / `try-decode-map-as` / `encode-map-as` 复用闭合 `DataShapeGraph` 编解码受支持的标量种类（`Nil`、`Unit`、`Bool`、`Number` 与数值 refinement、`String`、`Tag`）、开放原样透传节点 `Dynamic`（含声明为 `Dynamic` 的 Struct 字段，编码时无需标量类型证据）、容器（`List`、`Tuple`、`Set`、`Map`）及名义 `Struct` / `Enum` / `Option` / `Result`；`parse-cirru-edn-as` 支持上述闭合标量、`List`、标量键 `Map` 及 `Struct` / `Enum`。编译期排除项与运行期失败严格区分：不支持的图节点（`Union`、`Ref`、`Symbol`、`Buffer`、`CirruQuote`，以及 `parse-cirru-edn-as` 中的 `Tuple` / `Set`）、开放 `Tag` / 标量 / `Option` 缺少静态类型证据或共享节点展开超限均在 WASM 编译期以 `E_WASM_TARGET` 拒绝；已通过编译的受支持形状在运行期遇到值或范围不匹配时，`try-decode-map-as` 返回 `Result :err`，`decode-map-as`、`encode-map-as` 与 `parse-cirru-edn-as` 在运行期 trap | `calcit.core/decode-map-as#decodes-struct-and-option`、`calcit.core/try-decode-map-as#result-contract`、`calcit.core/encode-map-as#round-trips-struct-and-option`、`calcit.core/encode-map-as#encodes-structs-inside-enum-payloads`、`calcit.core/try-parse-cirru-edn-as#parse-form-inside-typed-nth` |
 | `json:parse`、`json-stringify`、`json-pretty` | supported-with-type-evidence | `json-stringify` 与 `json-pretty` 支持闭合静态类型（`Nil`、`Bool`、`Number` 与数值 refinement、`String`、`Tag`、`List`、`Tuple`、`Set`、`:tag` 或 `:string` 键的 `Map`、名义 `Struct` / `Enum`，以及 `encode-map-as` 生成的结构化 `Map`），开放 `Dynamic` 输入或非 `:tag` / `:string` 的 Map 键在编译期报告 `E_WASM_TARGET`，非有限浮点数在运行期 trap；`json:parse` 将 JSON 文本解析为封闭 `Result JsonValue String`，可与 `decode-map-as` / `try-decode-map-as` 组合完成闭合类型边界解码 | `calcit.core/encode-map-as#round-trips-json-codec` |
@@ -90,9 +92,6 @@ WASI command 和 HTTP handler 执行 `raise |订单不存在` 时，会先向宿
 调用下列内建 Proc 时 WASM 报告 `unsupported proc in WASM: <name>`。`node scripts/run-core-tests.mjs` 校验排除清单中出现的每个此类 Proc 都列在这里。
 
 ```text wasm-unsupported-procs
-&cirru-nth
-&cirru-quote:to-list
-&cirru-type
 &data-to-code
 &display-stack
 &extract-code-into-edn
@@ -106,18 +105,13 @@ WASI command 和 HTTP handler 执行 `raise |订单不存在` 时，会先向宿
 &reset-gensym-index!
 &struct-def:new
 &struct:try-to-map
-&try-parse-cirru
-&try-parse-cirru-list
 deftype-slot
 format-to-cirru
 generate-id!
 is-spreading-mark?
-parse-cirru
 parse-cirru-edn
-parse-cirru-list
 add-watch!
 remove-watch!
-to-lispy-string
 write-file
 ```
 

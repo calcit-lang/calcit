@@ -1206,6 +1206,105 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
   cg.emit(Instruction::End);
   cg.block_depth -= 1;
 
+  // CirruQuote (DESC_CIRRU_QUOTE)
+  cg.emit(Instruction::LocalGet(desc_a));
+  cg.emit(Instruction::I32Const(DESC_CIRRU_QUOTE));
+  cg.emit(Instruction::I32Eq);
+  cg.emit(Instruction::If(BlockType::Empty));
+  cg.block_depth += 1;
+  {
+    let kind_a = cg.alloc_local(ValType::I32);
+    cg.emit(Instruction::LocalGet(a_local));
+    cg.emit(Instruction::I32Load(mem_i32(8)));
+    cg.emit(Instruction::LocalTee(kind_a));
+    cg.emit(Instruction::LocalGet(b_local));
+    cg.emit(Instruction::I32Load(mem_i32(8)));
+    cg.emit(Instruction::I32Ne);
+    cg.emit(Instruction::If(BlockType::Empty));
+    cg.block_depth += 1;
+    cg.emit(Instruction::I32Const(0));
+    cg.emit(Instruction::Return);
+    cg.emit(Instruction::End);
+    cg.block_depth -= 1;
+
+    cg.emit(Instruction::LocalGet(kind_a));
+    cg.emit(Instruction::I32Eqz);
+    cg.emit(Instruction::If(BlockType::Empty));
+    cg.block_depth += 1;
+    {
+      cg.emit(Instruction::LocalGet(a_local));
+      cg.emit(Instruction::I32Load(mem_i32(12)));
+      cg.emit(Instruction::LocalGet(b_local));
+      cg.emit(Instruction::I32Load(mem_i32(12)));
+      cg.emit(Instruction::Call(FN_STR_EQ_BORROW));
+      cg.emit(Instruction::Return);
+    }
+    cg.emit(Instruction::Else);
+    {
+      let len_a = cg.alloc_local(ValType::I32);
+      let idx = cg.alloc_local(ValType::I32);
+      cg.emit(Instruction::LocalGet(a_local));
+      cg.emit(Instruction::I32Load(mem_i32(12)));
+      cg.emit(Instruction::LocalTee(len_a));
+      cg.emit(Instruction::LocalGet(b_local));
+      cg.emit(Instruction::I32Load(mem_i32(12)));
+      cg.emit(Instruction::I32Ne);
+      cg.emit(Instruction::If(BlockType::Empty));
+      cg.block_depth += 1;
+      cg.emit(Instruction::I32Const(0));
+      cg.emit(Instruction::Return);
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+
+      cg.emit(Instruction::I32Const(0));
+      cg.emit(Instruction::LocalSet(idx));
+      cg.emit(Instruction::Block(BlockType::Empty));
+      cg.emit(Instruction::Loop(BlockType::Empty));
+      cg.block_depth += 2;
+      {
+        cg.emit(Instruction::LocalGet(idx));
+        cg.emit(Instruction::LocalGet(len_a));
+        cg.emit(Instruction::I32GeU);
+        cg.emit(Instruction::BrIf(1));
+
+        cg.emit(Instruction::LocalGet(a_local));
+        cg.emit(Instruction::LocalGet(idx));
+        cg.emit(Instruction::I32Const(3));
+        cg.emit(Instruction::I32Shl);
+        cg.emit(Instruction::I32Add);
+        cg.emit(Instruction::I32Load(mem_i32(16)));
+
+        cg.emit(Instruction::LocalGet(b_local));
+        cg.emit(Instruction::LocalGet(idx));
+        cg.emit(Instruction::I32Const(3));
+        cg.emit(Instruction::I32Shl);
+        cg.emit(Instruction::I32Add);
+        cg.emit(Instruction::I32Load(mem_i32(16)));
+
+        cg.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
+        cg.emit(Instruction::I32Eqz);
+        cg.emit(Instruction::If(BlockType::Empty));
+        cg.block_depth += 1;
+        cg.emit(Instruction::I32Const(0));
+        cg.emit(Instruction::Return);
+        cg.emit(Instruction::End);
+        cg.block_depth -= 1;
+
+        emit_cg_inc_i32(&mut cg, idx);
+        cg.emit(Instruction::Br(0));
+      }
+      cg.emit(Instruction::End);
+      cg.emit(Instruction::End);
+      cg.block_depth -= 2;
+      cg.emit(Instruction::I32Const(1));
+      cg.emit(Instruction::Return);
+    }
+    cg.emit(Instruction::End);
+    cg.block_depth -= 1;
+  }
+  cg.emit(Instruction::End);
+  cg.block_depth -= 1;
+
   // Any
   cg.emit(Instruction::LocalGet(desc_a));
   cg.emit(Instruction::I32Const(DESC_ANY));

@@ -1044,12 +1044,7 @@ fn p6_part9_core_proofs_and_part10_wasm_codegen_rejections() {
       "quasiquote (+ 1 2)",
       "unsupported runtime quasiquote value in WASM",
     ),
-    ("runtime-format", "format-to-lisp 42", "unsupported runtime format-to-lisp in WASM"),
-    (
-      "value-print",
-      "to-lispy-string 42",
-      "unsupported CalcitProc `to-lispy-string` in Perceus RC WASM",
-    ),
+    ("runtime-format", "format-to-cirru ([] ([] |a))", "unsupported proc in WASM: format-to-cirru"),
     ("host-os", "&get-os", "unsupported proc in WASM: &get-os"),
     (
       "runtime-backend",
@@ -1078,8 +1073,8 @@ fn p6_part9_core_proofs_and_part10_wasm_codegen_rejections() {
     ),
     (
       "branch-format",
-      "if true (format-to-lisp 42) |fallback",
-      "unsupported runtime format-to-lisp in WASM",
+      "if true (format-to-cirru ([] ([] |a))) |fallback",
+      "unsupported proc in WASM: format-to-cirru",
     ),
   ];
 
@@ -1132,7 +1127,7 @@ fn p6_part9_core_proofs_and_part10_wasm_codegen_rejections() {
     &mut helper_doc,
     "calcit.placeholder-helper",
     "format-value",
-    "quote $ defn format-value () $ format-to-lisp 42",
+    "quote $ defn format-value () $ format-to-cirru ([] ([] |a))",
     false,
   );
   set_edn_schema(
@@ -1165,7 +1160,7 @@ fn p6_part9_core_proofs_and_part10_wasm_codegen_rejections() {
       "(format-value)",
       &[
         "reachable `calcit.placeholder-helper/format-value` cannot compile",
-        "unsupported runtime format-to-lisp in WASM",
+        "unsupported proc in WASM: format-to-cirru",
       ][..],
     ),
     (
@@ -1173,7 +1168,7 @@ fn p6_part9_core_proofs_and_part10_wasm_codegen_rejections() {
       "(let ((callback format-value)) (callback))",
       &[
         "reachable `calcit.placeholder-helper/format-value` cannot compile",
-        "unsupported runtime format-to-lisp in WASM",
+        "unsupported proc in WASM: format-to-cirru",
       ][..],
     ),
     (
@@ -1212,13 +1207,13 @@ fn p6_part9_core_proofs_and_part10_wasm_codegen_rejections() {
       &mut doc,
       "calcit.assert-evidence",
       "run-tests",
-      "quote $ defwasm-export run-tests (flag) $ if flag (format-to-lisp 42) |fallback",
+      "quote $ defwasm-export run-tests (flag) $ if flag (format-to-cirru ([] ([] |a))) |fallback",
       true,
     );
     set_edn_schema(&mut doc, "calcit.assert-evidence", "run-tests", "quote $ Fn Bool (-> String)");
     let err = check_wasm_edn_doc(&doc, false, WasmBoundary::Native).expect_err("parameter-format must reject in WASM");
     assert!(
-      err.contains("unsupported runtime format-to-lisp in WASM"),
+      err.contains("unsupported proc in WASM: format-to-cirru"),
       "parameter-format unexpected error:\n{err}"
     );
   }

@@ -357,13 +357,31 @@ impl<'a> FnCodegen<'a> {
           self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::Tag))
         }
       }
-      CalcitProc::TurnTag => Err(PerceusCodegenError::new(
-        self.owner.to_owned(),
-        format!(
-          "E_WASM_TARGET: reachable `{}` cannot compile: E_WASM_TAG_CONVERSION: turn-tag/to-tag requires runtime tag interning, which WASM does not support",
-          self.owner
-        ),
-      )),
+      CalcitProc::TurnTag => {
+        self.expect_arity("&turn-tag", args, 1)?;
+        let eff = self.effective_type(&args[0]);
+        match eff.as_ref() {
+          CalcitTypeAnnotation::Tag => self.emit_expr(&args[0]),
+          CalcitTypeAnnotation::String | CalcitTypeAnnotation::Symbol => {
+            self.emit_expr(&args[0])?;
+            let s_tmp = self.alloc_local(ValType::I32);
+            let res_tmp = self.alloc_local(ValType::I32);
+            self.emit(Instruction::LocalTee(s_tmp));
+            self.emit_raw(Instruction::Call(self.codecs.fn_turn_tag));
+            self.emit(Instruction::LocalSet(res_tmp));
+            if !args[0].borrowed {
+              self.emit(Instruction::LocalGet(s_tmp));
+              self.emit(Instruction::Call(FN_RC_DROP));
+            }
+            self.emit(Instruction::LocalGet(res_tmp));
+            Ok(())
+          }
+          other => Err(PerceusCodegenError::new(
+            self.owner.to_owned(),
+            format!("E_WASM_TARGET: `&turn-tag` expects String, Symbol, or Tag, got `{other:?}`"),
+          )),
+        }
+      }
       CalcitProc::TurnSymbol => {
         self.expect_arity("turn-symbol", args, 1)?;
         if let PerceusExprKind::Literal(TypedLiteral::Str(s)) = &args[0].kind {
@@ -927,6 +945,99 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::NativeStructContains => {
         self.expect_arity("&struct:contains?", args, 2)?;
         self.emit_struct_contains_field(&args[0], &args[1])
+      }
+      CalcitProc::NativeCirruType => {
+        self.expect_arity("&cirru-type", args, 1)?;
+        self.emit_expr(&args[0])?;
+        let q_tmp = self.alloc_local(ValType::I32);
+        let res_tmp = self.alloc_local(ValType::I32);
+        let leaf_tag = self.registry.tag_ids.get("leaf").copied().unwrap_or(0);
+        let list_tag = self.registry.tag_ids.get("list").copied().unwrap_or(0);
+        self.emit(Instruction::LocalTee(q_tmp));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::I32Eqz);
+        self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+        self.emit(Instruction::I32Const(leaf_tag));
+        self.emit(Instruction::Else);
+        self.emit(Instruction::I32Const(list_tag));
+        self.emit(Instruction::End);
+        self.emit(Instruction::LocalSet(res_tmp));
+        if !args[0].borrowed {
+          self.emit(Instruction::LocalGet(q_tmp));
+          self.emit(Instruction::Call(FN_RC_DROP));
+        }
+        self.emit(Instruction::LocalGet(res_tmp));
+        Ok(())
+      }
+      CalcitProc::NativeCirruNth => {
+        self.expect_arity("&cirru-nth", args, 2)?;
+        self.emit_expr(&args[0])?;
+        let q_tmp = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalSet(q_tmp));
+        self.emit_expr(&args[1])?;
+        let idx_f64 = self.alloc_local(ValType::F64);
+        let idx_i32 = self.alloc_local(ValType::I32);
+        let res_tmp = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalTee(idx_f64));
+        // Validate non-negative integer index
+        self.emit(Instruction::F64Trunc);
+        self.emit(Instruction::LocalGet(idx_f64));
+        self.emit(Instruction::F64Ne);
+        self.emit(Instruction::LocalGet(idx_f64));
+        self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+        self.emit(Instruction::F64Lt);
+        self.emit(Instruction::I32Or);
+        self.emit(Instruction::LocalGet(q_tmp));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::I32Eqz);
+        self.emit(Instruction::I32Or);
+        self.emit(Instruction::If(BlockType::Empty));
+        self.emit(Instruction::Unreachable);
+        self.emit(Instruction::End);
+        self.emit(Instruction::LocalGet(idx_f64));
+        self.emit(Instruction::I32TruncF64S);
+        self.emit(Instruction::LocalTee(idx_i32));
+        self.emit(Instruction::LocalGet(q_tmp));
+        self.emit(Instruction::I32Load(mem_i32(12)));
+        self.emit(Instruction::I32GeU);
+        self.emit(Instruction::If(BlockType::Empty));
+        self.emit(Instruction::Unreachable);
+        self.emit(Instruction::End);
+        self.emit(Instruction::LocalGet(q_tmp));
+        self.emit(Instruction::LocalGet(idx_i32));
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::I32Load(mem_i32(16)));
+        self.emit(Instruction::LocalTee(res_tmp));
+        self.emit(Instruction::Call(FN_RC_DUP));
+        if !args[0].borrowed {
+          self.emit(Instruction::LocalGet(q_tmp));
+          self.emit(Instruction::Call(FN_RC_DROP));
+        }
+        self.emit(Instruction::LocalGet(res_tmp));
+        Ok(())
+      }
+      CalcitProc::NativeCirruQuoteLeafText => {
+        self.expect_arity("&cirru-quote:leaf-text", args, 1)?;
+        self.emit_expr(&args[0])?;
+        let q_tmp = self.alloc_local(ValType::I32);
+        let res_tmp = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalTee(q_tmp));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::If(BlockType::Empty));
+        self.emit(Instruction::Unreachable);
+        self.emit(Instruction::End);
+        self.emit(Instruction::LocalGet(q_tmp));
+        self.emit(Instruction::I32Load(mem_i32(12)));
+        self.emit(Instruction::LocalTee(res_tmp));
+        self.emit(Instruction::Call(FN_RC_DUP));
+        if !args[0].borrowed {
+          self.emit(Instruction::LocalGet(q_tmp));
+          self.emit(Instruction::Call(FN_RC_DROP));
+        }
+        self.emit(Instruction::LocalGet(res_tmp));
+        Ok(())
       }
       CalcitProc::NativeDisplayStack => {
         for arg in args {

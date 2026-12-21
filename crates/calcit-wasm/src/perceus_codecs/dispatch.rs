@@ -413,6 +413,12 @@ pub(crate) fn try_emit_codec_method(
       cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_parse_list_entry));
       Ok(true)
     }
+    "parse-cirru" if matches!(recv_ty, CalcitTypeAnnotation::String) => {
+      cg.expect_arity(".parse-cirru", args, 0)?;
+      cg.emit_expr(receiver)?;
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_parse_quote_entry));
+      Ok(true)
+    }
     _ => Ok(false),
   }
 }
@@ -476,6 +482,13 @@ pub(crate) fn try_emit_codec_proc(
       cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_one_liner_entry));
       Ok(true)
     }
+    CalcitProc::FormatToLisp | CalcitProc::PrStr => {
+      let is_lisp = matches!(proc, CalcitProc::FormatToLisp);
+      cg.expect_arity(proc.as_ref(), args, 1)?;
+      let val_eff = cg.effective_type(&args[0]);
+      emit_display_or_lisp_format_call(cg, &args[0], val_eff.as_ref(), if is_lisp { 7 } else { 3 })?;
+      Ok(true)
+    }
     CalcitProc::ParseCirruList => {
       cg.expect_arity("parse-cirru-list", args, 1)?;
       let ok_ty = cirru_node_list_type();
@@ -499,6 +512,50 @@ pub(crate) fn try_emit_codec_proc(
       cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_parse_list_entry));
       Ok(true)
     }
+    CalcitProc::ParseCirru => {
+      cg.expect_arity("parse-cirru", args, 1)?;
+      let ok_ty = Arc::new(CalcitTypeAnnotation::CirruQuote);
+      cg.emit_expr(&args[0])?;
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_parse_quote_entry));
+      emit_unwrap_codec_result_or_trap(cg, &ok_ty, _expr_ty)?;
+      Ok(true)
+    }
+    CalcitProc::NativeTryParseCirru => {
+      cg.expect_arity("&try-parse-cirru", args, 2)?;
+      let proto_eff = cg.effective_type(&args[0]);
+      cg.emit_expr(&args[0])?;
+      if effective_ownership(args[0].ownership, proto_eff.as_ref()).is_heap_managed()
+        && wasm_val_type(proto_eff.as_ref()) == ValType::I32
+      {
+        cg.emit(Instruction::Call(FN_RC_DROP));
+      } else {
+        cg.emit(Instruction::Drop);
+      }
+      cg.emit_expr(&args[1])?;
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_parse_quote_entry));
+      Ok(true)
+    }
+    CalcitProc::NativeCirruQuoteToList => {
+      cg.expect_arity("&cirru-quote:to-list", args, 1)?;
+      cg.emit_expr(&args[0])?;
+      let q_tmp = cg.alloc_local(ValType::I32);
+      let res_tmp = cg.alloc_local(ValType::I32);
+      cg.emit(Instruction::LocalTee(q_tmp));
+      cg.emit(Instruction::I32Load(mem_i32(8)));
+      cg.emit(Instruction::I32Eqz);
+      cg.emit(Instruction::If(BlockType::Empty));
+      cg.emit(Instruction::Unreachable);
+      cg.emit(Instruction::End);
+      cg.emit(Instruction::LocalGet(q_tmp));
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_quote_to_val));
+      cg.emit(Instruction::LocalSet(res_tmp));
+      if !args[0].borrowed {
+        cg.emit(Instruction::LocalGet(q_tmp));
+        cg.emit(Instruction::Call(FN_RC_DROP));
+      }
+      cg.emit(Instruction::LocalGet(res_tmp));
+      Ok(true)
+    }
     _ => Ok(false),
   }
 }
@@ -510,8 +567,11 @@ enum CodecCoreIntrinsic {
   JsonParse,
   EdnParse,
   ParseCirruList { unwrap: bool },
+  ParseCirruQuote { unwrap: bool },
   FormatCirru,
   FormatCirruOneLiner,
+  FormatToLisp,
+  ToLispyString,
   ParseCirruEdnAs { unwrap: bool },
   TryParseJsonAs,
   FormatJsonAs,
@@ -529,8 +589,12 @@ impl CodecCoreIntrinsic {
       "edn:parse" => Some(Self::EdnParse),
       "try-parse-cirru-list" => Some(Self::ParseCirruList { unwrap: false }),
       "parse-cirru-list" => Some(Self::ParseCirruList { unwrap: true }),
+      "try-parse-cirru" => Some(Self::ParseCirruQuote { unwrap: false }),
+      "parse-cirru" => Some(Self::ParseCirruQuote { unwrap: true }),
       "format-cirru" => Some(Self::FormatCirru),
       "format-cirru-one-liner" => Some(Self::FormatCirruOneLiner),
+      "format-to-lisp" => Some(Self::FormatToLisp),
+      "to-lispy-string" => Some(Self::ToLispyString),
       "try-parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: false }),
       "parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: true }),
       "try-parse-json-as" => Some(Self::TryParseJsonAs),
@@ -620,11 +684,33 @@ pub(crate) fn try_emit_codec_core_call(
       cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_one_liner_entry));
       Ok(true)
     }
+    CodecCoreIntrinsic::FormatToLisp => {
+      cg.expect_arity("format-to-lisp", args, 1)?;
+      let val_eff = cg.effective_type(&args[0]);
+      emit_display_or_lisp_format_call(cg, &args[0], val_eff.as_ref(), 7)?;
+      Ok(true)
+    }
+    CodecCoreIntrinsic::ToLispyString => {
+      cg.expect_arity("to-lispy-string", args, 1)?;
+      let val_eff = cg.effective_type(&args[0]);
+      emit_display_or_lisp_format_call(cg, &args[0], val_eff.as_ref(), 3)?;
+      Ok(true)
+    }
     CodecCoreIntrinsic::ParseCirruList { unwrap } => {
       cg.expect_arity(name, args, 1)?;
       let ok_ty = cirru_node_list_type();
       cg.emit_expr(&args[0])?;
       cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_parse_list_entry));
+      if unwrap {
+        emit_unwrap_codec_result_or_trap(cg, &ok_ty, expr_ty)?;
+      }
+      Ok(true)
+    }
+    CodecCoreIntrinsic::ParseCirruQuote { unwrap } => {
+      cg.expect_arity(name, args, 1)?;
+      let ok_ty = Arc::new(CalcitTypeAnnotation::CirruQuote);
+      cg.emit_expr(&args[0])?;
+      cg.emit_raw(Instruction::Call(cg.codecs.fn_cirru_parse_quote_entry));
       if unwrap {
         emit_unwrap_codec_result_or_trap(cg, &ok_ty, expr_ty)?;
       }
@@ -1045,6 +1131,48 @@ pub(super) fn is_compound_str_format_target(ty: &CalcitTypeAnnotation) -> bool {
   )
 }
 
+fn emit_display_or_lisp_format_call(
+  cg: &mut PerceusWasmCtx<'_>,
+  val_expr: &PerceusExpr,
+  val_ty: &CalcitTypeAnnotation,
+  mode_flags: i32,
+) -> Result<(), PerceusCodegenError> {
+  let norm = unwrap_schema_alias(val_ty).unwrap_or_else(|| Arc::new(val_ty.clone()));
+  let base_key = cg
+    .registry
+    .monomorphized_type_key(norm.as_ref(), 0)
+    .ok_or_else(|| PerceusCodegenError::new(cg.owner, format!("cannot format `{norm:?}`")))?;
+  let full_key = format!("edn:{base_key}");
+  let spec = cg
+    .codecs
+    .edn_formatters
+    .get(&full_key)
+    .ok_or_else(|| PerceusCodegenError::new(cg.owner, format!("missing formatter for `{full_key}`")))?;
+  let fn_idx = spec.fn_idx;
+  let vt = wasm_val_type(norm.as_ref());
+  let is_heap = effective_ownership(val_expr.ownership, norm.as_ref()).is_heap_managed() && vt == ValType::I32;
+
+  cg.emit_expr(val_expr)?;
+  let val_tmp = cg.alloc_local(vt);
+  cg.emit(Instruction::LocalSet(val_tmp));
+
+  let sb = cg.alloc_local(ValType::I32);
+  cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_new));
+  cg.emit(Instruction::LocalTee(sb));
+  cg.emit(Instruction::LocalGet(val_tmp));
+  cg.emit(Instruction::I32Const(mode_flags));
+  cg.emit_raw(Instruction::Call(fn_idx));
+
+  if is_heap && !val_expr.borrowed {
+    cg.emit(Instruction::LocalGet(val_tmp));
+    cg.emit(Instruction::Call(FN_RC_DROP));
+  }
+
+  cg.emit(Instruction::LocalGet(sb));
+  cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_finish));
+  Ok(())
+}
+
 pub(crate) fn try_emit_local_compound_to_str(
   cg: &mut PerceusWasmCtx<'_>,
   val_local: u32,
@@ -1070,7 +1198,7 @@ pub(crate) fn try_emit_local_compound_to_str(
   cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_new));
   cg.emit(Instruction::LocalTee(sb));
   cg.emit(Instruction::LocalGet(val_local));
-  cg.emit(Instruction::I32Const(1));
+  cg.emit(Instruction::I32Const(3));
   cg.emit_raw(Instruction::Call(fn_idx));
 
   if is_heap {

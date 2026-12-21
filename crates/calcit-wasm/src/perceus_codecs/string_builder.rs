@@ -624,6 +624,438 @@ pub(super) fn build_fn_sb_push_cirru_token(fn_sb_push_u8: u32, fn_sb_push_bytes:
   f
 }
 
+fn emit_decode_utf8_cp(f: &mut Function, ptr_local: u32, len_local: u32, i_local: u32, b0: u32, cp: u32, clen: u32) {
+  f.instruction(&Instruction::LocalGet(ptr_local));
+  f.instruction(&Instruction::LocalGet(i_local));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Load8U(mem_u8(0)));
+  f.instruction(&Instruction::LocalTee(b0));
+  f.instruction(&Instruction::I32Const(0x80));
+  f.instruction(&Instruction::I32LtU);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  {
+    f.instruction(&Instruction::LocalGet(b0));
+    f.instruction(&Instruction::LocalSet(cp));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::LocalSet(clen));
+  }
+  f.instruction(&Instruction::Else);
+  {
+    // 2-byte UTF-8: (b0 & 0xE0) == 0xC0 && i + 1 < len
+    f.instruction(&Instruction::LocalGet(b0));
+    f.instruction(&Instruction::I32Const(0xE0));
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::I32Const(0xC0));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::LocalGet(i_local));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(len_local));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::LocalGet(b0));
+      f.instruction(&Instruction::I32Const(0x1F));
+      f.instruction(&Instruction::I32And);
+      f.instruction(&Instruction::I32Const(6));
+      f.instruction(&Instruction::I32Shl);
+      f.instruction(&Instruction::LocalGet(ptr_local));
+      f.instruction(&Instruction::LocalGet(i_local));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::I32Load8U(mem_u8(1)));
+      f.instruction(&Instruction::I32Const(0x3F));
+      f.instruction(&Instruction::I32And);
+      f.instruction(&Instruction::I32Or);
+      f.instruction(&Instruction::LocalSet(cp));
+      f.instruction(&Instruction::I32Const(2));
+      f.instruction(&Instruction::LocalSet(clen));
+    }
+    f.instruction(&Instruction::Else);
+    {
+      // 3-byte UTF-8: (b0 & 0xF0) == 0xE0 && i + 2 < len
+      f.instruction(&Instruction::LocalGet(b0));
+      f.instruction(&Instruction::I32Const(0xF0));
+      f.instruction(&Instruction::I32And);
+      f.instruction(&Instruction::I32Const(0xE0));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::LocalGet(i_local));
+      f.instruction(&Instruction::I32Const(2));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalGet(len_local));
+      f.instruction(&Instruction::I32LtU);
+      f.instruction(&Instruction::I32And);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      {
+        f.instruction(&Instruction::LocalGet(b0));
+        f.instruction(&Instruction::I32Const(0x0F));
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::I32Const(12));
+        f.instruction(&Instruction::I32Shl);
+        f.instruction(&Instruction::LocalGet(ptr_local));
+        f.instruction(&Instruction::LocalGet(i_local));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Load8U(mem_u8(1)));
+        f.instruction(&Instruction::I32Const(0x3F));
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::I32Const(6));
+        f.instruction(&Instruction::I32Shl);
+        f.instruction(&Instruction::I32Or);
+        f.instruction(&Instruction::LocalGet(ptr_local));
+        f.instruction(&Instruction::LocalGet(i_local));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Load8U(mem_u8(2)));
+        f.instruction(&Instruction::I32Const(0x3F));
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::I32Or);
+        f.instruction(&Instruction::LocalSet(cp));
+        f.instruction(&Instruction::I32Const(3));
+        f.instruction(&Instruction::LocalSet(clen));
+      }
+      f.instruction(&Instruction::Else);
+      {
+        // 4-byte UTF-8: (b0 & 0xF8) == 0xF0 && i + 3 < len
+        f.instruction(&Instruction::LocalGet(b0));
+        f.instruction(&Instruction::I32Const(0xF8));
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::I32Const(0xF0));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::LocalGet(i_local));
+        f.instruction(&Instruction::I32Const(3));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalGet(len_local));
+        f.instruction(&Instruction::I32LtU);
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        {
+          f.instruction(&Instruction::LocalGet(b0));
+          f.instruction(&Instruction::I32Const(0x07));
+          f.instruction(&Instruction::I32And);
+          f.instruction(&Instruction::I32Const(18));
+          f.instruction(&Instruction::I32Shl);
+          f.instruction(&Instruction::LocalGet(ptr_local));
+          f.instruction(&Instruction::LocalGet(i_local));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::I32Load8U(mem_u8(1)));
+          f.instruction(&Instruction::I32Const(0x3F));
+          f.instruction(&Instruction::I32And);
+          f.instruction(&Instruction::I32Const(12));
+          f.instruction(&Instruction::I32Shl);
+          f.instruction(&Instruction::I32Or);
+          f.instruction(&Instruction::LocalGet(ptr_local));
+          f.instruction(&Instruction::LocalGet(i_local));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::I32Load8U(mem_u8(2)));
+          f.instruction(&Instruction::I32Const(0x3F));
+          f.instruction(&Instruction::I32And);
+          f.instruction(&Instruction::I32Const(6));
+          f.instruction(&Instruction::I32Shl);
+          f.instruction(&Instruction::I32Or);
+          f.instruction(&Instruction::LocalGet(ptr_local));
+          f.instruction(&Instruction::LocalGet(i_local));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::I32Load8U(mem_u8(3)));
+          f.instruction(&Instruction::I32Const(0x3F));
+          f.instruction(&Instruction::I32And);
+          f.instruction(&Instruction::I32Or);
+          f.instruction(&Instruction::LocalSet(cp));
+          f.instruction(&Instruction::I32Const(4));
+          f.instruction(&Instruction::LocalSet(clen));
+        }
+        f.instruction(&Instruction::Else);
+        {
+          f.instruction(&Instruction::LocalGet(b0));
+          f.instruction(&Instruction::LocalSet(cp));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::LocalSet(clen));
+        }
+        f.instruction(&Instruction::End);
+      }
+      f.instruction(&Instruction::End);
+    }
+    f.instruction(&Instruction::End);
+  }
+  f.instruction(&Instruction::End);
+}
+
+fn emit_is_simple_cp(f: &mut Function, cp: u32) {
+  let push_range = |f: &mut Function, lo: i32, hi: i32| {
+    f.instruction(&Instruction::LocalGet(cp));
+    f.instruction(&Instruction::I32Const(lo));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::LocalGet(cp));
+    f.instruction(&Instruction::I32Const(hi));
+    f.instruction(&Instruction::I32LeU);
+    f.instruction(&Instruction::I32And);
+  };
+  push_range(f, b'0' as i32, b'9' as i32);
+  push_range(f, b'A' as i32, b'Z' as i32);
+  f.instruction(&Instruction::I32Or);
+  push_range(f, b'a' as i32, b'z' as i32);
+  f.instruction(&Instruction::I32Or);
+  for ch in *b"-?.$,'" {
+    f.instruction(&Instruction::LocalGet(cp));
+    f.instruction(&Instruction::I32Const(ch as i32));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::I32Or);
+  }
+  for (lo, hi) in [
+    (0x4E00, 0x9FFF),
+    (0x3400, 0x4DBF),
+    (0xF900, 0xFAFF),
+    (0x20000, 0x2A6DF),
+    (0x2A700, 0x2CEAF),
+    (0x2F800, 0x2FA1F),
+  ] {
+    push_range(f, lo, hi);
+    f.instruction(&Instruction::I32Or);
+  }
+}
+
+/// `$sb_push_display_str(sb: i32, src_ptr: i32, src_len: i32)`
+/// Formats a Calcit `String` matching Rust `Display for Calcit::Str`:
+/// simple strings (`cirru_edn::is_simple_char` for every scalar) render as `|<text>`,
+/// otherwise `"|<escaped>"` where simple scalars stay verbatim and others use `char::escape_default`.
+pub(super) fn build_fn_sb_push_display_str(fn_sb_push_u8: u32, fn_sb_push_bytes: u32) -> Function {
+  // Params: 0=sb, 1=src_ptr, 2=src_len
+  // Locals: 3=i, 4=b0, 5=cp, 6=clen, 7=needs_quote, 8=shift, 9=nib, 10=started
+  let mut f = Function::new([(8, ValType::I32)]);
+
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(7));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(3));
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  {
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::BrIf(1));
+
+    emit_decode_utf8_cp(&mut f, 1, 2, 3, 4, 5, 6);
+    emit_is_simple_cp(&mut f, 5);
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::LocalSet(7));
+    f.instruction(&Instruction::Br(2));
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(3));
+    f.instruction(&Instruction::Br(0));
+  }
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(7));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  {
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(b'|' as i32));
+    f.instruction(&Instruction::Call(fn_sb_push_u8));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::Call(fn_sb_push_bytes));
+    f.instruction(&Instruction::Return);
+  }
+  f.instruction(&Instruction::End);
+
+  // Quoted display string: `"|..."`
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(b'"' as i32));
+  f.instruction(&Instruction::Call(fn_sb_push_u8));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(b'|' as i32));
+  f.instruction(&Instruction::Call(fn_sb_push_u8));
+
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(3));
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  {
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::BrIf(1));
+
+    emit_decode_utf8_cp(&mut f, 1, 2, 3, 4, 5, 6);
+    emit_is_simple_cp(&mut f, 5);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::LocalGet(1));
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalGet(6));
+      f.instruction(&Instruction::Call(fn_sb_push_bytes));
+    }
+    f.instruction(&Instruction::Else);
+    {
+      let emit_esc_char = |f: &mut Function, ch: u8| {
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Const(b'\\' as i32));
+        f.instruction(&Instruction::Call(fn_sb_push_u8));
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Const(ch as i32));
+        f.instruction(&Instruction::Call(fn_sb_push_u8));
+      };
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(b'\t' as i32));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      emit_esc_char(&mut f, b't');
+      f.instruction(&Instruction::Else);
+
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(b'\r' as i32));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      emit_esc_char(&mut f, b'r');
+      f.instruction(&Instruction::Else);
+
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(b'\n' as i32));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      emit_esc_char(&mut f, b'n');
+      f.instruction(&Instruction::Else);
+
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(b'\\' as i32));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      emit_esc_char(&mut f, b'\\');
+      f.instruction(&Instruction::Else);
+
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(b'"' as i32));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      emit_esc_char(&mut f, b'"');
+      f.instruction(&Instruction::Else);
+
+      // Printable ASCII 0x20..=0x7E (note '\'' is already handled by is_simple_cp)
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(0x20));
+      f.instruction(&Instruction::I32GeU);
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(0x7E));
+      f.instruction(&Instruction::I32LeU);
+      f.instruction(&Instruction::I32And);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      {
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::LocalGet(5));
+        f.instruction(&Instruction::Call(fn_sb_push_u8));
+      }
+      f.instruction(&Instruction::Else);
+      {
+        // Emit `\u{<hex>}`
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Const(b'\\' as i32));
+        f.instruction(&Instruction::Call(fn_sb_push_u8));
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Const(b'u' as i32));
+        f.instruction(&Instruction::Call(fn_sb_push_u8));
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Const(b'{' as i32));
+        f.instruction(&Instruction::Call(fn_sb_push_u8));
+
+        f.instruction(&Instruction::LocalGet(5));
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        {
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::I32Const(b'0' as i32));
+          f.instruction(&Instruction::Call(fn_sb_push_u8));
+        }
+        f.instruction(&Instruction::Else);
+        {
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::LocalSet(10));
+          f.instruction(&Instruction::I32Const(20));
+          f.instruction(&Instruction::LocalSet(8));
+          f.instruction(&Instruction::Block(BlockType::Empty));
+          f.instruction(&Instruction::Loop(BlockType::Empty));
+          {
+            f.instruction(&Instruction::LocalGet(8));
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32LtS);
+            f.instruction(&Instruction::BrIf(1));
+
+            f.instruction(&Instruction::LocalGet(5));
+            f.instruction(&Instruction::LocalGet(8));
+            f.instruction(&Instruction::I32ShrU);
+            f.instruction(&Instruction::I32Const(0xF));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::LocalTee(9));
+            f.instruction(&Instruction::LocalGet(10));
+            f.instruction(&Instruction::I32Or);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            {
+              f.instruction(&Instruction::I32Const(1));
+              f.instruction(&Instruction::LocalSet(10));
+              f.instruction(&Instruction::LocalGet(0));
+              f.instruction(&Instruction::LocalGet(9));
+              f.instruction(&Instruction::I32Const(b'0' as i32));
+              f.instruction(&Instruction::I32Add);
+              f.instruction(&Instruction::LocalGet(9));
+              f.instruction(&Instruction::I32Const((b'a' as i32) - 10));
+              f.instruction(&Instruction::I32Add);
+              f.instruction(&Instruction::LocalGet(9));
+              f.instruction(&Instruction::I32Const(10));
+              f.instruction(&Instruction::I32LtU);
+              f.instruction(&Instruction::Select);
+              f.instruction(&Instruction::Call(fn_sb_push_u8));
+            }
+            f.instruction(&Instruction::End);
+
+            f.instruction(&Instruction::LocalGet(8));
+            f.instruction(&Instruction::I32Const(4));
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::LocalSet(8));
+            f.instruction(&Instruction::Br(0));
+          }
+          f.instruction(&Instruction::End);
+          f.instruction(&Instruction::End);
+        }
+        f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Const(b'}' as i32));
+        f.instruction(&Instruction::Call(fn_sb_push_u8));
+      }
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::End);
+    }
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(3));
+    f.instruction(&Instruction::Br(0));
+  }
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(b'"' as i32));
+  f.instruction(&Instruction::Call(fn_sb_push_u8));
+  f.instruction(&Instruction::End);
+  f
+}
+
 /// `$sb_push_json_f64(sb: i32, val: f64)` -> marks NaN and infinity so the caller can clean up before trapping
 pub(super) fn build_fn_sb_push_json_f64(fn_sb_push_bytes: u32, format: u32) -> Function {
   let mut f = Function::new([]);

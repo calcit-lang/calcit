@@ -230,6 +230,71 @@ pub(super) fn emit_decode_scalar_or_option(
       f.instruction(&Instruction::I32Store(mem_i32(8)));
       f.instruction(&Instruction::I32Const(1));
     }
+    ShapeNode::CirruQuote => {
+      // Cirru EDN represents a CirruQuote as a 2-element list `(quote <inner>)`.
+      // Locals: 0=arena, 1=node_idx, 2=out_box, 3=slot, 4=is_leaf, 7=start, 8=count, 9=child_idx, 10=slot2, 11=leaf_flag, 12=ptr, 13=len
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::Return);
+      f.instruction(&Instruction::End);
+
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::I32Load(mem_i32(12)));
+      f.instruction(&Instruction::LocalSet(7));
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::I32Load(mem_i32(16)));
+      f.instruction(&Instruction::LocalTee(8));
+      f.instruction(&Instruction::I32Const(2));
+      f.instruction(&Instruction::I32Ne);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::Return);
+      f.instruction(&Instruction::End);
+
+      // Check child 0 is leaf "quote"
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Load(mem_i32(20)));
+      f.instruction(&Instruction::LocalGet(7));
+      f.instruction(&Instruction::I32Const(2));
+      f.instruction(&Instruction::I32Shl);
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::LocalSet(9));
+      emit_cirru_load_leaf_ptr_len(f, 0, 9, 10, 11, 12, 13);
+      f.instruction(&Instruction::LocalGet(11));
+      f.instruction(&Instruction::I32Eqz);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::Return);
+      f.instruction(&Instruction::End);
+
+      emit_bytes_eq_const(f, 12, 13, b"quote");
+      f.instruction(&Instruction::I32Eqz);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::Return);
+      f.instruction(&Instruction::End);
+
+      // Convert child 1 to DESC_CIRRU_QUOTE
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Load(mem_i32(20)));
+      f.instruction(&Instruction::LocalGet(7));
+      f.instruction(&Instruction::I32Const(1));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::I32Const(2));
+      f.instruction(&Instruction::I32Shl);
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::Call(plan.fn_cirru_node_to_quote));
+      f.instruction(&Instruction::LocalSet(11));
+
+      f.instruction(&Instruction::LocalGet(2));
+      f.instruction(&Instruction::LocalGet(11));
+      f.instruction(&Instruction::I32Store(mem_i32(8)));
+      f.instruction(&Instruction::I32Const(1));
+    }
     ShapeNode::Tag => {
       f.instruction(&Instruction::LocalGet(4));
       f.instruction(&Instruction::I32Eqz);

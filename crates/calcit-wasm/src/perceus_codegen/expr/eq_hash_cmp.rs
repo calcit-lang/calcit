@@ -43,6 +43,13 @@ impl<'a> FnCodegen<'a> {
       return Ok(());
     }
 
+    if matches!(ty, CalcitTypeAnnotation::CirruQuote) {
+      self.emit(Instruction::LocalGet(a_local));
+      self.emit(Instruction::LocalGet(b_local));
+      self.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
+      return Ok(());
+    }
+
     if let Some(elem_ty) = extract_list_elem_type(ty) {
       let elem_val_ty = wasm_val_type(elem_ty.as_ref());
       self.emit(Instruction::LocalGet(a_local));
@@ -959,6 +966,12 @@ impl<'a> FnCodegen<'a> {
     if matches!(eff_a.as_ref(), CalcitTypeAnnotation::String | CalcitTypeAnnotation::Symbol) {
       return self.emit_str_compare(a_expr, b_expr);
     }
+    if matches!(eff_a.as_ref(), CalcitTypeAnnotation::Tag) {
+      self.emit_expr(a_expr)?;
+      self.emit_expr(b_expr)?;
+      self.emit_raw(Instruction::Call(self.codecs.fn_tag_compare));
+      return Ok(());
+    }
     if wasm_val_type(eff_a.as_ref()) == ValType::F64 {
       self.emit_expr(a_expr)?;
       let a = self.alloc_set(ValType::F64);
@@ -1072,6 +1085,7 @@ impl<'a> FnCodegen<'a> {
       CalcitTypeAnnotation::Unit => "unit",
       CalcitTypeAnnotation::Buffer => "buffer",
       CalcitTypeAnnotation::BufList(_) => "buf-list",
+      CalcitTypeAnnotation::CirruQuote => "cirru-quote",
       CalcitTypeAnnotation::Ref(_, _) => "ref",
       CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => "fn",
       CalcitTypeAnnotation::Any => "any-box",

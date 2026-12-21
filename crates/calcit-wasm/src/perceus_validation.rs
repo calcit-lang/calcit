@@ -458,9 +458,6 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
     Calcit::Syntax(CalcitSyntax::Defref, _) => Some(format!(
       "E_WASM_TARGET: {label} uses local `defref`, which is not supported on WASM/WASI; declare `defref` only at top level for module state or pass immutable values across pure functions"
     )),
-    Calcit::CirruQuote(_) => Some(format!(
-      "E_WASM_TARGET: {label} uses runtime `CirruQuote` AST data, which is not supported on WASM/WASI; use compile-time macros (`defmacro`) or Static Core data (`try-parse-cirru-edn-as`, `Struct`, `Enum`) instead"
-    )),
     Calcit::Proc(CalcitProc::Ref) if target == WasmTarget::Wasi => Some(format!(
       "E_WASM_TARGET: {label} uses local mutable `ref`, which is not supported in the WASI microservice profile; pass immutable values across pure functions or use top-level `defref` for module state"
     )),
@@ -498,13 +495,6 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
       proc @ (CalcitProc::NativeGetDefDoc
       | CalcitProc::NativeGetDefSchema
       | CalcitProc::FormatToCirru
-      | CalcitProc::FormatToLisp
-      | CalcitProc::ParseCirru
-      | CalcitProc::NativeTryParseCirru
-      | CalcitProc::NativeCirruType
-      | CalcitProc::NativeCirruNth
-      | CalcitProc::NativeCirruQuoteToList
-      | CalcitProc::NativeCirruQuoteLeafText
       | CalcitProc::NativeExtractCodeIntoEdn
       | CalcitProc::NativeDataToCode
       | CalcitProc::NativeStructTryToMap
@@ -554,25 +544,10 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
         import.def
       ))
     }
-    Calcit::Import(import)
-      if import.ns.as_ref() == "calcit.core"
-        && matches!(
-          import.def.as_ref(),
-          "parse-cirru"
-            | "try-parse-cirru"
-            | "format-to-cirru"
-            | "format-to-lisp"
-            | "cirru-quote:to-list"
-            | "cirru-quote:leaf-text"
-            | "cirru-quote:list?"
-            | "cirru-quote:leaf?"
-        ) =>
-    {
-      Some(format!(
-        "E_WASM_TARGET: {label} uses Cirru AST reflection `calcit.core/{}`, which is not supported on WASM/WASI; use compile-time macros (`defmacro`) or typed Static Core codecs (`try-parse-cirru-edn-as`, `format-cirru-edn`) instead",
-        import.def
-      ))
-    }
+    Calcit::Import(import) if import.ns.as_ref() == "calcit.core" && matches!(import.def.as_ref(), "format-to-cirru") => Some(format!(
+      "E_WASM_TARGET: {label} uses Cirru AST reflection `calcit.core/{}`, which is not supported on WASM/WASI; use compile-time macros (`defmacro`) or typed Static Core codecs (`try-parse-cirru-edn-as`, `format-cirru-edn`) instead",
+      import.def
+    )),
     Calcit::Symbol { sym, .. }
       if matches!(
         sym.as_ref(),
@@ -581,18 +556,6 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
     {
       Some(format!(
         "E_WASM_TARGET: {label} uses local `{sym}` (`impl-traits`), which is not supported on WASM/WASI; attach traits statically at top level with `(:impls ...)` and `defimpl` (or use `dyn:box` with `(Dyn Trait)`)"
-      ))
-    }
-    Calcit::Method(name, MethodKind::Invoke(receiver))
-      if {
-        let expanded = CalcitTypeAnnotation::expand_value_type_aliases(receiver);
-        (matches!(name.as_ref(), "parse-cirru") && matches!(expanded.as_ref(), CalcitTypeAnnotation::String))
-          || (matches!(name.as_ref(), "to-list" | "leaf-text" | "list?" | "leaf?")
-            && matches!(expanded.as_ref(), CalcitTypeAnnotation::CirruQuote))
-      } =>
-    {
-      Some(format!(
-        "E_WASM_TARGET: {label} calls Cirru AST reflection method `.{name}`, which is not supported on WASM/WASI; use compile-time macros (`defmacro`) or typed Static Core codecs (`try-parse-cirru-edn-as`, `format-cirru-edn`) instead"
       ))
     }
     Calcit::Fn { info, .. } => find_unsupported_wasm_runtime_construct_in_body(&info.body, label, target),
@@ -674,27 +637,31 @@ pub(crate) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
           }
           None
         }
-        Some(Calcit::Proc(CalcitProc::FormatToLisp)) => {
+        Some(Calcit::Proc(CalcitProc::FormatToLisp | CalcitProc::PrStr)) => {
           if items.len() == 2
             && let Calcit::List(quoted) = items[1]
             && matches!(quoted.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
           {
             return None;
           }
-          Some(format!(
-            "E_WASM_TARGET: {label}: unsupported runtime format-to-lisp in WASM: requires a statically quoted expression; use compile-time macros (`defmacro`) or `format-cirru-edn` for data serialization"
-          ))
+          items
+            .iter()
+            .skip(1)
+            .find_map(|item| find_unsupported_wasm_runtime_construct_for_target(item, label, target))
         }
-        Some(Calcit::Import(import)) if import.ns.as_ref() == "calcit.core" && import.def.as_ref() == "format-to-lisp" => {
+        Some(Calcit::Import(import))
+          if import.ns.as_ref() == "calcit.core" && matches!(import.def.as_ref(), "format-to-lisp" | "to-lispy-string") =>
+        {
           if items.len() == 2
             && let Calcit::List(quoted) = items[1]
             && matches!(quoted.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
           {
             return None;
           }
-          Some(format!(
-            "E_WASM_TARGET: {label}: unsupported runtime format-to-lisp in WASM: requires a statically quoted expression; use compile-time macros (`defmacro`) or `format-cirru-edn` for data serialization"
-          ))
+          items
+            .iter()
+            .skip(1)
+            .find_map(|item| find_unsupported_wasm_runtime_construct_for_target(item, label, target))
         }
         _ => items
           .into_iter()

@@ -1477,7 +1477,7 @@ fn wasi_microservice_profile_rejects_out_of_profile_constructs() {
     assert!(schema_res.status.success(), "{}", String::from_utf8_lossy(&schema_res.stderr));
   };
 
-  let cases: [(&str, &str, &str, &[&str]); 11] = [
+  let cases: [(&str, &str, &str, &[&str]); 9] = [
     (
       "local-ref",
       "quote $ defn main! () (let ((cell (ref 1))) (reset! cell 2) &unit)",
@@ -1521,22 +1521,10 @@ fn wasi_microservice_profile_rejects_out_of_profile_constructs() {
       &["E_WASM_TARGET", "unsupported runtime quote value in WASM", "defmacro"],
     ),
     (
-      "cirru-ast-parse",
-      "quote $ defn main! () (let ((_parsed (|a .parse-cirru))) &unit)",
+      "cirru-ast-format-to-cirru",
+      "quote $ defn main! () (let ((_s (format-to-cirru ([] ([] |a))))) &unit)",
       "quote $ Fn (-> Unit)",
-      &["E_WASM_TARGET", "Cirru AST reflection", "try-parse-cirru-edn-as"],
-    ),
-    (
-      "cirru-ast-parse-deftype-alias",
-      "quote $ defn main! () (let ((s (assert-type |a app.main/TextAlias)) (_parsed (.parse-cirru s))) &unit)",
-      "quote $ Fn (-> Unit)",
-      &["E_WASM_TARGET", "Cirru AST reflection", "try-parse-cirru-edn-as"],
-    ),
-    (
-      "cirru-quote-to-list-deftype-alias",
-      "quote $ defn main! () (let ((f (fn (q) (fn-type $ Fn app.main/QuoteAlias (-> Unit)) (let ((_l (.to-list q))) &unit)))) &unit)",
-      "quote $ Fn (-> Unit)",
-      &["E_WASM_TARGET", "Cirru AST reflection", "try-parse-cirru-edn-as"],
+      &["E_WASM_TARGET", "format-to-cirru", "try-parse-cirru-edn-as"],
     ),
     (
       "local-impl-traits",

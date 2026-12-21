@@ -17,6 +17,8 @@ pub(in crate::perceus_codegen) const LARGE_BLOCK_KIND_ONLY: i32 = LARGE_BLOCK_SI
 pub(in crate::perceus_codegen) const LARGE_BLOCK_PREFIX_BYTES: i32 = 8;
 pub(in crate::perceus_codegen) const LARGE_BLOCK_MIN_SPLIT_REM: i32 = FREE_LIST_MAX_BYTES + LARGE_BLOCK_PREFIX_BYTES;
 pub(in crate::perceus_codegen) const LARGE_FREE_LIST_HEAD: i32 = 640;
+pub(crate) const DYN_TAG_HEAD_ADDR: i32 = 648;
+pub(crate) const DYN_TAG_COUNT_ADDR: i32 = 652;
 pub(crate) const HEAP_BASE: i32 = 1024;
 pub(crate) const MIN_ALLOC_BYTES: i32 = 16;
 
@@ -47,6 +49,7 @@ pub(crate) const DESC_BUFFER: i32 = 15;
 pub(in crate::perceus_codegen) const DESC_ANON_ENUM: i32 = 16;
 pub(in crate::perceus_codegen) const DESC_BUF_LIST: i32 = 17;
 pub(crate) const DESC_SYMBOL: i32 = 18;
+pub(crate) const DESC_CIRRU_QUOTE: i32 = 19;
 pub(in crate::perceus_codegen) const FIRST_NOMINAL_DESC_ID: i32 = 20;
 
 pub(crate) const BOXED_EXISTENTIAL_BYTES: i32 = 24;
@@ -65,7 +68,7 @@ pub(crate) fn map_desc_id(key_heap: bool, val_heap: bool) -> i32 {
 }
 
 pub(in crate::perceus_codegen) const GLOBAL_HEAP_PTR: u32 = 0;
-pub(in crate::perceus_codegen) const GLOBAL_LIVE_ALLOCS: u32 = 1;
+pub(crate) const GLOBAL_LIVE_ALLOCS: u32 = 1;
 pub(in crate::perceus_codegen) const GLOBAL_TOTAL_ALLOCS: u32 = 2;
 pub(in crate::perceus_codegen) const GLOBAL_REUSE_HITS: u32 = 3;
 pub(in crate::perceus_codegen) const GLOBAL_LARGE_FREE_FINGER: u32 = 4;

@@ -23,6 +23,7 @@ impl TypeRegistry {
         "ref",
         "buffer",
         "buf-list",
+        "cirru-quote",
         "any-box",
         "dyn-trait",
       ] {

@@ -59,10 +59,103 @@ impl<'a> FnCodegen<'a> {
           self.emit(Instruction::Call(FN_STR_FROM_RODATA));
           self.emit(Instruction::Else);
         }
-        let (e_addr, e_len) = self.registry.lookup_string(b"");
-        self.emit(Instruction::I32Const(e_addr));
-        self.emit(Instruction::I32Const(e_len));
-        self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+        if self.codecs.fn_turn_tag != 0 {
+          let node = self.alloc_local(ValType::I32);
+          let found_len = self.alloc_local(ValType::I32);
+          let (e_addr, e_len) = self.registry.lookup_string(b"");
+          self.emit(Instruction::I32Const(DYN_TAG_HEAD_ADDR));
+          self.emit(Instruction::I32Load(mem_i32(0)));
+          self.emit(Instruction::LocalSet(node));
+          self.emit(Instruction::Block(BlockType::Empty));
+          self.emit(Instruction::Loop(BlockType::Empty));
+          self.block_depth += 2;
+          {
+            self.emit(Instruction::LocalGet(node));
+            self.emit(Instruction::I32Eqz);
+            self.emit(Instruction::BrIf(1));
+
+            self.emit(Instruction::LocalGet(node));
+            self.emit(Instruction::I32Load(mem_i32(4)));
+            self.emit(Instruction::LocalGet(val_local));
+            self.emit(Instruction::I32Eq);
+            self.emit(Instruction::BrIf(1));
+
+            self.emit(Instruction::LocalGet(node));
+            self.emit(Instruction::I32Load(mem_i32(0)));
+            self.emit(Instruction::LocalSet(node));
+            self.emit(Instruction::Br(0));
+          }
+          self.emit(Instruction::End);
+          self.emit(Instruction::End);
+          self.block_depth -= 2;
+
+          self.emit(Instruction::LocalGet(node));
+          self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+          self.block_depth += 1;
+          {
+            self.emit(Instruction::LocalGet(node));
+            self.emit(Instruction::I32Load(mem_i32(8)));
+            self.emit(Instruction::LocalSet(found_len));
+            if tag_with_colon {
+              let out_len = self.alloc_local(ValType::I32);
+              self.emit(Instruction::LocalGet(found_len));
+              self.emit(Instruction::I32Const(1));
+              self.emit(Instruction::I32Add);
+              self.emit(Instruction::LocalSet(out_len));
+              let alloc_dst = self.emit_alloc_str_of_len(out_len);
+              self.emit(Instruction::LocalGet(alloc_dst));
+              self.emit(Instruction::I32Const(b':' as i32));
+              self.emit(Instruction::I32Store8(mem_u8(12)));
+              self.emit(Instruction::LocalGet(found_len));
+              self.emit(Instruction::I32Const(0));
+              self.emit(Instruction::I32GtU);
+              self.emit(Instruction::If(BlockType::Empty));
+              self.block_depth += 1;
+              self.emit(Instruction::LocalGet(alloc_dst));
+              self.emit(Instruction::I32Const(13));
+              self.emit(Instruction::I32Add);
+              self.emit(Instruction::LocalGet(node));
+              self.emit(Instruction::I32Const(12));
+              self.emit(Instruction::I32Add);
+              self.emit(Instruction::LocalGet(found_len));
+              self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+              self.emit(Instruction::End);
+              self.block_depth -= 1;
+              self.emit(Instruction::LocalGet(alloc_dst));
+            } else {
+              let alloc_dst = self.emit_alloc_str_of_len(found_len);
+              self.emit(Instruction::LocalGet(found_len));
+              self.emit(Instruction::I32Const(0));
+              self.emit(Instruction::I32GtU);
+              self.emit(Instruction::If(BlockType::Empty));
+              self.block_depth += 1;
+              self.emit(Instruction::LocalGet(alloc_dst));
+              self.emit(Instruction::I32Const(12));
+              self.emit(Instruction::I32Add);
+              self.emit(Instruction::LocalGet(node));
+              self.emit(Instruction::I32Const(12));
+              self.emit(Instruction::I32Add);
+              self.emit(Instruction::LocalGet(found_len));
+              self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+              self.emit(Instruction::End);
+              self.block_depth -= 1;
+              self.emit(Instruction::LocalGet(alloc_dst));
+            }
+          }
+          self.emit(Instruction::Else);
+          {
+            self.emit(Instruction::I32Const(e_addr));
+            self.emit(Instruction::I32Const(e_len));
+            self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+          }
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+        } else {
+          let (e_addr, e_len) = self.registry.lookup_string(b"");
+          self.emit(Instruction::I32Const(e_addr));
+          self.emit(Instruction::I32Const(e_len));
+          self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+        }
         for _ in 0..open_ifs {
           self.emit(Instruction::End);
           self.block_depth -= 1;
