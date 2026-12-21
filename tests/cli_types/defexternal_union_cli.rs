@@ -162,6 +162,149 @@ fn defexternal_union_positive_query_ir_and_format_cli() {
 }
 
 #[test]
+fn defexternal_union_accepts_target_neutral_js_defexternal_across_namespaces() {
+  let snapshot_source = r#"{} (:package |defexternal-union-target-neutral)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :browser)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'js-ffi.typed-arrays $ %{} 'FileEntry
+      :defs $ {}
+        'Float32ArrayHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal Float32ArrayHost
+            :names $ {} (:byte-length |byteLength)
+            :byte-length Number
+          :examples $ []
+          :schema $ quote Trait
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns js-ffi.typed-arrays
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'GpuBufferHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal GpuBufferHost (:target :browser)
+            :size Number
+          :examples $ []
+          :schema $ quote Trait
+        'BrowserBufferSource $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal-union BrowserBufferSource (:target :browser)
+            Float32ArrayHost GpuBufferHost
+          :examples $ []
+          :schema $ quote UnionDef
+        'GpuQueueHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal GpuQueueHost (:target :browser)
+            :names $ {} (:write-buffer! |writeBuffer)
+            .write-buffer! $ Fn GpuQueueHost Number BrowserBufferSource (-> Unit)
+          :examples $ []
+          :schema $ quote Trait
+        'inspect-source $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn inspect-source (src) (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :browser)
+            :js $ {} (:inline "|(src) => src.byteLength ?? src.size")
+          :schema $ quote $ Fn BrowserBufferSource (-> Number) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! (queue f32 buf)
+            fn-type $ Fn GpuQueueHost Float32ArrayHost GpuBufferHost (-> Number) (:features :js-ffi)
+            .write-buffer! queue 0 f32
+            + (inspect-source f32) (inspect-source buf)
+          :examples $ []
+          :schema $ quote $ Fn GpuQueueHost Float32ArrayHost GpuBufferHost (-> Number) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+          :require
+            js-ffi.typed-arrays :refer $ Float32ArrayHost
+"#;
+
+  let check = check_default_edn(snapshot_source);
+  assert!(
+    check.is_ok(),
+    "target-neutral defexternal inside :browser defexternal-union should pass:\n{}",
+    format_check_diagnostics(&check)
+  );
+}
+
+#[test]
+fn weak_types_does_not_flag_typed_defexternal_member_access() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+
+  let snapshot_source = r#"{} (:package |app)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :browser)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.hosts $ %{} 'FileEntry
+      :defs $ {}
+        'JsArrayLikeHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal JsArrayLikeHost
+            :length Number
+          :examples $ []
+          :schema $ quote Trait
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.hosts
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'typed-cast-prefix $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn typed-cast-prefix (x)
+            .-length (js-cast x JsArrayLikeHost)
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> Number) (:features :js-ffi)
+        'typed-cast-infix $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn typed-cast-infix (x)
+            (js-cast x hosts/JsArrayLikeHost) .-length
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> Number) (:features :js-ffi)
+        'typed-param-access $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn typed-param-access (arr)
+            + (.-length arr) arr.-length
+          :examples $ []
+          :schema $ quote $ Fn JsArrayLikeHost (-> Number) (:features :js-ffi)
+        'typed-let-access $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn typed-let-access (x)
+            let
+                arr $ js-cast x JsArrayLikeHost
+              .-length arr
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> Number) (:features :js-ffi)
+        'bare-js-object-access $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bare-js-object-access (raw)
+            + (.-length raw) (.-length (js-cast raw JsObject))
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> Number) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () nil
+          :examples $ []
+          :schema $ quote $ Fn (-> Nil)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+          :require
+            app.hosts :refer $ JsArrayLikeHost
+            app.hosts :as hosts
+"#;
+
+  fs::write(&snapshot, snapshot_source).expect("snapshot should write");
+  let output = run_calcit(&snapshot, &["analyze", "weak-types", "--format", "json"]);
+  assert_success(&output, "calcit analyze weak-types --format json");
+  let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("weak-types --format json should return valid JSON");
+  assert_eq!(
+    parsed["data"]["summary"]["hygiene"]["untyped_js_access"],
+    serde_json::json!(2),
+    "only bare JsObject accesses should be flagged, got:\n{}",
+    serde_json::to_string_pretty(&parsed).unwrap_or_default()
+  );
+  let findings = parsed["data"]["hygiene_findings"].as_array().expect("hygiene_findings array");
+  assert!(
+    findings.iter().all(|f| f["name"] == "bare-js-object-access"),
+    "no typed defexternal access should appear in hygiene_findings:\n{}",
+    serde_json::to_string_pretty(&parsed).unwrap_or_default()
+  );
+}
+
+#[test]
 fn defexternal_union_rejects_non_member_non_external_cross_target_and_match() {
   // 1. Non-member host rejected when passed to BufferSource.
   let non_member_source = r#"{} (:package |defexternal-union-non-member)

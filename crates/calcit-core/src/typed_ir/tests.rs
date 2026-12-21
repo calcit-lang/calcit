@@ -3667,6 +3667,46 @@ fn to_js_dict_rejects_missing_js_ffi_and_invalid_field_types() {
           :code $ quote $ defstruct DupKeys (:foo-bar Number) (:fooBar Number)
           :examples $ []
           :schema $ quote StructDef
+        'BadListUnion $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defunion BadListUnion String (List Number)
+          :examples $ []
+          :schema $ quote UnionDef
+        'BadMapUnion $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defunion BadMapUnion String (Map String Number)
+          :examples $ []
+          :schema $ quote UnionDef
+        'BadFnUnion $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defunion BadFnUnion String (Fn Number (-> Number))
+          :examples $ []
+          :schema $ quote UnionDef
+        'BadStructUnion $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defunion BadStructUnion String OkStruct
+          :examples $ []
+          :schema $ quote UnionDef
+        'BadEnumUnion $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defunion BadEnumUnion String PlainEnum
+          :examples $ []
+          :schema $ quote UnionDef
+        'WithBadListUnion $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct WithBadListUnion (:v BadListUnion)
+          :examples $ []
+          :schema $ quote StructDef
+        'WithBadMapUnion $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct WithBadMapUnion (:v BadMapUnion)
+          :examples $ []
+          :schema $ quote StructDef
+        'WithBadFnUnion $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct WithBadFnUnion (:v BadFnUnion)
+          :examples $ []
+          :schema $ quote StructDef
+        'WithBadStructUnion $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct WithBadStructUnion (:v BadStructUnion)
+          :examples $ []
+          :schema $ quote StructDef
+        'WithBadEnumUnion $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct WithBadEnumUnion (:v BadEnumUnion)
+          :examples $ []
+          :schema $ quote StructDef
 {def_snippet}
       :ns $ %{{}} 'NsEntry (:doc |)
         :code $ quote $ ns demo.bad
@@ -3733,6 +3773,11 @@ fn to_js_dict_rejects_missing_js_ffi_and_invalid_field_types() {
     ("BadEnum", "JsDictScalar"),
     ("DupKeys", "fooBar"),
     ("Number", "defstruct"),
+    ("WithBadListUnion", "unsupported member"),
+    ("WithBadMapUnion", "unsupported member"),
+    ("WithBadFnUnion", "unsupported member"),
+    ("WithBadStructUnion", "unsupported member"),
+    ("WithBadEnumUnion", "unsupported member"),
   ];
   for (param_ty, expected_substr) in bad_cases {
     let snippet = format!(
