@@ -34,7 +34,7 @@ try {
 
   for (const [name, expression, diagnostic] of [
     ["quote", "quote $ + 1 2", /unsupported runtime quote value in WASM/],
-    ["format", "format-to-lisp 42", /unsupported runtime format-to-lisp in WASM/],
+    ["format", "format-to-cirru ([] ([] |a))", /unsupported proc in WASM: format-to-cirru/],
   ]) {
     execFileSync(binary, [snapshot, "edit", "def", "app.main/main!", "--overwrite", "--input-format", "cirru",
       "--code", `quote $ defn main! () (${expression}) &unit`], { stdio: "pipe" });
