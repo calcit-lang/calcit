@@ -12,6 +12,7 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
     CalcitTypeAnnotation::Nil => matches!(value, Calcit::Nil),
     CalcitTypeAnnotation::Unit => matches!(value, Calcit::Unit),
     CalcitTypeAnnotation::Nullable(inner) => matches!(value, Calcit::Nil) || value_matches_type_annotation(value, inner),
+    CalcitTypeAnnotation::JsPromise(_) => true, // opaque JS Promise host handle
     CalcitTypeAnnotation::Bool => matches!(value, Calcit::Bool(_)),
     CalcitTypeAnnotation::Number => matches!(value, Calcit::Number(_)),
     CalcitTypeAnnotation::Numeric(kind) => matches!(value, Calcit::Number(number) if kind.accepts(*number)),
@@ -250,7 +251,10 @@ pub(crate) fn is_native_async_capability_value(value: &Calcit) -> bool {
 pub(super) fn runtime_open_type(annotation: &CalcitTypeAnnotation) -> bool {
   matches!(
     annotation,
-    CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::JsObject
+    CalcitTypeAnnotation::Dynamic
+      | CalcitTypeAnnotation::TypeVar(_)
+      | CalcitTypeAnnotation::JsObject
+      | CalcitTypeAnnotation::JsPromise(_)
   )
 }
 

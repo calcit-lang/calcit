@@ -42,6 +42,7 @@ impl CalcitTypeAnnotation {
       Self::ImplDef(i) => format!("{}", Calcit::Impl(i.clone())),
       Self::OpenFamily(family) => format!(":{}", family.tag_name()),
       Self::Nullable(inner) => format!("js-nullish<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
+      Self::JsPromise(inner) => format!("js-promise<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
       Self::Struct(base, args) => {
         if args.is_empty() {
           format!("struct {}", base.name)

@@ -107,7 +107,7 @@ fn cirru_root_head(code: &Cirru) -> Option<&str> {
 
 pub(super) fn classify_type_ref_name(name: &str) -> Option<ApiLayer> {
   match name {
-    "JsObject" | "JsNullish" => Some(ApiLayer::JsFfiBoundary),
+    "JsObject" | "JsNullish" | "JsPromise" => Some(ApiLayer::JsFfiBoundary),
     "FfiResource" => Some(ApiLayer::NativeFfiBoundary),
     _ => {
       let bare = name.strip_prefix("calcit.core/").unwrap_or(name);
@@ -124,6 +124,7 @@ pub(super) enum TypeBoundaryHit<'a> {
   AnyStructCustom,
   JsObject,
   NullableJsHost,
+  JsPromiseHost,
   FfiResource,
   JsFfiFeature,
   OpenReason(crate::calcit::FnOpenReason),
@@ -171,6 +172,7 @@ pub(super) fn scan_type_boundary<T>(
   match annotation {
     CalcitTypeAnnotation::JsObject => on_hit(TypeBoundaryHit::JsObject),
     CalcitTypeAnnotation::Nullable(_) => on_hit(TypeBoundaryHit::NullableJsHost),
+    CalcitTypeAnnotation::JsPromise(_) => on_hit(TypeBoundaryHit::JsPromiseHost),
     CalcitTypeAnnotation::FfiResource => on_hit(TypeBoundaryHit::FfiResource),
     CalcitTypeAnnotation::Dynamic => on_hit(TypeBoundaryHit::Dynamic),
     CalcitTypeAnnotation::Nil => on_hit(TypeBoundaryHit::Nil),
@@ -316,6 +318,7 @@ pub(super) fn classify_schema_boundary(
     let layer = match hit {
       TypeBoundaryHit::JsObject
       | TypeBoundaryHit::NullableJsHost
+      | TypeBoundaryHit::JsPromiseHost
       | TypeBoundaryHit::JsFfiFeature
       | TypeBoundaryHit::ExternalObjectTrait(_) => Some(ApiLayer::JsFfiBoundary),
       TypeBoundaryHit::FfiResource => Some(ApiLayer::NativeFfiBoundary),

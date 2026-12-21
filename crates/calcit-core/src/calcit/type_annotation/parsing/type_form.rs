@@ -214,6 +214,9 @@ impl CalcitTypeAnnotation {
         "JsNullish" if args.len() == 1 => {
           return Some(Arc::new(CalcitTypeAnnotation::Nullable(args[0].clone())));
         }
+        "JsPromise" if args.len() == 1 => {
+          return Some(Arc::new(CalcitTypeAnnotation::JsPromise(args[0].clone())));
+        }
         "Variadic" if args.len() == 1 => return Some(Arc::new(CalcitTypeAnnotation::Variadic(args[0].clone()))),
         "List" => {
           return Some(Arc::new(CalcitTypeAnnotation::List(

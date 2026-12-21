@@ -291,6 +291,7 @@ impl CalcitTypeAnnotation {
       Self::Ref(inner, open_reason) => Arc::new(Self::Ref(norm(inner), *open_reason)),
       Self::BufList(inner) => Arc::new(Self::BufList(norm(inner))),
       Self::Nullable(inner) => Arc::new(Self::Nullable(norm(inner))),
+      Self::JsPromise(inner) => Arc::new(Self::JsPromise(norm(inner))),
       Self::Tuple(items) => Arc::new(Self::Tuple(Arc::new(items.iter().map(&mut norm).collect()))),
       Self::Map(k, v) => Arc::new(Self::Map(norm(k), norm(v))),
       Self::TypeRef(name, args) if !args.is_empty() => {

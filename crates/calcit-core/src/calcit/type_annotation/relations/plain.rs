@@ -88,7 +88,8 @@ pub(crate) fn same_data_schema_annotation<'a>(actual: &'a CalcitTypeAnnotation, 
       | (Type::Ref(actual, _), Type::Ref(expected, _))
       | (Type::BufList(actual), Type::BufList(expected))
       | (Type::Variadic(actual), Type::Variadic(expected))
-      | (Type::Nullable(actual), Type::Nullable(expected)) => {
+      | (Type::Nullable(actual), Type::Nullable(expected))
+      | (Type::JsPromise(actual), Type::JsPromise(expected)) => {
         worklist.push((actual.as_ref(), expected.as_ref()));
         true
       }
@@ -284,6 +285,7 @@ pub(in super::super) fn bounded_plain_type_relation<'a>(
         | CalcitTypeAnnotation::Ref(_, _)
         | CalcitTypeAnnotation::BufList(_)
         | CalcitTypeAnnotation::Variadic(_)
+        | CalcitTypeAnnotation::JsPromise(_)
     )
   }
 
@@ -362,7 +364,9 @@ pub(in super::super) fn bounded_plain_type_relation<'a>(
       (Type::List(left), Type::List(right))
       | (Type::Set(left), Type::Set(right))
       | (Type::Variadic(left), Type::Variadic(right))
-      | (Type::Nullable(left), Type::Nullable(right)) => push_pair(&mut worklist, left, right, depth),
+      | (Type::Nullable(left), Type::Nullable(right))
+      | (Type::JsPromise(left), Type::JsPromise(right)) => push_pair(&mut worklist, left, right, depth),
+      (Type::JsPromise(_), Type::JsObject) => {}
       (Type::Ref(left, _), Type::Ref(right, _)) | (Type::BufList(left), Type::BufList(right)) => {
         push_pair(&mut worklist, left, right, depth);
         if matches!(mode, PlainRelationMode::Proof) {

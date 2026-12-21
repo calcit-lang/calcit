@@ -38,6 +38,7 @@ const BUILTIN_TYPE_NAMES: &[&str] = &[
   "Method",
   "JsObject",
   "JsNullish",
+  "JsPromise",
   "FfiResource",
   "Variadic",
   "Struct",

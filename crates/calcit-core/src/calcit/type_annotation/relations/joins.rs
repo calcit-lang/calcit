@@ -193,6 +193,12 @@ pub(crate) fn join_structural_with<C: StructuralJoinContext>(
       }
       wrap(join_type_slices_with(Some(te), t1, t2, |e, a, b| ctx.join_child(e, a, b)).map(CalcitTypeAnnotation::Tuple))
     }
+    (CalcitTypeAnnotation::JsPromise(a), CalcitTypeAnnotation::JsPromise(b), None) => {
+      wrap(ctx.join_child(None, a, b).map(CalcitTypeAnnotation::JsPromise))
+    }
+    (CalcitTypeAnnotation::JsPromise(a), CalcitTypeAnnotation::JsPromise(b), Some(CalcitTypeAnnotation::JsPromise(e))) => {
+      wrap(ctx.join_child(Some(e), a, b).map(CalcitTypeAnnotation::JsPromise))
+    }
     (CalcitTypeAnnotation::Nullable(a), CalcitTypeAnnotation::Nullable(b), None) if ctx.allow_nullable_join() => {
       wrap(ctx.join_child(None, a, b).map(CalcitTypeAnnotation::Nullable))
     }

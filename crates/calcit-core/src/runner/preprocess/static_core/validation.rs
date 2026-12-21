@@ -318,10 +318,7 @@ pub(in super::super) fn check_js_ffi_operation(
   ))
 }
 
-pub(in super::super) fn find_non_static_core_type_reason(
-  annotation: &CalcitTypeAnnotation,
-  visited: &mut HashSet<Arc<str>>,
-) -> Option<String> {
+pub(crate) fn find_non_static_core_type_reason(annotation: &CalcitTypeAnnotation, visited: &mut HashSet<Arc<str>>) -> Option<String> {
   match scan_type_boundary(annotation, visited, &mut |hit| {
     let reason = match hit {
       TypeBoundaryHit::OpenFamily(family) => format!("open family type `{family}`"),
@@ -331,6 +328,7 @@ pub(in super::super) fn find_non_static_core_type_reason(
       TypeBoundaryHit::AnyStructCustom => "open family type `AnyStruct` / bare `Struct`".to_owned(),
       TypeBoundaryHit::JsObject => "JS host handle `JsObject`".to_owned(),
       TypeBoundaryHit::NullableJsHost => "JS nullable host type `JsNullish`".to_owned(),
+      TypeBoundaryHit::JsPromiseHost => "JS promise host type `JsPromise`".to_owned(),
       TypeBoundaryHit::FfiResource => "native host handle `FfiResource`".to_owned(),
       TypeBoundaryHit::JsFfiFeature => "JS-FFI capability feature `:js-ffi`".to_owned(),
       TypeBoundaryHit::OpenReason(reason) => format!("open boundary reason `(:open {})`", reason.as_str()),

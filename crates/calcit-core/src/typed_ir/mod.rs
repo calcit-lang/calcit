@@ -144,6 +144,7 @@ pub(super) fn normalize_lexical_type_vars(ty: &Arc<CalcitTypeAnnotation>) -> Arc
     CalcitTypeAnnotation::Ref(inner, note) => Arc::new(CalcitTypeAnnotation::Ref(normalize_lexical_type_vars(inner), *note)),
     CalcitTypeAnnotation::Variadic(inner) => Arc::new(CalcitTypeAnnotation::Variadic(normalize_lexical_type_vars(inner))),
     CalcitTypeAnnotation::Nullable(inner) => Arc::new(CalcitTypeAnnotation::Nullable(normalize_lexical_type_vars(inner))),
+    CalcitTypeAnnotation::JsPromise(inner) => Arc::new(CalcitTypeAnnotation::JsPromise(normalize_lexical_type_vars(inner))),
     CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
       normalize_lexical_type_vars(k),
       normalize_lexical_type_vars(v),
@@ -224,6 +225,9 @@ pub(super) fn qualify_schema_type_refs_in_ns(ty: &Arc<CalcitTypeAnnotation>, dec
     }
     CalcitTypeAnnotation::Nullable(inner) => {
       Arc::new(CalcitTypeAnnotation::Nullable(qualify_schema_type_refs_in_ns(inner, declaring_ns)))
+    }
+    CalcitTypeAnnotation::JsPromise(inner) => {
+      Arc::new(CalcitTypeAnnotation::JsPromise(qualify_schema_type_refs_in_ns(inner, declaring_ns)))
     }
     CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
       qualify_schema_type_refs_in_ns(k, declaring_ns),

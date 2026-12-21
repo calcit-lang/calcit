@@ -83,6 +83,11 @@ pub fn validate_perceus_target_in_program(
           "E_WASM_TARGET: `{namespace}/{definition}` uses native `FfiResource`; WASM/WASI cannot lower native resource-v1 handles"
         ));
       }
+      if annotation_contains_js_promise(compiled.schema.as_ref(), &mut HashSet::new()) {
+        return Err(format!(
+          "E_WASM_TARGET: `{namespace}/{definition}` uses JavaScript host type `JsPromise`; WASM/WASI cannot lower JavaScript Promise handles"
+        ));
+      }
     }
   }
   let target = if is_wasi { WasmTarget::Wasi } else { WasmTarget::Core };
@@ -141,6 +146,7 @@ pub(crate) fn find_external_object_union_in_annotation(
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Nullable(inner)
+    | CalcitTypeAnnotation::JsPromise(inner)
     | CalcitTypeAnnotation::Variadic(inner) => find_external_object_union_in_annotation(inner.as_ref(), visited),
     CalcitTypeAnnotation::Map(key, value) => find_external_object_union_in_annotation(key.as_ref(), visited)
       .or_else(|| find_external_object_union_in_annotation(value.as_ref(), visited)),
@@ -196,6 +202,7 @@ pub(crate) fn annotation_contains_ffi_resource(annotation: &CalcitTypeAnnotation
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Nullable(inner)
+    | CalcitTypeAnnotation::JsPromise(inner)
     | CalcitTypeAnnotation::Variadic(inner) => annotation_contains_ffi_resource(inner, visited),
     CalcitTypeAnnotation::Tuple(items) => items.iter().any(|item| annotation_contains_ffi_resource(item, visited)),
     CalcitTypeAnnotation::Map(k, v) => annotation_contains_ffi_resource(k, visited) || annotation_contains_ffi_resource(v, visited),
@@ -264,6 +271,93 @@ pub(crate) fn annotation_contains_ffi_resource(annotation: &CalcitTypeAnnotation
           .members()
           .iter()
           .any(|member| annotation_contains_ffi_resource(member, visited));
+      }
+      false
+    }
+    _ => false,
+  }
+}
+
+pub(crate) fn annotation_contains_js_promise(annotation: &CalcitTypeAnnotation, visited: &mut HashSet<Arc<str>>) -> bool {
+  match annotation {
+    CalcitTypeAnnotation::JsPromise(_) => true,
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::BufList(inner)
+    | CalcitTypeAnnotation::Nullable(inner)
+    | CalcitTypeAnnotation::Variadic(inner) => annotation_contains_js_promise(inner, visited),
+    CalcitTypeAnnotation::Tuple(items) => items.iter().any(|item| annotation_contains_js_promise(item, visited)),
+    CalcitTypeAnnotation::Map(k, v) => annotation_contains_js_promise(k, visited) || annotation_contains_js_promise(v, visited),
+    CalcitTypeAnnotation::Fn(signature) => {
+      signature.arg_types.iter().any(|arg| annotation_contains_js_promise(arg, visited))
+        || annotation_contains_js_promise(&signature.return_type, visited)
+        || signature
+          .rest_type
+          .as_deref()
+          .is_some_and(|rest| annotation_contains_js_promise(rest, visited))
+    }
+    CalcitTypeAnnotation::Struct(struct_def, args) => {
+      args.iter().any(|arg| annotation_contains_js_promise(arg, visited))
+        || struct_def
+          .field_types
+          .iter()
+          .any(|field| annotation_contains_js_promise(field, visited))
+    }
+    CalcitTypeAnnotation::StructDef(struct_def) => struct_def
+      .field_types
+      .iter()
+      .any(|field| annotation_contains_js_promise(field, visited)),
+    CalcitTypeAnnotation::Enum(enum_def, args) => {
+      args.iter().any(|arg| annotation_contains_js_promise(arg, visited))
+        || enum_def.variants().iter().any(|variant| {
+          variant
+            .payload_types()
+            .iter()
+            .any(|payload| annotation_contains_js_promise(payload, visited))
+        })
+    }
+    CalcitTypeAnnotation::EnumDef(enum_def) => enum_def.variants().iter().any(|variant| {
+      variant
+        .payload_types()
+        .iter()
+        .any(|payload| annotation_contains_js_promise(payload, visited))
+    }),
+    CalcitTypeAnnotation::TypeRef(name, args) => {
+      if args.iter().any(|arg| annotation_contains_js_promise(arg, visited)) {
+        return true;
+      }
+      if !visited.insert(name.clone()) {
+        return false;
+      }
+      if let Some(struct_def) = annotation.resolve_to_struct() {
+        return struct_def
+          .field_types
+          .iter()
+          .any(|field| annotation_contains_js_promise(field, visited));
+      }
+      if let Some(enum_def) = annotation.resolve_to_enum() {
+        return enum_def.variants().iter().any(|variant| {
+          variant
+            .payload_types()
+            .iter()
+            .any(|payload| annotation_contains_js_promise(payload, visited))
+        });
+      }
+      if let Some(union_def) = annotation.resolve_to_union() {
+        if let Ok(members) = union_def.checked_members() {
+          return members
+            .iter()
+            .any(|member| annotation_contains_js_promise(&member.annotation, visited));
+        }
+        return union_def
+          .members()
+          .iter()
+          .any(|member| annotation_contains_js_promise(member, visited));
+      }
+      let expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(annotation.clone()));
+      if expanded.as_ref() != annotation {
+        return annotation_contains_js_promise(expanded.as_ref(), visited);
       }
       false
     }

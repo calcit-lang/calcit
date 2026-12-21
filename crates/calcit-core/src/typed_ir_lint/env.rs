@@ -298,7 +298,7 @@ impl<'a> CoreLintEnv<'a> {
       let mix = |a: (u64, u64), b: (u64, u64)| h2(&|h| (a, b).hash(h));
       let fold = |init, xs: &[Arc<Ty>], m: &mut HashMap<usize, (u64, u64)>| xs.iter().fold(init, |a, x| mix(a, go(x, ns, m)));
       let out = match ty.as_ref() {
-        Ty::List(e) | Ty::Set(e) | Ty::Ref(e, _) | Ty::BufList(e) | Ty::Variadic(e) | Ty::Nullable(e) => {
+        Ty::List(e) | Ty::Set(e) | Ty::Ref(e, _) | Ty::BufList(e) | Ty::Variadic(e) | Ty::Nullable(e) | Ty::JsPromise(e) => {
           mix(hs(ns, ""), go(e, ns, memo))
         }
         Ty::Map(k, v) => mix(go(k, ns, memo), go(v, ns, memo)),
@@ -394,7 +394,7 @@ impl<'a> CoreLintEnv<'a> {
               format!("assoc<{}::{a}<{}>>", go(env, act, b, base, ns, d), jn(args, ",", act, b))
             }
           }
-          Ty::List(i) | Ty::Set(i) | Ty::Ref(i, _) | Ty::BufList(i) | Ty::Variadic(i) | Ty::Nullable(i) => {
+          Ty::List(i) | Ty::Set(i) | Ty::Ref(i, _) | Ty::BufList(i) | Ty::Variadic(i) | Ty::Nullable(i) | Ty::JsPromise(i) => {
             format!("{:?}<{}>", std::mem::discriminant(cur.as_ref()), go(env, act, b, i, ns, d))
           }
           Ty::Map(k, v) => format!("map<{},{}>", go(env, act, b, k, ns, d), go(env, act, b, v, ns, d)),

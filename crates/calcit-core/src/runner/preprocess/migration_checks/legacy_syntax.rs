@@ -215,7 +215,8 @@ fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, visited_unions
     | CalcitTypeAnnotation::AssocType(_, _, _)
     | CalcitTypeAnnotation::Variadic(_)
     | CalcitTypeAnnotation::Syntax(_)
-    | CalcitTypeAnnotation::JsObject => false,
+    | CalcitTypeAnnotation::JsObject
+    | CalcitTypeAnnotation::JsPromise(_) => false,
     CalcitTypeAnnotation::TypeRef(name, _) => {
       if ty.resolve_to_enum().is_some() || ty.resolve_to_struct().is_some() || ty.resolve_to_fn().is_some() {
         return true;

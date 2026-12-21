@@ -3629,3 +3629,81 @@ fn optimizes_scalar_and_collection_hot_paths_while_preserving_nan_and_structural
     assert_eq!(stdout, "380");
   }
 }
+
+#[test]
+fn js_promise_defexternal_await_executes_async_in_node() {
+  let _guard = program::lock_program_test_state();
+  struct TargetGuard(Option<calcit_core::snapshot::SnapshotTarget>);
+  impl Drop for TargetGuard {
+    fn drop(&mut self) {
+      program::configure_entry_target(self.0);
+    }
+  }
+  let _target = TargetGuard(program::active_entry_target());
+  program::configure_entry_target(Some(calcit_core::snapshot::SnapshotTarget::Node));
+
+  let snapshot_text = r#"{} (:package |typed-ir-js-promise)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.promise/main!) (:mode :js) (:reload-fn 'demo.promise/main!) (:target :node)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.promise
+    %{} 'FileEntry
+      :defs $ {}
+        'AdapterHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal AdapterHost (:target :node)
+            :name String
+          :examples $ []
+          :schema nil
+        'GpuHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal GpuHost (:target :node)
+            :names $ {} (:request-adapter |requestAdapter)
+            .request-adapter $ Fn GpuHost Bool (-> (JsPromise (JsNullish AdapterHost)))
+          :examples $ []
+          :schema nil
+        'make-gpu $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-gpu ()
+            unsafe-coerce (calcit.js/&raw-code "|null") GpuHost
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => ({ requestAdapter: async (ok) => (ok ? { name: 'webgpu-ok' } : null) })")
+          :schema $ quote $ Fn (-> GpuHost) (:features :js-ffi)
+        'make-count $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-count ()
+            unsafe-coerce (calcit.js/&raw-code "|Promise.resolve(41)") (JsPromise Number)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => Promise.resolve(41)")
+          :schema $ quote $ Fn (-> (JsPromise Number)) (:features :js-ffi)
+        'describe-adapter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn describe-adapter (gpu ok)
+            let
+                raw $ calcit.js/js-await $ .request-adapter gpu ok
+              match (js-nullish->option raw)
+                (:some adapter) (adapter :name)
+                (:none) |missing
+          :examples $ []
+          :schema $ quote $ Fn GpuHost Bool (-> String) (:async) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                gpu $ make-gpu
+                present $ calcit.js/js-await $ describe-adapter gpu true
+                absent $ calcit.js/js-await $ describe-adapter gpu false
+                n $ calcit.js/js-await $ make-count
+              &str:concat (&str:concat present |:) (&str:concat (&str:concat absent |:) (.to-string (+ n 1)))
+          :examples $ []
+          :schema $ quote $ Fn (-> String) (:async) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.promise
+"#;
+
+  let typed = compile_and_lower_snapshot(snapshot_text, "demo.promise", &["main!"]);
+  let (_report, js_errs) = calcit_core::typed_ir_lint::lint_typed_program_for_js(&typed);
+  assert!(js_errs.is_empty(), "expected zero JS CoreLint errors, got: {js_errs:?}");
+  let js = emit_typed_program_to_js(&typed).expect("emit JS for JsPromise test");
+  if let Some(stdout) = run_in_node(&js, "main$bang().then((res) => console.log(res));") {
+    assert_eq!(stdout, "webgpu-ok:missing:42");
+  }
+}

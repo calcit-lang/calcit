@@ -708,7 +708,8 @@ fn collect_schema_ns_refs(
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::BufList(inner)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner) => {
+    | CalcitTypeAnnotation::Nullable(inner)
+    | CalcitTypeAnnotation::JsPromise(inner) => {
       collect_schema_ns_refs(inner, self_ns, all_files, out);
     }
     CalcitTypeAnnotation::Tuple(items) => {
@@ -1836,6 +1837,7 @@ enum CachedTypeAnnotation {
   DynamicMissing,
   DynamicExplicit,
   Nullable(Box<CachedTypeAnnotation>),
+  JsPromise(Box<CachedTypeAnnotation>),
   StructRef(String, Vec<CachedTypeAnnotation>),
   EnumRef(String, Vec<CachedTypeAnnotation>),
   StructDefRef(String),
@@ -1891,6 +1893,7 @@ impl CachedTypeAnnotation {
         }
       }
       CalcitTypeAnnotation::Nullable(inner) => Self::Nullable(Box::new(Self::from_type_annotation(inner)?)),
+      CalcitTypeAnnotation::JsPromise(inner) => Self::JsPromise(Box::new(Self::from_type_annotation(inner)?)),
       CalcitTypeAnnotation::Struct(def, args) => {
         let def_ref = def.definition_ref.as_ref()?.to_string();
         let mut cached_args = Vec::with_capacity(args.len());
@@ -1997,6 +2000,7 @@ impl CachedTypeAnnotation {
       Self::DynamicMissing => DYNAMIC_TYPE.clone(),
       Self::DynamicExplicit => Arc::new(CalcitTypeAnnotation::Dynamic),
       Self::Nullable(inner) => Arc::new(CalcitTypeAnnotation::Nullable(inner.to_type_annotation()?)),
+      Self::JsPromise(inner) => Arc::new(CalcitTypeAnnotation::JsPromise(inner.to_type_annotation()?)),
       Self::StructRef(def_ref, args) => {
         let mut resolved_args = Vec::with_capacity(args.len());
         for arg in args {

@@ -12,6 +12,7 @@ impl CalcitTypeAnnotation {
       | Self::Ref(inner, _)
       | Self::BufList(inner)
       | Self::Nullable(inner)
+      | Self::JsPromise(inner)
       | Self::Variadic(inner) => {
         visit(inner);
       }
@@ -248,6 +249,7 @@ impl CalcitTypeAnnotation {
         | CalcitTypeAnnotation::Ref(inner, _)
         | CalcitTypeAnnotation::BufList(inner)
         | CalcitTypeAnnotation::Nullable(inner)
+        | CalcitTypeAnnotation::JsPromise(inner)
         | CalcitTypeAnnotation::Variadic(inner) => walk(inner, name, bindings, visiting),
         CalcitTypeAnnotation::Map(key, value) => walk(key, name, bindings, visiting) || walk(value, name, bindings, visiting),
         CalcitTypeAnnotation::Fn(signature) => {

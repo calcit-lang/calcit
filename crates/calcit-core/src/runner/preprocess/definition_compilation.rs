@@ -353,6 +353,7 @@ fn ensure_ns_def_preprocessed(
         check_top_level_value_schema(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
         object_safety::reject_non_object_safe_dyn_traits_in_deftype(ns, def, &code, &scope_types, &next_stack)?;
         static_core::validate_definition(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
+        js_ffi::validate_js_promise_target_in_definition(ns, def, &code, &next_stack)?;
         nominal_checks::reject_cyclic_ref_types_in_definition(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
         nominal_checks::reject_non_hashable_collection_types_in_definition(ns, def, &code, &resolved_code, &next_stack)?;
         static_core::reject_local_nominal_declarations_in_definition(ns, def, &code, &resolved_code, &next_stack)?;

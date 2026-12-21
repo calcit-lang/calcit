@@ -214,6 +214,9 @@ fn canonical_type_key_inner(
       let inner_key = canonical_type_key_inner(inner.as_ref(), visiting, visited_aliases, depth + 1, union_resolver)?;
       Ok(format!("js-nullish<{inner_key}>"))
     }
+    CalcitTypeAnnotation::JsPromise(_) => Err(CanonicalTypeIdError::open_type(
+      "`JsPromise` is a JavaScript host boundary handle and cannot be boxed into or downcast from portable `Any`",
+    )),
 
     CalcitTypeAnnotation::Fn(sig) => {
       if sig.fn_kind != SchemaKind::Fn {

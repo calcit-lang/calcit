@@ -78,6 +78,7 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
     | CalcitTypeAnnotation::OpenFamily(_)
     | CalcitTypeAnnotation::Dynamic
     | CalcitTypeAnnotation::Nullable(_)
+    | CalcitTypeAnnotation::JsPromise(_)
     | CalcitTypeAnnotation::Struct(_, _)
     | CalcitTypeAnnotation::Enum(_, _)
     | CalcitTypeAnnotation::TypeVar(_)

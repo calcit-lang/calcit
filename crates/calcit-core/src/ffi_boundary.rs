@@ -156,7 +156,7 @@ impl CalcitTypeAnnotation {
   /// (`JsObject` on JS or `FfiResource` on Native), or `None` for core types.
   pub fn host_target(&self) -> Option<HostTarget> {
     match self {
-      Self::JsObject => Some(HostTarget::Js),
+      Self::JsObject | Self::JsPromise(_) => Some(HostTarget::Js),
       Self::FfiResource => Some(HostTarget::Native),
       Self::Never
       | Self::Bool
@@ -273,6 +273,9 @@ mod tests {
   fn type_annotation_host_target_identifies_opaque_host_boundaries() {
     assert_eq!(CalcitTypeAnnotation::JsObject.host_target(), Some(HostTarget::Js));
     assert!(CalcitTypeAnnotation::JsObject.is_host_ffi_type());
+    let promise_ty = CalcitTypeAnnotation::JsPromise(Arc::new(CalcitTypeAnnotation::Number));
+    assert_eq!(promise_ty.host_target(), Some(HostTarget::Js));
+    assert!(promise_ty.is_host_ffi_type());
     assert_eq!(CalcitTypeAnnotation::FfiResource.host_target(), Some(HostTarget::Native));
     assert!(CalcitTypeAnnotation::FfiResource.is_host_ffi_type());
 

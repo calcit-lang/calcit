@@ -159,6 +159,14 @@ where
         Arc::new(CalcitTypeAnnotation::Nullable(next))
       }
     }
+    CalcitTypeAnnotation::JsPromise(inner) => {
+      let next = map_type_and_trait_references(inner.clone(), resolve_type_ref, resolve_trait_bound, resolve_dyn_trait, strip_open);
+      if Arc::ptr_eq(&next, inner) {
+        annotation
+      } else {
+        Arc::new(CalcitTypeAnnotation::JsPromise(next))
+      }
+    }
     CalcitTypeAnnotation::Variadic(inner) => {
       let next = map_type_and_trait_references(inner.clone(), resolve_type_ref, resolve_trait_bound, resolve_dyn_trait, strip_open);
       if Arc::ptr_eq(&next, inner) {

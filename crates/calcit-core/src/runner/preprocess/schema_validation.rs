@@ -32,7 +32,7 @@ pub(in crate::runner) fn find_schema_annotation_with<T>(
     CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Ref(inner, _) => {
       find_schema_annotation_with(inner, &format!("{path}.item"), predicate, skip_descend)
     }
-    CalcitTypeAnnotation::Variadic(inner) | CalcitTypeAnnotation::Nullable(inner) => {
+    CalcitTypeAnnotation::Variadic(inner) | CalcitTypeAnnotation::Nullable(inner) | CalcitTypeAnnotation::JsPromise(inner) => {
       find_schema_annotation_with(inner, path, predicate, skip_descend)
     }
     CalcitTypeAnnotation::Map(key, value) => find_schema_annotation_with(key, &format!("{path}.key"), predicate, skip_descend)
@@ -1091,6 +1091,7 @@ pub(super) fn contains_nominal_contract(annotation: &CalcitTypeAnnotation) -> bo
       | CalcitTypeAnnotation::Set(inner)
       | CalcitTypeAnnotation::Ref(inner, _)
       | CalcitTypeAnnotation::Nullable(inner)
+      | CalcitTypeAnnotation::JsPromise(inner)
       | CalcitTypeAnnotation::Variadic(inner) => walk(inner.as_ref(), resolving_slots),
       CalcitTypeAnnotation::Map(key, value) => walk(key.as_ref(), resolving_slots) || walk(value.as_ref(), resolving_slots),
       CalcitTypeAnnotation::TypeRef(_, args) => args.iter().any(|arg| walk(arg.as_ref(), resolving_slots)),
@@ -1118,6 +1119,7 @@ pub(super) fn dynamic_erases_nominal_contract(actual: &CalcitTypeAnnotation, exp
     | (CalcitTypeAnnotation::Set(actual), CalcitTypeAnnotation::Set(expected))
     | (CalcitTypeAnnotation::Ref(actual, _), CalcitTypeAnnotation::Ref(expected, _))
     | (CalcitTypeAnnotation::Nullable(actual), CalcitTypeAnnotation::Nullable(expected))
+    | (CalcitTypeAnnotation::JsPromise(actual), CalcitTypeAnnotation::JsPromise(expected))
     | (CalcitTypeAnnotation::Variadic(actual), CalcitTypeAnnotation::Variadic(expected)) => {
       dynamic_erases_nominal_contract(actual.as_ref(), expected.as_ref())
     }
@@ -1370,6 +1372,7 @@ pub(super) fn type_contains_dynamic_resolving_aliases(
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Nullable(inner)
+    | CalcitTypeAnnotation::JsPromise(inner)
     | CalcitTypeAnnotation::Variadic(inner) => type_contains_dynamic_resolving_aliases(inner, visited),
     CalcitTypeAnnotation::Map(key, value) => {
       type_contains_dynamic_resolving_aliases(key, visited) || type_contains_dynamic_resolving_aliases(value, visited)

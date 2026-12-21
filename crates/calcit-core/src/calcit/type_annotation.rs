@@ -712,6 +712,9 @@ pub enum CalcitTypeAnnotation {
   /// A JavaScript FFI `JsNullish<T>` boundary value (`null`/`undefined` or `T`),
   /// distinct from the nominal Calcit `Option<T>` enum.
   Nullable(Arc<CalcitTypeAnnotation>),
+  /// A JavaScript FFI `JsPromise<T>` host handle representing a JS Promise that resolves to `T`.
+  /// Restricted to `js-ffi-boundary` and unwrapped to `T` by `calcit.js/js-await`.
+  JsPromise(Arc<CalcitTypeAnnotation>),
   /// Struct type definition, optionally with applied generic arguments.
   /// `args` is empty when used as a bare type annotation (no generics applied).
   Struct(Arc<CalcitStructDef>, Arc<Vec<Arc<CalcitTypeAnnotation>>>),
@@ -1316,7 +1319,8 @@ impl CalcitTypeAnnotation {
       | Self::Ref(inner, _)
       | Self::BufList(inner)
       | Self::Variadic(inner)
-      | Self::Nullable(inner) => inner.validate_applied_type_args(),
+      | Self::Nullable(inner)
+      | Self::JsPromise(inner) => inner.validate_applied_type_args(),
       Self::Map(key, value) => {
         key.validate_applied_type_args()?;
         value.validate_applied_type_args()
@@ -1554,6 +1558,7 @@ impl CalcitTypeAnnotation {
       "ffi-resource" | "FfiResource" => Some("FfiResource"),
       "any-box" | "Any" => Some("Any"),
       "js-nullish" | "JsNullish" => Some("JsNullish"),
+      "js-promise" | "JsPromise" => Some("JsPromise"),
       "&" | "variadic" | "Variadic" => Some("Variadic"),
       "record" | "Record" | "struct" | "Struct" => Some("Struct"),
       "struct-def" | "StructDef" => Some("StructDef"),
@@ -1734,7 +1739,7 @@ impl CalcitTypeAnnotation {
       "Trait" => Some(Self::OpenFamily(OpenTypeFamily::TraitDef)),
       "Impl" => Some(Self::OpenFamily(OpenTypeFamily::ImplDef)),
       // These forms require a payload and are handled by the type-expression parser.
-      "JsNullish" | "Variadic" | "Tuple" | "Dyn" => None,
+      "JsNullish" | "JsPromise" | "Variadic" | "Tuple" | "Dyn" => None,
       _ => None,
     }
   }

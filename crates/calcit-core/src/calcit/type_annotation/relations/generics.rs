@@ -163,7 +163,8 @@ pub(crate) fn bind_generic_vars_with<C: GenericBindContext>(
     | (CalcitTypeAnnotation::Set(t), CalcitTypeAnnotation::Set(a))
     | (CalcitTypeAnnotation::Ref(t, _), CalcitTypeAnnotation::Ref(a, _))
     | (CalcitTypeAnnotation::BufList(t), CalcitTypeAnnotation::BufList(a))
-    | (CalcitTypeAnnotation::Nullable(t), CalcitTypeAnnotation::Nullable(a)) => bind_generic_vars_with(ctx, t, a, bindings),
+    | (CalcitTypeAnnotation::Nullable(t), CalcitTypeAnnotation::Nullable(a))
+    | (CalcitTypeAnnotation::JsPromise(t), CalcitTypeAnnotation::JsPromise(a)) => bind_generic_vars_with(ctx, t, a, bindings),
     (CalcitTypeAnnotation::Nullable(t), _) if lenient => bind_generic_vars_with(ctx, t, &u_act, bindings),
     (CalcitTypeAnnotation::List(t), CalcitTypeAnnotation::Tuple(slots)) => {
       CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_none_or(|e| bind_generic_vars_with(ctx, t, e, bindings))
@@ -517,6 +518,7 @@ pub(in super::super) fn collect_type_variable_names(types: &[Arc<CalcitTypeAnnot
       | CalcitTypeAnnotation::Ref(inner, _)
       | CalcitTypeAnnotation::BufList(inner)
       | CalcitTypeAnnotation::Nullable(inner)
+      | CalcitTypeAnnotation::JsPromise(inner)
       | CalcitTypeAnnotation::Variadic(inner) => walk(inner, free_only, bound, names),
       CalcitTypeAnnotation::AssocType(base, _, args) => {
         walk(base, free_only, bound, names);
