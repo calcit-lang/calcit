@@ -741,7 +741,7 @@ fn lower_list_expr(
       if let Some(type_form) = items.get(2) {
         let active_generics = current_lowering_generics();
         let parsed = parse_syntax_type_form(type_form, &active_generics);
-        if !matches!(parsed.as_ref(), CalcitTypeAnnotation::Dynamic) && !parsed.contains_type_var() {
+        if !matches!(parsed.as_ref(), CalcitTypeAnnotation::Dynamic) {
           coerce_expr_to_expected_type(&mut inner, &parsed);
           if inner.ty != parsed {
             // Keep the operand's synthesized type and record the trusted re-annotation on a

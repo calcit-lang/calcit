@@ -1036,3 +1036,230 @@ fn analyze_typed_ir_summary_only_distinguishes_portable_vs_js_target_ready_count
     .expect("failing --strict --summary-only EDN should still parse");
   assert!(matches!(strict_edn, Edn::Map(_)));
 }
+
+#[test]
+fn generic_unsafe_coerce_passes_native_js_and_typed_ir_checks() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let snapshot = r#"{} (:package |generic-unsafe-coerce-cli)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.app/main!) (:mode :js) (:reload-fn 'demo.app/reload!) (:target :node)
+      :feature-policy $ {} (:dynamic :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.cache $ %{} 'FileEntry
+      :defs $ {}
+        'StateValue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct StateValue (:tag String)
+          :examples $ []
+          :schema $ quote StructDef
+        'restore-value $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn restore-value (raw)
+            unsafe-coerce raw Value
+          :examples $ []
+          :schema $ quote $ Fn StateValue (-> Value) (:generics Value) (:features :erased-cache) (:open :decode)
+        'restore-quoted $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn restore-quoted (raw)
+            unsafe-coerce raw 'Value
+          :examples $ []
+          :schema $ quote $ Fn StateValue (-> Value) (:generics Value) (:features :erased-cache) (:open :decode)
+        'restore-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn restore-list (raw)
+            unsafe-coerce raw (List Value)
+          :examples $ []
+          :schema $ quote $ Fn StateValue (-> (List Value)) (:generics Value) (:features :erased-cache) (:open :decode)
+        'restore-option $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn restore-option (raw)
+            unsafe-coerce raw (Option Value)
+          :examples $ []
+          :schema $ quote $ Fn StateValue (-> (Option Value)) (:generics Value) (:features :erased-cache) (:open :decode)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.cache
+    'demo.open $ %{} 'FileEntry
+      :defs $ {}
+        'restore-open $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn restore-open (raw)
+            unsafe-coerce raw Value
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Value) (:generics Value) (:features :erased-cache) (:open :decode)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.open
+    'demo.app $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                raw $ cache/StateValue :tag |ok
+                _a $ assert-type (cache/restore-value raw) Number
+                _b $ assert-type (cache/restore-quoted raw) String
+                _c $ assert-type (cache/restore-list raw) (List Number)
+                _d $ assert-type (cache/restore-option raw) (Option Number)
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.app
+          :require $ demo.cache :as cache
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write temp snapshot");
+
+  let native_check = run_calcit(root.path(), &snapshot_path, &["--check-only"]);
+  assert!(
+    native_check.status.success(),
+    "expected calcit --check-only to pass:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&native_check.stdout),
+    String::from_utf8_lossy(&native_check.stderr),
+  );
+
+  let js_check = run_calcit(root.path(), &snapshot_path, &["js", "--check-only"]);
+  assert!(
+    js_check.status.success(),
+    "expected calcit js --check-only to pass:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&js_check.stdout),
+    String::from_utf8_lossy(&js_check.stderr),
+  );
+
+  // Caller namespace (no unsafe-coerce itself) passes strict portable Typed Core IR audit.
+  let app_strict = run_calcit(
+    root.path(),
+    &snapshot_path,
+    &["analyze", "typed-ir", "--ns", "demo.app", "--strict", "--format", "json"],
+  );
+  assert!(
+    app_strict.status.success(),
+    "expected analyze typed-ir --ns demo.app --strict to pass:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&app_strict.stdout),
+    String::from_utf8_lossy(&app_strict.stderr),
+  );
+  let app_doc: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&app_strict.stdout).trim()).expect("parse app JSON");
+  assert_eq!(app_doc["data"]["portable_ready"], true);
+  assert_eq!(app_doc["data"]["js_target_ready"], true);
+
+  // Adapter namespace with `:features :erased-cache` unsafe-coerce is JS-target ready with zero blocking lint errors.
+  let cache_audit = run_calcit(
+    root.path(),
+    &snapshot_path,
+    &["analyze", "typed-ir", "--ns", "demo.cache", "--format", "json"],
+  );
+  assert!(
+    cache_audit.status.success(),
+    "expected analyze typed-ir --ns demo.cache to succeed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&cache_audit.stdout),
+    String::from_utf8_lossy(&cache_audit.stderr),
+  );
+  let cache_doc: serde_json::Value =
+    serde_json::from_str(String::from_utf8_lossy(&cache_audit.stdout).trim()).expect("parse cache JSON");
+  assert_eq!(cache_doc["data"]["js_target_ready"], true);
+  assert_eq!(cache_doc["data"]["js_target"]["blocking_lint_error_count"], 0);
+  assert_eq!(
+    cache_doc["data"]["core_lint"]["blocking_error_count"], 0,
+    "unexpected blocking core_lint errors: {}",
+    cache_doc["data"]["core_lint"]["errors"]
+  );
+
+  // Open Dynamic `:erased-cache` + `(:open :decode)` generic adapter is also JS-target ready.
+  let open_audit = run_calcit(
+    root.path(),
+    &snapshot_path,
+    &["analyze", "typed-ir", "--ns", "demo.open", "--format", "json"],
+  );
+  assert!(
+    open_audit.status.success(),
+    "expected analyze typed-ir --ns demo.open to succeed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&open_audit.stdout),
+    String::from_utf8_lossy(&open_audit.stderr),
+  );
+  let open_doc: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&open_audit.stdout).trim()).expect("parse open JSON");
+  assert_eq!(open_doc["data"]["js_target_ready"], true);
+  assert_eq!(open_doc["data"]["js_target"]["blocking_lint_error_count"], 0);
+}
+
+#[test]
+fn generic_unsafe_coerce_rejects_invalid_and_mismatched_targets_cli() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let bad_non_generic = r#"{} (:package |generic-unsafe-coerce-bad-cli)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.bad/main!) (:mode :js) (:reload-fn 'demo.bad/reload!) (:target :node)
+      :feature-policy $ {} (:dynamic :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.bad $ %{} 'FileEntry
+      :defs $ {}
+        'StateValue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct StateValue (:tag String)
+          :examples $ []
+          :schema $ quote Struct
+        'bad-target $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-target (raw)
+            unsafe-coerce raw Value
+          :examples $ []
+          :schema $ quote $ Fn StateValue (-> Number) (:features :erased-cache)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ bad-target (StateValue :tag |x)
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.bad
+"#;
+  fs::write(&snapshot_path, bad_non_generic).expect("write bad non-generic snapshot");
+
+  let js_bad = run_calcit(root.path(), &snapshot_path, &["js", "--check-only"]);
+  assert!(
+    !js_bad.status.success(),
+    "undeclared unsafe-coerce target in non-generic function must fail js --check-only"
+  );
+
+  let bad_mismatched_generic = r#"{} (:package |generic-unsafe-coerce-mismatch-cli)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.bad/main!) (:mode :js) (:reload-fn 'demo.bad/reload!) (:target :node)
+      :feature-policy $ {} (:dynamic :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.bad $ %{} 'FileEntry
+      :defs $ {}
+        'StateValue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct StateValue (:tag String)
+          :examples $ []
+          :schema $ quote Struct
+        'wrong-var $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn wrong-var (raw _other)
+            unsafe-coerce raw B
+          :examples $ []
+          :schema $ quote $ Fn StateValue B (-> A) (:generics A B) (:features :erased-cache)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ assert-type (wrong-var (StateValue :tag |x) |s) Number
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.bad
+"#;
+  fs::write(&snapshot_path, bad_mismatched_generic).expect("write bad mismatched generic snapshot");
+
+  let js_mismatch = run_calcit(root.path(), &snapshot_path, &["js", "--check-only"]);
+  assert!(
+    !js_mismatch.status.success(),
+    "mismatched generic type variable in unsafe-coerce must fail js --check-only"
+  );
+}

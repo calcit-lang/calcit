@@ -656,7 +656,17 @@ fn desugar_type_form(form: &Calcit) -> Option<Calcit> {
 }
 
 fn parse_scoped_type_annotation_form(form: &Calcit, scope_types: &ScopeTypes) -> Arc<CalcitTypeAnnotation> {
-  let lexical_generics = crate::calcit::type_annotation::free_type_variable_names(&scope_types.values().cloned().collect::<Vec<_>>());
+  let mut lexical_generics =
+    crate::calcit::type_annotation::free_type_variable_names(&scope_types.values().cloned().collect::<Vec<_>>());
+  for name in scope_types.generic_names() {
+    let source = crate::calcit::type_annotation::source_type_variable(&name);
+    if !lexical_generics
+      .iter()
+      .any(|existing| crate::calcit::type_annotation::source_type_variable(existing) == source)
+    {
+      lexical_generics.push(name);
+    }
+  }
   let desugared = if matches!(form, Calcit::Trait(_)) {
     None
   } else {

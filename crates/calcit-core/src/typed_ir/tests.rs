@@ -2965,3 +2965,293 @@ fn known_nominal_codec_calls_lower_to_clean_typed_ir_without_dynamic() {
     );
   }
 }
+
+#[test]
+fn lowers_generic_unsafe_coerce_targeting_type_var_and_parameterized_generics() {
+  let snapshot_text = r#"{} (:package |generic-unsafe-coerce-unit)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.cache/main!) (:mode :js) (:reload-fn 'demo.cache/reload!) (:target :node)
+      :feature-policy $ {} (:dynamic :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.cache $ %{} 'FileEntry
+      :defs $ {}
+        'StateValue $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct StateValue (:tag String)
+          :examples $ []
+          :schema $ quote Struct
+        'restore-value $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn restore-value (raw)
+            unsafe-coerce raw Value
+          :examples $ []
+          :schema $ quote $ Fn StateValue (-> Value) (:generics Value) (:features :erased-cache)
+        'restore-quoted $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn restore-quoted (raw)
+            unsafe-coerce raw 'Value
+          :examples $ []
+          :schema $ quote $ Fn StateValue (-> Value) (:generics Value) (:features :erased-cache)
+        'restore-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn restore-list (raw)
+            unsafe-coerce raw (List Value)
+          :examples $ []
+          :schema $ quote $ Fn StateValue (-> (List Value)) (:generics Value) (:features :erased-cache)
+        'restore-option $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn restore-option (raw)
+            unsafe-coerce raw (Option Value)
+          :examples $ []
+          :schema $ quote $ Fn StateValue (-> (Option Value)) (:generics Value) (:features :erased-cache)
+        'restore-branch $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn restore-branch (flag raw fallback)
+            if flag
+              unsafe-coerce raw Value
+              , fallback
+          :examples $ []
+          :schema $ quote $ Fn Bool StateValue Value (-> Value) (:generics Value) (:features :erased-cache)
+        'restore-open $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn restore-open (raw)
+            unsafe-coerce raw Value
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Value) (:generics Value) (:features :erased-cache) (:open :decode)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                raw $ StateValue :tag |ok
+                _a $ assert-type (restore-value raw) Number
+                _b $ assert-type (restore-quoted raw) String
+                _c $ assert-type (restore-list raw) (List Number)
+                _d $ assert-type (restore-option raw) (Option Number)
+                _e $ restore-branch true raw 42
+                _f $ assert-type (restore-open raw) Number
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.cache
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.cache",
+    &[
+      "StateValue",
+      "restore-value",
+      "restore-quoted",
+      "restore-list",
+      "restore-option",
+      "restore-branch",
+      "restore-open",
+      "main!",
+      "reload!",
+    ],
+  );
+  let module = &ir.modules["demo.cache"];
+
+  for def_name in ["restore-value", "restore-quoted", "restore-open"] {
+    let TypedDefKind::Function(f) = &module.defs[def_name].kind else {
+      panic!("expected Function for {def_name}");
+    };
+    let expr = &f.body[0];
+    assert!(
+      matches!(&expr.kind, TypedExprKind::JsHostBoundary(TypedJsHostOp::UnsafeCoerce(_))),
+      "{def_name} should lower to UnsafeCoerce, got {:?}",
+      expr.kind
+    );
+    assert!(
+      matches!(expr.ty.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "Value"),
+      "{def_name} should preserve TypeVar(\"Value\"), got {:?}",
+      expr.ty
+    );
+  }
+
+  let TypedDefKind::Function(list_fn) = &module.defs["restore-list"].kind else {
+    panic!("expected Function for restore-list");
+  };
+  assert!(matches!(
+    &list_fn.body[0].kind,
+    TypedExprKind::JsHostBoundary(TypedJsHostOp::UnsafeCoerce(_))
+  ));
+  assert!(
+    matches!(
+      list_fn.body[0].ty.as_ref(),
+      CalcitTypeAnnotation::List(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "Value")
+    ),
+    "restore-list should preserve List<Value>, got {:?}",
+    list_fn.body[0].ty
+  );
+
+  let TypedDefKind::Function(opt_fn) = &module.defs["restore-option"].kind else {
+    panic!("expected Function for restore-option");
+  };
+  assert!(matches!(
+    &opt_fn.body[0].kind,
+    TypedExprKind::JsHostBoundary(TypedJsHostOp::UnsafeCoerce(_))
+  ));
+  assert!(
+    opt_fn.body[0].ty.contains_type_var(),
+    "restore-option should preserve Option<Value> with TypeVar, got {:?}",
+    opt_fn.body[0].ty
+  );
+
+  let (_report, js_errs) = crate::typed_ir_lint::lint_typed_program_for_js(&ir);
+  assert!(
+    js_errs.is_empty(),
+    "JS target CoreLint must accept generic unsafe-coerce targets, got: {js_errs:?}"
+  );
+  let js_audit = audit_typed_js_target_ir(&ir);
+  assert!(
+    js_audit.is_clean_static_core(),
+    "JS target audit must be clean for generic unsafe-coerce, got: {js_audit:?}"
+  );
+}
+
+#[test]
+fn generic_unsafe_coerce_rejects_mismatched_and_undeclared_targets() {
+  let empty_compiled = program::CompiledProgram::default();
+  let mut scope = HashMap::new();
+  let raw_local = Calcit::Local(CalcitLocal {
+    idx: 0,
+    sym: Arc::from("raw"),
+    info: Arc::new(crate::calcit::CalcitSymbolInfo {
+      at_ns: Arc::from("demo.bad"),
+      at_def: Arc::from("f"),
+    }),
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::String),
+  });
+  let make_coerce = |target: Calcit| {
+    Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::UnsafeCoerce, Arc::from("calcit.core")),
+      raw_local.clone(),
+      target,
+    ])
+  };
+  let sym = |name: &str| Calcit::Symbol {
+    sym: Arc::from(name),
+    info: Arc::new(crate::calcit::CalcitSymbolInfo {
+      at_ns: Arc::from("demo.bad"),
+      at_def: Arc::from("f"),
+    }),
+    location: None,
+  };
+
+  // Non-generic context: neither `Value` nor `'Value` resolves to a TypeVar.
+  let non_gen_bare = lower_expr(&make_coerce(sym("Value")), &mut scope, &empty_compiled);
+  assert!(
+    matches!(non_gen_bare.ty.as_ref(), CalcitTypeAnnotation::TypeRef(name, args) if name.as_ref() == "Value" && args.is_empty()),
+    "non-generic unsafe-coerce must not invent TypeVar, got {:?}",
+    non_gen_bare.ty
+  );
+  let non_gen_quoted = lower_expr(&make_coerce(sym("'Value")), &mut scope, &empty_compiled);
+  assert!(
+    matches!(non_gen_quoted.ty.as_ref(), CalcitTypeAnnotation::TypeRef(name, args) if name.as_ref() == "Value" && args.is_empty()),
+    "non-generic quoted unsafe-coerce must not invent TypeVar, got {:?}",
+    non_gen_quoted.ty
+  );
+
+  // Generic context `(:generics Value)`: `Other` / `'Other` stay TypeRef, not TypeVar;
+  // `B` inside `(:generics A B)` lowers to TypeVar("B") and fails CoreLint against return type `A`.
+  let (undeclared_in_generic, wrong_var_body) = {
+    let _guard = LoweringGenericsGuard::enter(&[Arc::from("Value")]);
+    let undeclared = lower_expr(&make_coerce(sym("Other")), &mut scope, &empty_compiled);
+    assert!(
+      matches!(undeclared.ty.as_ref(), CalcitTypeAnnotation::TypeRef(name, args) if name.as_ref() == "Other" && args.is_empty()),
+      "undeclared target in generic fn must stay TypeRef, got {:?}",
+      undeclared.ty
+    );
+    drop(_guard);
+
+    let _ab_guard = LoweringGenericsGuard::enter(&[Arc::from("A"), Arc::from("B")]);
+    let wrong_var = lower_expr(&make_coerce(sym("B")), &mut scope, &empty_compiled);
+    assert!(
+      matches!(wrong_var.ty.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "B"),
+      "expected TypeVar(\"B\"), got {:?}",
+      wrong_var.ty
+    );
+    (undeclared, wrong_var)
+  };
+
+  let make_fn_def = |name: &str, generics: Vec<&str>, ret: CalcitTypeAnnotation, body_expr: TypedExpr| {
+    let ret = Arc::new(ret);
+    let schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(generics.into_iter().map(Arc::from).collect()),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![Arc::new(CalcitTypeAnnotation::String)],
+      return_type: ret.clone(),
+      fn_kind: crate::calcit::SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::from([EdnTag::new("erased-cache")])),
+    })));
+    (
+      Arc::from(name),
+      TypedDef {
+        ns: Arc::from("demo.bad"),
+        name: Arc::from(name),
+        schema,
+        effects: TypedEffects::default(),
+        kind: TypedDefKind::Function(TypedFn {
+          params: vec![TypedParam {
+            sym: Arc::from("raw"),
+            idx: 0,
+            ty: Arc::new(CalcitTypeAnnotation::String),
+          }],
+          rest_param: None,
+          return_ty: ret,
+          body: vec![body_expr],
+          export_kind: TypedExportKind::Normal,
+          is_async: false,
+        }),
+      },
+    )
+  };
+
+  let mut defs = std::collections::BTreeMap::new();
+  defs.extend([
+    make_fn_def("undeclared-non-generic", vec![], CalcitTypeAnnotation::Number, non_gen_bare),
+    make_fn_def(
+      "undeclared-in-generic",
+      vec!["Value"],
+      CalcitTypeAnnotation::TypeVar(Arc::from("Value")),
+      undeclared_in_generic,
+    ),
+    make_fn_def(
+      "wrong-generic-var",
+      vec!["A", "B"],
+      CalcitTypeAnnotation::TypeVar(Arc::from("A")),
+      wrong_var_body,
+    ),
+  ]);
+  let mut modules = std::collections::BTreeMap::new();
+  modules.insert(
+    Arc::from("demo.bad"),
+    TypedModule {
+      namespace: Arc::from("demo.bad"),
+      defs,
+    },
+  );
+  let bad_prog = TypedProgram {
+    modules,
+    ..Default::default()
+  };
+  let (_report, js_errs) = crate::typed_ir_lint::lint_typed_program_for_js(&bad_prog);
+  for bad_def in [
+    "demo.bad/undeclared-non-generic",
+    "demo.bad/undeclared-in-generic",
+    "demo.bad/wrong-generic-var",
+  ] {
+    assert!(
+      js_errs
+        .iter()
+        .any(|err| err.owner == bad_def && err.kind == crate::typed_ir_lint::CoreLintErrorKind::TypeMismatch),
+      "expected TypeMismatch for {bad_def}, got: {js_errs:?}"
+    );
+  }
+}
