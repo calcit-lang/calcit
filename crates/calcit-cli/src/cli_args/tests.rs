@@ -423,6 +423,7 @@ fn parses_test_backend_and_scope_flags() {
     panic!("expected test subcommand");
   };
   assert_eq!(opts.backend, "native");
+  assert_eq!(opts.entry, None);
   assert_eq!(opts.ns, None);
   assert_eq!(opts.definition, None);
   assert_eq!(opts.format, "human");
@@ -432,6 +433,8 @@ fn parses_test_backend_and_scope_flags() {
     &[
       "app.cirru",
       "test",
+      "--entry",
+      "server",
       "--ns",
       "app.main",
       "--def",
@@ -450,6 +453,7 @@ fn parses_test_backend_and_scope_flags() {
   let Some(CalcitCommand::Test(opts)) = all_cmd.subcommand else {
     panic!("expected test subcommand");
   };
+  assert_eq!(opts.entry.as_deref(), Some("server"));
   assert_eq!(opts.backend, "all");
   assert_eq!(opts.ns.as_deref(), Some("app.main"));
   assert_eq!(opts.definition.as_deref(), Some("add"));

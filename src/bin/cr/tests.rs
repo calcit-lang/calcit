@@ -1624,6 +1624,7 @@ fn affected_test_selection_uses_transitive_compiled_dependencies() {
 
   let options = TestCommand {
     target: None,
+    entry: None,
     ns: None,
     definition: None,
     name: None,
@@ -1690,6 +1691,7 @@ fn default_test_scope_excludes_core_and_dependency_namespaces() {
 
   let default_options = TestCommand {
     target: None,
+    entry: None,
     ns: None,
     definition: None,
     name: None,
@@ -1758,6 +1760,7 @@ fn test_filters_can_exclude_tags_and_require_a_match() {
 
   let options = TestCommand {
     target: None,
+    entry: None,
     ns: None,
     definition: None,
     name: None,
@@ -1829,6 +1832,7 @@ fn expect_trap_tests_pass_on_matching_trap_and_fail_on_normal_return_or_mismatch
     run_tests(
       &TestCommand {
         target: Some(format!("{namespace}/demo")),
+        entry: None,
         ns: None,
         definition: None,
         name: Some(test_name),

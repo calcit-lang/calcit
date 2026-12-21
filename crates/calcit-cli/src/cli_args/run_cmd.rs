@@ -106,6 +106,9 @@ pub struct TestCommand {
   /// optional namespace or namespace/definition scope
   #[argh(positional)]
   pub target: Option<String>,
+  /// select a configured entry; scopes discovery to namespaces reachable from that entry
+  #[argh(option)]
+  pub entry: Option<String>,
   /// restrict tests to one exact namespace
   #[argh(option)]
   pub ns: Option<String>,
