@@ -244,16 +244,30 @@ pub(in super::super) fn check_struct_method_args(
           scope_types,
         )
       {
-        let expected_str = expected_type.substitute_free_type_vars(&bindings).to_brief_string();
+        let resolved_expected = expected_type.substitute_free_type_vars(&bindings);
+        let expected_str = resolved_expected.to_brief_string();
         let actual_str = actual_type.as_ref().to_brief_string();
-        gen_check_warning_code_at(
-          format!(
-            "[Error] Method `.{method_name}` arg {} expects type `{expected_str}`, but got `{actual_str}` in call at {file_ns}/{def_name} (implementation {implementation_name})",
-            idx + 2,
-          ),
+        let mut message = format!(
+          "[Error] Method `.{method_name}` arg {} expects type `{expected_str}`, but got `{actual_str}` in call at {file_ns}/{def_name} (implementation {implementation_name})",
+          idx + 2,
+        );
+        let effect_mismatch = type_checking::callback_effect_mismatch_for_target(
+          resolved_expected.as_ref(),
+          actual_type.as_ref(),
+          &format!("arg {} of `.{method_name}`", idx + 2),
+          true,
+        );
+        if let Some(mismatch) = &effect_mismatch {
+          type_checking::append_callback_effect_mismatch_message(&mut message, mismatch);
+        }
+        gen_check_warning_code_at_with_types_and_hint(
+          message,
           "E_FN_ARG_TYPE_MISMATCH",
           file_ns,
           call_location.clone(),
+          expected_str,
+          actual_str,
+          effect_mismatch.map(|mismatch| mismatch.hint),
           check_warnings,
         );
       }
@@ -440,21 +454,35 @@ pub(in super::super) fn check_struct_method_args(
         &mut bindings,
         scope_types,
       ) {
-        let expected_str = expected_type.substitute_free_type_vars(&bindings).describe();
+        let resolved_expected = expected_type.substitute_free_type_vars(&bindings);
+        let expected_str = resolved_expected.describe();
         let actual_str = actual_type.as_ref().describe();
         let migration = if method_name.as_ref() == "apply" && matches!(type_value.as_ref(), CalcitTypeAnnotation::List(_)) {
           type_checking::LIST_APPLY_MIGRATION_HINT
         } else {
           ""
         };
-        gen_check_warning_code_at(
-          format!(
-            "[Error] Method `.{method_name}` arg {} expects type `{expected_str}`, but got `{actual_str}` in call at {file_ns}/{def_name}{migration}",
-            idx + 2 // +2 because idx is 0-based and we skip receiver (arg 1)
-          ),
+        let mut message = format!(
+          "[Error] Method `.{method_name}` arg {} expects type `{expected_str}`, but got `{actual_str}` in call at {file_ns}/{def_name}{migration}",
+          idx + 2 // +2 because idx is 0-based and we skip receiver (arg 1)
+        );
+        let effect_mismatch = type_checking::callback_effect_mismatch_for_target(
+          resolved_expected.as_ref(),
+          actual_type.as_ref(),
+          &format!("arg {} of `.{method_name}`", idx + 2),
+          true,
+        );
+        if let Some(mismatch) = &effect_mismatch {
+          type_checking::append_callback_effect_mismatch_message(&mut message, mismatch);
+        }
+        gen_check_warning_code_at_with_types_and_hint(
+          message,
           "E_FN_ARG_TYPE_MISMATCH",
           file_ns,
           call_location.clone(),
+          expected_str,
+          actual_str,
+          effect_mismatch.map(|mismatch| mismatch.hint),
           check_warnings,
         );
       }

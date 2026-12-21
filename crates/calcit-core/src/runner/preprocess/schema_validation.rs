@@ -989,20 +989,31 @@ pub(super) fn reject_strict_unproven_generic_relation(
     .unwrap_or_else(|| "unknown".to_owned());
   let argument = args.get(index);
   if contradictory {
-    return Err(CalcitErr::use_msg_stack_location_with_code(
+    let mut message = format!(
+      "call to `{head}` has an argument type mismatch at argument {}: expected `{}`, got `{actual_name}`",
+      index + 1,
+      expected.to_brief_string()
+    );
+    let effect_mismatch = actual
+      .as_deref()
+      .and_then(|actual_type| type_checking::callback_effect_mismatch_for_call(expected.as_ref(), actual_type, head, index + 1));
+    if let Some(mismatch) = &effect_mismatch {
+      type_checking::append_callback_effect_mismatch_message(&mut message, mismatch);
+    }
+    let mut error = CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
-      format!(
-        "call to `{head}` has an argument type mismatch at argument {}: expected `{}`, got `{actual_name}`",
-        index + 1,
-        expected.to_brief_string()
-      ),
+      message,
       "E_FN_ARG_TYPE_MISMATCH",
       call_stack,
       argument
         .and_then(|argument| source_argument_location(argument, head.get_location().or_else(|| call_location.clone()).as_ref()))
         .or_else(|| head.get_location())
         .or(call_location),
-    ));
+    );
+    if let Some(mismatch) = effect_mismatch {
+      error.hint = Some(mismatch.hint.into_boxed_str());
+    }
+    return Err(error);
   }
   // Without a generic relation the open value meets a concrete parameter
   // contract directly; report it with the shared call-argument proof code.

@@ -118,11 +118,22 @@ impl LocatedWarning {
   }
 
   pub fn new_with_types(msg: String, location: NodeLocation, code: Option<String>, expected: String, actual: String) -> Self {
+    Self::new_with_types_and_hint(msg, location, code, expected, actual, None)
+  }
+
+  pub fn new_with_types_and_hint(
+    msg: String,
+    location: NodeLocation,
+    code: Option<String>,
+    expected: String,
+    actual: String,
+    hint: Option<String>,
+  ) -> Self {
     LocatedWarning {
       message: msg,
       location,
       code,
-      hint: None,
+      hint,
       expected: Some(expected),
       actual: Some(actual),
     }
