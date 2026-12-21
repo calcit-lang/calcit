@@ -37,6 +37,9 @@ pub(super) fn evaluate_macro_expansion(
     }
     runner::macro_cache::CacheLookup::Bypass(reason) => runner::macro_metrics::record_cache_bypass(macro_name, reason),
   }
+  if !info.signature.is_cache_eligible() {
+    crate::disk_cache::mark_namespace_tainted(ctx.file_ns);
+  }
   let mut cache_miss = None;
   let mut evaluator_gensym_end = None;
   let mut recur_inputs = vec![];

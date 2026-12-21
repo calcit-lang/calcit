@@ -115,11 +115,16 @@ pub(super) fn record(location: &NodeLocation) {
   if location.coord.is_empty() || is_suppressed() {
     return;
   }
+  crate::disk_cache::mark_namespace_tainted(location.ns.as_ref());
   SITES.lock().expect("lock redundant hint sites").insert(RedundantHintSite {
     ns: location.ns.to_string(),
     def: location.def.to_string(),
     coord: location.coord.as_ref().clone(),
   });
+}
+
+pub(super) fn sites_len() -> usize {
+  SITES.lock().expect("lock redundant hint sites").len()
 }
 
 /// Redundant hints recorded so far, in namespace, definition and coordinate order.

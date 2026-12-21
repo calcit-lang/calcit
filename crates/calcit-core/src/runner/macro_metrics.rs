@@ -240,6 +240,10 @@ impl Drop for PhaseTimer {
   }
 }
 
+pub fn is_enabled() -> bool {
+  ENABLED.load(Ordering::Relaxed)
+}
+
 pub fn reset(enabled: bool) {
   ENABLED.store(enabled, Ordering::SeqCst);
   METRICS.lock().expect("reset macro expansion metrics").clear();

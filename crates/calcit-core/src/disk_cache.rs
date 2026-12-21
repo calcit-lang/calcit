@@ -1044,6 +1044,9 @@ pub(crate) fn mark_namespace_tainted(ns: &str) {
   if let Ok(mut runtime) = PREPROCESS_CACHE_RUNTIME.lock() {
     runtime.tainted_namespaces.insert(ns.to_owned());
     runtime.project_buckets.retain(|(bucket_ns, _), _| bucket_ns != ns);
+    for bucket in runtime.buckets.values_mut() {
+      bucket.entries.retain(|(entry_ns, _), _| entry_ns != ns);
+    }
   }
 }
 
