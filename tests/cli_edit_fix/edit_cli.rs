@@ -4661,3 +4661,624 @@ fn edit_apply_verify_tests_passes_and_rolls_back_on_test_failure() {
     "failed --verify-tests must leave calcit.cirru byte-for-byte unchanged"
   );
 }
+
+fn query_def_cirru(snapshot: &Path, target: &str) -> String {
+  let out = run_calcit(snapshot, &["query", "def", target, "--format", "cirru"]);
+  assert_success(&out, &format!("query def {target} --format cirru"));
+  String::from_utf8(out.stdout).expect("UTF-8 cirru")
+}
+
+#[test]
+fn edit_rename_definition_cross_ns_with_refer_shadowing_and_tests() {
+  let directory = TestDirectory::create();
+  let snapshot = prepare_minimal_snapshot(&directory);
+
+  assert_success(&run_calcit(&snapshot, &["edit", "add-ns", "app.math"]), "add app.math");
+  assert_success(&run_calcit(&snapshot, &["edit", "add-ns", "app.other"]), "add app.other");
+
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "add-import",
+        "app.main",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ app.math :refer $ compute",
+      ],
+    ),
+    "add refer import to app.main",
+  );
+
+  let setup_batch = r#"
+[]
+  {}
+    :op :set-def
+    :target |app.math/compute
+    :code $ quote $ defn compute (x) (+ x 1)
+  {}
+    :op :set-schema
+    :target |app.math/compute
+    :schema $ quote $ Fn Number (-> Number)
+  {}
+    :op :set-examples
+    :target |app.math/compute
+    :examples $ [] (quote $ compute 41)
+  {}
+    :op :set-def
+    :target |app.main/use-refer
+    :code $ quote $ defn use-refer (n)
+      let ((compute 99))
+        + compute (app.math/compute n)
+  {}
+    :op :set-schema
+    :target |app.main/use-refer
+    :schema $ quote $ Fn Number (-> Number)
+  {}
+    :op :set-def
+    :target |app.main/use-bare
+    :code $ quote $ defn use-bare (n) (compute n)
+  {}
+    :op :set-schema
+    :target |app.main/use-bare
+    :schema $ quote $ Fn Number (-> Number)
+  {}
+    :op :set-def
+    :target |app.other/compute
+    :code $ quote $ defn compute (x) (* x 2)
+  {}
+    :op :set-schema
+    :target |app.other/compute
+    :schema $ quote $ Fn Number (-> Number)
+  {}
+    :op :set-def
+    :target |app.other/call-both
+    :code $ quote $ defn call-both (x) (+ (compute x) (app.math/compute x))
+  {}
+    :op :set-schema
+    :target |app.other/call-both
+    :schema $ quote $ Fn Number (-> Number)
+"#;
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "apply", "--ops", setup_batch, "--verify"]),
+    "setup cross-ns definitions",
+  );
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "add-test",
+        "app.math/compute",
+        "basic",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ assert= (compute 4) 5",
+      ],
+    ),
+    "attach test to app.math/compute",
+  );
+
+  let rename = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "rename",
+      "app.math/compute",
+      "--to",
+      "calculate",
+      "--verify-tests",
+      "--format",
+      "json",
+    ],
+  );
+  assert_success(&rename, "edit rename app.math/compute --to calculate --verify-tests");
+  let json: serde_json::Value = serde_json::from_slice(&rename.stdout).expect("rename JSON");
+  assert_eq!(json["command"], "edit.rename");
+  assert_eq!(json["from"], "app.math/compute");
+  assert_eq!(json["to"], "app.math/calculate");
+  assert_eq!(json["verification"]["status"], "passed");
+  assert_eq!(json["verification"]["tests"]["passed"], 1);
+
+  // Verify app.math/calculate exists and app.math/compute is gone
+  let renamed_code = query_def_cirru(&snapshot, "app.math/calculate");
+  assert!(renamed_code.contains("defn calculate"), "{renamed_code}");
+  assert!(
+    !run_calcit(&snapshot, &["query", "def", "app.math/compute", "--format", "json"])
+      .status
+      .success()
+  );
+
+  // Verify app.main :refer was updated, bare call updated, and shadowed local `compute` untouched
+  let main_ns = run_calcit(&snapshot, &["query", "ns", "app.main"]);
+  assert_success(&main_ns, "query app.main ns");
+  let main_ns_text = String::from_utf8_lossy(&main_ns.stdout);
+  assert!(main_ns_text.contains("calculate"), "expected :refer calculate in {main_ns_text}");
+
+  let use_refer_code = query_def_cirru(&snapshot, "app.main/use-refer");
+  assert!(
+    use_refer_code.contains("compute 99") && use_refer_code.contains("+ compute") && use_refer_code.contains("app.math/calculate n"),
+    "shadowed local must stay `compute` while qualified call becomes `app.math/calculate`: {use_refer_code}"
+  );
+
+  let use_bare_code = query_def_cirru(&snapshot, "app.main/use-bare");
+  assert!(
+    use_bare_code.contains("calculate n"),
+    "bare referred call must become `calculate`: {use_bare_code}"
+  );
+
+  // Verify app.other homonym `compute` untouched while qualified call updated
+  let other_compute_code = query_def_cirru(&snapshot, "app.other/compute");
+  assert!(other_compute_code.contains("defn compute"), "{other_compute_code}");
+  let other_call_code = query_def_cirru(&snapshot, "app.other/call-both");
+  assert!(
+    other_call_code.contains("(compute x)") && other_call_code.contains("(app.math/calculate x)"),
+    "homonym in app.other must stay `compute` while qualified call becomes `app.math/calculate`: {other_call_code}"
+  );
+}
+
+#[test]
+fn edit_rename_nominal_type_updates_declarations_schemas_and_constructors() {
+  let directory = TestDirectory::create();
+  let snapshot = prepare_minimal_snapshot(&directory);
+
+  assert_success(&run_calcit(&snapshot, &["edit", "add-ns", "app.model"]), "add app.model");
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "add-import",
+        "app.main",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ app.model :refer $ User",
+      ],
+    ),
+    "add User refer to app.main",
+  );
+
+  let setup_batch = r#"
+[]
+  {}
+    :op :set-def
+    :target |app.model/User
+    :code $ quote $ defstruct User (:name String)
+  {}
+    :op :set-def
+    :target |app.main/make-user
+    :code $ quote $ defn make-user (n) (User :name n)
+  {}
+    :op :set-schema
+    :target |app.main/make-user
+    :schema $ quote $ Fn String (-> app.model/User)
+  {}
+    :op :set-def
+    :target |app.main/greet-user
+    :code $ quote $ defn greet-user (u)
+      assert-type u User
+      :name u
+  {}
+    :op :set-schema
+    :target |app.main/greet-user
+    :schema $ quote $ Fn app.model/User (-> String)
+"#;
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "apply", "--ops", setup_batch, "--verify"]),
+    "setup nominal User type",
+  );
+
+  let rename = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "rename",
+      "app.model/User",
+      "--to",
+      "Account",
+      "--verify",
+      "--format",
+      "json",
+    ],
+  );
+  assert_success(&rename, "edit rename app.model/User --to Account --verify");
+  let json: serde_json::Value = serde_json::from_slice(&rename.stdout).expect("rename JSON");
+  assert_eq!(json["target_kind"], "struct");
+  assert_eq!(json["from"], "app.model/User");
+  assert_eq!(json["to"], "app.model/Account");
+  assert_eq!(json["verification"]["status"], "passed");
+
+  let account_code = query_def_cirru(&snapshot, "app.model/Account");
+  assert!(account_code.contains("defstruct Account"), "{account_code}");
+
+  let make_user_code = query_def_cirru(&snapshot, "app.main/make-user");
+  assert!(make_user_code.contains("Account :name n"), "{make_user_code}");
+  let make_user = query_definition(&snapshot, "app.main/make-user");
+  assert!(
+    make_user["data"]["schema"].to_string().contains("Account"),
+    "schema should reference Account: {}",
+    make_user["data"]["schema"]
+  );
+
+  let greet_user_code = query_def_cirru(&snapshot, "app.main/greet-user");
+  assert!(greet_user_code.contains("assert-type u Account"), "{greet_user_code}");
+}
+
+#[test]
+fn edit_rename_struct_field_preserves_homonym_tags_and_other_structs() {
+  let directory = TestDirectory::create();
+  let snapshot = prepare_minimal_snapshot(&directory);
+
+  assert_success(&run_calcit(&snapshot, &["edit", "add-ns", "app.model"]), "add app.model");
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "add-import",
+        "app.main",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ app.model :refer $ User Other",
+      ],
+    ),
+    "add User Other refer",
+  );
+
+  let setup_batch = r#"
+[]
+  {}
+    :op :set-def
+    :target |app.model/User
+    :code $ quote $ defstruct User (:name String) (:email String)
+  {}
+    :op :set-def
+    :target |app.model/Other
+    :code $ quote $ defstruct Other (:email String)
+  {}
+    :op :set-def
+    :target |app.main/use-user
+    :code $ quote $ defn use-user ()
+      let
+          u $ User :name |Ada :email |a@b.c
+          u2 $ assoc u :email |x@y.z
+          u3 $ u2 .assoc :email |z@w.v
+          o $ Other :email |keep
+          m $ {} (:email |map-val)
+        assert= (:email u) |a@b.c
+        assert= (:email u3) |z@w.v
+        assert= (:email o) |keep
+        assert= (get m :email) |map-val
+        , :email
+  {}
+    :op :set-schema
+    :target |app.main/use-user
+    :schema $ quote $ Fn (-> Tag)
+"#;
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "apply", "--ops", setup_batch, "--verify"]),
+    "setup structs and homonym tags",
+  );
+
+  let rename = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "rename",
+      "app.model/User:email",
+      "--to",
+      "contact-email",
+      "--verify",
+      "--format",
+      "json",
+    ],
+  );
+  assert_success(&rename, "edit rename User:email --to contact-email --verify");
+  let json: serde_json::Value = serde_json::from_slice(&rename.stdout).expect("rename JSON");
+  assert_eq!(json["target_kind"], "struct-field");
+  assert_eq!(json["from"], "app.model/User:email");
+  assert_eq!(json["to"], "app.model/User:contact-email");
+  assert_eq!(json["verification"]["status"], "passed");
+
+  let user_decl = query_def_cirru(&snapshot, "app.model/User");
+  assert!(user_decl.contains(":contact-email String"), "{user_decl}");
+
+  let other_decl = query_def_cirru(&snapshot, "app.model/Other");
+  assert!(
+    other_decl.contains(":email String"),
+    "unrelated struct Other must keep :email: {other_decl}"
+  );
+
+  let code = query_def_cirru(&snapshot, "app.main/use-user");
+  assert!(code.contains("User :name |Ada :contact-email |a@b.c"), "{code}");
+  assert!(code.contains("assoc u :contact-email |x@y.z"), "{code}");
+  assert!(code.contains("u2 .assoc :contact-email |z@w.v"), "{code}");
+  assert!(code.contains(":contact-email u"), "{code}");
+  assert!(code.contains(":contact-email u3"), "{code}");
+  // Homonyms must remain untouched:
+  assert!(code.contains("Other :email |keep"), "Other constructor must stay :email: {code}");
+  assert!(code.contains(":email o"), "Other access must stay :email: {code}");
+  assert!(code.contains(":email |map-val"), "map literal must stay :email: {code}");
+  assert!(code.contains("get m :email"), "map get must stay :email: {code}");
+  assert!(code.trim_end().ends_with(":email"), "bare tag literal must stay :email: {code}");
+}
+
+#[test]
+fn edit_rename_enum_variant_updates_construct_and_match_without_touching_unrelated_tags() {
+  let directory = TestDirectory::create();
+  let snapshot = prepare_minimal_snapshot(&directory);
+
+  assert_success(&run_calcit(&snapshot, &["edit", "add-ns", "app.model"]), "add app.model");
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "add-import",
+        "app.main",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ app.model :refer $ Action OtherEvent",
+      ],
+    ),
+    "add Action OtherEvent refer",
+  );
+
+  let setup_batch = r#"
+[]
+  {}
+    :op :set-def
+    :target |app.model/Action
+    :code $ quote $ defenum Action (:submit String) (:cancel)
+  {}
+    :op :set-def
+    :target |app.model/OtherEvent
+    :code $ quote $ defenum OtherEvent (:submit Number)
+  {}
+    :op :set-def
+    :target |app.main/handle-action
+    :code $ quote $ defn handle-action (a)
+      match a
+        (:submit s) s
+        (:cancel) |cancelled
+  {}
+    :op :set-schema
+    :target |app.main/handle-action
+    :schema $ quote $ Fn app.model/Action (-> String)
+  {}
+    :op :set-def
+    :target |app.main/demo
+    :code $ quote $ defn demo ()
+      let
+          a $ Action :submit |go
+          e $ OtherEvent :submit 1
+          n $ match e
+            (:submit v) v
+        assert= (handle-action a) |go
+        assert= n 1
+        , :submit
+  {}
+    :op :set-schema
+    :target |app.main/demo
+    :schema $ quote $ Fn (-> Tag)
+"#;
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "apply", "--ops", setup_batch, "--verify"]),
+    "setup enums and homonym tags",
+  );
+
+  let rename = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "rename",
+      "app.model/Action",
+      "--variant",
+      "submit",
+      "--to",
+      "dispatch",
+      "--verify",
+      "--format",
+      "json",
+    ],
+  );
+  assert_success(&rename, "edit rename Action --variant submit --to dispatch --verify");
+  let json: serde_json::Value = serde_json::from_slice(&rename.stdout).expect("rename JSON");
+  assert_eq!(json["target_kind"], "enum-variant");
+  assert_eq!(json["from"], "app.model/Action:submit");
+  assert_eq!(json["to"], "app.model/Action:dispatch");
+  assert_eq!(json["verification"]["status"], "passed");
+
+  let action_decl = query_def_cirru(&snapshot, "app.model/Action");
+  assert!(action_decl.contains(":dispatch String"), "{action_decl}");
+
+  let other_decl = query_def_cirru(&snapshot, "app.model/OtherEvent");
+  assert!(
+    other_decl.contains(":submit Number"),
+    "unrelated enum OtherEvent must keep :submit: {other_decl}"
+  );
+
+  let handle_code = query_def_cirru(&snapshot, "app.main/handle-action");
+  assert!(
+    handle_code.contains(":dispatch s"),
+    "match branch must rename to :dispatch: {handle_code}"
+  );
+
+  let demo_code = query_def_cirru(&snapshot, "app.main/demo");
+  assert!(
+    demo_code.contains("Action :dispatch |go"),
+    "Action constructor must rename: {demo_code}"
+  );
+  assert!(
+    demo_code.contains("OtherEvent :submit 1"),
+    "OtherEvent constructor must stay :submit: {demo_code}"
+  );
+  assert!(
+    demo_code.contains(":submit v"),
+    "OtherEvent match branch must stay :submit: {demo_code}"
+  );
+  assert!(
+    demo_code.trim_end().ends_with(":submit"),
+    "bare tag literal must stay :submit: {demo_code}"
+  );
+}
+
+#[test]
+fn edit_rename_rejects_collisions_and_supports_dry_run_revision_guard_and_edn_json_parity() {
+  let directory = TestDirectory::create();
+  let snapshot = prepare_minimal_snapshot(&directory);
+
+  let setup_batch = r#"
+[]
+  {}
+    :op :set-def
+    :target |app.main/alpha
+    :code $ quote $ defn alpha () 1
+  {}
+    :op :set-schema
+    :target |app.main/alpha
+    :schema $ quote $ Fn (-> Number)
+  {}
+    :op :set-def
+    :target |app.main/beta
+    :code $ quote $ defn beta () (alpha)
+  {}
+    :op :set-schema
+    :target |app.main/beta
+    :schema $ quote $ Fn (-> Number)
+  {}
+    :op :set-def
+    :target |app.main/Pair
+    :code $ quote $ defstruct Pair (:left Number) (:right Number)
+  {}
+    :op :set-def
+    :target |app.main/Choice
+    :code $ quote $ defenum Choice (:yes) (:no)
+"#;
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "apply", "--ops", setup_batch, "--verify"]),
+    "setup collision and dry-run fixtures",
+  );
+
+  let before_bytes = fs::read(&snapshot).expect("read snapshot before collision tests");
+
+  // 1. Definition collision
+  let def_collision = run_calcit(&snapshot, &["edit", "rename", "app.main/alpha", "--to", "beta", "--format", "json"]);
+  assert!(!def_collision.status.success());
+  let def_col_json: serde_json::Value = serde_json::from_slice(&def_collision.stdout).expect("def collision JSON");
+  assert_eq!(def_col_json["code"], "E_RENAME_COLLISION");
+  assert_eq!(def_col_json["rolled_back"], true);
+  assert_eq!(fs::read(&snapshot).unwrap(), before_bytes);
+
+  // 2. Struct field collision
+  let field_collision = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "rename",
+      "app.main/Pair",
+      "--field",
+      "left",
+      "--to",
+      "right",
+      "--format",
+      "json",
+    ],
+  );
+  assert!(!field_collision.status.success());
+  let field_col_json: serde_json::Value = serde_json::from_slice(&field_collision.stdout).expect("field collision JSON");
+  assert_eq!(field_col_json["code"], "E_RENAME_COLLISION");
+  assert_eq!(fs::read(&snapshot).unwrap(), before_bytes);
+
+  // 3. Enum variant collision
+  let variant_collision = run_calcit(
+    &snapshot,
+    &["edit", "rename", "app.main/Choice:yes", "--to", "no", "--format", "json"],
+  );
+  assert!(!variant_collision.status.success());
+  let var_col_json: serde_json::Value = serde_json::from_slice(&variant_collision.stdout).expect("variant collision JSON");
+  assert_eq!(var_col_json["code"], "E_RENAME_COLLISION");
+  assert_eq!(fs::read(&snapshot).unwrap(), before_bytes);
+
+  // 4. Dry-run EDN vs JSON single-document envelope parity
+  let dry_json_out = run_calcit(
+    &snapshot,
+    &["edit", "rename", "app.main/alpha", "--to", "gamma", "--dry-run", "--format", "json"],
+  );
+  assert_success(&dry_json_out, "dry-run JSON");
+  let dry_json: serde_json::Value = serde_json::from_slice(&dry_json_out.stdout).expect("dry-run JSON");
+
+  let dry_edn_out = run_calcit(
+    &snapshot,
+    &["edit", "rename", "app.main/alpha", "--to", "gamma", "--dry-run", "--format", "edn"],
+  );
+  assert_success(&dry_edn_out, "dry-run EDN");
+  let dry_edn_text = String::from_utf8(dry_edn_out.stdout).expect("UTF-8 EDN");
+  let dry_edn = cirru_edn::parse(&dry_edn_text).expect("single valid Cirru EDN document");
+  let cirru_edn::Edn::Map(edn_map) = dry_edn else {
+    panic!("expected EDN map, got: {dry_edn}");
+  };
+  assert_eq!(
+    edn_map.get(&cirru_edn::Edn::tag("command")),
+    Some(&cirru_edn::Edn::str("edit.rename"))
+  );
+  assert_eq!(edn_map.get(&cirru_edn::Edn::tag("dry-run")), Some(&cirru_edn::Edn::Bool(true)));
+  assert_eq!(
+    edn_map.get(&cirru_edn::Edn::tag("previous-revision")),
+    Some(&cirru_edn::Edn::str(dry_json["previous_revision"].as_str().unwrap()))
+  );
+  assert_eq!(
+    edn_map.get(&cirru_edn::Edn::tag("new-revision")),
+    Some(&cirru_edn::Edn::str(dry_json["new_revision"].as_str().unwrap()))
+  );
+  assert_eq!(fs::read(&snapshot).unwrap(), before_bytes, "dry-run must not modify file");
+
+  // 5. Revision mismatch rejection
+  let mismatch = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "rename",
+      "app.main/alpha",
+      "--to",
+      "gamma",
+      "--expected-revision",
+      "md5:00000000000000000000000000000000",
+      "--format",
+      "json",
+    ],
+  );
+  assert!(!mismatch.status.success());
+  let mismatch_json: serde_json::Value = serde_json::from_slice(&mismatch.stdout).expect("mismatch JSON");
+  assert_eq!(mismatch_json["code"], "E_REVISION_MISMATCH");
+  assert_eq!(fs::read(&snapshot).unwrap(), before_bytes);
+
+  // 6. Commit with matching --expected-revision produces exact projected revision
+  let prev_rev = dry_json["previous_revision"].as_str().unwrap();
+  let projected_rev = dry_json["new_revision"].as_str().unwrap();
+  let commit = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "rename",
+      "app.main/alpha",
+      "--to",
+      "gamma",
+      "--expected-revision",
+      prev_rev,
+      "--verify",
+      "--format",
+      "json",
+    ],
+  );
+  assert_success(&commit, "commit with expected revision and --verify");
+  let commit_json: serde_json::Value = serde_json::from_slice(&commit.stdout).expect("commit JSON");
+  assert_eq!(commit_json["new_revision"], projected_rev);
+  assert_eq!(commit_json["verification"]["status"], "passed");
+}

@@ -30,13 +30,18 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+pub(crate) use refs::{
+  ResolvedRefTarget, build_core_heads, enum_matches_target, infer_receiver_type, is_declaration_name_path, match_node_enum_def,
+  resolve_refs_target_parts, struct_matches_target,
+};
 pub(crate) use schema::{format_definition_schema_oneline, lookup_special_builtin_schema_oneline};
 pub(crate) use search::resolve_path_expression;
-pub(crate) use type_query::{find_preprocessed_node_at_path, infer_type_at_target};
+pub(crate) use type_query::{find_preprocessed_node_at_path, infer_type_at_target, resolve_definition_type_query};
 pub use type_query::{
   format_cirru_expression, format_type_query_annotation, prepare_program_code_data_for_query, prepare_program_for_type_query,
   source_expression_type_at, type_at_confidence,
 };
+pub(crate) use usages::target_reference_symbols;
 
 use context::{ContextDiagnostic, handle_context};
 use inspect::{handle_config, handle_def, handle_def_batch, handle_defs, handle_error, handle_ns, handle_ns_cirru_view};

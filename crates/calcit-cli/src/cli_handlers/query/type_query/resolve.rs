@@ -259,7 +259,7 @@ fn format_unknown_type_error(snapshot: &snapshot::Snapshot, name: &str, context:
   }
 }
 
-pub(in super::super) fn resolve_definition_type_query(
+pub(crate) fn resolve_definition_type_query(
   snapshot: &snapshot::Snapshot,
   namespace: &str,
   definition: &str,

@@ -1346,7 +1346,7 @@ pub(crate) fn run_apply_batch(
   })
 }
 
-fn print_human_verification(verification: &ApplyVerificationReport) {
+pub(super) fn print_human_verification(verification: &ApplyVerificationReport) {
   println!(
     "- verification ({}): **{}** ({} error(s), {} warning(s))",
     verification.mode,

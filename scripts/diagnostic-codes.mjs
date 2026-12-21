@@ -277,7 +277,7 @@ const prefixCategoryRules = [
   [/^E_SYNTAX(?:_|$)/, "syntax"],
 
   // cli
-  [/^E_(?:APPLY|CONFIG|PREFLIGHT|PUBLIC_CHECK|QUERY)_/, "cli"],
+  [/^E_(?:APPLY|CONFIG|PREFLIGHT|PUBLIC_CHECK|QUERY|RENAME)_/, "cli"],
   [/^[EW]_VERIFY_/, "cli"],
   [/^W_SCAFFOLD_/, "cli"],
 

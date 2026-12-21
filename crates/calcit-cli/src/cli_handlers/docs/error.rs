@@ -711,6 +711,24 @@ pub(super) fn guidance_for_stem(stem: &str) -> Option<DiagnosticGuidance> {
       "Re-run `calcit edit apply --dry-run --format edn` to obtain a fresh `scoped-revision` covering all touched units.",
       "run/edit-tree.md",
     ),
+    "RENAME_COLLISION" => g(
+      "`calcit edit rename` rejected the target new name because it already exists in the destination scope.",
+      "A definition in the target namespace, a field in the target `defstruct`, or a variant in the target `defenum` already uses the requested `--to` name.",
+      "Choose a unique `--to` name or remove/rename the conflicting symbol first.",
+      "run/edit-tree.md",
+    ),
+    "RENAME_INVALID_TARGET" => g(
+      "`calcit edit rename` could not resolve or validate the rename target or new name.",
+      "The target definition/field/variant was not found, belongs to a read-only dependency/core namespace, or the `--to` name is empty/malformed.",
+      "Verify the target with `calcit query refs <target>` and pass a valid `--to <new-name>`.",
+      "run/edit-tree.md",
+    ),
+    "RENAME_VERIFY_FAILED" => g(
+      "In-memory verification (`--verify` / `--verify-tests`) failed for `calcit edit rename`; changes were rolled back.",
+      "Preprocess/type checking or affected `:tests` reported errors against the renamed in-memory Snapshot.",
+      "Inspect the `:verification` diagnostics, preview with `--dry-run`, and resolve the reported issue before re-applying.",
+      "run/edit-tree.md",
+    ),
     "CONFIG_INVALID" => g(
       "Project `calcit.cirru` / `deps.cirru` or CLI configuration is invalid.",
       "Malformed entry definition, missing required config key, or invalid verification profile.",

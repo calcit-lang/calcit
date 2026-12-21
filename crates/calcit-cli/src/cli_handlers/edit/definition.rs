@@ -1,4 +1,4 @@
-use crate::cli_args::{EditDefCommand, EditMvDefCommand, EditRenameCommand, EditRmDefCommand, EditSplitDefCommand};
+use crate::cli_args::{EditDefCommand, EditMvDefCommand, EditRmDefCommand, EditSplitDefCommand};
 use crate::program_diff::{CirruEditStrategy, analyze_cirru_edit_advice};
 use calcit_core::calcit::CalcitTypeAnnotation;
 use calcit_core::snapshot::{self, CodeEntry, FileInSnapShot, Snapshot};
@@ -524,71 +524,6 @@ pub(crate) fn rename_definition_declaration(
   Ok((Cirru::List(next_items), true))
 }
 
-pub(super) fn handle_rename(opts: &EditRenameCommand, snapshot_file: &str) -> Result<(), String> {
-  let (namespace, definition) = parse_target(&opts.source)?;
-
-  let mut snapshot = load_snapshot(snapshot_file)?;
-  check_ns_editable(&snapshot, namespace)?;
-
-  let file_data = snapshot
-    .files
-    .get(namespace)
-    .ok_or_else(|| format!("Namespace '{namespace}' not found"))?;
-
-  let resolved_definition =
-    resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), false)?.resolved;
-  if file_data.defs.contains_key(&opts.new_name) {
-    return Err(format!(
-      "Definition '{}' already exists in namespace '{}'. Use 'calcit edit mv-def' to move to a different namespace.",
-      opts.new_name, namespace
-    ));
-  }
-
-  let (renamed_code, _) = rename_definition_declaration(
-    snapshot_file,
-    &snapshot,
-    namespace,
-    &file_data.defs[resolved_definition.as_str()].code,
-    &resolved_definition,
-    &opts.new_name,
-  )?;
-  let before = defimpl_edit_baseline(
-    snapshot_file,
-    &snapshot,
-    namespace,
-    &file_data.defs[resolved_definition.as_str()].code,
-  )?;
-  let file_data = snapshot.files.get_mut(namespace).expect("resolved namespace exists");
-  let mut entry = file_data
-    .defs
-    .remove(resolved_definition.as_str())
-    .expect("resolved definition exists");
-  entry.code = renamed_code;
-  file_data.defs.insert(opts.new_name.clone(), entry);
-
-  if let Some(before) = before {
-    check_defimpl_destination(
-      snapshot_file,
-      &before,
-      &snapshot,
-      namespace,
-      namespace,
-      &snapshot.files[namespace].defs[&opts.new_name].code,
-    )?;
-  }
-  save_snapshot(&snapshot, snapshot_file)?;
-
-  println!(
-    "{} Renamed '{}' to '{}' in namespace '{}'",
-    "✓".green(),
-    resolved_definition.cyan(),
-    opts.new_name.cyan(),
-    namespace
-  );
-
-  Ok(())
-}
-
 pub(super) fn handle_split_def(opts: &EditSplitDefCommand, snapshot_file: &str) -> Result<(), String> {
   let (namespace, definition) = parse_target(&opts.target)?;
   let path = parse_path(&opts.path)?;
@@ -796,7 +731,12 @@ fn resolve_defimpl_symbol(
   }
 }
 
-fn defimpl_edit_baseline(snapshot_file: &str, snapshot: &Snapshot, namespace: &str, code: &Cirru) -> Result<Option<Snapshot>, String> {
+pub(super) fn defimpl_edit_baseline(
+  snapshot_file: &str,
+  snapshot: &Snapshot,
+  namespace: &str,
+  code: &Cirru,
+) -> Result<Option<Snapshot>, String> {
   if let Cirru::List(items) = code
     && let Some(Cirru::Leaf(head)) = items.first()
     && is_core_defimpl(snapshot_file, snapshot, namespace, head)?

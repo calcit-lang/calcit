@@ -431,7 +431,20 @@ fn render_edit_explanation(cmd: &EditCommand) -> Option<String> {
       )
     }
     EditSubcommand::RmImport(opts) => format!("removes import `{}` from namespace `{}`", opts.source_ns, opts.namespace),
-    EditSubcommand::Rename(opts) => format!("renames `{}` to `{}` (same namespace)", opts.source, opts.new_name),
+    EditSubcommand::Rename(opts) => {
+      let dest = opts.to.as_deref().or(opts.new_name.as_deref()).unwrap_or("<missing>");
+      let mut desc = format!("semantically renames `{}` to `{dest}`", opts.target);
+      if let Some(field) = &opts.field {
+        desc.push_str(&format!(" (field `{field}`)"));
+      }
+      if let Some(variant) = &opts.variant {
+        desc.push_str(&format!(" (variant `{variant}`)"));
+      }
+      if opts.dry_run {
+        desc.push_str(" (dry-run)");
+      }
+      desc
+    }
     EditSubcommand::SplitDef(opts) => format!(
       "extracts sub-expression at path `{}` from `{}` into new definition `{}`",
       opts.path, opts.target, opts.new_name
@@ -993,7 +1006,18 @@ fn push_edit(tokens: &mut Vec<String>, cmd: &EditCommand) {
       echo_items!(tokens, pos "namespace" => &opts.namespace, code_input opts, value "input-format" => &opts.input_format; default "auto", switch "overwrite" => opts.overwrite)
     }
     EditSubcommand::RmImport(opts) => echo_items!(tokens, pos "namespace" => &opts.namespace, pos "source-ns" => &opts.source_ns),
-    EditSubcommand::Rename(opts) => echo_items!(tokens, pos "source" => &opts.source, pos "new-name" => &opts.new_name),
+    EditSubcommand::Rename(opts) => echo_items!(
+      tokens,
+      pos "target" => &opts.target,
+      opt "to" => opts.to.as_deref().or(opts.new_name.as_deref()); default "none",
+      opt "field" => opts.field.as_deref(); default "none",
+      opt "variant" => opts.variant.as_deref(); default "none",
+      opt "expected-revision" => opts.expected_revision.as_deref().or(opts.expect_revision.as_deref()); default "none",
+      switch "dry-run" => opts.dry_run,
+      switch "verify" => opts.verify,
+      switch "verify-tests" => opts.verify_tests,
+      value "format" => &opts.format; default "human"
+    ),
     EditSubcommand::SplitDef(opts) => {
       echo_items!(tokens, pos "target" => &opts.target, value "path" => &opts.path, value "name" => &opts.new_name)
     }

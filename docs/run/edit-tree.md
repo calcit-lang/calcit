@@ -438,14 +438,43 @@ calcit edit transaction --file .calcit/snippets/save-namespaces.cirru --dry-run 
 calcit edit transaction --file .calcit/snippets/save-namespaces.cirru --expect-revision '<scoped-revision>'
 ```
 
+### 语义安全重命名（`edit rename`）
+
+`calcit edit rename <target> --to <new-name>` 复用 `query refs` 的语义引用解析与 `edit apply` 的内存事务、revision 守卫与失败回滚机制，可在单个原子命令内跨命名空间重命名：
+
+- **顶层定义与名义类型**（`ns/def` 或项目内唯一裸名）：同步更新 Snapshot 中的定义键与声明头、各命名空间的 `:require :refer` 导入规则、所有跨命名空间的限定/非限定调用、类型引用、`:schema`、`:examples`、`:tests` 及匹配的 entry point，且绝不误改被局部绑定遮蔽的同名变量或其他命名空间的同名定义。
+- **`defstruct` 字段**（`ns/Struct:field` 或 `--field <name>`）：同步更新 `defstruct` 字段声明（含字段默认值）、直接/旧式构造参数、字段读取（`:field` / `:-field` / `.:field` / `get` / `&struct:get`）与更新（`assoc` / `with` / `update` 及对应方法形式），基于静态类型推导绝不误改无关同名 `:tag` 或其他结构体字段。
+- **`defenum` 变体**（`ns/Enum:variant` 或 `--variant <name>`）：同步更新 `defenum` 变体声明、变体构造（`Enum :variant ...`）以及对应枚举上的 `match` 分支模式，绝不误改无关同名 `:tag` 或其他枚举变体。
+
+写入前会执行冲突前置校验：若目标命名空间、结构体或枚举内已存在同名符号/字段/变体，命令直接拒绝并返回 `E_RENAME_COLLISION`，不写盘。支持以下选项：
+
+- `--dry-run`：仅在内存中预览所有改写位置与投影后的 `new_revision` / `scoped_revision`，不写盘。
+- `--expected-revision <rev>`（别名 `--expect-revision`）：要求当前 Snapshot revision 或 scoped revision 匹配才允许提交，不匹配时返回 `E_REVISION_MISMATCH` / `E_SCOPED_REVISION_CONFLICT`。
+- `--verify` / `--verify-tests`：写盘前在内存中对改动后的 Snapshot 执行预处理与类型检查（`--verify-tests` 额外运行受影响的 `:tests`），失败时返回 `E_RENAME_VERIFY_FAILED` 并自动回滚不写盘。
+- `--format human|edn|json`：默认 `human`，推荐使用 `--format edn` 获取单文档 Cirru EDN 结构化报告，`--format json` 保持字段语义等价。
+
+```bash
+# 预览跨命名空间重命名顶层定义或名义类型（兼容旧位置参数写法 edit rename ns/old new）
+calcit edit rename app.math/compute --to calculate --dry-run --format edn
+calcit edit rename app.math/compute --to calculate --expected-revision 'md5:...' --verify-tests --format edn
+
+# 重命名 defstruct 字段（不误改其他结构体或 map 中的同名 :tag）
+calcit edit rename app.model/User:email --to contact-email --verify --format edn
+calcit edit rename app.model/User --field email --to contact-email --verify
+
+# 重命名 defenum 变体（同步更新构造与 match 分支）
+calcit edit rename app.model/Action:submit --to dispatch --verify --format edn
+calcit edit rename app.model/Action --variant submit --to dispatch --verify
+```
+
 ### Managing Namespaces
 
 ```bash
 # Move a definition to another namespace
 calcit edit mv-def app.main/old-name app.util/old-name
 
-# Rename a definition within the same namespace
-calcit edit rename app.main/old-name new-name
+# Semantically rename a definition across namespaces
+calcit edit rename app.main/old-name --to new-name --verify
 
 # Add a new namespace
 calcit edit add-ns app.util

@@ -100,7 +100,7 @@ fn program_entries(snapshot: &Snapshot) -> Result<ProgramEntries, String> {
   })
 }
 
-fn prepare_snapshot_for_verify(staged: &Snapshot, snapshot_file: &str) -> Result<Snapshot, String> {
+pub(super) fn prepare_snapshot_for_verify(staged: &Snapshot, snapshot_file: &str) -> Result<Snapshot, String> {
   let input_path = Path::new(snapshot_file);
   let base_dir = input_path.parent().unwrap_or_else(|| Path::new("."));
   let module_folder = calcit_core::project_module_folder(base_dir);

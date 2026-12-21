@@ -110,7 +110,7 @@ pub(super) struct RefsQueryData {
 }
 
 #[derive(Debug, Clone)]
-enum ResolvedRefTarget {
+pub(crate) enum ResolvedRefTarget {
   Definition {
     ns: String,
     def: String,
@@ -134,13 +134,13 @@ enum ResolvedRefTarget {
 }
 
 impl ResolvedRefTarget {
-  fn ns(&self) -> &str {
+  pub(crate) fn ns(&self) -> &str {
     match self {
       Self::Definition { ns, .. } | Self::StructField { ns, .. } | Self::EnumVariant { ns, .. } | Self::TraitMethod { ns, .. } => ns,
     }
   }
 
-  fn def(&self) -> &str {
+  pub(crate) fn def(&self) -> &str {
     match self {
       Self::Definition { def, .. } | Self::StructField { def, .. } | Self::EnumVariant { def, .. } | Self::TraitMethod { def, .. } => {
         def
@@ -148,11 +148,11 @@ impl ResolvedRefTarget {
     }
   }
 
-  fn canonical_def(&self) -> String {
+  pub(crate) fn canonical_def(&self) -> String {
     format!("{}/{}", self.ns(), self.def())
   }
 
-  fn info(&self) -> RefsTargetInfo {
+  pub(super) fn info(&self) -> RefsTargetInfo {
     match self {
       Self::Definition { ns, def, target_kind } => RefsTargetInfo {
         canonical: format!("{ns}/{def}"),
@@ -193,12 +193,16 @@ enum MemberFlagKind {
   Method,
 }
 
-fn parse_explicit_member_flag(opts: &QueryRefsCommand) -> Result<Option<(MemberFlagKind, String)>, String> {
+fn parse_explicit_member_flags(
+  field: Option<&str>,
+  variant: Option<&str>,
+  method: Option<&str>,
+) -> Result<Option<(MemberFlagKind, String)>, String> {
   let mut selected: Option<(MemberFlagKind, String)> = None;
   for (kind, raw) in [
-    (MemberFlagKind::Field, opts.field.as_deref()),
-    (MemberFlagKind::Variant, opts.variant.as_deref()),
-    (MemberFlagKind::Method, opts.method.as_deref()),
+    (MemberFlagKind::Field, field),
+    (MemberFlagKind::Variant, variant),
+    (MemberFlagKind::Method, method),
   ] {
     if let Some(value) = raw {
       if selected.is_some() {
@@ -350,8 +354,24 @@ fn classify_definition_target_kind(entry: &snapshot::CodeEntry, annotation: Opti
 }
 
 fn resolve_refs_target(snapshot: &snapshot::Snapshot, opts: &QueryRefsCommand) -> Result<ResolvedRefTarget, String> {
-  let raw_target = opts.target.trim();
-  let explicit_flag = parse_explicit_member_flag(opts)?;
+  resolve_refs_target_parts(
+    snapshot,
+    &opts.target,
+    opts.field.as_deref(),
+    opts.variant.as_deref(),
+    opts.method.as_deref(),
+  )
+}
+
+pub(crate) fn resolve_refs_target_parts(
+  snapshot: &snapshot::Snapshot,
+  raw_target_arg: &str,
+  field: Option<&str>,
+  variant: Option<&str>,
+  method: Option<&str>,
+) -> Result<ResolvedRefTarget, String> {
+  let raw_target = raw_target_arg.trim();
+  let explicit_flag = parse_explicit_member_flags(field, variant, method)?;
   let inline_member = split_inline_member(snapshot, raw_target);
 
   if explicit_flag.is_some() && inline_member.is_some() {
@@ -538,7 +558,7 @@ fn trait_has_method(trait_def: &CalcitTrait, method_name: &str) -> bool {
   trait_def.methods.iter().any(|m| m.ref_str().trim_start_matches('.') == needle)
 }
 
-fn struct_matches_target(struct_def: &CalcitStructDef, target_ns: &str, target_def: &str) -> bool {
+pub(crate) fn struct_matches_target(struct_def: &CalcitStructDef, target_ns: &str, target_def: &str) -> bool {
   let canonical = format!("{target_ns}/{target_def}");
   match struct_def.definition_ref.as_deref() {
     Some(def_ref) => def_ref == canonical,
@@ -546,7 +566,7 @@ fn struct_matches_target(struct_def: &CalcitStructDef, target_ns: &str, target_d
   }
 }
 
-fn enum_matches_target(enum_def: &CalcitEnumDef, target_ns: &str, target_def: &str) -> bool {
+pub(crate) fn enum_matches_target(enum_def: &CalcitEnumDef, target_ns: &str, target_def: &str) -> bool {
   let canonical = format!("{target_ns}/{target_def}");
   match enum_def.definition_ref().map(|s| s.as_ref()) {
     Some(def_ref) => def_ref == canonical,
@@ -561,7 +581,7 @@ fn trait_matches_target(trait_def: &CalcitTrait, canonical_trait: &str) -> bool 
   trait_def.requires.iter().any(|req| trait_matches_target(req, canonical_trait))
 }
 
-fn build_core_heads(ns_name: &str, file_data: &snapshot::FileInSnapShot) -> Result<BTreeMap<String, String>, String> {
+pub(crate) fn build_core_heads(ns_name: &str, file_data: &snapshot::FileInSnapShot) -> Result<BTreeMap<String, String>, String> {
   let mut core_heads = BTreeMap::new();
   for head in SOURCE_SCOPE_HEADS {
     let mut spellings = target_reference_symbols(
@@ -628,7 +648,7 @@ fn find_exact_leaf_paths(node: &Cirru, symbols: &HashSet<String>, current_path: 
 }
 
 /// Infer the static type of a source expression at `expr_path` using the preprocessed AST.
-fn infer_receiver_type(
+pub(crate) fn infer_receiver_type(
   entry: &snapshot::CodeEntry,
   processed_root: Option<&Calcit>,
   ns: &str,
@@ -745,7 +765,7 @@ fn trait_has_method_transitively(trait_def: &CalcitTrait, method_name: &str) -> 
   trait_def.requires.iter().any(|req| trait_has_method_transitively(req, method_name))
 }
 
-fn is_declaration_name_path(code: &Cirru, path: &[usize], is_self_def: bool) -> bool {
+pub(crate) fn is_declaration_name_path(code: &Cirru, path: &[usize], is_self_def: bool) -> bool {
   if !is_self_def || path != [1] {
     return false;
   }
@@ -1123,7 +1143,7 @@ fn collect_struct_field_refs_in_node(
   }
 }
 
-fn match_node_enum_def(
+pub(crate) fn match_node_enum_def(
   entry: &snapshot::CodeEntry,
   processed_root: Option<&Calcit>,
   ns_name: &str,
