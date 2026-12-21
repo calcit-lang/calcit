@@ -187,6 +187,9 @@ fn disk_cache_eligible_def(ns: &str) -> bool {
   if calcit::is_bundled_core_ns(ns) {
     return false;
   }
+  if runner::macro_metrics::is_enabled() || !runner::macro_cache::is_enabled() {
+    return false;
+  }
   !session::with_session(|s| {
     s.audit.source_expression_trace.borrow().is_some()
       || s.audit.resolved_source_usage_trace.borrow().is_some()
@@ -286,6 +289,7 @@ fn ensure_ns_def_preprocessed(
     (
       check_warnings.borrow().len(),
       advisories_len(),
+      redundant_hint::sites_len(),
       program::included_files().len(),
       crate::calcit::type_annotation::declared_type_slots_len(),
     )
@@ -408,9 +412,12 @@ fn ensure_ns_def_preprocessed(
     }
   };
   let Some(()) = result else { return Ok(()) };
-  if let (Some(policy_key), Some((warn_before, adv_before, inc_before, slots_before))) = (disk_cache_policy, cache_capture) {
+  if let (Some(policy_key), Some((warn_before, adv_before, hints_before, inc_before, slots_before))) =
+    (disk_cache_policy, cache_capture)
+  {
     let is_clean = check_warnings.borrow().len() == warn_before
       && advisories_len() == adv_before
+      && redundant_hint::sites_len() == hints_before
       && program::included_files().len() == inc_before
       && crate::calcit::type_annotation::declared_type_slots_len() == slots_before;
     if !is_clean {
