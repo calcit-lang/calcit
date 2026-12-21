@@ -200,8 +200,8 @@ preserving existing code/doc/schema and reporting compatible reuse or conflicts.
 Generated function definitions carry a `:scaffold` tag and `todo!` body so they
 remain visible to static checks and can be assigned as work items.
 
-`.calcit/` remains local transient state for cursor, error, and snippets. Do
-not store architecture plans there; do not commit cursor sidecars with the
+`.calcit/` remains local transient state for cursor, error, snippets, and cross-CLI disk caches (`.calcit/cache/`). Do
+not store architecture plans there; do not commit cursor sidecars or cache artifacts with the
 project source.
 
 ## `deps.cirru` 与运行时快照文件的关系
