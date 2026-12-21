@@ -462,6 +462,7 @@ impl CalcitTypeAnnotation {
       (Self::Numeric(w1), Self::Numeric(w2)) => Some(w1 == w2),
       (Self::Numeric(_), Self::Number) => Some(true),
       (Self::Nil, Self::Nullable(_)) => Some(true),
+      (Self::JsPromise(_), Self::JsObject) => Some(true),
       (Self::StructDef(_), Self::OpenFamily(OpenTypeFamily::StructDef)) => Some(true),
       (Self::EnumDef(_), Self::OpenFamily(OpenTypeFamily::EnumDef)) => Some(true),
       (Self::TraitSet(traits), Self::OpenFamily(OpenTypeFamily::TraitDef)) if traits.len() == 1 => Some(true),
@@ -968,7 +969,8 @@ impl CalcitTypeAnnotation {
         | (Self::Ref(actual, _), Self::Ref(expected, _))
         | (Self::BufList(actual), Self::BufList(expected))
         | (Self::Variadic(actual), Self::Variadic(expected))
-        | (Self::Nullable(actual), Self::Nullable(expected)) => {
+        | (Self::Nullable(actual), Self::Nullable(expected))
+        | (Self::JsPromise(actual), Self::JsPromise(expected)) => {
           worklist.push((actual.as_ref(), expected.as_ref()));
         }
         (Self::Map(actual_key, actual_value), Self::Map(expected_key, expected_value)) => {
@@ -1307,7 +1309,9 @@ impl CalcitTypeAnnotation {
       }
       (Self::List(actual), Self::List(expected))
       | (Self::Set(actual), Self::Set(expected))
-      | (Self::Variadic(actual), Self::Variadic(expected)) => actual.relate_child(expected, bindings, mode, bind_never_vars),
+      | (Self::Variadic(actual), Self::Variadic(expected))
+      | (Self::JsPromise(actual), Self::JsPromise(expected)) => actual.relate_child(expected, bindings, mode, bind_never_vars),
+      (Self::JsPromise(_), Self::JsObject) => Proven,
       (Self::Tuple(actual), Self::Tuple(expected)) => Self::relate_slices(actual, expected, bindings, mode, bind_never_vars),
       (Self::Tuple(actual), Self::List(expected)) => match Self::homogeneous_tuple_item(actual) {
         Some(item) => item.relate_child(expected, bindings, mode, bind_never_vars),

@@ -504,6 +504,7 @@ fn dyn_box_nested_open_type_reason_inner(
       Some("untyped custom type")
     }
     CalcitTypeAnnotation::Nullable(_) => Some("nullable type"),
+    CalcitTypeAnnotation::JsPromise(_) => Some("JavaScript Promise host type"),
     CalcitTypeAnnotation::DynFn => Some("open `DynFn` function type"),
     CalcitTypeAnnotation::TraitSet(_) => Some("bare trait constraint"),
     CalcitTypeAnnotation::JsObject | CalcitTypeAnnotation::FfiResource => match annotation.host_target() {

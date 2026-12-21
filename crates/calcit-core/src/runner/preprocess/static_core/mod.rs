@@ -34,7 +34,7 @@ pub(super) use policy::reject_local_nominal_declarations_in_definition;
 pub(crate) use policy::{check_dynamic_boundary_policy, check_removed_try_error};
 
 #[cfg(test)]
-pub(super) use validation::find_non_static_core_type_reason;
+pub(crate) use validation::find_non_static_core_type_reason;
 pub(super) use validation::{
   check_js_ffi_operation, check_js_syntax_proc, check_proc_reference, check_resolved_reference, check_unsafe_coerce,
   validate_definition,

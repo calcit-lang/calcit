@@ -110,7 +110,14 @@ pub(crate) fn is_pending_async_value(value: &CalcitTypeAnnotation) -> bool {
 }
 
 fn awaited_async_value(value: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  async_invocation_result(value.as_ref()).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone())
+  if let Some(result) = async_invocation_result(value.as_ref()) {
+    return result;
+  }
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(&value);
+  if let CalcitTypeAnnotation::JsPromise(inner) = expanded.as_ref() {
+    return inner.clone();
+  }
+  calcit::DYNAMIC_TYPE.clone()
 }
 
 /// Recover the logical result only at an await or an async function return boundary.

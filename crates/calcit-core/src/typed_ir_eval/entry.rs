@@ -492,7 +492,8 @@ fn type_has_unresolved_slot(ty: &CalcitTypeAnnotation, program: &TypedProgram, v
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner) => type_has_unresolved_slot(inner, program, visited),
+    | CalcitTypeAnnotation::Nullable(inner)
+    | CalcitTypeAnnotation::JsPromise(inner) => type_has_unresolved_slot(inner, program, visited),
     CalcitTypeAnnotation::Map(k, v) => type_has_unresolved_slot(k, program, visited) || type_has_unresolved_slot(v, program, visited),
     CalcitTypeAnnotation::Tuple(items) | CalcitTypeAnnotation::Struct(_, items) | CalcitTypeAnnotation::Enum(_, items) => {
       items.iter().any(|item| type_has_unresolved_slot(item, program, visited))
@@ -579,7 +580,8 @@ fn type_has_open_family_bound(ty: &CalcitTypeAnnotation) -> bool {
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner) => type_has_open_family_bound(inner),
+    | CalcitTypeAnnotation::Nullable(inner)
+    | CalcitTypeAnnotation::JsPromise(inner) => type_has_open_family_bound(inner),
     CalcitTypeAnnotation::Map(k, v) => type_has_open_family_bound(k) || type_has_open_family_bound(v),
     CalcitTypeAnnotation::Tuple(items)
     | CalcitTypeAnnotation::Struct(_, items)

@@ -106,18 +106,20 @@ pub(super) fn scan_schema_dynamic_annotation(
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner) => {
+    | CalcitTypeAnnotation::Nullable(inner)
+    | CalcitTypeAnnotation::JsPromise(inner) => {
       let segment = match annotation {
         CalcitTypeAnnotation::List(_) => "list-item",
         CalcitTypeAnnotation::Set(_) => "set-item",
         CalcitTypeAnnotation::Variadic(_) => "variadic-item",
         CalcitTypeAnnotation::Nullable(_) => "js-nullish-item",
+        CalcitTypeAnnotation::JsPromise(_) => "js-promise-item",
         _ => unreachable!("composite item annotation should be covered by the match arm"),
       };
       let nested_detail = extend_schema_dynamic_detail(detail, segment);
       let occurrence_start = occurrences.len();
       scan_schema_dynamic_annotation(inner, &format!("{path}.item"), &nested_detail, occurrences);
-      if matches!(annotation, CalcitTypeAnnotation::Nullable(_)) {
+      if matches!(annotation, CalcitTypeAnnotation::Nullable(_) | CalcitTypeAnnotation::JsPromise(_)) {
         for occurrence in &mut occurrences[occurrence_start..] {
           if occurrence.kind == WeakTypeKind::SchemaDynamic && occurrence.intent == WeakTypeIntent::Unresolved {
             occurrence.intent = WeakTypeIntent::IntentionalJsFfi;

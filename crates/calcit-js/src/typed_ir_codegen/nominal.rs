@@ -196,6 +196,7 @@ pub(super) fn type_cmp_key_js(ty: &calcit_core::calcit::CalcitTypeAnnotation, de
     T::Ref(inner, _) => format!("[9, {}]", type_cmp_key_js(inner, depth + 1)),
     T::Variadic(inner) => format!("[10, {}]", type_cmp_key_js(inner, depth + 1)),
     T::Nullable(inner) => format!("[11, \"js-host\", {}]", type_cmp_key_js(inner, depth + 1)),
+    T::JsPromise(inner) => format!("[26, {}]", type_cmp_key_js(inner, depth + 1)),
     T::OpenFamily(f) => format!("[12, {}]", js_string(&format!(":{}", f.tag_name()))),
     T::Union(u) => format!("[12, {}]", js_string(&calcit_core::Calcit::UnionDef(u.clone()).lisp_str())),
     T::TraitDef(t) => format!("[12, {}]", js_string(&calcit_core::Calcit::Trait(t.clone()).lisp_str())),

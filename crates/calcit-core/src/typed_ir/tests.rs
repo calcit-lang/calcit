@@ -3255,3 +3255,208 @@ fn generic_unsafe_coerce_rejects_mismatched_and_undeclared_targets() {
     );
   }
 }
+
+#[test]
+fn js_promise_preserves_resolved_type_through_defexternal_js_await_and_nullish_match() {
+  let snapshot = r#"{} (:package |js-promise-typed-ir)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!) (:target :browser)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.main
+    %{} 'FileEntry
+      :defs $ {}
+        'AdapterHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal AdapterHost (:target :browser)
+            :name String
+          :examples $ []
+          :schema nil
+        'GpuHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal GpuHost (:target :browser)
+            :names $ {} (:request-adapter |requestAdapter)
+            .request-adapter $ Fn GpuHost (-> (JsPromise (JsNullish AdapterHost)))
+          :examples $ []
+          :schema nil
+        'make-num-promise $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-num-promise ()
+            unsafe-coerce (calcit.js/&raw-code "|Promise.resolve(41)") (JsPromise Number)
+          :examples $ []
+          :ffi $ {} (:target :browser)
+            :js $ {} (:inline "|() => Promise.resolve(41)")
+          :schema $ quote $ Fn (-> (JsPromise Number)) (:features :js-ffi)
+        'make-unit-promise $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-unit-promise ()
+            unsafe-coerce (calcit.js/&raw-code "|Promise.resolve(undefined)") (JsPromise Unit)
+          :examples $ []
+          :ffi $ {} (:target :browser)
+            :js $ {} (:inline "|() => Promise.resolve(undefined)")
+          :schema $ quote $ Fn (-> (JsPromise Unit)) (:features :js-ffi)
+        'probe-adapter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn probe-adapter (gpu)
+            let
+                raw $ calcit.js/js-await $ .request-adapter gpu
+              match (js-nullish->option raw)
+                (:some adapter) (adapter :name)
+                (:none) |missing
+          :examples $ []
+          :schema $ quote $ Fn GpuHost (-> String) (:async) (:features :js-ffi)
+        'probe-num $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn probe-num ()
+            let
+                _ $ calcit.js/js-await $ make-unit-promise
+                n $ calcit.js/js-await $ make-num-promise
+              + n 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:async) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ probe-adapter
+                _ probe-num
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#;
+  let _guard = crate::program::lock_program_test_state();
+  let edn = cirru_edn::parse(snapshot).expect("parse js-promise snapshot");
+  let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load js-promise snapshot");
+  let core = crate::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let prev = crate::program::PROGRAM_CODE_DATA.read().expect("read program").clone();
+  let prev_target = crate::program::active_entry_target();
+  let prev_policy: HashMap<_, _> = crate::program::active_feature_policy_snapshot().into_iter().collect();
+  {
+    let mut prgm = crate::program::PROGRAM_CODE_DATA.write().expect("write program");
+    *prgm = crate::program::extract_program_data(&snap).expect("extract program");
+  }
+  crate::program::configure_entry_target(Some(crate::snapshot::SnapshotTarget::Browser));
+  let warnings = std::cell::RefCell::new(vec![]);
+  let call_stack = crate::call_stack::CallStackList::default();
+  let typed_result = (|| -> Result<TypedProgram, String> {
+    crate::runner::preprocess::ensure_ns_def_compiled("demo.main", "main!", &warnings, &call_stack).map_err(|err| err.msg)?;
+    let compiled = crate::program::clone_compiled_program_snapshot().expect("clone compiled");
+    let ns_set = HashSet::from(["demo.main".to_owned()]);
+    lower_compiled_program(&compiled, Some(&ns_set))
+  })();
+  crate::program::configure_entry_target(prev_target);
+  crate::program::configure_entry_feature_policy(&prev_policy);
+  *crate::program::PROGRAM_CODE_DATA.write().expect("restore program") = prev;
+
+  let demo_warnings: Vec<_> = warnings
+    .borrow()
+    .iter()
+    .filter(|w| w.location().ns.as_ref() == "demo.main")
+    .cloned()
+    .collect();
+  assert!(demo_warnings.is_empty(), "unexpected demo.main warnings: {demo_warnings:?}");
+  let typed = typed_result.expect("lower js-promise typed program");
+  let (_report, js_errs) = crate::typed_ir_lint::lint_typed_program_for_js(&typed);
+  assert!(js_errs.is_empty(), "expected zero JS CoreLint errors, got: {js_errs:?}");
+
+  let demo = typed.modules.get("demo.main").expect("demo.main module");
+  let probe_def = demo.defs.get("probe-adapter").expect("probe-adapter def");
+  let TypedDefKind::Function(probe_fn) = &probe_def.kind else {
+    panic!("expected function def");
+  };
+  let mut await_tys = Vec::new();
+  fn collect_awaits(expr: &TypedExpr, out: &mut Vec<Arc<CalcitTypeAnnotation>>) {
+    if matches!(expr.kind, TypedExprKind::JsHostBoundary(TypedJsHostOp::Await(_))) {
+      out.push(expr.ty.clone());
+    }
+    expr.for_each_child(|child| collect_awaits(child, out));
+  }
+  for expr in &probe_fn.body {
+    collect_awaits(expr, &mut await_tys);
+  }
+  assert_eq!(await_tys.len(), 1, "expected 1 js-await in probe-adapter");
+  assert!(
+    matches!(await_tys[0].as_ref(), CalcitTypeAnnotation::Nullable(_)),
+    "expected js-await on JsPromise (JsNullish AdapterHost) to preserve JsNullish<AdapterHost>, got {:?}",
+    await_tys[0]
+  );
+
+  let probe_num_def = demo.defs.get("probe-num").expect("probe-num def");
+  let TypedDefKind::Function(probe_num_fn) = &probe_num_def.kind else {
+    panic!("expected function def");
+  };
+  let mut num_awaits = Vec::new();
+  for expr in &probe_num_fn.body {
+    collect_awaits(expr, &mut num_awaits);
+  }
+  assert_eq!(num_awaits.len(), 2, "expected 2 js-awaits in probe-num");
+  assert_eq!(num_awaits[0].as_ref(), &CalcitTypeAnnotation::Unit);
+  assert_eq!(num_awaits[1].as_ref(), &CalcitTypeAnnotation::Number);
+}
+
+#[test]
+fn js_promise_rejects_wrong_awaited_type_static_core_and_native_target() {
+  // 1. Static Core rejects JsPromise<T> in schemas
+  let promise_num = CalcitTypeAnnotation::JsPromise(Arc::new(CalcitTypeAnnotation::Number));
+  let reason = crate::runner::preprocess::static_core::find_non_static_core_type_reason(&promise_num, &mut HashSet::new())
+    .expect("JsPromise must be rejected in static-core");
+  assert!(reason.contains("JsPromise"), "unexpected reason: {reason}");
+
+  // 2. Wrong resolved type from js-await fails type check
+  let bad_await_snapshot = r#"{} (:package |js-promise-bad-await)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.bad/main!) (:mode :js) (:reload-fn 'demo.bad/main!) (:target :node)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.bad
+    %{} 'FileEntry
+      :defs $ {}
+        'make-num-promise $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-num-promise ()
+            unsafe-coerce (calcit.js/&raw-code "|Promise.resolve(1)") (JsPromise Number)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => Promise.resolve(1)")
+          :schema $ quote $ Fn (-> (JsPromise Number)) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            calcit.js/js-await $ make-num-promise
+          :examples $ []
+          :schema $ quote $ Fn (-> String) (:async) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.bad
+"#;
+  let _guard = crate::program::lock_program_test_state();
+  let edn = cirru_edn::parse(bad_await_snapshot).expect("parse bad await snapshot");
+  let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load bad await snapshot");
+  let core = crate::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let prev = crate::program::PROGRAM_CODE_DATA.read().expect("read program").clone();
+  let prev_target = crate::program::active_entry_target();
+  let prev_policy: HashMap<_, _> = crate::program::active_feature_policy_snapshot().into_iter().collect();
+  {
+    let mut prgm = crate::program::PROGRAM_CODE_DATA.write().expect("write program");
+    *prgm = crate::program::extract_program_data(&snap).expect("extract program");
+  }
+  crate::program::configure_entry_target(Some(crate::snapshot::SnapshotTarget::Node));
+  let warnings = std::cell::RefCell::new(vec![]);
+  let call_stack = crate::call_stack::CallStackList::default();
+  let compile_res = crate::runner::preprocess::ensure_ns_def_compiled("demo.bad", "main!", &warnings, &call_stack);
+  assert!(
+    compile_res.is_err() || !warnings.borrow().is_empty(),
+    "expected type mismatch when awaiting JsPromise Number as String"
+  );
+
+  // 3. Native entry target rejects JsPromise in definition schema
+  crate::program::configure_entry_target(Some(crate::snapshot::SnapshotTarget::Native));
+  let native_warnings = std::cell::RefCell::new(vec![]);
+  let native_err = crate::runner::preprocess::ensure_ns_def_compiled("demo.bad", "make-num-promise", &native_warnings, &call_stack)
+    .expect_err("JsPromise schema must be rejected on Native entry target");
+  assert_eq!(native_err.code(), Some("E_TARGET_MISMATCH"));
+
+  crate::program::configure_entry_target(prev_target);
+  crate::program::configure_entry_feature_policy(&prev_policy);
+  *crate::program::PROGRAM_CODE_DATA.write().expect("restore program") = prev;
+}

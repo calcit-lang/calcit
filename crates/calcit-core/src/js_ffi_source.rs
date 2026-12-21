@@ -327,7 +327,9 @@ fn supported_abi_type(
     | CalcitTypeAnnotation::String
     | CalcitTypeAnnotation::Unit
     | CalcitTypeAnnotation::JsObject => true,
-    CalcitTypeAnnotation::Nullable(inner) => supported_abi_type(inner, target, external_object),
+    CalcitTypeAnnotation::Nullable(inner) | CalcitTypeAnnotation::JsPromise(inner) => {
+      supported_abi_type(inner, target, external_object)
+    }
     CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
       matches!(name.trim_start_matches('\''), "calcit.core/JsCallable" | "calcit.core/JsValue") || external_object(value, target)
     }

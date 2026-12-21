@@ -519,7 +519,8 @@ pub(super) fn collect_schema_declared_targets(
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner) => {
+    | CalcitTypeAnnotation::Nullable(inner)
+    | CalcitTypeAnnotation::JsPromise(inner) => {
       collect_schema_declared_targets(current_ns, inner, declared_targets, out);
     }
     CalcitTypeAnnotation::Map(k, v) => {

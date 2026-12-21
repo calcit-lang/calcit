@@ -4771,3 +4771,70 @@ fn parameterized_buf_list_parsing_invariance_and_runtime_match() {
   assert!(!value_matches_type_annotation(&mixed_buf_val, &buf_num));
   assert!(value_matches_type_annotation(&mixed_buf_val, &buf_dyn));
 }
+
+#[test]
+fn js_promise_parses_prints_substitutes_and_checks_compatibility() {
+  let promise_num =
+    CalcitTypeAnnotation::parse_type_annotation_form(&Calcit::from(vec![symbol("::"), symbol("JsPromise"), symbol("Number")]));
+  let promise_unit =
+    CalcitTypeAnnotation::parse_type_annotation_form(&Calcit::from(vec![symbol("::"), symbol("JsPromise"), symbol("Unit")]));
+  let promise_str =
+    CalcitTypeAnnotation::parse_type_annotation_form(&Calcit::from(vec![symbol("::"), symbol("JsPromise"), symbol("String")]));
+  let promise_nullish_num = CalcitTypeAnnotation::parse_type_annotation_form(&Calcit::from(vec![
+    symbol("::"),
+    symbol("JsPromise"),
+    Calcit::from(vec![symbol("::"), symbol("JsNullish"), symbol("Number")]),
+  ]));
+  let promise_t = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(
+    &Calcit::from(vec![symbol("::"), symbol("JsPromise"), symbol("T")]),
+    &[Arc::from("T")],
+  );
+
+  assert_eq!(
+    promise_num.as_ref(),
+    &CalcitTypeAnnotation::JsPromise(Arc::new(CalcitTypeAnnotation::Number))
+  );
+  assert_eq!(
+    promise_unit.as_ref(),
+    &CalcitTypeAnnotation::JsPromise(Arc::new(CalcitTypeAnnotation::Unit))
+  );
+  assert_eq!(
+    promise_nullish_num.as_ref(),
+    &CalcitTypeAnnotation::JsPromise(Arc::new(CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Number))))
+  );
+  assert_eq!(promise_num.to_brief_string(), "js-promise<:number>");
+  assert_eq!(promise_num.describe(), "js-promise<number>");
+  assert_eq!(promise_nullish_num.to_brief_string(), "js-promise<js-nullish<:number>>");
+
+  // EDN and Calcit round-trips
+  assert_eq!(
+    CalcitTypeAnnotation::parse_type_annotation_from_edn(&promise_nullish_num.to_type_edn()),
+    promise_nullish_num
+  );
+  assert_eq!(CalcitTypeAnnotation::from_calcit(&promise_num.to_calcit()), *promise_num);
+
+  // Compatibility & proof: covariant in T and compatible with legacy JsObject
+  assert!(promise_num.is_compatible_with(&promise_num));
+  assert!(promise_num.is_proven_for(&promise_num));
+  assert!(promise_num.is_compatible_with(&CalcitTypeAnnotation::JsObject));
+  assert!(promise_num.is_proven_for(&CalcitTypeAnnotation::JsObject));
+  assert!(promise_num.is_compatible_with(&promise_nullish_num));
+  assert!(promise_num.is_proven_for(&promise_nullish_num));
+
+  // Negative compatibility checks
+  assert!(!promise_num.is_compatible_with(&promise_str));
+  assert!(!promise_num.is_proven_for(&promise_str));
+  assert!(!promise_num.is_compatible_with(&CalcitTypeAnnotation::Number));
+  assert!(!CalcitTypeAnnotation::Number.is_compatible_with(&promise_num));
+  assert!(!CalcitTypeAnnotation::JsObject.is_compatible_with(&promise_num));
+  assert!(!CalcitTypeAnnotation::JsObject.is_proven_for(&promise_num));
+
+  // Generic substitution and binding
+  let bindings = TypeBindings::from([(Arc::from("T"), Arc::new(CalcitTypeAnnotation::Number))]);
+  let substituted = promise_t.substitute_type_vars(&bindings);
+  assert_eq!(substituted, promise_num);
+
+  let mut inferred = TypeBindings::new();
+  assert!(promise_num.prove_with_bindings(&promise_t, &mut inferred).is_proven());
+  assert_eq!(inferred.get("T").map(Arc::as_ref), Some(&CalcitTypeAnnotation::Number));
+}

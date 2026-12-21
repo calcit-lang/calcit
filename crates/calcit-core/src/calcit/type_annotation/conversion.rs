@@ -35,6 +35,8 @@ impl CalcitTypeAnnotation {
             return Self::Variadic(Arc::new(Self::from_calcit(&enum_value.extra[0])));
           } else if tag_name == "js-nullish" && enum_value.extra.len() == 1 {
             return Self::Nullable(Arc::new(Self::from_calcit(&enum_value.extra[0])));
+          } else if tag_name == "js-promise" && enum_value.extra.len() == 1 {
+            return Self::JsPromise(Arc::new(Self::from_calcit(&enum_value.extra[0])));
           }
         }
         match &enum_value.sum_type {
@@ -238,6 +240,11 @@ impl CalcitTypeAnnotation {
         extra: vec![inner.to_calcit()].into(),
         sum_type: None,
       }),
+      Self::JsPromise(inner) => Calcit::Enum(CalcitEnumValue {
+        tag: Arc::new(Calcit::Tag(EdnTag::from("js-promise"))),
+        extra: vec![inner.to_calcit()].into(),
+        sum_type: None,
+      }),
       Self::Struct(struct_def, args) => {
         if args.is_empty() {
           Calcit::StructDef(struct_def.clone())
@@ -342,6 +349,7 @@ impl CalcitTypeAnnotation {
       Self::Ref(inner, open_reason) => Self::Ref(mapped(inner), *open_reason),
       Self::BufList(inner) => Self::BufList(mapped(inner)),
       Self::Nullable(inner) => Self::Nullable(mapped(inner)),
+      Self::JsPromise(inner) => Self::JsPromise(mapped(inner)),
       Self::Variadic(inner) => Self::Variadic(mapped(inner)),
       Self::Fn(signature) => {
         let mut signature = signature.as_ref().clone();
@@ -449,6 +457,7 @@ impl CalcitTypeAnnotation {
         }
       }
       Self::Nullable(inner) => Edn::enum_value("JsNullish", vec![inner.to_type_edn()]),
+      Self::JsPromise(inner) => Edn::enum_value("JsPromise", vec![inner.to_type_edn()]),
       Self::Variadic(inner) => Edn::enum_value("Variadic", vec![inner.to_type_edn()]),
       Self::Fn(fn_annot) => Edn::enum_value("Fn", vec![fn_annot.to_inline_type_schema_edn()]),
       Self::Struct(s, args) => {
@@ -628,6 +637,7 @@ impl CalcitTypeAnnotation {
       Self::ImplDef(impl_def) => format!("impl-def {}", impl_def.name),
       Self::OpenFamily(family) => family.tag_name().to_string(),
       Self::Nullable(inner) => format!("js-nullish<{}>", inner.describe_bounded(depth + 1, remaining)),
+      Self::JsPromise(inner) => format!("js-promise<{}>", inner.describe_bounded(depth + 1, remaining)),
       Self::Struct(base, args) => {
         if args.is_empty() {
           format!("struct {}", base.name)
@@ -700,6 +710,7 @@ impl CalcitTypeAnnotation {
       Self::TraitDef(_) => 46,
       Self::ImplDef(_) => 47,
       Self::Nullable(_) => 20,
+      Self::JsPromise(_) => 48,
       Self::Dynamic => 22,
       Self::TypeVar(_) => 23,
       Self::TypeRef(_, _) => 24,

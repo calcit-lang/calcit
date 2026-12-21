@@ -743,7 +743,8 @@ fn collect_annotation_type_refs(annotation: &CalcitTypeAnnotation, ns: &str, dep
     | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::BufList(inner)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner) => {
+    | CalcitTypeAnnotation::Nullable(inner)
+    | CalcitTypeAnnotation::JsPromise(inner) => {
       collect_annotation_type_refs(inner.as_ref(), ns, deps);
     }
     CalcitTypeAnnotation::Map(k, v) => {
@@ -923,6 +924,8 @@ fn collect_type_expr_refs(node: &Cirru, ns: &str, generics: &HashSet<&str>, deps
             | "Ref"
             | "BufList"
             | "Nullable"
+            | "JsNullish"
+            | "JsPromise"
             | "quote"
         )
       {

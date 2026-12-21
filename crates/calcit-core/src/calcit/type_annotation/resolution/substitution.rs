@@ -130,6 +130,7 @@ impl CalcitTypeAnnotation {
       Ref(FnOpenReasonNote),
       BufList,
       Nullable,
+      JsPromise,
       Variadic,
       SyntaxExpr,
     }
@@ -243,6 +244,10 @@ impl CalcitTypeAnnotation {
               tasks.push(Task::BuildUnary(Unary::Nullable));
               tasks.push(Task::Visit(inner, scope));
             }
+            Self::JsPromise(inner) => {
+              tasks.push(Task::BuildUnary(Unary::JsPromise));
+              tasks.push(Task::Visit(inner, scope));
+            }
             Self::Variadic(inner) => {
               tasks.push(Task::BuildUnary(Unary::Variadic));
               tasks.push(Task::Visit(inner, scope));
@@ -312,6 +317,7 @@ impl CalcitTypeAnnotation {
             Unary::Ref(open_reason) => Self::Ref(inner, open_reason),
             Unary::BufList => Self::BufList(inner),
             Unary::Nullable => Self::Nullable(inner),
+            Unary::JsPromise => Self::JsPromise(inner),
             Unary::Variadic => Self::Variadic(inner),
             Unary::SyntaxExpr => Self::Syntax(Arc::new(MacroSyntaxType::Expr(inner))),
           }));

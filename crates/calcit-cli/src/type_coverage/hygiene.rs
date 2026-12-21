@@ -276,7 +276,8 @@ fn schema_has_open_annotation(annotation: &CalcitTypeAnnotation) -> bool {
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Variadic(inner)
-    | CalcitTypeAnnotation::Nullable(inner) => schema_has_open_annotation(inner.as_ref()),
+    | CalcitTypeAnnotation::Nullable(inner)
+    | CalcitTypeAnnotation::JsPromise(inner) => schema_has_open_annotation(inner.as_ref()),
     CalcitTypeAnnotation::Map(key, value) => schema_has_open_annotation(key.as_ref()) || schema_has_open_annotation(value.as_ref()),
     CalcitTypeAnnotation::Tuple(items) => items.iter().any(|item| schema_has_open_annotation(item.as_ref())),
     CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {

@@ -657,13 +657,17 @@ pub(super) fn try_lower_js_string_method_call(method: &str, receiver: TypedExpr,
 }
 
 fn awaited_type(inner_ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  if let CalcitTypeAnnotation::TypeRef(name, args) = inner_ty.as_ref()
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(inner_ty);
+  if let CalcitTypeAnnotation::TypeRef(name, args) = expanded.as_ref()
     && name.as_ref() == "calcit.core/$AsyncInvocation"
     && args.len() == 1
   {
     return args[0].clone();
   }
-  if matches!(inner_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+  if let CalcitTypeAnnotation::JsPromise(inner) = expanded.as_ref() {
+    return inner.clone();
+  }
+  if matches!(expanded.as_ref(), CalcitTypeAnnotation::Dynamic) {
     js_nullish_host_type()
   } else {
     inner_ty.clone()

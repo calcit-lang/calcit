@@ -217,6 +217,7 @@ impl GraphBuilder {
         "closed Any carries arbitrary typed payloads and cannot be decoded or encoded via DataShape",
       )),
       CalcitTypeAnnotation::Nullable(_) => Err(unsupported_type("JsNullish is an opaque JavaScript boundary value")),
+      CalcitTypeAnnotation::JsPromise(_) => Err(unsupported_type("JsPromise is an opaque JavaScript host Promise handle")),
       CalcitTypeAnnotation::Union(_)
       | CalcitTypeAnnotation::TraitDef(_)
       | CalcitTypeAnnotation::ImplDef(_)

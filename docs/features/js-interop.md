@@ -50,6 +50,7 @@ Calcit 遵循**“宿主不透明优先、边界一次收窄”**原则：所有
 | --- | --- | --- |
 | `JsObject` | 不透明外部 JS 引用句柄 | 禁止对字面量键裸调 `.-foo`/`.!foo`（报 `E_JS_FFI_CONTRACT`），须先 `js-cast` 或 `try-js-cast` 为 `defexternal` |
 | `JsNullish<T>` | JS `null` / `undefined` 可空边界 | 必须用 `js-present?` / `js-nullish?` 或 `js-nullish->option` 收窄（传给 `nil?` 报 `E_JS_FFI_CONTRACT`） |
+| `JsPromise<T>` | JS `Promise<T>` 异步宿主句柄 | 仅允许在 `:js-ffi` / `defexternal` / `:ffi :js` 边界声明（`--static-core`、Native 与 WASM 静态拒绝）；传给 `calcit.js/js-await` 后精确保留结果类型 `T` |
 | `defexternal` | 外部宿主对象的类型化接口声明 | 支持 `:target`（`:browser`/`:node`）、`:names` 键名映射、`:writable` 可写白名单与 `requires` 继承 |
 | `js-cast val Host` | 运行期检查字段存在与方法可调用（不匹配抛 `TypeError`） | 仅允许在 `:js-ffi` 作用域调用；支持普通对象与带静态成员的 callable/class |
 | `try-js-cast val Host` | 非抛错运行期检查宿主成员形状，返回 `Option Host` | 仅允许在 `:js-ffi` 作用域调用；匹配返回 `Option :some`，遇到 `null`/`undefined`、原语、`Uint8Array` 或缺成员对象返回 `Option :none` |
@@ -154,7 +155,7 @@ defn install-dayjs-plugin! (raw-dayjs raw-plugin)
   - `ns` 中用 `|pkg :default hud!` 导入的函数在 Typed Core JS 中是不透明的 `JsObject`，直接调用会报 `dynamic call target must have a closed Fn type`。在 `:features :js-ffi` 适配函数内用 `js-cast` 或 `try-js-cast` 把它收窄为闭合 `Fn` 签名，之后按普通函数调用。
   - `js-cast raw (Fn String Number (-> Number))` 在运行期检查 `typeof raw === "function"`，非函数抛 `TypeError`；`try-js-cast` 对非函数返回 `Option :none`。参数按原样传给宿主函数。
   - 返回类型为 `Unit` 的签名会把宿主函数的返回值规整为 `Unit`；带 `(:async)` 的签名返回的 Promise 由 `js-await` 消费。
-  - 签名的参数和返回值只能是闭合的 JS FFI 类型：`Bool`、`Number`、`String`、`Unit`、`JsObject`、`JsNullish`、`JsValue`、`JsCallable`、`defexternal` 宿主 trait，以及同样闭合的嵌套 `Fn`。
+  - 签名的参数和返回值只能是闭合的 JS FFI 类型：`Bool`、`Number`、`String`、`Unit`、`JsObject`、`JsNullish`、`JsPromise`、`JsValue`、`JsCallable`、`defexternal` 宿主 trait，以及同样闭合的嵌套 `Fn`。
 
 ```cirru.no-check
 defn call-hud! (raw-hud)
@@ -234,13 +235,30 @@ defn read-blob-text (blob)
       calcit.js/js-await $ .text readable
 ```
 
-## 4. `Promise` 异步互操作（`:async` / `js-await` / `js-for-await`）
+## 4. `Promise` 异步互操作（`JsPromise<T>` / `:async` / `js-await` / `js-for-await`）
 
-异步函数在签名中标注 `:async`（局部函数用 `fn-type Async` 或完整带 `:async` 的 `Fn`），返回类型直接写 `await` 解包后的类型 `T`；未通过 `js-await` 消费异步返回值会报 `E_ASYNC_INVOCATION_REQUIRES_AWAIT`：
+异步函数在签名中标注 `:async`（局部函数用 `fn-type Async` 或完整带 `:async` 的 `Fn`），返回类型直接写 `await` 解包后的类型 `T`；未通过 `js-await` 消费异步返回值会报 `E_ASYNC_INVOCATION_REQUIRES_AWAIT`。
+
+对于返回原生 `Promise` 的外部宿主接口（如 WebGPU 的 `requestAdapter` / `requestDevice` / `mapAsync`），在 `defexternal`、`:ffi :js` 或 `:features :js-ffi` 签名中声明参数化宿主类型 `JsPromise T`（支持与 `JsNullish` 等嵌套，如 `JsPromise (JsNullish AdapterHost)`、`JsPromise Unit`、`JsPromise Number`）。使用 `calcit.js/js-await` 等待 `JsPromise T` 时，类型推导与 Typed Core IR 精确保留结果类型 `T`，可直接衔接 `js-nullish->option` 与 `match`（对旧版 `JsObject` 的 `js-await` 保持向后兼容）：
 
 ```cirru.no-check
+defexternal AdapterHost (:target :browser)
+  :name String
+
+defexternal GpuHost (:target :browser)
+  :names $ {} (:request-adapter |requestAdapter)
+  .request-adapter $ Fn GpuHost (-> (JsPromise (JsNullish AdapterHost)))
+
+defn read-adapter-name (gpu)
+  fn-type $ Fn GpuHost (-> String) (:async) (:features :js-ffi)
+  let
+      raw $ calcit.js/js-await $ .request-adapter gpu
+    match (js-nullish->option raw)
+      (:some adapter) (adapter :name)
+      (:none) |missing
+
 defn sleep-ms (ms)
-  fn-type $ Fn Number (-> JsObject) (:features :js-ffi)
+  fn-type $ Fn Number (-> (JsPromise Unit)) (:features :js-ffi)
   new js/Promise $ fn (resolve _reject) (js/setTimeout resolve ms)
 
 defn poll-once (url)
@@ -248,7 +266,7 @@ defn poll-once (url)
     -> $ Result JsonValue String
     :async
     :features :js-ffi
-  js-await $ sleep-ms 50
+  calcit.js/js-await $ sleep-ms 50
   json:parse "|{\"ok\":true}"
 ```
 
@@ -268,7 +286,7 @@ defn poll-once (url)
 
 `calcit <entry> js`（以及 `:mode :js` 入口）直接从统一 Typed Core IR 生成 ES Module（按命名空间输出 `.mjs` 与入口 `main.mjs`）。其宿主互操作模型基于外在块嵌入（Foreign Lump Embedding）：
 
-1. **宿主句柄作为不透明块隔离**：外部 JS 值以 `JsObject`、`JsValue`、`JsNullish<T>`、`JsCallable`、`JsString` 或 `defexternal` 句柄形式停留在经定义级 `:features :js-ffi`（或 `:features $ [] :js-ffi`）或入口策略 `:feature-policy (:js-ffi :allow)` 授权的薄适配层内，在 IR 中降级为显式受检的 `JsHostBoundary` 或核心 `:js-ffi` 边界调用（`ns :import`、`try-js`、`try-js-cast`、`js-cast`、`js-value:*`、`js-nullish->option`、`js-string`、`js-callable` 与 `:ffi :js`）。
+1. **宿主句柄作为不透明块隔离**：外部 JS 值以 `JsObject`、`JsValue`、`JsNullish<T>`、`JsPromise<T>`、`JsCallable`、`JsString` 或 `defexternal` 句柄形式停留在经定义级 `:features :js-ffi`（或 `:features $ [] :js-ffi`）或入口策略 `:feature-policy (:js-ffi :allow)` 授权的薄适配层内，在 IR 中降级为显式受检的 `JsHostBoundary` 或核心 `:js-ffi` 边界调用（`ns :import`、`try-js`、`try-js-cast`、`js-cast`、`js-value:*`、`js-nullish->option`、`js-string`、`js-callable` 与 `:ffi :js`）。
 2. **全局对象安全限定与局部变量防遮蔽**：Typed Core JS 将所有 `js/<global>`（如 `js/Math`、`js/Error`、`js/Promise`、`js/window`）统一生成为 `globalThis.<global>` 访问，并自动回避局部变量命名遮蔽 JS 运行时内建全局对象，防止用户参数名（如 `Error`、`Object`、`Symbol`、`Math` 等）破坏生成的运行期检查与宿主调用。
 3. **业务核心保持零 `Dynamic` 与零 `Opaque`**：适配函数在边界完成判空、形状收窄或解码后，向核心业务命名空间只返回闭合标量、容器或名义 `Struct` / `Enum` / `Option` / `Result`。
 4. **封闭存在类型 `Any` 承接应用内异构槽位**：当组件缓存、命令载荷或插件上下文需要在不引入 `Dynamic` 的前提下存放多种闭合 Calcit 类型时，使用 `any:box` 装箱并通过 `any:downcast` 非抛错还原为 `Option<T>`：

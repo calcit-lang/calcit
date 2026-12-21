@@ -155,7 +155,9 @@ fn validate_js_cast_fn_abi_type(
     | CalcitTypeAnnotation::String
     | CalcitTypeAnnotation::Unit
     | CalcitTypeAnnotation::JsObject => Ok(()),
-    CalcitTypeAnnotation::Nullable(inner) => validate_js_cast_fn_abi_type(inner, syntax_name, role, location, ctx, depth),
+    CalcitTypeAnnotation::Nullable(inner) | CalcitTypeAnnotation::JsPromise(inner) => {
+      validate_js_cast_fn_abi_type(inner, syntax_name, role, location, ctx, depth)
+    }
     CalcitTypeAnnotation::TraitSet(traits) if traits.len() == 1 => {
       validate_external_object_trait_target(&traits[0], syntax_name, location, ctx)
     }
@@ -166,7 +168,7 @@ fn validate_js_cast_fn_abi_type(
         Err(CalcitErr::use_msg_stack_location_with_code(
           CalcitErrKind::Type,
           format!(
-            "{syntax_name} `Fn` target {role} has unsupported ABI type `{}`; expected closed JS FFI ABI types (`Bool`, `Number`, `String`, `Unit`, `JsObject`, `JsNullish`, `JsValue`, `JsCallable`, `defexternal`, or closed JS-ABI `Fn`)",
+            "{syntax_name} `Fn` target {role} has unsupported ABI type `{}`; expected closed JS FFI ABI types (`Bool`, `Number`, `String`, `Unit`, `JsObject`, `JsNullish`, `JsPromise`, `JsValue`, `JsCallable`, `defexternal`, or closed JS-ABI `Fn`)",
             ty.to_brief_string()
           ),
           "E_JS_FFI_CONTRACT",
@@ -245,6 +247,7 @@ fn qualify_js_cast_fn_for_source(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTy
       CalcitTypeAnnotation::TypeRef(name.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>()))
     }
     CalcitTypeAnnotation::Nullable(inner) => CalcitTypeAnnotation::Nullable(mapped(inner)),
+    CalcitTypeAnnotation::JsPromise(inner) => CalcitTypeAnnotation::JsPromise(mapped(inner)),
     CalcitTypeAnnotation::Fn(signature) => {
       let mut signature = signature.as_ref().clone();
       signature.arg_types = signature.arg_types.iter().map(mapped).collect();
@@ -519,6 +522,42 @@ pub(super) fn validate_js_backend_target(
     call_stack,
     location,
   ))
+}
+
+/// Reject `JsPromise<T>` in definition schemas when compiling for non-JS targets (`:native` / `:wasm`).
+pub(super) fn validate_js_promise_target_in_definition(
+  file_ns: &str,
+  def_name: &str,
+  code: &Calcit,
+  call_stack: &CallStackList,
+) -> Result<(), CalcitErr> {
+  if file_ns == calcit::CORE_NS {
+    return Ok(());
+  }
+  let Some(active) = program::active_entry_target() else {
+    return Ok(());
+  };
+  if matches!(
+    active,
+    crate::snapshot::SnapshotTarget::Browser | crate::snapshot::SnapshotTarget::Node
+  ) {
+    return Ok(());
+  }
+  let schema = program::lookup_def_schema(file_ns, def_name);
+  let has_js_promise = find_schema_annotation(&schema, "schema", &mut |candidate, _| {
+    matches!(candidate.as_ref(), CalcitTypeAnnotation::JsPromise(_)).then_some(())
+  })
+  .is_some();
+  if has_js_promise {
+    validate_js_backend_target(
+      "JavaScript host type `JsPromise`",
+      code.get_location(),
+      file_ns,
+      def_name,
+      call_stack,
+    )?;
+  }
+  Ok(())
 }
 
 pub(super) fn js_ffi_operation_name(head: &Calcit) -> Option<&'static str> {

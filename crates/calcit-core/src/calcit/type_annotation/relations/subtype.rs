@@ -200,9 +200,11 @@ pub(crate) fn is_subtype_with<C: SubtypeContext>(
     (Ty::AssocType(ab, aa, a_args), Ty::AssocType(eb, ea, e_args)) => {
       aa == ea && sub(ab, eb, assumed) && sub_slice(a_args, e_args, assumed)
     }
-    (Ty::List(a), Ty::List(b)) | (Ty::Set(a), Ty::Set(b)) | (Ty::Variadic(a), Ty::Variadic(b)) | (Ty::Nullable(a), Ty::Nullable(b)) => {
-      sub(a, b, assumed)
-    }
+    (Ty::List(a), Ty::List(b))
+    | (Ty::Set(a), Ty::Set(b))
+    | (Ty::Variadic(a), Ty::Variadic(b))
+    | (Ty::Nullable(a), Ty::Nullable(b))
+    | (Ty::JsPromise(a), Ty::JsPromise(b)) => sub(a, b, assumed),
     (Ty::Map(k1, v1), Ty::Map(k2, v2)) => sub(k1, k2, assumed) && sub(v1, v2, assumed),
     (Ty::Tuple(i1), Ty::Tuple(i2)) => sub_slice(i1, i2, assumed),
     (Ty::Tuple(items), Ty::List(elem)) => items.iter().all(|i| sub(i, elem, assumed)),

@@ -268,6 +268,14 @@ fn resolve_type_slots_in_type_inner(
         Arc::new(CalcitTypeAnnotation::Nullable(next))
       }
     }
+    CalcitTypeAnnotation::JsPromise(inner) => {
+      let next = resolve_type_slots_in_type_inner(inner, visiting_slots, depth + 1);
+      if Arc::ptr_eq(&next, inner) {
+        ty.clone()
+      } else {
+        Arc::new(CalcitTypeAnnotation::JsPromise(next))
+      }
+    }
     CalcitTypeAnnotation::Map(k, v) => {
       let next_k = resolve_type_slots_in_type_inner(k, visiting_slots, depth + 1);
       let next_v = resolve_type_slots_in_type_inner(v, visiting_slots, depth + 1);

@@ -94,6 +94,10 @@ impl Hash for CalcitTypeAnnotation {
         "js-nullish".hash(state);
         inner.hash(state);
       }
+      Self::JsPromise(inner) => {
+        "js-promise".hash(state);
+        inner.hash(state);
+      }
       Self::Dynamic => "dynamic".hash(state),
       Self::Struct(struct_def, args) => {
         "struct".hash(state);
@@ -203,6 +207,7 @@ impl Ord for CalcitTypeAnnotation {
       (Self::TraitDef(a), Self::TraitDef(b)) => super::compare::compare_calcit_trait_values(a, b),
       (Self::ImplDef(a), Self::ImplDef(b)) => super::compare::compare_calcit_impl_values(a, b),
       (Self::Nullable(a), Self::Nullable(b)) => a.cmp(b),
+      (Self::JsPromise(a), Self::JsPromise(b)) => a.cmp(b),
       (Self::Dynamic, Self::Dynamic) => Ordering::Equal,
       (Self::TypeVar(a), Self::TypeVar(b)) => a.cmp(b),
       (Self::TypeRef(a_name, a_args), Self::TypeRef(b_name, b_args)) => a_name.cmp(b_name).then_with(|| a_args.cmp(b_args)),
