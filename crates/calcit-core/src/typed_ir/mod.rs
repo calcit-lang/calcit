@@ -204,7 +204,7 @@ pub(super) fn normalize_lexical_type_vars(ty: &Arc<CalcitTypeAnnotation>) -> Arc
   }
 }
 
-pub(super) fn qualify_schema_type_refs_in_ns(ty: &Arc<CalcitTypeAnnotation>, declaring_ns: &str) -> Arc<CalcitTypeAnnotation> {
+pub(crate) fn qualify_schema_type_refs_in_ns(ty: &Arc<CalcitTypeAnnotation>, declaring_ns: &str) -> Arc<CalcitTypeAnnotation> {
   match ty.as_ref() {
     CalcitTypeAnnotation::TypeRef(name, args) => {
       let qualified_args = Arc::new(args.iter().map(|a| qualify_schema_type_refs_in_ns(a, declaring_ns)).collect());

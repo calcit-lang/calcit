@@ -3799,3 +3799,95 @@ fn to_js_dict_rejects_missing_js_ffi_and_invalid_field_types() {
     );
   }
 }
+
+#[test]
+fn cross_namespace_external_trait_method_and_field_types_qualify_in_typed_ir() {
+  let _guard = crate::program::lock_program_test_state();
+  let src = r#"
+{} (:package |demo) (:about |)
+  :entries $ {}
+    :default $ {} (:init-fn |consumer.gpu/main!) (:reload-fn |consumer.gpu/main!) (:mode :js) (:target :browser) (:modules $ [])
+  :files $ {}
+    |webgpu.types $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns webgpu.types
+      :defs $ {}
+        |GpuTexture $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defexternal GpuTexture (:target :browser)
+              .destroy! $ Fn GpuTexture (-> Unit)
+          :examples $ []
+        |GpuQueue $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defexternal GpuQueue (:target :browser)
+              .on-submitted-work-done $ Fn GpuQueue (-> (JsPromise Unit))
+          :examples $ []
+        |GpuCanvasContext $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defexternal GpuCanvasContext (:target :browser)
+              .get-current-texture $ Fn GpuCanvasContext (-> GpuTexture)
+          :examples $ []
+        |GpuDevice $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defexternal GpuDevice (:target :browser)
+              :queue GpuQueue
+              .create-texture $ Fn GpuDevice JsObject (-> GpuTexture)
+          :examples $ []
+    |consumer.gpu $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote
+          ns consumer.gpu
+            :require
+              webgpu.types :as wgpu
+      :defs $ {}
+        |clear-canvas! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn clear-canvas! (ctx dev desc)
+              let
+                  tex (.get-current-texture ctx)
+                  tex2 (.create-texture dev desc)
+                  q (.-queue dev)
+                .destroy! tex
+                .destroy! tex2
+                let ((_ (.on-submitted-work-done q))) &unit
+          :examples $ []
+          :schema $ quote $ Fn wgpu/GpuCanvasContext wgpu/GpuDevice JsObject (-> Unit) (:features :js-ffi)
+        |main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+"#;
+  let edn = cirru_edn::parse(src).expect("parse edn");
+  let mut snap = crate::snapshot::load_snapshot_data(&edn, "cross_ns_ext.cirru").expect("load snap");
+  let core = crate::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let prev = crate::program::PROGRAM_CODE_DATA.read().expect("read program").clone();
+  let prev_target = crate::program::active_entry_target();
+  {
+    let mut prgm = crate::program::PROGRAM_CODE_DATA.write().expect("write program");
+    *prgm = crate::program::extract_program_data(&snap).expect("extract program");
+  }
+  crate::program::configure_entry_target(Some(crate::snapshot::SnapshotTarget::Browser));
+  let warnings = std::cell::RefCell::new(vec![]);
+  let call_stack = crate::call_stack::CallStackList::default();
+  let project_ns: HashSet<String> = HashSet::from(["webgpu.types".to_owned(), "consumer.gpu".to_owned()]);
+  let ir_result = (|| -> Result<TypedProgram, String> {
+    crate::runner::preprocess::ensure_ns_def_compiled("consumer.gpu", "clear-canvas!", &warnings, &call_stack)
+      .map_err(|err| err.msg)?;
+    let compiled = crate::program::clone_compiled_program_snapshot().expect("clone compiled");
+    lower_compiled_program(&compiled, Some(&project_ns))
+  })();
+  crate::program::configure_entry_target(prev_target);
+  *crate::program::PROGRAM_CODE_DATA.write().expect("restore program") = prev;
+
+  let ir = ir_result.expect("lower cross-ns external trait caller to Typed Core IR");
+  let (_report, errors) = crate::typed_ir_lint::lint_typed_program_for_js(&ir);
+  assert!(
+    errors.is_empty(),
+    "CoreLint must accept cross-namespace external trait method/field return types, got: {:#?}",
+    errors
+  );
+}

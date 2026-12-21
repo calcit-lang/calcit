@@ -1576,7 +1576,11 @@ pub(super) fn resolve_struct_field_by_index(target_ty: &CalcitTypeAnnotation, id
 }
 
 pub(super) fn lookup_trait_method_type(trait_def: &CalcitTrait, method_name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
-  trait_def.lookup_method_type(method_name)
+  let (ty, owner_ref) = trait_def.lookup_method_type_with_owner(method_name)?;
+  Some(match owner_ref.as_deref().and_then(|r| r.rsplit_once('/')) {
+    Some((ns, _)) => qualify_schema_type_refs_in_ns(&ty, ns),
+    None => ty,
+  })
 }
 
 pub(super) fn lookup_trait_method_return_type_with_args(
@@ -1637,7 +1641,7 @@ pub(super) fn resolve_method_return_type_for_trait_args(
         if let Some(Calcit::Fn { info, .. }) = imp.get(method_name)
           && !matches!(info.return_type.as_ref(), CalcitTypeAnnotation::Dynamic)
         {
-          return Some(info.return_type.clone());
+          return Some(qualify_schema_type_refs_in_ns(&info.return_type, info.def_ns.as_ref()));
         }
       }
       None

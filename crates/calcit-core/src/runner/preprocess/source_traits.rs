@@ -147,11 +147,8 @@ pub(super) fn parse_trait_method_specs_from_source<'a>(
     let member_kind = parse_trait_member_kind_from_source(entry.first()?);
     let type_form = crate::builtins::meta::qualify_trait_member_type_form(entry.get(1)?, file_ns);
     let method_type = calcit::with_type_annotation_warning_context(format!("trait:{}", method_name.ref_str()), || {
-      if matches!(member_kind, CalcitTraitMemberKind::Method) {
-        CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&type_form, &[])
-      } else {
-        CalcitTypeAnnotation::parse_type_annotation_form(&type_form)
-      }
+      let parsed = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&type_form, &[]);
+      crate::typed_ir::qualify_schema_type_refs_in_ns(&parsed, file_ns)
     });
     methods.push(method_name);
     method_types.push(method_type);
