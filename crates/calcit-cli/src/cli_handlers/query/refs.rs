@@ -368,7 +368,7 @@ fn classify_definition_target_kind(entry: &snapshot::CodeEntry, annotation: Opti
     match head.as_ref() {
       "defstruct" => return "struct",
       "defenum" => return "enum",
-      "defunion" => return "union",
+      "defunion" | "defexternal-union" => return "union",
       "deftrait" | "defexternal" => return "trait",
       "deftype" => return "type-alias",
       _ => {}
@@ -801,7 +801,7 @@ pub(crate) fn is_declaration_name_path(code: &Cirru, path: &[usize], is_self_def
     Some(Cirru::Leaf(head))
       if matches!(
         head.as_ref(),
-        "defn" | "defmacro" | "def" | "defstruct" | "defenum" | "defunion" | "deftrait" | "defexternal" | "defimpl" | "deftype" | "defref" | "defcomp"
+        "defn" | "defmacro" | "def" | "defstruct" | "defenum" | "defunion" | "defexternal-union" | "deftrait" | "defexternal" | "defimpl" | "deftype" | "defref" | "defcomp"
       )
   )
 }
@@ -812,6 +812,7 @@ fn is_type_position_head(head: &str) -> bool {
     "defstruct"
       | "defenum"
       | "defunion"
+      | "defexternal-union"
       | "deftrait"
       | "defexternal"
       | "deftype"
@@ -878,7 +879,7 @@ fn classify_definition_ref_kind(code: &Cirru, path: &[usize], target_kind: &'sta
         // Inside `defstruct`, `defenum`, `defunion`, `deftrait`, `deftype`, etc.
         if !(other == "defstruct" && child_index == 1)
           && !(other == "defenum" && child_index == 1)
-          && !(other == "defunion" && child_index == 1)
+          && !(matches!(other, "defunion" | "defexternal-union") && child_index == 1)
           && !(other == "deftrait" && child_index == 1)
           && !(other == "deftype" && child_index == 1)
         {

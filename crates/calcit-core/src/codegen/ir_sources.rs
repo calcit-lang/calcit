@@ -834,7 +834,7 @@ fn collect_source_edges(source: &Cirru, ns: &str, deps: &mut BTreeSet<String>, c
   let Cirru::List(items) = source else { return };
   let Some(Cirru::Leaf(head)) = items.first() else { return };
   match head.as_ref() {
-    "defstruct" | "defenum" | "defunion" | "deftrait" | "deftype" => {
+    "defstruct" | "defenum" | "defunion" | "defexternal-union" | "deftrait" | "deftype" => {
       collect_nominal_decl_refs(items, ns, deps);
     }
     "defimpl" => {
@@ -1224,6 +1224,7 @@ fn is_nominal_type_definition_entry(entry: &CodeEntry) -> bool {
       "defstruct",
       "defenum",
       "defunion",
+      "defexternal-union",
       "&struct-def:new",
       "&enum-def:new",
       "&union-def:new",

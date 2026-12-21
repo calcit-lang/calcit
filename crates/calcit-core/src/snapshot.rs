@@ -46,9 +46,9 @@ pub use self::diagnostics::{
   render_cirru_inline, schema_uses_intrinsic_reason,
 };
 pub use self::loader_and_changes::{
-  ChangesDict, DefinitionChange, FileChangeInfo, UNBOUND_TYPE_SLOT_ERROR, code_declares_defexternal, collect_type_slot_spelling_hits,
-  create_file_from_snippet, gen_meta_ns, is_generated_namespace, type_slot_value_edn, validate_defexternal_shorthand,
-  validate_incremental_macro_schemas,
+  ChangesDict, DefinitionChange, FileChangeInfo, UNBOUND_TYPE_SLOT_ERROR, code_declares_defexternal, code_declares_defexternal_union,
+  collect_type_slot_spelling_hits, create_file_from_snippet, gen_meta_ns, is_generated_namespace, type_slot_value_edn,
+  validate_defexternal_shorthand, validate_incremental_macro_schemas,
 };
 pub use self::schema_validation::{
   PRIMITIVE_SCHEMA_TAGS, VALID_SCHEMA_FIELDS, conservative_macro_schema, parse_schema_annotation_for_write, parse_schema_data,
@@ -74,6 +74,7 @@ pub const DEFINITION_HEADS: &[&str] = &[
   "defimpl",
   "defref",
   "defexternal",
+  "defexternal-union",
   "defwasm-export",
   "defwasm-import",
 ];
@@ -501,6 +502,11 @@ pub fn parse_wasm_resource_binding(ffi: &Edn, owner: &str) -> Result<Option<Wasm
 /// Whether definition-level `:ffi` metadata marks an external-object host trait.
 pub fn ffi_metadata_is_external_object(ffi: &Edn) -> bool {
   matches!(ffi_metadata_value(ffi, "kind"), Some(Edn::Tag(tag)) if tag.ref_str() == "external-object")
+}
+
+/// Whether definition-level `:ffi` metadata marks an external host input union (`defexternal-union`).
+pub fn ffi_metadata_is_external_union(ffi: &Edn) -> bool {
+  matches!(ffi_metadata_value(ffi, "kind"), Some(Edn::Tag(tag)) if tag.ref_str() == "external-union")
 }
 
 /// Read the optional host target from definition-level `:ffi` metadata.

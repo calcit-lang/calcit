@@ -290,6 +290,13 @@ pub(super) fn scan_type_boundary<T>(
           }
         }
       } else if let Some(union_def) = annotation.resolve_to_union() {
+        if union_def.is_external_union() {
+          let label = union_def
+            .definition_ref()
+            .map(|r| r.to_string())
+            .unwrap_or_else(|| union_def.name.ref_str().to_owned());
+          on_hit(TypeBoundaryHit::ExternalObjectTrait(label))?;
+        }
         if let Ok(members) = union_def.checked_members() {
           for member in members {
             scan_type_boundary(&member.annotation, visited, on_hit)?;
@@ -511,7 +518,7 @@ fn classify_source_cirru_boundary<'a>(namespace: &str, node: &'a Cirru, quoted: 
       if !quoted && matches!(head, Some("defwasm-import" | "defwasm-export")) {
         return Some(ApiLayer::WasiHostBoundary);
       }
-      if !quoted && matches!(head, Some("js-cast" | "try-js-cast" | "try-js")) {
+      if !quoted && matches!(head, Some("js-cast" | "try-js-cast" | "try-js" | "defexternal-union")) {
         return Some(ApiLayer::JsFfiBoundary);
       }
       if !quoted && head.is_some_and(crate::calcit::CalcitSyntax::is_fn_type_head) {

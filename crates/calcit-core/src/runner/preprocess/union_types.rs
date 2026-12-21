@@ -91,6 +91,14 @@ pub(super) fn check_union_declaration(
   }
   let display_name = static_name.as_deref().unwrap_or("<dynamic>");
   let union_def = CalcitUnionDef::new(cirru_edn::EdnTag::from(display_name), members).with_definition_ref(file_ns, display_name);
+  let is_external = union_def.is_external_union();
+  if is_external {
+    super::static_core::check_js_ffi_operation("`defexternal-union`", file_ns, display_name, None, call_stack)?;
+    super::js_ffi::validate_js_backend_target("`defexternal-union`", None, file_ns, display_name, call_stack)?;
+    if let Some(expected_target) = union_def.external_target() {
+      super::js_ffi::validate_js_ffi_target(expected_target, "`defexternal-union`", None, file_ns, display_name, call_stack)?;
+    }
+  }
   let check_result = if all_members_static {
     union_def.checked_members()
   } else if !union_def.member_forms.is_empty() {
@@ -98,9 +106,10 @@ pub(super) fn check_union_declaration(
   } else {
     return Ok(());
   };
+  let error_code = if is_external { "E_JS_FFI_CONTRACT" } else { "E_UNION_CONTRACT" };
   check_result
     .map(|_| ())
-    .map_err(|message| CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Type, message, "E_UNION_CONTRACT", call_stack, None))
+    .map_err(|message| CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Type, message, error_code, call_stack, None))
 }
 
 /// Whether any branch uses a type pattern `(Name binding)`, i.e. a pattern
@@ -268,6 +277,16 @@ pub(super) fn lower_union_match(
     .definition_ref()
     .map(|reference| reference.to_string())
     .unwrap_or_else(|| union_def.name.ref_str().to_owned());
+  if union_def.is_external_union() {
+    return Err(union_error(
+      format!(
+        "match cannot dispatch on `defexternal-union` {union_name}; `defexternal-union` is an input/passthrough-only JS host union with no runtime tag, so it cannot be taken apart with `match`"
+      ),
+      "E_JS_FFI_CONTRACT",
+      ctx,
+      args.first(),
+    ));
+  }
   let members = union_def
     .checked_members()
     .map_err(|message| union_error(message, "E_UNION_CONTRACT", ctx, args.first()))?;
@@ -559,6 +578,16 @@ pub(super) fn reject_union_value_use(
   };
   if is_type_predicate(name) {
     if let Some((arg, union_def)) = union_arg() {
+      if union_def.is_external_union() {
+        return error(
+          arg,
+          format!(
+            "`{name}` cannot inspect a value of `defexternal-union` {}; `defexternal-union` is an input/passthrough-only JS host union",
+            union_def.name
+          ),
+          "E_JS_FFI_CONTRACT",
+        );
+      }
       return error(
         arg,
         format!(
@@ -572,6 +601,16 @@ pub(super) fn reject_union_value_use(
     if args.iter().any(is_literal)
       && let Some((arg, union_def)) = union_arg()
     {
+      if union_def.is_external_union() {
+        return error(
+          arg,
+          format!(
+            "`{name}` cannot compare a value of `defexternal-union` {} with a literal; `defexternal-union` is an input/passthrough-only JS host union",
+            union_def.name
+          ),
+          "E_JS_FFI_CONTRACT",
+        );
+      }
       return error(
         arg,
         format!(
@@ -584,6 +623,16 @@ pub(super) fn reject_union_value_use(
   } else if matches!(name, "str" | "&turn-string" | "turn-string")
     && let Some((arg, union_def)) = union_arg()
   {
+    if union_def.is_external_union() {
+      return error(
+        arg,
+        format!(
+          "`{name}` does not accept a value of `defexternal-union` {}; `defexternal-union` is an input/passthrough-only JS host union",
+          union_def.name
+        ),
+        "E_JS_FFI_CONTRACT",
+      );
+    }
     return error(
       arg,
       format!(
@@ -606,6 +655,18 @@ pub(super) fn reject_union_method_receiver(
   let Some(union_def) = super::resolve_type_value(receiver, scope_types).and_then(|annotation| annotation.resolve_to_union()) else {
     return Ok(());
   };
+  if union_def.is_external_union() {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!(
+        "`.{method_name}` cannot be called on a value of `defexternal-union` {}; `defexternal-union` is an input/passthrough-only JS host union",
+        union_def.name
+      ),
+      "E_JS_FFI_CONTRACT",
+      call_stack,
+      receiver.get_location(),
+    ));
+  }
   Err(CalcitErr::use_msg_stack_location_with_code(
     CalcitErrKind::Type,
     format!(
@@ -635,6 +696,93 @@ fn find_inline_union(annotation: &CalcitTypeAnnotation) -> bool {
     }
     _ => false,
   }
+}
+
+/// Validate any `defexternal-union` referenced in a type annotation (schema,
+/// `fn-type`, `assert-type`, etc.), ensuring invalid members, cross-target
+/// mixing, or non-JS entry targets are rejected even when the union definition
+/// itself is only referenced as a type.
+pub(super) fn validate_external_union_annotations(
+  owner: &str,
+  annotation: &Arc<CalcitTypeAnnotation>,
+  file_ns: &str,
+  call_stack: &crate::call_stack::CallStackList,
+  location: Option<calcit::NodeLocation>,
+) -> Result<(), CalcitErr> {
+  fn walk(
+    ty: &CalcitTypeAnnotation,
+    owner: &str,
+    file_ns: &str,
+    call_stack: &crate::call_stack::CallStackList,
+    location: &Option<calcit::NodeLocation>,
+    visited: &mut std::collections::HashSet<Arc<str>>,
+  ) -> Result<(), CalcitErr> {
+    use CalcitTypeAnnotation as T;
+    match ty {
+      T::Union(u) if u.is_external_union() => check_external_union_contract(u, owner, file_ns, call_stack, location.clone()),
+      T::TypeRef(name, args) => {
+        if args.is_empty() && visited.insert(name.clone()) {
+          let qualified = super::resolve_namespace_type_refs_for_body(Arc::new(ty.clone()), file_ns);
+          if let Some(u) = qualified.resolve_to_union()
+            && u.is_external_union()
+          {
+            check_external_union_contract(&u, owner, file_ns, call_stack, location.clone())?;
+          }
+        }
+        for arg in args.iter() {
+          walk(arg, owner, file_ns, call_stack, location, visited)?;
+        }
+        Ok(())
+      }
+      T::List(inner)
+      | T::Set(inner)
+      | T::Ref(inner, _)
+      | T::Nullable(inner)
+      | T::JsPromise(inner)
+      | T::Variadic(inner)
+      | T::BufList(inner) => walk(inner, owner, file_ns, call_stack, location, visited),
+      T::Map(k, v) => {
+        walk(k, owner, file_ns, call_stack, location, visited)?;
+        walk(v, owner, file_ns, call_stack, location, visited)
+      }
+      T::Struct(_, args) | T::Enum(_, args) | T::Tuple(args) => {
+        for arg in args.iter() {
+          walk(arg, owner, file_ns, call_stack, location, visited)?;
+        }
+        Ok(())
+      }
+      T::Fn(sig) => {
+        for arg in sig.arg_types.iter() {
+          walk(arg, owner, file_ns, call_stack, location, visited)?;
+        }
+        if let Some(rest) = sig.rest_type.as_ref() {
+          walk(rest, owner, file_ns, call_stack, location, visited)?;
+        }
+        walk(&sig.return_type, owner, file_ns, call_stack, location, visited)
+      }
+      _ => Ok(()),
+    }
+  }
+
+  fn check_external_union_contract(
+    union_def: &CalcitUnionDef,
+    owner: &str,
+    file_ns: &str,
+    call_stack: &crate::call_stack::CallStackList,
+    location: Option<calcit::NodeLocation>,
+  ) -> Result<(), CalcitErr> {
+    super::static_core::check_js_ffi_operation("`defexternal-union`", file_ns, owner, location.clone(), call_stack)?;
+    super::js_ffi::validate_js_backend_target("`defexternal-union`", location.clone(), file_ns, owner, call_stack)?;
+    if let Some(expected_target) = union_def.external_target() {
+      super::js_ffi::validate_js_ffi_target(expected_target, "`defexternal-union`", location.clone(), file_ns, owner, call_stack)?;
+    }
+    union_def.checked_members().map(|_| ()).map_err(|message| {
+      CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Type, message, "E_JS_FFI_CONTRACT", call_stack, location)
+    })
+  }
+
+  let mut visited = std::collections::HashSet::new();
+  walk(annotation.as_ref(), owner, file_ns, call_stack, &location, &mut visited)
 }
 
 /// Unions are only written as named `defunion` definitions.

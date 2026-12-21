@@ -37,6 +37,7 @@ pub(in super::super) fn validate_annotation_types(
   unknown_type_names::reject_unknown_type_names(owner, position, annotation, file_ns, call_stack, location.clone())?;
   value_type_aliases::reject_value_type_aliases(owner, position, annotation, file_ns, call_stack, location.clone())?;
   trait_type_names::reject_trait_type_names(owner, position, annotation, file_ns, call_stack, location.clone())?;
+  union_types::validate_external_union_annotations(owner, annotation, file_ns, call_stack, location.clone())?;
   object_safety::reject_non_object_safe_dyn_traits(owner, position, annotation, file_ns, Some(scope_types), call_stack, location)
 }
 

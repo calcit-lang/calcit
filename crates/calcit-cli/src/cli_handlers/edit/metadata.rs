@@ -871,7 +871,7 @@ fn validate_selected_js_ffi(snapshot: &Snapshot, snapshot_file: &str, namespace:
       (modules, errors)
     })
   };
-  let resolve = |ty: &calcit_core::calcit::CalcitTypeAnnotation, target| {
+  let resolve = |ty: &calcit_core::calcit::CalcitTypeAnnotation, target, position: calcit_core::js_ffi_source::JsAbiPosition| {
     let has_def = |ns: &str, def: &str| {
       if let Some(file) = snapshot.files.get(ns) {
         return file.defs.contains_key(def);
@@ -888,10 +888,10 @@ fn validate_selected_js_ffi(snapshot: &Snapshot, snapshot_file: &str, namespace:
       return false;
     };
     let is_host = |file: &snapshot::FileInSnapShot| {
-      file
-        .defs
-        .get(def)
-        .is_some_and(|host| calcit_core::js_ffi_source::is_ffi_host_entry(host, target))
+      file.defs.get(def).is_some_and(|host| match position {
+        calcit_core::js_ffi_source::JsAbiPosition::Input => calcit_core::js_ffi_source::is_ffi_host_input_entry(host, target),
+        calcit_core::js_ffi_source::JsAbiPosition::Output => calcit_core::js_ffi_source::is_ffi_host_entry(host, target),
+      })
     };
     if let Some(file) = snapshot.files.get(ns) {
       return is_host(file);

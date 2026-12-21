@@ -10,6 +10,7 @@ aliases:
   - "promise"
   - "js-await"
   - "defexternal"
+  - "defexternal-union"
   - "js-cast"
   - "try-js-cast"
   - "try-js"
@@ -56,6 +57,7 @@ Calcit 遵循**“宿主不透明优先、边界一次收窄”**原则：所有
 | `JsNullish<T>` | JS `null` / `undefined` 可空边界 | 必须用 `js-present?` / `js-nullish?` 或 `js-nullish->option` 收窄（传给 `nil?` 报 `E_JS_FFI_CONTRACT`） |
 | `JsPromise<T>` | JS `Promise<T>` 异步宿主句柄 | 仅允许在 `:js-ffi` / `defexternal` / `:ffi :js` 边界声明（`--static-core`、Native 与 WASM 静态拒绝）；传给 `calcit.js/js-await` 后精确保留结果类型 `T` |
 | `defexternal` | 外部宿主对象的类型化接口声明 | 支持 `:target`（`:browser`/`:node`）、`:names` 键名映射、`:writable` 可写白名单与 `requires` 继承 |
+| `defexternal-union` | 外部宿主入参/透传联合类型（如 WebGPU `BufferSource`） | 仅限 `:browser`/`:node` 目标；成员只能是同目标 `defexternal` 或嵌套 `defexternal-union`；零包装透传，禁止 `match` 分派与 `:ffi :js` 返回 |
 | `js-cast val Host` | 运行期检查字段存在与方法可调用（不匹配抛 `TypeError`） | 仅允许在 `:js-ffi` 作用域调用；支持普通对象与带静态成员的 callable/class |
 | `try-js-cast val Host` | 非抛错运行期检查宿主成员形状，返回 `Option Host` | 仅允许在 `:js-ffi` 作用域调用；匹配返回 `Option :some`，遇到 `null`/`undefined`、原语、`Uint8Array` 或缺成员对象返回 `Option :none` |
 | `try-js body` | 捕获 JS 宿主异常与异步拒绝，返回 `Result T String` | 仅允许在 `:js-ffi` 作用域调用；统一捕获同步异常、宿主 getter 异常及 `calcit.js/js-await` Promise rejection，拒绝于 Native/`--static-core`/WASM |
@@ -100,6 +102,36 @@ defn canvas-width (el)
 ```
 
 对可选宿主子类型（如 `DomElementHost -> Option<DomCanvasElementHost>`）或不确定来源的 `JsObject`，直接使用 `try-js-cast` 配合 `match` / `let-some?` 收窄，无需 `try`、动态类型谓词或 `unsafe-coerce`。
+
+### 2.1 `defexternal-union` 宿主入参联合类型
+
+当 WebGPU / 浏览器 / Node API 在**入参位置**接受多种宿主对象（如 `GPUBindingResource`、`GPUCopyExternalImageSource`、`BufferSource`）时，可使用 `defexternal-union` 声明宿主入参联合类型，无需 `defenum` 包装或手动拆箱：
+
+```cirru.no-check
+defexternal ArrayBufferHost (:target :browser)
+  :names $ {} (:byte-length |byteLength)
+  :byte-length Number
+
+defexternal Float32ArrayHost (:target :browser)
+  :names $ {} (:byte-length |byteLength)
+  :byte-length Number
+
+defexternal Uint8ArrayHost (:target :browser)
+  :names $ {} (:byte-length |byteLength)
+  :byte-length Number
+
+defexternal-union BufferSource (:target :browser)
+  ArrayBufferHost Float32ArrayHost Uint8ArrayHost
+
+defexternal GpuQueueHost (:target :browser)
+  :names $ {} (:write-buffer! |writeBuffer)
+  .write-buffer! $ Fn GpuQueueHost Number BufferSource (-> Unit)
+```
+
+规则与边界：
+- **目标与成员校验**：`defexternal-union` 属于 `js-ffi-boundary`（在 `static-core` / Native / WASM 下拒绝），仅接受 `:target :browser` 或 `:target :node`。每个成员必须解析为同目标的 `defexternal` 宿主 trait 或嵌套 `defexternal-union`；非宿主类型（如 `Number`、`String`、`defstruct`）与跨目标混用（如 `:browser` 中混入 `:node`）在预处理阶段报 `E_JS_FFI_CONTRACT`。
+- **入参/透传专用与零拷贝**：任意成员宿主句柄或子联合类型均静态兼容对应的 `defexternal-union`，可直接传给 `defexternal` 方法、`:ffi :js` 函数、`to-js-dict` 描述符字段或 `:features :js-ffi` 适配函数；在 Typed Core IR 与 JS 代码生成中零包装、零拷贝透传原引用。
+- **不破坏 `defunion` 运行期不变量**：`defexternal-union` 禁止用于 `match` 分派、类型谓词、直接方法调用、普通 `defunion` 嵌套，以及 `:ffi :js` / `js-cast Fn` 的返回值位置（静态报 `E_JS_FFI_CONTRACT`），从而完全保留 `defunion` 的 O(1) 浅层运行期分派不变量。
 
 ## 3. npm ESM 导入、Node `Buffer` 与 `JsString`
 

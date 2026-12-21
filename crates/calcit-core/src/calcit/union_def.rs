@@ -58,6 +58,25 @@ impl CalcitUnionDef {
       _ => self.name == other.name,
     }
   }
+
+  /// Whether this union is a JS host input union (`defexternal-union`,
+  /// carrying `:ffi {:kind :external-union}`).
+  pub fn is_external_union(&self) -> bool {
+    let Some((ns, def)) = self.definition_ref().and_then(|reference| reference.rsplit_once('/')) else {
+      return false;
+    };
+    crate::program::lookup_def_ffi(ns, def).is_some_and(|ffi| crate::snapshot::ffi_metadata_is_external_union(&ffi))
+  }
+
+  /// Target declared on this `defexternal-union` (`:browser` or `:node`), if any.
+  pub fn external_target(&self) -> Option<crate::snapshot::SnapshotTarget> {
+    let (ns, def) = self.definition_ref()?.rsplit_once('/')?;
+    let ffi = crate::program::lookup_def_ffi(ns, def)?;
+    if !crate::snapshot::ffi_metadata_is_external_union(&ffi) {
+      return None;
+    }
+    crate::snapshot::parse_ffi_target(&ffi).ok().flatten()
+  }
 }
 
 /// The runtime kind that tells union members apart. Each kind may appear at
@@ -146,6 +165,9 @@ impl CalcitUnionDef {
   }
 
   fn checked_members_impl(&self, require_complete: bool) -> Result<Vec<UnionMember>, String> {
+    if self.is_external_union() {
+      return self.checked_external_members_impl(require_complete);
+    }
     let mut visiting = vec![self.display_name()];
     let members = self.collect_members(&mut visiting, None)?;
     if require_complete && members.len() < 2 {
@@ -174,6 +196,147 @@ impl CalcitUnionDef {
     Ok(members)
   }
 
+  fn checked_external_members_impl(&self, require_complete: bool) -> Result<Vec<UnionMember>, String> {
+    use crate::snapshot::SnapshotTarget;
+    let union_name = self.display_name();
+    let declared_target = self.external_target();
+    if let Some(target @ (SnapshotTarget::Native | SnapshotTarget::Wasm)) = declared_target {
+      return Err(format!(
+        "defexternal-union {union_name} only supports `:browser` or `:node` targets, got `{}`",
+        target.as_str()
+      ));
+    }
+    let mut visiting = vec![union_name.clone()];
+    let mut effective_target = declared_target;
+    let raw_members = self.collect_external_members(&mut visiting, None, declared_target, &mut effective_target)?;
+    // Deduplicate flattened host traits while preserving declaration order so
+    // diamond-nested `defexternal-union` hierarchies stay valid.
+    let mut members: Vec<UnionMember> = Vec::with_capacity(raw_members.len());
+    for member in raw_members {
+      if !members.iter().any(|existing| existing.definition == member.definition) {
+        members.push(member);
+      }
+    }
+    if require_complete && members.len() < 2 {
+      return Err(format!("defexternal-union {union_name} needs at least two member types"));
+    }
+    Ok(members)
+  }
+
+  fn collect_external_members(
+    &self,
+    visiting: &mut Vec<String>,
+    fallback_namespace: Option<&str>,
+    expected_target: Option<crate::snapshot::SnapshotTarget>,
+    effective_target: &mut Option<crate::snapshot::SnapshotTarget>,
+  ) -> Result<Vec<UnionMember>, String> {
+    use crate::snapshot::SnapshotTarget;
+    let union_name = self.display_name();
+    let declaring_namespace = self
+      .definition_ref()
+      .and_then(|reference| reference.rsplit_once('/'))
+      .map(|(ns, _)| ns)
+      .or(fallback_namespace);
+    let mut members = vec![];
+    for annotation in self.members() {
+      let annotation = match declaring_namespace {
+        Some(ns) => super::type_refs::qualify_namespace_type_refs(annotation, ns),
+        None => annotation,
+      };
+      if let Some(nested) = annotation.resolve_to_union() {
+        let nested_name = nested.display_name();
+        if !nested.is_external_union() {
+          return Err(format!(
+            "defexternal-union {union_name} member `{}` is a regular `defunion`, not a `defexternal` host trait or `defexternal-union`",
+            annotation.to_brief_string()
+          ));
+        }
+        if visiting.contains(&nested_name) {
+          return Err(format!(
+            "defexternal-union {union_name} lists {nested_name} as a member, which forms a cycle"
+          ));
+        }
+        let nested_target = nested.external_target();
+        if let Some(target @ (SnapshotTarget::Native | SnapshotTarget::Wasm)) = nested_target {
+          return Err(format!(
+            "defexternal-union {union_name} member `{nested_name}` targets `{}`, but `defexternal-union` only supports `:browser` or `:node`",
+            target.as_str()
+          ));
+        }
+        if let (Some(expected), Some(actual)) = (expected_target, nested_target)
+          && actual != expected
+        {
+          return Err(format!(
+            "defexternal-union {union_name} targets `{}`, but member `{nested_name}` targets `{}`",
+            expected.as_str(),
+            actual.as_str()
+          ));
+        }
+        if let Some(actual) = nested_target {
+          if let Some(prev) = *effective_target
+            && prev != actual
+          {
+            return Err(format!(
+              "defexternal-union {union_name} mixes incompatible member targets `{}` and `{}`",
+              prev.as_str(),
+              actual.as_str()
+            ));
+          }
+          *effective_target = Some(actual);
+        }
+        visiting.push(nested_name);
+        let child_expected = expected_target.or(nested_target);
+        members.extend(nested.collect_external_members(visiting, declaring_namespace, child_expected, effective_target)?);
+        visiting.pop();
+        continue;
+      }
+      if let Some((trait_def, (ns, def))) = annotation.resolve_to_external_object_trait_with_ref() {
+        let reference: Arc<str> = trait_def.definition_ref.clone().unwrap_or_else(|| Arc::from(format!("{ns}/{def}")));
+        let member_target =
+          crate::program::lookup_def_ffi(&ns, &def).and_then(|ffi| crate::snapshot::parse_ffi_target(&ffi).ok().flatten());
+        if let Some(target @ (SnapshotTarget::Native | SnapshotTarget::Wasm)) = member_target {
+          return Err(format!(
+            "defexternal-union {union_name} member `{reference}` targets `{}`, but `defexternal-union` only supports `:browser` or `:node`",
+            target.as_str()
+          ));
+        }
+        if let (Some(expected), Some(actual)) = (expected_target, member_target)
+          && actual != expected
+        {
+          return Err(format!(
+            "defexternal-union {union_name} targets `{}`, but member `{reference}` targets `{}`",
+            expected.as_str(),
+            actual.as_str()
+          ));
+        }
+        if let Some(actual) = member_target {
+          if let Some(prev) = *effective_target
+            && prev != actual
+          {
+            return Err(format!(
+              "defexternal-union {union_name} mixes incompatible member targets `{}` and `{}`",
+              prev.as_str(),
+              actual.as_str()
+            ));
+          }
+          *effective_target = Some(actual);
+        }
+        members.push(UnionMember {
+          annotation: Arc::new(CalcitTypeAnnotation::trait_bound(trait_def)),
+          kind: UnionMemberKind::ExternalObject,
+          pattern_name: short_name(&reference),
+          definition: Some((ns, def)),
+        });
+        continue;
+      }
+      return Err(format!(
+        "defexternal-union {union_name} member `{}` is not allowed: every member must resolve to a `defexternal` host trait or nested `defexternal-union`",
+        annotation.to_brief_string()
+      ));
+    }
+    Ok(members)
+  }
+
   fn collect_members(&self, visiting: &mut Vec<String>, fallback_namespace: Option<&str>) -> Result<Vec<UnionMember>, String> {
     let declaring_namespace = self
       .definition_ref()
@@ -188,6 +351,12 @@ impl CalcitUnionDef {
       };
       if let Some(nested) = annotation.resolve_to_union() {
         let nested_name = nested.display_name();
+        if nested.is_external_union() {
+          return Err(format!(
+            "defunion {} cannot include `defexternal-union` {nested_name} as a member; `defexternal-union` is an input/passthrough-only JS host union that cannot be dispatched by `match`",
+            self.display_name()
+          ));
+        }
         if visiting.contains(&nested_name) {
           return Err(format!(
             "defunion {} lists {nested_name} as a member, which leads back to itself without reaching a value; \

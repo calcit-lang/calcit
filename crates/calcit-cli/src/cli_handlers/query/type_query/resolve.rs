@@ -155,6 +155,7 @@ pub(in super::super) fn is_nominal_type_definition_entry(entry: &snapshot::CodeE
       "defstruct",
       "defenum",
       "defunion",
+      "defexternal-union",
       "&struct-def:new",
       "&enum-def:new",
       "&union-def:new",

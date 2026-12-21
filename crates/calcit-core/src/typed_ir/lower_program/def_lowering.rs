@@ -161,10 +161,12 @@ pub fn lower_definition(
     _ => lower_const_def_with_schema(code, &mut schema, compiled),
   };
 
-  // JS external-object host traits (`:ffi {:backend :js :kind :external-object}`) belong to `:js-ffi`.
-  if matches!(kind, TypedDefKind::TraitDef(_))
-    && program::lookup_def_ffi(ns, name).is_some_and(|ffi| crate::snapshot::ffi_metadata_is_external_object(&ffi))
-  {
+  // JS external-object host traits (`:ffi {:backend :js :kind :external-object}`) and
+  // external host input unions (`:ffi {:backend :js :kind :external-union}`) belong to `:js-ffi`.
+  if program::lookup_def_ffi(ns, name).is_some_and(|ffi| {
+    (matches!(kind, TypedDefKind::TraitDef(_)) && crate::snapshot::ffi_metadata_is_external_object(&ffi))
+      || crate::snapshot::ffi_metadata_is_external_union(&ffi)
+  }) {
     effects.js_ffi = true;
   }
 

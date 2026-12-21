@@ -533,6 +533,7 @@ fn collect<'a>(
                 | "deftrait"
                 | "deftype"
                 | "defexternal"
+                | "defexternal-union"
                 | "defatom"
                 | "defref"
                 | "defwasm-export"
