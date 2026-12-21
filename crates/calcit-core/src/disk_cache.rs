@@ -82,6 +82,14 @@ struct PreprocessCacheRuntime {
 struct ProjectNamespaceFingerprint {
   fingerprint: String,
   closure: HashSet<String>,
+  /// Definitions present in the Snapshot when `fingerprint` was computed.
+  /// Dynamically injected synthetic definitions (such as `&calcit:test:0`) are not
+  /// covered by `fingerprint` and must never be loaded from or persisted to disk.
+  snapshot_defs: HashSet<String>,
+}
+
+fn is_synthetic_runtime_def(def: &str) -> bool {
+  def.starts_with("&calcit:")
 }
 
 struct PreprocessCacheBucket {
@@ -982,11 +990,17 @@ pub fn configure_preprocess_cache_for_snapshot(
       hasher.update(type_slots_fingerprint.as_bytes());
       hasher.update(b"\0");
     }
+    let snapshot_defs = snapshot
+      .files
+      .get(ns)
+      .map(|file| file.defs.keys().cloned().collect())
+      .unwrap_or_default();
     project_ns_fingerprints.insert(
       ns.to_owned(),
       ProjectNamespaceFingerprint {
         fingerprint: hex::encode(hasher.finalize()),
         closure: closure_sorted.into_iter().collect(),
+        snapshot_defs,
       },
     );
   }
@@ -1071,7 +1085,7 @@ pub(crate) fn try_load_cached_def(
   def: &str,
   policy_key: &PreprocessPolicyKey,
 ) -> Option<(program::CompiledDefPayload, Vec<(String, String)>)> {
-  if is_disk_cache_disabled() {
+  if is_disk_cache_disabled() || is_synthetic_runtime_def(def) {
     return None;
   }
 
@@ -1082,6 +1096,9 @@ pub(crate) fn try_load_cached_def(
     }
     let cache_dir = active_preprocess_cache_directory(runtime.cache_dir.as_deref());
     if let Some(ns_fp) = runtime.project_ns_fingerprints.get(ns).cloned() {
+      if !ns_fp.snapshot_defs.contains(def) {
+        return None;
+      }
       let bucket_id = policy_key.project_ns_bucket_id(ns, &ns_fp.fingerprint);
       let bucket_key = (ns.to_owned(), bucket_id.clone());
       let bucket = runtime.project_buckets.entry(bucket_key).or_insert_with(|| PreprocessCacheBucket {
@@ -1132,7 +1149,7 @@ pub(crate) fn try_load_cached_def(
 
 /// Record a cleanly compiled definition (project namespace or external dependency) into the in-memory cache buffer.
 pub(crate) fn record_compiled_def(ns: &str, def: &str, policy_key: &PreprocessPolicyKey, compiled: &program::CompiledDef) {
-  if is_disk_cache_disabled() || compiled.synthesized_impl.is_some() {
+  if is_disk_cache_disabled() || compiled.synthesized_impl.is_some() || is_synthetic_runtime_def(def) {
     return;
   }
 
@@ -1150,6 +1167,9 @@ pub(crate) fn record_compiled_def(ns: &str, def: &str, policy_key: &PreprocessPo
   let key = (ns.to_owned(), def.to_owned());
 
   if let Some(ns_fp) = runtime.project_ns_fingerprints.get(ns).cloned() {
+    if !ns_fp.snapshot_defs.contains(def) {
+      return;
+    }
     let bucket_id = policy_key.project_ns_bucket_id(ns, &ns_fp.fingerprint);
     let bucket_key = (ns.to_owned(), bucket_id.clone());
     let bucket = runtime.project_buckets.entry(bucket_key).or_insert_with(|| PreprocessCacheBucket {
