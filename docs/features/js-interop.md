@@ -278,19 +278,20 @@ defn read-blob-text (blob)
     - **`Number` / `String` / `Bool`**：直接输出 JS 原始值。
     - **`Option<U>`**：当值为 `Option :none` 时**完全省略该键**（既不写 `null` 也不写 `undefined`，满足 WebIDL 可选字典成员语义）；当值为 `Option :some v` 时递归编码 `v` 并写入。
     - **`List<U>`**：转为原生 JS `Array` 并递归编码每个元素。
-    - **`defexternal` / `JsObject` / `JsCallable`**：零拷贝原样透传。
-    - **`JsDictScalar`**：为强类型 Bitflags（`defstruct`）或 Wire Enum（`defenum`）实现 `defimpl T JsDictScalar` 与 `.to-js-scalar`（返回 `JsDictScalarValue`，即 `Number` / `String` / `Bool`），编译期直接派发 `.to-js-scalar` 输出 JS 标量。
+    - **`defexternal` / `defexternal-union` / `JsObject` / `JsCallable`**：零拷贝原样透传。
+    - **闭合的宿主 + 标量 `defunion`**：当普通 `defunion` 的每个成员均为 JS 原始标量（`Number` / `String` / `Bool`）或外部宿主句柄（`defexternal` / `defexternal-union` / `JsObject` / `JsCallable`）时（例如表示 WebGPU `GPUPipelineLayout | "auto"` 的 `defunion PipelineLayoutOption GpuPipelineLayout String`），同样零反射原样透传；若包含 `List`、`Map`、`Fn`、`Dynamic` 或普通 `defstruct`/`defenum`，编译期直接拒绝。
+    - **`JsDictScalar`**：为强类型 Bitflags（`defstruct`）或 Wire Enum（`defenum`）在声明上标注 `(:impls JsDictScalar)` 并实现 `defimpl T JsDictScalar` 与 `.to-js-scalar`（返回 `JsDictScalarValue`，即 `Number` / `String` / `Bool`），编译期直接派发 `.to-js-scalar` 输出 JS 标量；同时支持在 `:tests` 等处直接调用 `.to-js-scalar`。
     - **静态拒绝开放类型**：遇到 `Dynamic`、普通 `Fn`、`Map`、`Set` 或未实现 `JsDictScalar` 的 `defenum` 时在编译期报 `E_JS_FFI_CONTRACT`。
   - `to-js-dict` 严格要求词法 `:features :js-ffi` 与 JS 目标（`:browser` / `:node`），在 `--static-core`、Native 与 WASM/WASI 下静态拒绝。
 
 ```cirru.no-check
-defstruct TextureUsage (:bits Number)
+defstruct TextureUsage (:impls JsDictScalar) (:bits Number)
 defimpl TextureUsage JsDictScalar
   .to-js-scalar $ fn (self)
     fn-type $ Fn TextureUsage (-> Number)
     :bits self
 
-defenum TextureFormat (:rgba8unorm) (:bgra8unorm)
+defenum TextureFormat (:impls JsDictScalar) (:rgba8unorm) (:bgra8unorm)
 defimpl TextureFormat JsDictScalar
   .to-js-scalar $ fn (self)
     fn-type $ Fn TextureFormat (-> String)

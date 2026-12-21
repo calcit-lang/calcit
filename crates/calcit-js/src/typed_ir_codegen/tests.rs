@@ -3878,6 +3878,207 @@ console.log("OK");
 }
 
 #[test]
+fn emits_and_executes_to_js_dict_cross_ns_refer_as_and_host_scalar_union() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-to-js-dict-cross-ns)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.app/main!) (:mode :js) (:reload-fn 'demo.app/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.wgpu $ %{} 'FileEntry
+      :defs $ {}
+        'BufferUsage $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct BufferUsage (:impls JsDictScalar) (:bits Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'BufferUsageScalar $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl BufferUsage JsDictScalar
+            .to-js-scalar $ fn (self)
+              fn-type $ Fn BufferUsage (-> Number)
+              :bits self
+          :examples $ []
+          :schema $ quote ImplDef
+        'GpuDevice $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal GpuDevice (:target :node)
+            :label String
+          :examples $ []
+          :schema $ quote Trait
+        'GpuPipelineLayout $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal GpuPipelineLayout (:target :node)
+            :label String
+          :examples $ []
+          :schema $ quote Trait
+        'GpuBuffer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal GpuBuffer (:target :node)
+            :size Number
+          :examples $ []
+          :schema $ quote Trait
+        'GpuSampler $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal GpuSampler (:target :node)
+            :label String
+          :examples $ []
+          :schema $ quote Trait
+        'BindingResource $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal-union BindingResource (:target :node)
+            GpuBuffer GpuSampler
+          :examples $ []
+          :schema $ quote UnionDef
+        'PipelineLayoutOption $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion PipelineLayoutOption GpuPipelineLayout String
+          :examples $ []
+          :schema $ quote UnionDef
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.wgpu
+    'demo.app $ %{} 'FileEntry
+      :defs $ {}
+        'make-device $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-device () (raise |host)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => ({ label: 'gpu-dev-0' })")
+          :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+        'make-layout $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-layout () (raise |host)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => ({ label: 'custom-layout' })")
+          :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+        'make-buffer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-buffer () (raise |host)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => ({ size: 1024 })")
+          :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+        'PipelineDesc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct PipelineDesc
+            :usage BufferUsage
+            :opt-usage $ Option BufferUsage
+            :device wgpu/GpuDevice
+            :devices $ List wgpu/GpuDevice
+            :resource BindingResource
+            :layout PipelineLayoutOption
+          :examples $ []
+          :schema $ quote StructDef
+        'encode-desc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn encode-desc (desc)
+            fn-type $ Fn PipelineDesc (-> JsObject) (:features :js-ffi)
+            to-js-dict desc
+          :examples $ []
+          :schema $ quote $ Fn PipelineDesc (-> JsObject) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                raw-dev $ make-device
+                raw-layout $ make-layout
+                raw-buf $ make-buffer
+                dev $ js-cast raw-dev wgpu/GpuDevice
+                layout-host $ js-cast raw-layout wgpu/GpuPipelineLayout
+                buf $ js-cast raw-buf wgpu/GpuBuffer
+                d-auto $ PipelineDesc :usage (BufferUsage :bits 64) :opt-usage (Some (BufferUsage :bits 128)) :device dev :devices ([] dev) :resource buf :layout |auto
+                d-host $ PipelineDesc :usage (BufferUsage :bits 16) :opt-usage None :device dev :devices ([]) :resource buf :layout layout-host
+              calcit.js/&js-object :dAuto (encode-desc d-auto) :dHost (encode-desc d-host) :rawDev raw-dev :rawLayout raw-layout :rawBuf raw-buf
+          :examples $ []
+          :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.app
+          :require
+            demo.wgpu :refer $ BufferUsage BindingResource PipelineLayoutOption
+            demo.wgpu :as wgpu
+"#;
+
+  let edn = cirru_edn::parse(snapshot_text).expect("parse cross-ns snapshot");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load cross-ns snapshot");
+  let core = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["demo.wgpu".to_owned(), "demo.app".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for (ns, defs) in [
+    (
+      "demo.wgpu",
+      &[
+        "BufferUsage",
+        "BufferUsageScalar",
+        "GpuDevice",
+        "GpuPipelineLayout",
+        "GpuBuffer",
+        "GpuSampler",
+        "BindingResource",
+        "PipelineLayoutOption",
+      ][..],
+    ),
+    (
+      "demo.app",
+      &["make-device", "make-layout", "make-buffer", "PipelineDesc", "encode-desc", "main!"][..],
+    ),
+  ] {
+    for def in defs {
+      preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default())
+        .unwrap_or_else(|e| panic!("preprocess {ns}/{def} failed: {e}"));
+    }
+  }
+  let project_warnings: Vec<_> = warnings
+    .borrow()
+    .iter()
+    .filter(|w| project_ns.contains(w.location().ns.as_ref()))
+    .cloned()
+    .collect();
+  assert!(project_warnings.is_empty(), "unexpected preprocess warnings: {project_warnings:?}");
+
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let ir = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower cross-ns to Typed Core IR");
+  assert!(
+    audit_typed_js_target_ir(&ir).is_clean_static_core(),
+    "typed JS target audit must accept cross-ns to-js-dict and host-or-scalar defunion"
+  );
+
+  let js = emit_typed_program_to_js(&ir).expect("emit cross-ns to-js-dict typed JS");
+  let encode_ident = super::mangle_qualified_ident("demo.app", "encode-desc");
+  let main_ident = super::mangle_qualified_ident("demo.app", "main!");
+  let encode_fn_js = extract_js_function_block(&js, &format!("export function {encode_ident}("));
+  assert!(
+    !encode_fn_js.contains("$toJsData"),
+    "to-js-dict must not fall back to $toJsData:\n{encode_fn_js}"
+  );
+
+  let driver = format!(
+    r#"
+const {{ dAuto, dHost, rawDev, rawLayout, rawBuf }} = {main_ident}();
+if (dAuto.usage !== 64) throw new Error("expected dAuto.usage === 64, got " + dAuto.usage);
+if (dAuto.optUsage !== 128) throw new Error("expected dAuto.optUsage === 128, got " + dAuto.optUsage);
+if (dAuto.device !== rawDev) throw new Error("expected dAuto.device passthrough");
+if (!Array.isArray(dAuto.devices) || dAuto.devices.length !== 1 || dAuto.devices[0] !== rawDev) {{
+  throw new Error("expected dAuto.devices passthrough");
+}}
+if (dAuto.resource !== rawBuf) throw new Error("expected dAuto.resource passthrough");
+if (dAuto.layout !== "auto") throw new Error("expected dAuto.layout === 'auto', got " + dAuto.layout);
+if (dHost.usage !== 16) throw new Error("expected dHost.usage === 16, got " + dHost.usage);
+if ("optUsage" in dHost) throw new Error("expected optUsage omitted on None");
+if (dHost.layout !== rawLayout) throw new Error("expected dHost.layout host object passthrough");
+console.log("OK");
+"#
+  );
+  let stdout = run_in_node(&js, &driver).expect("node must be available to verify cross-ns to-js-dict runtime");
+  assert_eq!(stdout, "OK");
+}
+
+#[test]
 fn emits_and_executes_defexternal_union_zero_copy_passthrough() {
   let _guard = program::lock_program_test_state();
   let snapshot_text = r#"{} (:package |typed-ir-defexternal-union-unit)

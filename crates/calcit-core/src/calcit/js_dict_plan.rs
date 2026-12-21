@@ -165,7 +165,8 @@ impl JsDictPlanBuilder {
   }
 
   fn build_root_struct(&mut self, raw_ty: &CalcitTypeAnnotation, default_ns: &str) -> Result<usize, JsDictEncodeError> {
-    let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&Arc::new(raw_ty.clone()));
+    let qualified = qualify_in_ns(raw_ty, default_ns);
+    let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&qualified);
     if matches!(expanded.as_ref(), CalcitTypeAnnotation::Dynamic) {
       return Err(JsDictEncodeError::new(
         "to-js-dict expects a closed nominal defstruct value, got `Dynamic`; declare an explicit defstruct schema",
@@ -193,14 +194,12 @@ impl JsDictPlanBuilder {
     path: &str,
     under_indirection: bool,
   ) -> Result<usize, JsDictEncodeError> {
-    let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&Arc::new(raw_ty.clone()));
+    let qualified = qualify_in_ns(raw_ty, default_ns);
+    let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&qualified);
     let ty = expanded.as_ref();
 
     // 1. JS primitives
-    if matches!(
-      ty,
-      CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) | CalcitTypeAnnotation::String | CalcitTypeAnnotation::Bool
-    ) {
+    if is_js_primitive(ty) {
       return Ok(self.push_node(JsDictEncodeNode::Primitive));
     }
 
@@ -211,6 +210,39 @@ impl JsDictPlanBuilder {
       || is_external_union_type(ty, default_ns)
     {
       return Ok(self.push_node(JsDictEncodeNode::Passthrough));
+    }
+
+    // 2b. Closed host-or-scalar regular `defunion` (e.g. `GPUPipelineLayout | "auto"`):
+    //     zero-copy passthrough when every member is a JS primitive or external host.
+    if let Some(union_def) = resolve_union(ty, default_ns) {
+      let union_ns = union_def
+        .definition_ref()
+        .and_then(|r| r.rsplit_once('/'))
+        .map(|(ns, _)| ns)
+        .unwrap_or(default_ns);
+      match union_def.checked_members() {
+        Ok(members) if !members.is_empty() && members.iter().all(|m| is_js_passthrough_member(m.annotation.as_ref(), union_ns)) => {
+          return Ok(self.push_node(JsDictEncodeNode::Passthrough));
+        }
+        Ok(members) => {
+          let bad: Vec<String> = members
+            .iter()
+            .filter(|m| !is_js_passthrough_member(m.annotation.as_ref(), union_ns))
+            .map(|m| m.annotation.to_brief_string())
+            .collect();
+          return Err(JsDictEncodeError::new(format!(
+            "to-js-dict field `{path}` has defunion `{}` with unsupported member(s) `{}`; closed defunion fields in to-js-dict only allow JS primitives (`Number`, `String`, `Bool`) and external hosts (`defexternal`, `defexternal-union`, `JsObject`, `JsCallable`)",
+            raw_ty.to_brief_string(),
+            bad.join(", ")
+          )));
+        }
+        Err(err) => {
+          return Err(JsDictEncodeError::new(format!(
+            "to-js-dict field `{path}` has invalid defunion `{}`: {err}",
+            raw_ty.to_brief_string()
+          )));
+        }
+      }
     }
 
     // 3. List<U> -> native JS Array
@@ -396,6 +428,61 @@ fn is_opaque_core_js_struct(s: &CalcitStructDef) -> bool {
   )
 }
 
+fn qualify_in_ns(raw_ty: &CalcitTypeAnnotation, default_ns: &str) -> Arc<CalcitTypeAnnotation> {
+  let arc = Arc::new(raw_ty.clone());
+  if default_ns.is_empty() {
+    arc
+  } else {
+    super::type_refs::qualify_namespace_type_refs(arc, default_ns)
+  }
+}
+
+fn qualify_type_name(name: &str, default_ns: &str) -> Arc<str> {
+  let trimmed = name.trim_start_matches('\'');
+  if !default_ns.is_empty()
+    && let Some((ns, def)) = program::resolve_type_name_in_ns(default_ns, trimmed)
+  {
+    return Arc::from(format!("{ns}/{def}"));
+  }
+  if trimmed.contains('/') || default_ns.is_empty() {
+    Arc::from(trimmed)
+  } else {
+    Arc::from(format!("{default_ns}/{trimmed}"))
+  }
+}
+
+fn is_js_primitive(ty: &CalcitTypeAnnotation) -> bool {
+  matches!(
+    ty,
+    CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) | CalcitTypeAnnotation::String | CalcitTypeAnnotation::Bool
+  )
+}
+
+fn is_js_passthrough_member(ty: &CalcitTypeAnnotation, default_ns: &str) -> bool {
+  let qualified = qualify_in_ns(ty, default_ns);
+  let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&qualified);
+  let member_ty = expanded.as_ref();
+  is_js_primitive(member_ty)
+    || matches!(member_ty, CalcitTypeAnnotation::JsObject)
+    || is_core_js_callable(member_ty)
+    || is_external_object_type(member_ty, default_ns)
+    || is_external_union_type(member_ty, default_ns)
+}
+
+fn resolve_union(ty: &CalcitTypeAnnotation, default_ns: &str) -> Option<Arc<crate::calcit::CalcitUnionDef>> {
+  match ty {
+    CalcitTypeAnnotation::Union(u) => Some(u.clone()),
+    CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
+      if let Some(u) = ty.resolve_to_union() {
+        return Some(u);
+      }
+      let qualified_name = qualify_type_name(name, default_ns);
+      CalcitTypeAnnotation::TypeRef(qualified_name, Arc::new(vec![])).resolve_to_union()
+    }
+    _ => ty.resolve_to_union(),
+  }
+}
+
 fn is_external_object_type(ty: &CalcitTypeAnnotation, default_ns: &str) -> bool {
   match ty {
     CalcitTypeAnnotation::TraitSet(traits) if !traits.is_empty() => traits.iter().all(|t| {
@@ -409,12 +496,7 @@ fn is_external_object_type(ty: &CalcitTypeAnnotation, default_ns: &str) -> bool 
       if ty.resolve_to_external_object_trait_with_ref().is_some() {
         return true;
       }
-      let trimmed = name.trim_start_matches('\'');
-      let qualified_name: Arc<str> = if trimmed.contains('/') || default_ns.is_empty() {
-        Arc::from(trimmed)
-      } else {
-        Arc::from(format!("{default_ns}/{trimmed}"))
-      };
+      let qualified_name = qualify_type_name(name, default_ns);
       CalcitTypeAnnotation::TypeRef(qualified_name, Arc::new(vec![]))
         .resolve_to_external_object_trait_with_ref()
         .is_some()
@@ -430,12 +512,7 @@ fn is_external_union_type(ty: &CalcitTypeAnnotation, default_ns: &str) -> bool {
       if ty.resolve_to_union().is_some_and(|u| u.is_external_union()) {
         return true;
       }
-      let trimmed = name.trim_start_matches('\'');
-      let qualified_name: Arc<str> = if trimmed.contains('/') || default_ns.is_empty() {
-        Arc::from(trimmed)
-      } else {
-        Arc::from(format!("{default_ns}/{trimmed}"))
-      };
+      let qualified_name = qualify_type_name(name, default_ns);
       CalcitTypeAnnotation::TypeRef(qualified_name, Arc::new(vec![]))
         .resolve_to_union()
         .is_some_and(|u| u.is_external_union())
@@ -477,12 +554,7 @@ fn resolve_struct_with_args(
       if let Some(s) = ty.resolve_to_struct() {
         return Some((Arc::new(s), args.to_vec()));
       }
-      let trimmed = name.trim_start_matches('\'');
-      let qualified_name: Arc<str> = if trimmed.contains('/') || default_ns.is_empty() {
-        Arc::from(trimmed)
-      } else {
-        Arc::from(format!("{default_ns}/{trimmed}"))
-      };
+      let qualified_name = qualify_type_name(name, default_ns);
       let qualified = CalcitTypeAnnotation::TypeRef(qualified_name, args.clone());
       if let Some(s) = qualified.resolve_to_struct() {
         return Some((Arc::new(s), args.to_vec()));
@@ -500,12 +572,7 @@ fn resolve_enum_with_args(ty: &CalcitTypeAnnotation, default_ns: &str) -> Option
       if let Some(e) = ty.resolve_to_enum() {
         return Some((Arc::new(e), args.to_vec()));
       }
-      let trimmed = name.trim_start_matches('\'');
-      let qualified_name: Arc<str> = if trimmed.contains('/') || default_ns.is_empty() {
-        Arc::from(trimmed)
-      } else {
-        Arc::from(format!("{default_ns}/{trimmed}"))
-      };
+      let qualified_name = qualify_type_name(name, default_ns);
       let qualified = CalcitTypeAnnotation::TypeRef(qualified_name, args.clone());
       if let Some(e) = qualified.resolve_to_enum() {
         return Some((Arc::new(e), args.to_vec()));
