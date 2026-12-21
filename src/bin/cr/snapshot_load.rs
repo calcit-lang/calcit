@@ -218,6 +218,7 @@ fn load_project_snapshot(
   };
   let mut module_paths = active_entry_modules.clone();
   if cli_args.all_defs
+    || cli_args.include_tests
     || matches!(&cli_args.subcommand, Some(CalcitCommand::Fix(options)) if options.ns.is_none())
     || matches!(
       &cli_args.subcommand,

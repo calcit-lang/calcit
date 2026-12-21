@@ -71,6 +71,9 @@ pub(super) fn print_human(data: &CheckData) {
   if data.include_schemas {
     println!("- include-schemas: true");
   }
+  if data.include_tests {
+    println!("- include-tests: true");
+  }
   println!(
     "- entries: {}",
     data.entries.iter().map(|entry| format!("`{entry}`")).collect::<Vec<_>>().join(", ")
@@ -252,6 +255,7 @@ pub(super) fn compact_check_data(data: &CheckData, failures_only: bool) -> Compa
     failures_only,
     root_cause_only: data.root_cause_only,
     include_schemas: data.include_schemas,
+    include_tests: data.include_tests,
     suppressed_downstream: data.suppressed_downstream,
     entries: data.entries.clone(),
     summary: data.summary.clone(),
@@ -321,6 +325,9 @@ pub(super) fn print_human_compact(data: &CompactCheckData) {
   }
   if data.include_schemas {
     println!("- include-schemas: true");
+  }
+  if data.include_tests {
+    println!("- include-tests: true");
   }
   println!(
     "- entries: {}",

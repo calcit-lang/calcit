@@ -1,3 +1,4 @@
+mod attached_tests;
 mod checker;
 mod graph;
 mod multi_entry;
@@ -8,11 +9,15 @@ mod schema_context;
 mod tests;
 mod types;
 
+use std::collections::HashSet;
+
 use calcit_core::ProgramEntries;
 use calcit_core::calcit::LocatedWarning;
+use calcit_core::snapshot;
 
 use crate::cli_handlers::{StructuredOutputFormat, format_json_value_as_edn};
 
+pub use self::attached_tests::check_attached_tests_plain;
 pub(crate) use self::multi_entry::for_each_typed_ir_entry_context;
 pub use self::reachability::AllDefsScope;
 pub(crate) use self::reachability::{
@@ -20,7 +25,8 @@ pub(crate) use self::reachability::{
   schema_declares_js_ffi_feature,
 };
 
-use self::checker::{JsIsolationContext, advisory_diagnostic, apply_broad_type_errors, run_graph_pass};
+use self::attached_tests::check_attached_tests;
+use self::checker::{JsIsolationContext, advisory_diagnostic, apply_broad_type_errors, push_unique_warning, run_graph_pass};
 use self::graph::reachable_definitions;
 use self::multi_entry::run_multi_entry_all_defs;
 use self::report::{apply_root_cause_filter, compact_check_data, format_compact_diagnostic, print_human, print_human_compact};
@@ -36,10 +42,11 @@ pub fn run(
   failures_only: bool,
   root_cause_only: bool,
   include_schemas: bool,
+  attached_tests_scope: Option<(&snapshot::Snapshot, &HashSet<String>)>,
 ) -> Result<(), String> {
   let format = StructuredOutputFormat::parse(raw_format, "check-only")?;
   let _output_guard = crate::ProgramOutputGuard::new(format != StructuredOutputFormat::Human, false);
-  let (checked_entries, results, advisories) = match all_defs {
+  let (checked_entries, mut results, mut advisories) = match all_defs {
     Some(scope) if scope.has_multiple_targets() => {
       let outcome = run_multi_entry_all_defs(scope)?;
       (outcome.entries, outcome.results, outcome.advisories)
@@ -63,6 +70,14 @@ pub fn run(
       )
     }
   };
+  let include_tests = attached_tests_scope.is_some();
+  if let Some((snapshot, project_namespaces)) = attached_tests_scope {
+    let (test_results, test_advisories) = check_attached_tests(snapshot, project_namespaces, entries)?;
+    results.extend(test_results);
+    for advisory in test_advisories {
+      push_unique_warning(&mut advisories, advisory);
+    }
+  }
   let summary = CheckSummary {
     total: results.len(),
     passed: results.iter().filter(|result| result.status == "passed").count(),
@@ -76,6 +91,7 @@ pub fn run(
     scope: if all_defs.is_some() { "all-defs" } else { "reachable" },
     root_cause_only: false,
     include_schemas: false,
+    include_tests,
     suppressed_downstream: None,
     entries: checked_entries,
     summary,

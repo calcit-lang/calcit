@@ -175,6 +175,9 @@ pub struct EmitJsCommand {
   /// attach deduplicated caller and callee canonical type schemas to diagnostics (requires --check-only --all-defs or --keep-going)
   #[argh(switch)]
   pub include_schemas: bool,
+  /// also statically preprocess and type-check definition-attached :tests blocks (requires --check-only)
+  #[argh(switch)]
+  pub include_tests: bool,
   /// output format for structured check-only diagnostics: human, edn, or json
   #[argh(option)]
   pub format: Option<String>,

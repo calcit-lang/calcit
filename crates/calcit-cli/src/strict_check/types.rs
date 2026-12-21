@@ -75,6 +75,8 @@ pub(super) struct CheckData {
   pub(super) root_cause_only: bool,
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   pub(super) include_schemas: bool,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  pub(super) include_tests: bool,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(super) suppressed_downstream: Option<usize>,
   pub(super) entries: Vec<String>,
@@ -128,6 +130,8 @@ pub(super) struct CompactCheckData {
   pub(super) root_cause_only: bool,
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   pub(super) include_schemas: bool,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  pub(super) include_tests: bool,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(super) suppressed_downstream: Option<usize>,
   pub(super) entries: Vec<String>,

@@ -178,7 +178,7 @@ calcit calcit.cirru js --check-only --all-defs --summary-only --format edn
 calcit calcit.cirru js --check-only --keep-going --root-cause-only --include-schemas --format json
 ```
 
-`calcit <snapshot> js --check-only` 同时支持与直接 `--check-only` 一致的批量诊断与格式化参数：`--all-defs`、`--keep-going`、`--summary-only`、`--failures-only`、`--root-cause-only`、`--include-schemas` 与 `--format human|edn|json`（这些诊断参数均要求同时传入 `--check-only`，未传 `--check-only` 时会明确报错）。
+`calcit <snapshot> js --check-only` 同时支持与直接 `--check-only` 一致的批量诊断与格式化参数：`--all-defs`、`--keep-going`、`--summary-only`、`--failures-only`、`--root-cause-only`、`--include-schemas`、`--include-tests` 与 `--format human|edn|json`（这些诊断参数均要求同时传入 `--check-only`，未传 `--check-only` 时会明确报错）。
 
 **--emit-path**: 指定生成的 JavaScript ES Module 输出目录（默认 `js-out/`）：
 
@@ -295,9 +295,16 @@ envelope，Calcit 自动化优先使用 Cirru EDN，只有 JSON-only consumer �
 
 ```bash
 calcit calcit.cirru --check-only --all-defs
+calcit calcit.cirru --check-only --all-defs --include-tests
 calcit calcit.cirru --check-only --all-defs --format edn
 calcit calcit.cirru --check-only --all-defs --summary-only --format edn
 ```
+
+默认 `--check-only`（含 `--all-defs`）只检查定义本体，不检查挂载在定义上的 `:tests` 代码块。需要一并对项目命名空间中的 `:tests` 代码块做静态预处理与类型检查（例如拦截 `:js` 标签测试里残留的裸 `nil` 字面量 `E_NIL_LITERAL_FORBIDDEN` 或类型失配）时，可附加 `--include-tests`（支持 `--check-only`、`--check-only --keep-going`、`--check-only --all-defs` 与 `js --check-only`，不支持 `--incremental` 与 `--ns`）：
+
+- 每个测试项按其后端标签（`:js` / `:js-only` / `:js-ffi` / `:browser` / `:node` / `:wasm` / `:wasm-only` / `:wasi-only` / `:native` / `:native-only` / `:server`）以及所属定义在多入口 Snapshot 中的归属目标分别在匹配的目标上下文下检查，避免跨端误报。
+- 检查期间生成的合成测试包装定义（`&calcit:check-test:*`）在检查完成后立即清理，且不会写入或污染 `proj-prep` 磁盘预处理缓存。
+- 在 `--keep-going` / `--all-defs` 结构化输出中，测试项以 `<namespace>/<definition>#<test-name>` 形式并入 `definitions` 与 `summary` 计数，并标记 `include_tests: true`（EDN 为 `:include-tests true`）。
 
 大型项目在迁移排错或重跑全量检查时，可在 `--check-only --keep-going` 或 `--check-only --all-defs` 后附加 `--summary-only`（支持 `human`、`edn`、`json`）：它保持相同的退出码与 `summary` 计数（`total`、`passed`、`failed`、`blocked`、`cascaded`），省略已通过的 definition 行，只输出未通过的定义及其诊断码（`code`）、位置路径（`path`）、可行动的诊断说明（`message` 及可选 `hint`）、`blocked_by` 依赖链，以及 advisory note 的位置与说明，从而大幅压缩输出体积；需要查看完整 `expected`/`actual` 或 `provenance` 细节时，去掉 `--summary-only` 重跑，或对目标命名空间单独运行 `--check-only --ns <ns>`。
 

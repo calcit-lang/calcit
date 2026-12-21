@@ -91,6 +91,7 @@ fn compact_check_data_omits_passed_and_keeps_failure_paths_and_blockers() {
     scope: "all-defs",
     root_cause_only: false,
     include_schemas: false,
+    include_tests: false,
     suppressed_downstream: None,
     entries: vec!["app.main/main!".to_owned()],
     summary: CheckSummary {
@@ -179,6 +180,7 @@ fn root_cause_filter_suppresses_downstream_and_groups_repeated_diagnostics() {
     scope: "all-defs",
     root_cause_only: false,
     include_schemas: false,
+    include_tests: false,
     suppressed_downstream: None,
     entries: vec!["app.main/main!".to_owned()],
     summary: CheckSummary {

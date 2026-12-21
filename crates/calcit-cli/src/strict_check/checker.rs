@@ -64,7 +64,7 @@ pub(super) fn push_unique_warning(warnings: &mut Vec<LocatedWarning>, warning: L
   }
 }
 
-fn warning_diagnostic(warning: &LocatedWarning) -> CheckDiagnostic {
+pub(super) fn warning_diagnostic(warning: &LocatedWarning) -> CheckDiagnostic {
   let location = warning.location();
   CheckDiagnostic {
     severity: located_warning_severity(warning),
@@ -103,7 +103,7 @@ pub(super) fn advisory_diagnostic(advisory: &LocatedWarning) -> CheckDiagnostic 
   }
 }
 
-fn error_diagnostic(error: &CalcitErr, fallback: &str) -> CheckDiagnostic {
+pub(super) fn error_diagnostic(error: &CalcitErr, fallback: &str) -> CheckDiagnostic {
   let definition = error
     .location
     .as_ref()
@@ -126,7 +126,7 @@ fn error_diagnostic(error: &CalcitErr, fallback: &str) -> CheckDiagnostic {
   }
 }
 
-fn push_unique_diagnostic(diagnostics: &mut Vec<CheckDiagnostic>, diagnostic: CheckDiagnostic) {
+pub(super) fn push_unique_diagnostic(diagnostics: &mut Vec<CheckDiagnostic>, diagnostic: CheckDiagnostic) {
   if !diagnostics.iter().any(|item| {
     item.severity == diagnostic.severity
       && item.code == diagnostic.code

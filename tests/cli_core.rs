@@ -1,5 +1,7 @@
 #[path = "cli_core/call_stack_renderer.rs"]
 mod call_stack_renderer;
+#[path = "cli_core/check_only_include_tests_cli.rs"]
+mod check_only_include_tests_cli;
 #[path = "cli_core/cirru_parse_edn_cli.rs"]
 mod cirru_parse_edn_cli;
 #[path = "cli_core/cli_stdout.rs"]
