@@ -1,6 +1,7 @@
-//! Disk-backed incremental cache for unchanged external dependency modules.
+//! Disk-backed incremental cache for unchanged external dependency modules
+//! and unchanged project namespaces.
 //!
-//! Two complementary binary (`rmp-serde`) cache layers live under `<project>/.calcit/cache/`
+//! Three complementary binary (`rmp-serde`) cache layers live under `<project>/.calcit/cache/`
 //! (or `CALCIT_CACHE_DIR`, disabled when `CALCIT_NO_DISK_CACHE=1`):
 //!
 //! 1. **Module Snapshot Cache** (`mod-snap-<key>.rmp`): caches parsed, schema-validated
@@ -10,12 +11,17 @@
 //!    warning-free [`program::CompiledDef`] payloads for definitions in unchanged external
 //!    dependency namespaces, keyed by compiler ABI fingerprint, external dependency content
 //!    hashes, and every active compilation/policy flag.
+//! 3. **Project Namespace Preprocess Cache** (`proj-prep-<key>.rmp`): caches clean, verified,
+//!    warning-free, advisory-free [`program::CompiledDef`] payloads per project namespace,
+//!    keyed by compiler ABI fingerprint, the namespace's own content hash, its deterministic
+//!    transitive dependency closure hash (handling cycles), active entry `:type-slots`, and
+//!    every active compilation/policy flag.
 //!
 //! All disk writes are atomic (staging file in the same directory + `fs::rename`), and any
 //! missing, stale, unreadable, or corrupt cache file silently falls back to cold compilation
 //! without affecting CLI output or exit codes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -59,10 +65,23 @@ static LOADED_MODULE_SOURCE_HASHES: LazyLock<RwLock<HashMap<String, BTreeMap<Str
 struct PreprocessCacheRuntime {
   /// External dependency content fingerprint + entry type-slot fingerprint.
   external_deps_fingerprint: Option<String>,
+  /// Per-project-namespace deterministic fingerprint (own content + transitive dependency closure + type-slots).
+  project_ns_fingerprints: HashMap<String, ProjectNamespaceFingerprint>,
+  /// Namespaces that encountered any error, warning, advisory, or side effect during this run
+  /// and therefore must not be persisted to disk.
+  tainted_namespaces: HashSet<String>,
   /// Optional cache directory override (defaults to `<active-project>/.calcit/cache/`).
   cache_dir: Option<PathBuf>,
-  /// Loaded or newly populated entries keyed by full policy hash.
+  /// Loaded or newly populated external dependency entries keyed by full policy hash.
   buckets: HashMap<String, PreprocessCacheBucket>,
+  /// Loaded or newly populated per-project-namespace entries keyed by `(ns, bucket_id)`.
+  project_buckets: HashMap<(String, String), PreprocessCacheBucket>,
+}
+
+#[derive(Clone)]
+struct ProjectNamespaceFingerprint {
+  fingerprint: String,
+  closure: HashSet<String>,
 }
 
 struct PreprocessCacheBucket {
@@ -114,7 +133,7 @@ pub fn compiler_fingerprint() -> &'static str {
     .as_str()
 }
 
-fn cache_directory_for_base(base_dir: &Path) -> PathBuf {
+pub fn cache_directory_for_base(base_dir: &Path) -> PathBuf {
   if let Ok(override_dir) = std::env::var(DISK_CACHE_DIR_ENV) {
     let trimmed = override_dir.trim();
     if !trimmed.is_empty() {
@@ -413,16 +432,17 @@ pub(crate) fn store_cached_module_snapshot(
 }
 
 // ---------------------------------------------------------------------------
-// Layer 2: External Dependency Module Preprocess Disk Cache
+// Layer 2 & 3: External Dependency & Project Namespace Preprocess Disk Cache
 // ---------------------------------------------------------------------------
 
-/// Captures every compiler and policy flag that can influence preprocessing of an
-/// external dependency definition. Any change yields a distinct cache bucket key.
+/// Captures every compiler and policy flag that can influence preprocessing of a
+/// definition. Any change yields a distinct cache bucket key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreprocessPolicyKey {
   pub strict_types: bool,
   pub static_core_mode: bool,
   pub require_assertion_proof: bool,
+  pub single_pass_proof_mode: bool,
   pub deny_migration_warnings: bool,
   pub active_entry_target: Option<snapshot::SnapshotTarget>,
   pub active_feature_policy: BTreeMap<String, snapshot::FeaturePolicy>,
@@ -431,17 +451,12 @@ pub(crate) struct PreprocessPolicyKey {
 }
 
 impl PreprocessPolicyKey {
-  fn cache_bucket_id(&self, external_deps_fingerprint: &str) -> String {
-    let mut hasher = Md5::new();
-    hasher.update(PREPROCESS_CACHE_FORMAT_VERSION.to_le_bytes());
-    hasher.update(compiler_fingerprint().as_bytes());
-    hasher.update(b"\0");
-    hasher.update(external_deps_fingerprint.as_bytes());
-    hasher.update(b"\0");
+  fn hash_policy_fields(&self, hasher: &mut Md5) {
     hasher.update([
       u8::from(self.strict_types),
       u8::from(self.static_core_mode),
       u8::from(self.require_assertion_proof),
+      u8::from(self.single_pass_proof_mode),
       u8::from(self.deny_migration_warnings),
       u8::from(self.perceus_ref_safe_mode),
       match self.cli_running_mode {
@@ -463,12 +478,36 @@ impl PreprocessPolicyKey {
       hasher.update(policy.as_str().as_bytes());
       hasher.update(b"\0");
     }
+  }
+
+  fn cache_bucket_id(&self, external_deps_fingerprint: &str) -> String {
+    let mut hasher = Md5::new();
+    hasher.update(PREPROCESS_CACHE_FORMAT_VERSION.to_le_bytes());
+    hasher.update(compiler_fingerprint().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(external_deps_fingerprint.as_bytes());
+    hasher.update(b"\0");
+    self.hash_policy_fields(&mut hasher);
+    let digest = hex::encode(hasher.finalize());
+    digest[..24].to_owned()
+  }
+
+  fn project_ns_bucket_id(&self, ns: &str, ns_fingerprint: &str) -> String {
+    let mut hasher = Md5::new();
+    hasher.update(PREPROCESS_CACHE_FORMAT_VERSION.to_le_bytes());
+    hasher.update(compiler_fingerprint().as_bytes());
+    hasher.update(b"\0proj-ns\0");
+    hasher.update(ns.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(ns_fingerprint.as_bytes());
+    hasher.update(b"\0");
+    self.hash_policy_fields(&mut hasher);
     let digest = hex::encode(hasher.finalize());
     digest[..24].to_owned()
   }
 }
 
-/// RAII guard that flushes any newly recorded clean external dependency compiled defs to disk.
+/// RAII guard that flushes any newly recorded clean compiled defs to disk.
 pub struct DiskPreprocessCacheFlusher {
   _private: (),
 }
@@ -495,14 +534,267 @@ impl Drop for DiskPreprocessCacheFlusher {
 pub fn reset_preprocess_cache_state() {
   if let Ok(mut runtime) = PREPROCESS_CACHE_RUNTIME.lock() {
     runtime.external_deps_fingerprint = None;
+    runtime.project_ns_fingerprints.clear();
+    runtime.tainted_namespaces.clear();
     runtime.cache_dir = None;
     runtime.buckets.clear();
+    runtime.project_buckets.clear();
   }
 }
 
-/// Compute a deterministic content fingerprint for all external dependency namespaces
-/// (non-project, non-bundled-core) in `snapshot`, plus active entry `:type-slots`
-/// (including the revision of any project-defined type referenced by a slot).
+fn hash_cirru(hasher: &mut Md5, node: &Cirru) {
+  match node {
+    Cirru::Leaf(s) => {
+      hasher.update(b"L");
+      hasher.update((s.len() as u64).to_le_bytes());
+      hasher.update(s.as_bytes());
+    }
+    Cirru::List(xs) => {
+      hasher.update(b"(");
+      hasher.update((xs.len() as u64).to_le_bytes());
+      for child in xs {
+        hash_cirru(hasher, child);
+      }
+      hasher.update(b")");
+    }
+  }
+}
+
+fn hash_code_entry(hasher: &mut Md5, entry: &snapshot::CodeEntry) {
+  hasher.update(b"doc:");
+  hasher.update((entry.doc.len() as u64).to_le_bytes());
+  hasher.update(entry.doc.as_bytes());
+
+  let mut tags: Vec<&str> = entry.tags.iter().map(|t| t.ref_str()).collect();
+  tags.sort_unstable();
+  hasher.update(b"tags:");
+  hasher.update((tags.len() as u64).to_le_bytes());
+  for tag in tags {
+    hasher.update((tag.len() as u64).to_le_bytes());
+    hasher.update(tag.as_bytes());
+  }
+
+  hasher.update(b"schema:");
+  hasher.update([u8::from(snapshot::schema_annotation_is_missing(&entry.schema))]);
+  let schema_str = cirru_edn::format(&snapshot::schema_annotation_to_edn(entry.schema.as_ref()), true).unwrap_or_default();
+  hasher.update((schema_str.len() as u64).to_le_bytes());
+  hasher.update(schema_str.as_bytes());
+
+  hasher.update(b"code:");
+  hash_cirru(hasher, &entry.code);
+
+  hasher.update(b"ffi:");
+  if let Some(ffi) = &entry.ffi {
+    hasher.update([1]);
+    let ffi_str = cirru_edn::format(ffi, true).unwrap_or_default();
+    hasher.update((ffi_str.len() as u64).to_le_bytes());
+    hasher.update(ffi_str.as_bytes());
+  } else {
+    hasher.update([0]);
+  }
+}
+
+fn hash_file_in_snap(file: &snapshot::FileInSnapShot) -> String {
+  let mut hasher = Md5::new();
+  hasher.update(b"ns-content-v1\0");
+  hash_cirru(&mut hasher, &file.ns.code);
+  let mut def_names: Vec<&str> = file.defs.keys().map(String::as_str).collect();
+  def_names.sort_unstable();
+  hasher.update((def_names.len() as u64).to_le_bytes());
+  for def_name in def_names {
+    hasher.update(b"def:");
+    hasher.update((def_name.len() as u64).to_le_bytes());
+    hasher.update(def_name.as_bytes());
+    if let Some(entry) = file.defs.get(def_name) {
+      hash_code_entry(&mut hasher, entry);
+    }
+  }
+  hex::encode(hasher.finalize())
+}
+
+fn collect_cirru_ns_refs(
+  node: &Cirru,
+  self_ns: &str,
+  all_files: &HashMap<String, snapshot::FileInSnapShot>,
+  out: &mut BTreeSet<String>,
+) {
+  match node {
+    Cirru::Leaf(s) => {
+      if let Some((prefix, _)) = s.split_once('/')
+        && prefix != self_ns
+        && !calcit::is_bundled_core_ns(prefix)
+        && all_files.contains_key(prefix)
+      {
+        out.insert(prefix.to_owned());
+      }
+    }
+    Cirru::List(xs) => {
+      for child in xs {
+        collect_cirru_ns_refs(child, self_ns, all_files, out);
+      }
+    }
+  }
+}
+
+fn maybe_insert_qualified_ns(
+  qualified: &str,
+  self_ns: &str,
+  all_files: &HashMap<String, snapshot::FileInSnapShot>,
+  out: &mut BTreeSet<String>,
+) {
+  if let Some((prefix, _)) = qualified.rsplit_once('/')
+    && prefix != self_ns
+    && !calcit::is_bundled_core_ns(prefix)
+    && all_files.contains_key(prefix)
+  {
+    out.insert(prefix.to_owned());
+  }
+}
+
+fn collect_schema_ns_refs(
+  ty: &CalcitTypeAnnotation,
+  self_ns: &str,
+  all_files: &HashMap<String, snapshot::FileInSnapShot>,
+  out: &mut BTreeSet<String>,
+) {
+  match ty {
+    CalcitTypeAnnotation::TypeRef(name, args) => {
+      maybe_insert_qualified_ns(name, self_ns, all_files, out);
+      for arg in args.iter() {
+        collect_schema_ns_refs(arg, self_ns, all_files, out);
+      }
+    }
+    CalcitTypeAnnotation::Struct(def, args) => {
+      if let Some(def_ref) = &def.definition_ref {
+        maybe_insert_qualified_ns(def_ref, self_ns, all_files, out);
+      }
+      for arg in args.iter() {
+        collect_schema_ns_refs(arg, self_ns, all_files, out);
+      }
+    }
+    CalcitTypeAnnotation::Enum(def, args) => {
+      if let Some(def_ref) = def.definition_ref() {
+        maybe_insert_qualified_ns(def_ref, self_ns, all_files, out);
+      }
+      for arg in args.iter() {
+        collect_schema_ns_refs(arg, self_ns, all_files, out);
+      }
+    }
+    CalcitTypeAnnotation::StructDef(def) => {
+      if let Some(def_ref) = &def.definition_ref {
+        maybe_insert_qualified_ns(def_ref, self_ns, all_files, out);
+      }
+    }
+    CalcitTypeAnnotation::EnumDef(def) => {
+      if let Some(def_ref) = def.definition_ref() {
+        maybe_insert_qualified_ns(def_ref, self_ns, all_files, out);
+      }
+    }
+    CalcitTypeAnnotation::Union(def) => {
+      if let Some(def_ref) = def.definition_ref() {
+        maybe_insert_qualified_ns(def_ref, self_ns, all_files, out);
+      }
+    }
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::BufList(inner)
+    | CalcitTypeAnnotation::Variadic(inner)
+    | CalcitTypeAnnotation::Nullable(inner) => {
+      collect_schema_ns_refs(inner, self_ns, all_files, out);
+    }
+    CalcitTypeAnnotation::Tuple(items) => {
+      for item in items.iter() {
+        collect_schema_ns_refs(item, self_ns, all_files, out);
+      }
+    }
+    CalcitTypeAnnotation::Map(k, v) => {
+      collect_schema_ns_refs(k, self_ns, all_files, out);
+      collect_schema_ns_refs(v, self_ns, all_files, out);
+    }
+    CalcitTypeAnnotation::Fn(fn_annot) => {
+      for arg in &fn_annot.arg_types {
+        collect_schema_ns_refs(arg, self_ns, all_files, out);
+      }
+      collect_schema_ns_refs(&fn_annot.return_type, self_ns, all_files, out);
+      if let Some(rest) = &fn_annot.rest_type {
+        collect_schema_ns_refs(rest, self_ns, all_files, out);
+      }
+      if let Some(guard) = &fn_annot.guard {
+        collect_schema_ns_refs(guard, self_ns, all_files, out);
+      }
+      for case in fn_annot.cases.iter() {
+        for arg in &case.arg_types {
+          collect_schema_ns_refs(arg, self_ns, all_files, out);
+        }
+        collect_schema_ns_refs(&case.return_type, self_ns, all_files, out);
+      }
+    }
+    CalcitTypeAnnotation::AssocType(base, _, args) => {
+      collect_schema_ns_refs(base, self_ns, all_files, out);
+      for arg in args.iter() {
+        collect_schema_ns_refs(arg, self_ns, all_files, out);
+      }
+    }
+    CalcitTypeAnnotation::TraitDef(tr) | CalcitTypeAnnotation::DynTrait(tr) => {
+      if let Some(def_ref) = &tr.definition_ref {
+        maybe_insert_qualified_ns(def_ref, self_ns, all_files, out);
+      }
+    }
+    CalcitTypeAnnotation::TraitSet(traits) => {
+      for tr in traits.iter() {
+        if let Some(def_ref) = &tr.definition_ref {
+          maybe_insert_qualified_ns(def_ref, self_ns, all_files, out);
+        }
+      }
+    }
+    _ => {}
+  }
+}
+
+fn extract_direct_ns_deps(
+  ns: &str,
+  file: &snapshot::FileInSnapShot,
+  all_files: &HashMap<String, snapshot::FileInSnapShot>,
+) -> BTreeSet<String> {
+  let mut deps = BTreeSet::new();
+  if let Ok(import_map) = program::extract_import_map(&file.ns.code, ns) {
+    for rule in import_map.values() {
+      let target = match rule.as_ref() {
+        program::ImportRule::NsAs(t) | program::ImportRule::NsReferDef(t, _) | program::ImportRule::NsDefault(t) => t.as_ref(),
+      };
+      if target != ns && !calcit::is_bundled_core_ns(target) && all_files.contains_key(target) {
+        deps.insert(target.to_owned());
+      }
+    }
+  }
+  for entry in file.defs.values() {
+    collect_cirru_ns_refs(&entry.code, ns, all_files, &mut deps);
+    collect_schema_ns_refs(entry.schema.as_ref(), ns, all_files, &mut deps);
+  }
+  deps
+}
+
+fn transitive_ns_closure(start: &str, direct_deps: &HashMap<&str, BTreeSet<String>>) -> BTreeSet<String> {
+  let mut visited = BTreeSet::new();
+  let mut queue = VecDeque::new();
+  visited.insert(start.to_owned());
+  queue.push_back(start.to_owned());
+  while let Some(curr) = queue.pop_front() {
+    if let Some(deps) = direct_deps.get(curr.as_str()) {
+      for dep in deps {
+        if visited.insert(dep.clone()) {
+          queue.push_back(dep.clone());
+        }
+      }
+    }
+  }
+  visited
+}
+
+/// Compute deterministic content fingerprints for external dependency namespaces
+/// and per-namespace transitive dependency closure fingerprints for project namespaces
+/// in `snapshot`, incorporating active entry `:type-slots`.
 pub fn configure_preprocess_cache_for_snapshot(
   snapshot: &snapshot::Snapshot,
   project_namespaces: &HashSet<String>,
@@ -513,106 +805,199 @@ pub fn configure_preprocess_cache_for_snapshot(
     return;
   }
 
-  let mut external_namespaces: Vec<&str> = snapshot
-    .files
-    .keys()
-    .map(String::as_str)
-    .filter(|ns| !calcit::is_bundled_core_ns(ns) && !project_namespaces.contains(*ns))
-    .collect();
+  let mut external_namespaces: Vec<&str> = Vec::new();
+  let mut project_ns_list: Vec<&str> = Vec::new();
+  for ns in snapshot.files.keys() {
+    let ns_str = ns.as_str();
+    if ns_str.ends_with(".$meta") || calcit::is_bundled_core_ns(ns_str) {
+      continue;
+    }
+    if project_namespaces.contains(ns_str) {
+      project_ns_list.push(ns_str);
+    } else {
+      external_namespaces.push(ns_str);
+    }
+  }
   external_namespaces.sort_unstable();
+  project_ns_list.sort_unstable();
 
-  if external_namespaces.is_empty() {
+  if external_namespaces.is_empty() && project_ns_list.is_empty() {
     reset_preprocess_cache_state();
     return;
   }
 
-  let mut hasher = Md5::new();
-  hasher.update(b"ext-deps-v1\0");
-
-  // Prefer raw file hashes collected during module loading when every external namespace
-  // has recorded file hashes; otherwise hash each external namespace's definitions directly.
   let loaded_hashes = LOADED_MODULE_SOURCE_HASHES.read().ok();
-  let mut all_covered = loaded_hashes.is_some();
-  let mut unique_file_hashes: BTreeMap<String, String> = BTreeMap::new();
-  if let Some(ref map) = loaded_hashes {
-    for ns in &external_namespaces {
-      if let Some(files) = map.get(*ns) {
-        for (path, hash) in files {
-          unique_file_hashes.insert(path.clone(), hash.clone());
-        }
-      } else {
-        all_covered = false;
-        break;
-      }
+
+  // Compute own content hashes and direct dependency edges for all namespaces needed by
+  // project namespace transitive closures (or type-slot targets).
+  let mut own_hashes: HashMap<&str, String> = HashMap::with_capacity(external_namespaces.len() + project_ns_list.len());
+  let mut direct_deps: HashMap<&str, BTreeSet<String>> = HashMap::with_capacity(external_namespaces.len() + project_ns_list.len());
+
+  for &ns in &project_ns_list {
+    if let Some(file) = snapshot.files.get(ns) {
+      own_hashes.insert(ns, hash_file_in_snap(file));
+      direct_deps.insert(ns, extract_direct_ns_deps(ns, file, &snapshot.files));
     }
   }
 
-  // Always include the sorted list of external namespace names so namespace additions/removals
-  // cannot collide even if file sets overlap.
-  for ns in &external_namespaces {
-    hasher.update(b"ns:");
-    hasher.update(ns.as_bytes());
-    hasher.update(b"\0");
-  }
-
-  if all_covered && !unique_file_hashes.is_empty() {
-    hasher.update(b"by-file-hash\0");
-    for (path, hash) in &unique_file_hashes {
-      hasher.update(path.as_bytes());
-      hasher.update(b"=");
-      hasher.update(hash.as_bytes());
-      hasher.update(b"\0");
-    }
-  } else {
-    hasher.update(b"by-def-rev\0");
-    for ns in &external_namespaces {
-      if let Some(file) = snapshot.files.get(*ns) {
-        let ns_bytes = rmp_serde::to_vec(&file.ns.code).unwrap_or_default();
-        hasher.update(ns_bytes);
-        hasher.update(b"\0");
-        let mut def_names: Vec<&str> = file.defs.keys().map(String::as_str).collect();
-        def_names.sort_unstable();
-        for def_name in def_names {
-          hasher.update(def_name.as_bytes());
-          hasher.update(b"=");
-          if let Some(entry) = file.defs.get(def_name) {
-            let rev = snapshot::definition_revision(entry).unwrap_or_default();
-            hasher.update(rev.as_bytes());
-          }
+  if !project_ns_list.is_empty() {
+    for &ns in &external_namespaces {
+      if let Some(file) = snapshot.files.get(ns) {
+        let own_hash = if let Some(ref map) = loaded_hashes
+          && let Some(files) = map.get(ns)
+          && !files.is_empty()
+        {
+          let mut hasher = Md5::new();
+          hasher.update(b"ext-ns-files-v1\0");
+          hasher.update(ns.as_bytes());
           hasher.update(b"\0");
-        }
+          for (path, hash) in files {
+            hasher.update(path.as_bytes());
+            hasher.update(b"=");
+            hasher.update(hash.as_bytes());
+            hasher.update(b"\0");
+          }
+          hex::encode(hasher.finalize())
+        } else {
+          hash_file_in_snap(file)
+        };
+        own_hashes.insert(ns, own_hash);
+        direct_deps.insert(ns, extract_direct_ns_deps(ns, file, &snapshot.files));
       }
     }
   }
 
-  // Include active entry `:type-slots` and the revision of any bound project type so
-  // changing a slot binding or its target definition invalidates cached dependency defs.
-  if let Ok(entry) = snapshot.active_entry()
+  // Compute active entry `:type-slots` fingerprint (covering slot targets and their transitive closures).
+  let type_slots_fingerprint = if let Ok(entry) = snapshot.active_entry()
     && !entry.type_slots.is_empty()
   {
     let mut slots: Vec<(&String, &String)> = entry.type_slots.iter().collect();
     slots.sort_unstable();
-    hasher.update(b"type-slots\0");
+    let mut hasher = Md5::new();
+    hasher.update(b"type-slots-v2\0");
     for (slot, target) in slots {
       hasher.update(slot.as_bytes());
       hasher.update(b"->");
       hasher.update(target.as_bytes());
-      if let Some((target_ns, target_def)) = target.rsplit_once('/')
-        && let Some(def_entry) = snapshot.files.get(target_ns).and_then(|file| file.defs.get(target_def))
-      {
-        hasher.update(b"@");
-        let rev = snapshot::definition_revision(def_entry).unwrap_or_default();
-        hasher.update(rev.as_bytes());
+      if let Some((target_ns, target_def)) = target.rsplit_once('/') {
+        if let Some(def_entry) = snapshot.files.get(target_ns).and_then(|file| file.defs.get(target_def)) {
+          hasher.update(b"@");
+          hash_code_entry(&mut hasher, def_entry);
+        }
+        if own_hashes.contains_key(target_ns) {
+          for dep_ns in transitive_ns_closure(target_ns, &direct_deps) {
+            if let Some(h) = own_hashes.get(dep_ns.as_str()) {
+              hasher.update(b"|");
+              hasher.update(dep_ns.as_bytes());
+              hasher.update(b"=");
+              hasher.update(h.as_bytes());
+            }
+          }
+        }
       }
       hasher.update(b"\0");
     }
+    hex::encode(hasher.finalize())
+  } else {
+    String::new()
+  };
+
+  // Compute combined external dependency fingerprint (Layer 2).
+  let external_deps_fingerprint = if !external_namespaces.is_empty() {
+    let mut hasher = Md5::new();
+    hasher.update(b"ext-deps-v1\0");
+
+    let mut all_covered = loaded_hashes.is_some();
+    let mut unique_file_hashes: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(ref map) = loaded_hashes {
+      for ns in &external_namespaces {
+        if let Some(files) = map.get(*ns) {
+          for (path, hash) in files {
+            unique_file_hashes.insert(path.clone(), hash.clone());
+          }
+        } else {
+          all_covered = false;
+          break;
+        }
+      }
+    }
+
+    for ns in &external_namespaces {
+      hasher.update(b"ns:");
+      hasher.update(ns.as_bytes());
+      hasher.update(b"\0");
+    }
+
+    if all_covered && !unique_file_hashes.is_empty() {
+      hasher.update(b"by-file-hash\0");
+      for (path, hash) in &unique_file_hashes {
+        hasher.update(path.as_bytes());
+        hasher.update(b"=");
+        hasher.update(hash.as_bytes());
+        hasher.update(b"\0");
+      }
+    } else {
+      hasher.update(b"by-def-rev\0");
+      for ns in &external_namespaces {
+        if let Some(h) = own_hashes.get(*ns) {
+          hasher.update(h.as_bytes());
+          hasher.update(b"\0");
+        } else if let Some(file) = snapshot.files.get(*ns) {
+          hasher.update(hash_file_in_snap(file).as_bytes());
+          hasher.update(b"\0");
+        }
+      }
+    }
+
+    if !type_slots_fingerprint.is_empty() {
+      hasher.update(b"type-slots:");
+      hasher.update(type_slots_fingerprint.as_bytes());
+      hasher.update(b"\0");
+    }
+
+    Some(hex::encode(hasher.finalize()))
+  } else {
+    None
+  };
+
+  // Compute per-project-namespace transitive closure fingerprints (Layer 3).
+  let mut project_ns_fingerprints: HashMap<String, ProjectNamespaceFingerprint> = HashMap::with_capacity(project_ns_list.len());
+  for &ns in &project_ns_list {
+    let closure_sorted = transitive_ns_closure(ns, &direct_deps);
+    let mut hasher = Md5::new();
+    hasher.update(b"proj-ns-closure-v1\0");
+    hasher.update(ns.as_bytes());
+    hasher.update(b"\0");
+    for dep_ns in &closure_sorted {
+      hasher.update(b"u:");
+      hasher.update(dep_ns.as_bytes());
+      hasher.update(b"=");
+      if let Some(h) = own_hashes.get(dep_ns.as_str()) {
+        hasher.update(h.as_bytes());
+      }
+      hasher.update(b"\0");
+    }
+    if !type_slots_fingerprint.is_empty() {
+      hasher.update(b"type-slots:");
+      hasher.update(type_slots_fingerprint.as_bytes());
+      hasher.update(b"\0");
+    }
+    project_ns_fingerprints.insert(
+      ns.to_owned(),
+      ProjectNamespaceFingerprint {
+        fingerprint: hex::encode(hasher.finalize()),
+        closure: closure_sorted.into_iter().collect(),
+      },
+    );
   }
 
-  let fingerprint = hex::encode(hasher.finalize());
   if let Ok(mut runtime) = PREPROCESS_CACHE_RUNTIME.lock() {
-    runtime.external_deps_fingerprint = Some(fingerprint);
+    runtime.external_deps_fingerprint = external_deps_fingerprint;
+    runtime.project_ns_fingerprints = project_ns_fingerprints;
+    runtime.tainted_namespaces.clear();
     runtime.cache_dir = cache_dir_override;
     runtime.buckets.clear();
+    runtime.project_buckets.clear();
   }
 }
 
@@ -628,8 +1013,12 @@ fn preprocess_bucket_filename(bucket_id: &str) -> String {
   format!("dep-prep-{bucket_id}.rmp")
 }
 
-fn load_bucket_from_disk(cache_dir: &Path, bucket_id: &str) -> BTreeMap<(String, String), CachedCompiledDef> {
-  let file_path = cache_dir.join(preprocess_bucket_filename(bucket_id));
+fn project_ns_bucket_filename(bucket_id: &str) -> String {
+  format!("proj-prep-{bucket_id}.rmp")
+}
+
+fn load_bucket_file_from_disk(cache_dir: &Path, filename: &str, bucket_id: &str) -> BTreeMap<(String, String), CachedCompiledDef> {
+  let file_path = cache_dir.join(filename);
   let Ok(bytes) = fs::read(&file_path) else {
     return BTreeMap::new();
   };
@@ -645,7 +1034,34 @@ fn load_bucket_from_disk(cache_dir: &Path, bucket_id: &str) -> BTreeMap<(String,
   parsed.entries
 }
 
-/// Look up a cached preprocessed definition for an external dependency `(ns, def)`.
+fn load_bucket_from_disk(cache_dir: &Path, bucket_id: &str) -> BTreeMap<(String, String), CachedCompiledDef> {
+  load_bucket_file_from_disk(cache_dir, &preprocess_bucket_filename(bucket_id), bucket_id)
+}
+
+/// Mark a namespace as tainted for this compilation run (due to errors, warnings, advisories,
+/// or side effects), preventing any definitions from this namespace from being persisted to disk.
+pub(crate) fn mark_namespace_tainted(ns: &str) {
+  if let Ok(mut runtime) = PREPROCESS_CACHE_RUNTIME.lock() {
+    runtime.tainted_namespaces.insert(ns.to_owned());
+    runtime.project_buckets.retain(|(bucket_ns, _), _| bucket_ns != ns);
+  }
+}
+
+/// Return `true` when `dep_ns` is covered by `ns`'s transitive dependency closure (or bundled core).
+pub(crate) fn is_project_dep_covered(ns: &str, dep_ns: &str) -> bool {
+  if calcit::is_bundled_core_ns(dep_ns) {
+    return true;
+  }
+  let Ok(runtime) = PREPROCESS_CACHE_RUNTIME.lock() else {
+    return false;
+  };
+  runtime
+    .project_ns_fingerprints
+    .get(ns)
+    .is_some_and(|fp| fp.closure.contains(dep_ns))
+}
+
+/// Look up a cached preprocessed definition for `(ns, def)` (either project namespace or external dependency).
 /// Returns the hydrated [`program::CompiledDefPayload`] and its direct dependency `(ns, def)` names.
 pub(crate) fn try_load_cached_def(
   ns: &str,
@@ -658,14 +1074,27 @@ pub(crate) fn try_load_cached_def(
 
   let cached_entry = {
     let mut runtime = PREPROCESS_CACHE_RUNTIME.lock().ok()?;
-    let ext_fp = runtime.external_deps_fingerprint.clone()?;
+    if runtime.tainted_namespaces.contains(ns) {
+      return None;
+    }
     let cache_dir = active_preprocess_cache_directory(runtime.cache_dir.as_deref());
-    let bucket_id = policy_key.cache_bucket_id(&ext_fp);
-    let bucket = runtime.buckets.entry(bucket_id.clone()).or_insert_with(|| PreprocessCacheBucket {
-      entries: load_bucket_from_disk(&cache_dir, &bucket_id),
-      dirty: false,
-    });
-    bucket.entries.get(&(ns.to_owned(), def.to_owned())).cloned()?
+    if let Some(ns_fp) = runtime.project_ns_fingerprints.get(ns).cloned() {
+      let bucket_id = policy_key.project_ns_bucket_id(ns, &ns_fp.fingerprint);
+      let bucket_key = (ns.to_owned(), bucket_id.clone());
+      let bucket = runtime.project_buckets.entry(bucket_key).or_insert_with(|| PreprocessCacheBucket {
+        entries: load_bucket_file_from_disk(&cache_dir, &project_ns_bucket_filename(&bucket_id), &bucket_id),
+        dirty: false,
+      });
+      bucket.entries.get(&(ns.to_owned(), def.to_owned())).cloned()?
+    } else {
+      let ext_fp = runtime.external_deps_fingerprint.clone()?;
+      let bucket_id = policy_key.cache_bucket_id(&ext_fp);
+      let bucket = runtime.buckets.entry(bucket_id.clone()).or_insert_with(|| PreprocessCacheBucket {
+        entries: load_bucket_from_disk(&cache_dir, &bucket_id),
+        dirty: false,
+      });
+      bucket.entries.get(&(ns.to_owned(), def.to_owned())).cloned()?
+    }
   };
 
   let source_code = program::lookup_def_code(ns, def)?;
@@ -698,7 +1127,7 @@ pub(crate) fn try_load_cached_def(
   Some((payload, cached_entry.dep_names))
 }
 
-/// Record a cleanly compiled external dependency definition into the in-memory cache buffer.
+/// Record a cleanly compiled definition (project namespace or external dependency) into the in-memory cache buffer.
 pub(crate) fn record_compiled_def(ns: &str, def: &str, policy_key: &PreprocessPolicyKey, compiled: &program::CompiledDef) {
   if is_disk_cache_disabled() || compiled.synthesized_impl.is_some() {
     return;
@@ -711,23 +1140,37 @@ pub(crate) fn record_compiled_def(ns: &str, def: &str, policy_key: &PreprocessPo
   let Ok(mut runtime) = PREPROCESS_CACHE_RUNTIME.lock() else {
     return;
   };
-  let Some(ext_fp) = runtime.external_deps_fingerprint.clone() else {
+  if runtime.tainted_namespaces.contains(ns) {
     return;
-  };
+  }
   let cache_dir = active_preprocess_cache_directory(runtime.cache_dir.as_deref());
-  let bucket_id = policy_key.cache_bucket_id(&ext_fp);
-  let bucket = runtime.buckets.entry(bucket_id.clone()).or_insert_with(|| PreprocessCacheBucket {
-    entries: load_bucket_from_disk(&cache_dir, &bucket_id),
-    dirty: false,
-  });
   let key = (ns.to_owned(), def.to_owned());
-  if bucket.entries.get(&key) != Some(&cached_entry) {
-    bucket.entries.insert(key, cached_entry);
-    bucket.dirty = true;
+
+  if let Some(ns_fp) = runtime.project_ns_fingerprints.get(ns).cloned() {
+    let bucket_id = policy_key.project_ns_bucket_id(ns, &ns_fp.fingerprint);
+    let bucket_key = (ns.to_owned(), bucket_id.clone());
+    let bucket = runtime.project_buckets.entry(bucket_key).or_insert_with(|| PreprocessCacheBucket {
+      entries: load_bucket_file_from_disk(&cache_dir, &project_ns_bucket_filename(&bucket_id), &bucket_id),
+      dirty: false,
+    });
+    if bucket.entries.get(&key) != Some(&cached_entry) {
+      bucket.entries.insert(key, cached_entry);
+      bucket.dirty = true;
+    }
+  } else if let Some(ext_fp) = runtime.external_deps_fingerprint.clone() {
+    let bucket_id = policy_key.cache_bucket_id(&ext_fp);
+    let bucket = runtime.buckets.entry(bucket_id.clone()).or_insert_with(|| PreprocessCacheBucket {
+      entries: load_bucket_from_disk(&cache_dir, &bucket_id),
+      dirty: false,
+    });
+    if bucket.entries.get(&key) != Some(&cached_entry) {
+      bucket.entries.insert(key, cached_entry);
+      bucket.dirty = true;
+    }
   }
 }
 
-/// Atomically persist all dirty preprocess cache buckets to disk.
+/// Atomically persist all dirty preprocess cache buckets (external deps and clean project namespaces) to disk.
 pub fn flush_preprocess_cache() {
   if is_disk_cache_disabled() {
     return;
@@ -736,10 +1179,11 @@ pub fn flush_preprocess_cache() {
     let Ok(mut runtime) = PREPROCESS_CACHE_RUNTIME.lock() else {
       return;
     };
-    if runtime.external_deps_fingerprint.is_none() {
+    if runtime.external_deps_fingerprint.is_none() && runtime.project_ns_fingerprints.is_empty() {
       return;
     }
     let cache_dir = active_preprocess_cache_directory(runtime.cache_dir.as_deref());
+    let tainted = runtime.tainted_namespaces.clone();
     let mut out = Vec::new();
     for (bucket_id, bucket) in &mut runtime.buckets {
       if !bucket.dirty || bucket.entries.is_empty() {
@@ -749,6 +1193,22 @@ pub fn flush_preprocess_cache() {
       out.push((
         cache_dir.clone(),
         preprocess_bucket_filename(bucket_id),
+        CachedPreprocessBucketFile {
+          format_version: PREPROCESS_CACHE_FORMAT_VERSION,
+          compiler_fingerprint: compiler_fingerprint().to_owned(),
+          bucket_id: bucket_id.clone(),
+          entries: bucket.entries.clone(),
+        },
+      ));
+    }
+    for ((bucket_ns, bucket_id), bucket) in &mut runtime.project_buckets {
+      if !bucket.dirty || bucket.entries.is_empty() || tainted.contains(bucket_ns) {
+        continue;
+      }
+      bucket.dirty = false;
+      out.push((
+        cache_dir.clone(),
+        project_ns_bucket_filename(bucket_id),
         CachedPreprocessBucketFile {
           format_version: PREPROCESS_CACHE_FORMAT_VERSION,
           compiler_fingerprint: compiler_fingerprint().to_owned(),
@@ -1622,6 +2082,7 @@ mod tests {
       strict_types: true,
       static_core_mode: false,
       require_assertion_proof: false,
+      single_pass_proof_mode: false,
       deny_migration_warnings: false,
       active_entry_target: None,
       active_feature_policy: BTreeMap::new(),
@@ -1653,5 +2114,213 @@ mod tests {
     fs::write(temp.path().join(preprocess_bucket_filename(bucket_id)), b"not valid msgpack").expect("write corrupt");
     let loaded = load_bucket_from_disk(temp.path(), bucket_id);
     assert!(loaded.is_empty());
+  }
+
+  fn make_test_file(ns_cirru: &str, defs: &[(&str, &str)]) -> snapshot::FileInSnapShot {
+    let ns_parsed = cirru_parser::parse(ns_cirru).expect("parse ns");
+    let ns_code = ns_parsed.into_iter().next().expect("ns expr");
+    let mut def_map = HashMap::new();
+    for (name, code_str) in defs {
+      let code_parsed = cirru_parser::parse(code_str).expect("parse def");
+      let code = code_parsed.into_iter().next().expect("def expr");
+      def_map.insert(
+        (*name).to_owned(),
+        snapshot::CodeEntry {
+          doc: String::new(),
+          examples: vec![],
+          code,
+          schema: DYNAMIC_TYPE.clone(),
+          tags: HashSet::new(),
+          tests: vec![],
+          ffi: None,
+        },
+      );
+    }
+    snapshot::FileInSnapShot {
+      ns: snapshot::NsEntry {
+        doc: String::new(),
+        code: ns_code,
+      },
+      defs: def_map,
+    }
+  }
+
+  fn snapshot_project_fingerprints() -> HashMap<String, (String, HashSet<String>)> {
+    let runtime = PREPROCESS_CACHE_RUNTIME.lock().expect("lock runtime");
+    runtime
+      .project_ns_fingerprints
+      .iter()
+      .map(|(k, v)| (k.clone(), (v.fingerprint.clone(), v.closure.clone())))
+      .collect()
+  }
+
+  #[test]
+  fn project_ns_fingerprints_invalidate_only_edited_and_reverse_dependents() {
+    let _guard = program::lock_program_test_state();
+    let mut snap = snapshot::Snapshot::default();
+    snap.files.insert(
+      "app.leaf".to_owned(),
+      make_test_file("ns app.leaf", &[("base", "defn base (x) (+ x 1)")]),
+    );
+    snap.files.insert(
+      "app.mid".to_owned(),
+      make_test_file(
+        "ns app.mid\n  :require\n    app.leaf :refer $ base",
+        &[("use-base", "defn use-base (x) (base x)")],
+      ),
+    );
+    snap.files.insert(
+      "app.sibling".to_owned(),
+      make_test_file("ns app.sibling", &[("sib", "defn sib (x) (* x 2)")]),
+    );
+    snap.files.insert(
+      "app.main".to_owned(),
+      make_test_file(
+        "ns app.main\n  :require\n    app.mid :refer $ use-base\n    app.sibling :refer $ sib",
+        &[("run", "defn run (x) (+ (use-base x) (sib x))")],
+      ),
+    );
+    let project_ns: HashSet<String> = snap.files.keys().cloned().collect();
+
+    configure_preprocess_cache_for_snapshot(&snap, &project_ns, None);
+    let initial = snapshot_project_fingerprints();
+    assert_eq!(initial.len(), 4);
+
+    // Edit leaf: leaf, mid, and main must change; independent sibling must stay identical.
+    snap.files.insert(
+      "app.leaf".to_owned(),
+      make_test_file("ns app.leaf", &[("base", "defn base (x) (+ x 2)")]),
+    );
+    configure_preprocess_cache_for_snapshot(&snap, &project_ns, None);
+    let after_leaf_edit = snapshot_project_fingerprints();
+    assert_ne!(initial["app.leaf"].0, after_leaf_edit["app.leaf"].0);
+    assert_ne!(initial["app.mid"].0, after_leaf_edit["app.mid"].0);
+    assert_ne!(initial["app.main"].0, after_leaf_edit["app.main"].0);
+    assert_eq!(initial["app.sibling"].0, after_leaf_edit["app.sibling"].0);
+
+    // Edit sibling: sibling and main must change; leaf and mid must stay identical.
+    snap.files.insert(
+      "app.sibling".to_owned(),
+      make_test_file("ns app.sibling", &[("sib", "defn sib (x) (* x 3)")]),
+    );
+    configure_preprocess_cache_for_snapshot(&snap, &project_ns, None);
+    let after_sib_edit = snapshot_project_fingerprints();
+    assert_eq!(after_leaf_edit["app.leaf"].0, after_sib_edit["app.leaf"].0);
+    assert_eq!(after_leaf_edit["app.mid"].0, after_sib_edit["app.mid"].0);
+    assert_ne!(after_leaf_edit["app.sibling"].0, after_sib_edit["app.sibling"].0);
+    assert_ne!(after_leaf_edit["app.main"].0, after_sib_edit["app.main"].0);
+  }
+
+  #[test]
+  fn project_ns_fingerprints_handle_cycles_deterministically() {
+    let _guard = program::lock_program_test_state();
+    let mut snap = snapshot::Snapshot::default();
+    snap.files.insert(
+      "app.cycle-a".to_owned(),
+      make_test_file(
+        "ns app.cycle-a\n  :require\n    app.cycle-b :refer $ fb",
+        &[("fa", "defn fa (x) (fb x)")],
+      ),
+    );
+    snap.files.insert(
+      "app.cycle-b".to_owned(),
+      make_test_file(
+        "ns app.cycle-b\n  :require\n    app.cycle-a :refer $ fa",
+        &[("fb", "defn fb (x) (fa x)")],
+      ),
+    );
+    snap
+      .files
+      .insert("app.other".to_owned(), make_test_file("ns app.other", &[("ok", "defn ok () 42")]));
+    let project_ns: HashSet<String> = snap.files.keys().cloned().collect();
+
+    configure_preprocess_cache_for_snapshot(&snap, &project_ns, None);
+    let run1 = snapshot_project_fingerprints();
+    configure_preprocess_cache_for_snapshot(&snap, &project_ns, None);
+    let run2 = snapshot_project_fingerprints();
+    assert_eq!(run1, run2, "cyclic closure fingerprints must be deterministic");
+    assert!(run1["app.cycle-a"].1.contains("app.cycle-b"));
+    assert!(run1["app.cycle-b"].1.contains("app.cycle-a"));
+    assert_ne!(run1["app.cycle-a"].0, run1["app.cycle-b"].0);
+
+    // Editing one node in the cycle invalidates both cyclic namespaces, not app.other.
+    snap.files.insert(
+      "app.cycle-a".to_owned(),
+      make_test_file(
+        "ns app.cycle-a\n  :require\n    app.cycle-b :refer $ fb",
+        &[("fa", "defn fa (x) (+ 1 (fb x))")],
+      ),
+    );
+    configure_preprocess_cache_for_snapshot(&snap, &project_ns, None);
+    let after = snapshot_project_fingerprints();
+    assert_ne!(run1["app.cycle-a"].0, after["app.cycle-a"].0);
+    assert_ne!(run1["app.cycle-b"].0, after["app.cycle-b"].0);
+    assert_eq!(run1["app.other"].0, after["app.other"].0);
+  }
+
+  #[test]
+  fn project_ns_tainted_namespace_is_never_flushed_to_disk() {
+    let _guard = program::lock_program_test_state();
+    let temp = TempDir::new().expect("tempdir");
+    let mut snap = snapshot::Snapshot::default();
+    snap
+      .files
+      .insert("app.clean".to_owned(), make_test_file("ns app.clean", &[("ok", "defn ok () 1")]));
+    snap.files.insert(
+      "app.tainted".to_owned(),
+      make_test_file("ns app.tainted", &[("bad", "defn bad () 2")]),
+    );
+    let project_ns: HashSet<String> = snap.files.keys().cloned().collect();
+    configure_preprocess_cache_for_snapshot(&snap, &project_ns, Some(temp.path().to_path_buf()));
+
+    let policy = PreprocessPolicyKey {
+      strict_types: true,
+      static_core_mode: false,
+      require_assertion_proof: false,
+      single_pass_proof_mode: false,
+      deny_migration_warnings: false,
+      active_entry_target: None,
+      active_feature_policy: BTreeMap::new(),
+      perceus_ref_safe_mode: false,
+      cli_running_mode: CliRunningMode::Eval,
+    };
+
+    let compiled_clean = program::CompiledDef {
+      def_id: program::DefId(1),
+      version_id: 1,
+      kind: program::CompiledDefKind::Value,
+      preprocessed_code: Calcit::Number(1.0),
+      codegen_form: Calcit::Number(1.0),
+      deps: vec![],
+      type_summary: None,
+      source_code: None,
+      schema: DYNAMIC_TYPE.clone(),
+      proven_guard: None,
+      synthesized_impl: None,
+      doc: Arc::from(""),
+      examples: vec![],
+    };
+    let compiled_tainted = program::CompiledDef {
+      preprocessed_code: Calcit::Number(2.0),
+      codegen_form: Calcit::Number(2.0),
+      ..compiled_clean.clone()
+    };
+
+    record_compiled_def("app.clean", "ok", &policy, &compiled_clean);
+    record_compiled_def("app.tainted", "bad", &policy, &compiled_tainted);
+    mark_namespace_tainted("app.tainted");
+    flush_preprocess_cache();
+
+    let files: Vec<String> = fs::read_dir(temp.path())
+      .expect("read cache dir")
+      .filter_map(|e| e.ok())
+      .map(|e| e.file_name().to_string_lossy().into_owned())
+      .collect();
+    assert_eq!(
+      files.len(),
+      1,
+      "only the clean project namespace should be flushed to disk, found: {files:?}"
+    );
+    assert!(files[0].starts_with("proj-prep-") && files[0].ends_with(".rmp"));
   }
 }

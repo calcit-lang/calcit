@@ -186,6 +186,7 @@ pub fn apply_code_changes(changes: &snapshot::ChangesDict) -> Result<(), String>
 pub fn clear_runtime_caches_for_reload(init_ns: Arc<str>, reload_ns: Arc<str>, reload_libs: bool) -> Result<(), String> {
   invalidate_field_write_shapes();
   crate::runner::macro_cache::clear_entries();
+  crate::disk_cache::reset_preprocess_cache_state();
   if reload_libs {
     let mut runtime = PROGRAM_RUNTIME_DATA_STATE.write().expect("open runtime data");
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("open compiled program data");
@@ -222,6 +223,7 @@ pub fn clear_runtime_caches_for_reload(init_ns: Arc<str>, reload_ns: Arc<str>, r
 pub fn clear_runtime_caches_for_changes(changes: &snapshot::ChangesDict, reload_libs: bool) -> Result<(), String> {
   invalidate_field_write_shapes();
   crate::runner::macro_cache::clear_entries();
+  crate::disk_cache::reset_preprocess_cache_state();
   if reload_libs {
     let mut runtime = PROGRAM_RUNTIME_DATA_STATE.write().expect("open runtime data");
     let mut compiled = PROGRAM_COMPILED_DATA_STATE.write().expect("open compiled program data");
