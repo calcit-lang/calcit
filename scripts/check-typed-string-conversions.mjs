@@ -172,7 +172,7 @@ try {
   assert.equal(runtime.format_to_lisp("中文"), "|中文", "CJK Strings keep the existing readable form");
   assert.equal(runtime.format_to_lisp("中文_"), '"|中文_"', "mixed CJK Strings follow the native per-character rule");
 
-  const wasmSnapshot = join(output, "unsupported-tag-conversion.cirru");
+  const wasmSnapshot = join(output, "wasm-tag-and-string-conversions.cirru");
   await copyFile("calcit/test-wasm.cirru", wasmSnapshot);
   execFileSync(binary, [wasmSnapshot, "edit", "def", "test-wasm.main/test-to-tag", "--input-format", "cirru", "--code", "quote $ defwasm-export test-to-tag () (if (&= (to-tag |ready) :ready) 1 0)"], { stdio: "pipe" });
   execFileSync(binary, [wasmSnapshot, "edit", "schema", "test-wasm.main/test-to-tag", "--input-format", "cirru", "--code", "quote $ Fn (-> Number)"], { stdio: "pipe" });
@@ -197,21 +197,8 @@ try {
   assert.equal(wasmJs.test_to_string_scalars(), 1, "generated JS must preserve Bool, String, and Tag trait text");
   assert.equal(wasmJs.test_custom_trait_score(42), 1, "generated JS must select the same nominal trait implementation");
   assert.equal(wasmJs.test_qualified_symbol_helper(42), 1, "generated JS must keep the local helper despite a same-named definition");
-  const rejectedTagOutput = join(output, "rejected-tag-export");
-  const rejectedTag = spawnSync(binary, ["wasm", wasmSnapshot, "--emit-path", rejectedTagOutput], { encoding: "utf8" });
-  assert.notEqual(rejectedTag.status, 0, "an unsupported public Tag conversion must reject before runtime");
-  assert.match(rejectedTag.stderr, /E_WASM_TARGET: reachable `test-wasm\.main\/test-to-tag` cannot compile/);
-  assert.match(rejectedTag.stderr, /E_WASM_TAG_CONVERSION/);
-  await assert.rejects(readFile(join(rejectedTagOutput, "program.wasm")), { code: "ENOENT" });
-  // Keep the negative export separate so supported conversion exports run unchanged.
-  execFileSync(binary, [wasmSnapshot, "edit", "rm-def", "test-wasm.main/test-to-tag"], { stdio: "pipe" });
   const wasm = spawnSync(binary, ["wasm", wasmSnapshot, "--emit-path", output], { encoding: "utf8" });
-  assert.equal(wasm.status, 0, `WASM should preserve unrelated exports\n${wasm.stdout}\n${wasm.stderr}`);
-  assert.doesNotMatch(
-    wasm.stderr,
-    /calcit\.core\/to-tag/,
-    "unreachable calcit.core/to-tag should be pruned once test-to-tag is removed",
-  );
+  assert.equal(wasm.status, 0, `WASM should compile supported Tag and String conversions\n${wasm.stdout}\n${wasm.stderr}`);
   const wasmModule = new WebAssembly.Module(await readFile(join(output, "program.wasm")));
   const imports = {};
   for (const item of WebAssembly.Module.imports(wasmModule)) {
@@ -231,6 +218,7 @@ try {
     assert.ok(Number.isSafeInteger(length) && length >= 0, "WASM string length must be a nonnegative safe integer");
     return new TextDecoder().decode(new Uint8Array(memory, pointer + 8, length));
   };
+  assert.equal(instance.exports["test-to-tag"](), 1, "WASM must lower public to-tag conversions at runtime");
   assert.equal(instance.exports["test-to-string-frac"](), 1, "WASM must lower Number to-string through its trait implementation");
   assert.equal(instance.exports["test-to-string-number"](42), 1, "WASM must specialize the generic ToString trait call for runtime Number arguments");
   assert.equal(instance.exports["test-to-string-scalars"](), 1, "WASM must preserve Bool, String, and Tag trait text");
