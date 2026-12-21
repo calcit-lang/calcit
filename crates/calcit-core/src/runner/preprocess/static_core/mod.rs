@@ -145,5 +145,7 @@ fn merge_layer(current: Option<ApiLayer>, next: Option<ApiLayer>) -> Option<ApiL
 }
 
 fn ffi_metadata_is_js(ffi: &cirru_edn::Edn) -> bool {
-  crate::snapshot::ffi_metadata_value(ffi, "js").is_some() || crate::snapshot::ffi_metadata_is_external_object(ffi)
+  crate::snapshot::ffi_metadata_value(ffi, "js").is_some()
+    || crate::snapshot::ffi_metadata_is_external_object(ffi)
+    || crate::snapshot::ffi_metadata_is_external_union(ffi)
 }
