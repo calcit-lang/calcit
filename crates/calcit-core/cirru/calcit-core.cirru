@@ -6623,6 +6623,19 @@
           :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data :interop :js-ffi
+        'JsDictScalar $ %{} 'CodeEntry
+          :doc "|Trait for nominal `defstruct` / `defenum` values (such as bitflags or wire enums) that encode directly to a JavaScript primitive (`Number`, `String`, or `Bool`) inside `(to-js-dict value)`. Implement `.to-js-scalar` returning `JsDictScalarValue` (`Number`, `String`, or `Bool`)."
+          :code $ quote $ deftrait JsDictScalar
+            .to-js-scalar $ Fn Self $ -> calcit.core/JsDictScalarValue
+          :examples $ []
+          :schema $ quote Trait
+          :tags $ #{} :core :trait
+        'JsDictScalarValue $ %{} 'CodeEntry
+          :doc "|Closed untagged union of JavaScript primitive scalar values (`Number`, `String`, `Bool`) returned by `JsDictScalar/.to-js-scalar`."
+          :code $ quote $ defunion JsDictScalarValue Number String Bool
+          :examples $ []
+          :schema $ quote UnionDef
+          :tags $ #{} :core :data
         'JsString $ %{} 'CodeEntry
           :doc "|Typed JavaScript string interop boundary view. Construct from a statically known String via `js-string` inside a `:js-ffi` adapter; exposes JS `String.prototype` methods without weakening `js-cast`."
           :code $ quote $ def JsString
@@ -18230,6 +18243,13 @@
               = (&type-of x) :fn
           :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T)
+        'to-js-dict $ %{} 'CodeEntry
+          :doc "|Compile-time typed JavaScript plain-object dictionary encoder inside a `:js-ffi` adapter. Accepts a closed nominal `defstruct` and emits monomorphic inline JS object construction with kebab-case -> camelCase keys, omitting `Option` fields on `:none`, converting `List<U>` to native JS `Array`, passing `defexternal`/`JsObject`/`JsCallable` through zero-copy, and invoking `.to-js-scalar` on `JsDictScalar` implementors. Rejects `Dynamic`, `Fn`, `Map`, `Set`, and non-`JsDictScalar` enums at compile time. Syntax: (to-js-dict value). Unavailable on Native, WASM/WASI, and `--static-core`."
+          :code $ quote &runtime-implementation
+          :examples $ [] $ quote
+            ; to-js-dict desc
+          :schema $ quote $ Fn T (-> JsObject) (:generics T) (:features :js-ffi)
+          :tags $ #{} :builtin :interop :js-ffi :syntax
         'to-lispy-string $ %{} 'CodeEntry
           :doc "|输出 Calcit 值的诊断表示，列表保留 [] 构造形态，例如 ([] 1 |a) 显示为 ([] 1 |a)。它不是源码 Lisp 格式化、Cirru EDN 序列化或 ToString 标量转换；不要与 format-to-lisp 自动互换。"
           :code $ quote &runtime-implementation

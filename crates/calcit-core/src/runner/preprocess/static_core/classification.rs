@@ -82,7 +82,7 @@ pub(super) fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
   // Builtin syntax forms, registered native dylib hooks, and retired/alias names
   // that do not have a CodeEntry in `calcit-core.cirru`.
   match definition {
-    "js-cast" | "try-js-cast" | "option->js-nullish" => Some(ApiLayer::JsFfiBoundary),
+    "js-cast" | "try-js-cast" | "to-js-dict" | "option->js-nullish" => Some(ApiLayer::JsFfiBoundary),
     "defwasm-import" | "defwasm-export" | "&monotonic-time-ms" => Some(ApiLayer::WasiHostBoundary),
     "&call-dylib-edn" | "&call-dylib-edn-fn" | "&try-call-dylib-edn" | "&try-call-dylib-edn-fn" => Some(ApiLayer::NativeFfiBoundary),
     "assert-traits" => Some(ApiLayer::CompileTimeMacro),

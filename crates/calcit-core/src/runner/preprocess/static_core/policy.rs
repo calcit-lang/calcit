@@ -332,6 +332,7 @@ fn find_unisolated_weak_use(expr: &Calcit, isolated: bool, is_root_defn: bool, s
           | CalcitSyntax::JsCast
           | CalcitSyntax::TryJsCast
           | CalcitSyntax::TryJs
+          | CalcitSyntax::ToJsDict
           | CalcitSyntax::AnyBox,
           _,
         )) => items

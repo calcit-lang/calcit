@@ -84,7 +84,7 @@ impl CalcitSyntax {
   pub fn host_target(self) -> Option<HostTarget> {
     match self {
       Self::DefWasmExport | Self::DefWasmImport => Some(HostTarget::Wasm),
-      Self::JsCast | Self::TryJsCast | Self::TryJs => Some(HostTarget::Js),
+      Self::JsCast | Self::TryJsCast | Self::TryJs | Self::ToJsDict => Some(HostTarget::Js),
       Self::Defn
       | Self::Defmacro
       | Self::If
@@ -240,6 +240,7 @@ mod tests {
         (CalcitSyntax::JsCast, HostTarget::Js),
         (CalcitSyntax::TryJsCast, HostTarget::Js),
         (CalcitSyntax::TryJs, HostTarget::Js),
+        (CalcitSyntax::ToJsDict, HostTarget::Js),
       ]
     );
     assert_eq!(core_count + host_forms.len(), CalcitSyntax::iter().count());

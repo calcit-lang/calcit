@@ -200,6 +200,7 @@ fn code_to_calcit_in(
       "js-cast" => Ok(Calcit::Syntax(CalcitSyntax::JsCast, Arc::clone(ns))),
       "try-js-cast" => Ok(Calcit::Syntax(CalcitSyntax::TryJsCast, Arc::clone(ns))),
       "try-js" => Ok(Calcit::Syntax(CalcitSyntax::TryJs, Arc::clone(ns))),
+      "to-js-dict" => Ok(Calcit::Syntax(CalcitSyntax::ToJsDict, Arc::clone(ns))),
       "parse-cirru-edn-as" => Ok(Calcit::Syntax(CalcitSyntax::ParseCirruEdnAs, Arc::clone(ns))),
       "try-parse-cirru-edn-as" => Ok(Calcit::Syntax(CalcitSyntax::TryParseCirruEdnAs, Arc::clone(ns))),
       "try-parse-json-as" => Ok(Calcit::Syntax(CalcitSyntax::TryParseJsonAs, Arc::clone(ns))),

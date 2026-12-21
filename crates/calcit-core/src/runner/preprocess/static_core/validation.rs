@@ -489,7 +489,7 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
       ),
       expr.get_location(),
     )),
-    Calcit::Syntax(syn @ (CalcitSyntax::JsCast | CalcitSyntax::TryJsCast | CalcitSyntax::TryJs), _) => Some((
+    Calcit::Syntax(syn @ (CalcitSyntax::JsCast | CalcitSyntax::TryJsCast | CalcitSyntax::TryJs | CalcitSyntax::ToJsDict), _) => Some((
       format!("`{syn}` belongs to JS-FFI boundary and is not allowed in Static Core `{ns}/{def}`"),
       expr.get_location(),
     )),

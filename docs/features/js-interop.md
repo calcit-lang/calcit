@@ -13,12 +13,16 @@ aliases:
   - "js-cast"
   - "try-js-cast"
   - "try-js"
+  - "to-js-dict"
+  - "JsDictScalar"
   - "js-value"
   - "js-callable"
   - "js-string"
   - "typed-ir js"
 entry_for:
   - "try-js"
+  - "to-js-dict"
+  - "JsDictScalar"
   - "try-js-cast"
   - "js-value:from"
   - "js-value:as-string"
@@ -55,6 +59,7 @@ Calcit 遵循**“宿主不透明优先、边界一次收窄”**原则：所有
 | `js-cast val Host` | 运行期检查字段存在与方法可调用（不匹配抛 `TypeError`） | 仅允许在 `:js-ffi` 作用域调用；支持普通对象与带静态成员的 callable/class |
 | `try-js-cast val Host` | 非抛错运行期检查宿主成员形状，返回 `Option Host` | 仅允许在 `:js-ffi` 作用域调用；匹配返回 `Option :some`，遇到 `null`/`undefined`、原语、`Uint8Array` 或缺成员对象返回 `Option :none` |
 | `try-js body` | 捕获 JS 宿主异常与异步拒绝，返回 `Result T String` | 仅允许在 `:js-ffi` 作用域调用；统一捕获同步异常、宿主 getter 异常及 `calcit.js/js-await` Promise rejection，拒绝于 Native/`--static-core`/WASM |
+| `to-js-dict val` / `JsDictScalar` | 编译期强类型 JS 普通对象字典构造，返回 `JsObject` | 仅允许在 `:js-ffi` 作用域调用；编译期校验闭合 `defstruct` 形状，kebab-case 转 camelCase，`Option :none` 省略键，`List` 转原生 JS Array，`defexternal`/`JsObject`/`JsCallable` 零拷贝透传，`JsDictScalar` 调 `.to-js-scalar`；拒绝 `Dynamic`/`Fn`/`Map`/`Set` 与 Native/`--static-core`/WASM |
 | `JsValue`（`js-value:*`） | 任意未知 JS 值的不透明受检收窄块 | 通过 `js-value:from` 或 `:ffi :js` / `defexternal` 进入，用 `js-value:as-string` / `as-number` / `as-bool` / `as-object` / `as-array` / `as-buffer` / `as-callable` / `nullish?` 非抛错收窄为 `Option` 或 `Bool`，零 `Dynamic`、零 `W_RUNTIME_TYPE_PREDICATE` |
 | `JsString` | JS 原始字符串方法受检视图 | 通过 `js-string s` 转换后调用单次 `.replace`、`.replace-regex`、`.to-upper-case`、`.to-lower-case`、`.char-code-at` |
 | `JsCallable` | JS 原生可调用值受检句柄 | 通过 `js-callable f` 在运行期校验 `typeof f === "function"`，保留原始 JS 函数引用并传入外部宿主方法，不可直接构造 |
@@ -233,6 +238,47 @@ defn read-blob-text (blob)
     let
         readable $ js-cast blob BlobTextHost
       calcit.js/js-await $ .text readable
+```
+
+- **编译期强类型 JS 字典构造（`to-js-dict` / `JsDictScalar`）**：
+  - 面向 WebGPU、WebAudio、Fetch 等描述符驱动（Descriptor-driven）的 WebIDL API，`(to-js-dict desc)` 在编译期静态校验闭合名义 `defstruct` 并生成单态内联 JS 对象构造代码（零运行期反射、不回退到动态 `to-js-data`），返回 `JsObject`：
+    - **嵌套 `defstruct`**：递归编码为普通 JS 对象，编译期将 kebab-case 字段名转为 camelCase（如 `:depth-or-array-layers` → `depthOrArrayLayers`）；若同一结构体内出现 camelCase 键名冲突则在编译期报错。
+    - **`Number` / `String` / `Bool`**：直接输出 JS 原始值。
+    - **`Option<U>`**：当值为 `Option :none` 时**完全省略该键**（既不写 `null` 也不写 `undefined`，满足 WebIDL 可选字典成员语义）；当值为 `Option :some v` 时递归编码 `v` 并写入。
+    - **`List<U>`**：转为原生 JS `Array` 并递归编码每个元素。
+    - **`defexternal` / `JsObject` / `JsCallable`**：零拷贝原样透传。
+    - **`JsDictScalar`**：为强类型 Bitflags（`defstruct`）或 Wire Enum（`defenum`）实现 `defimpl T JsDictScalar` 与 `.to-js-scalar`（返回 `JsDictScalarValue`，即 `Number` / `String` / `Bool`），编译期直接派发 `.to-js-scalar` 输出 JS 标量。
+    - **静态拒绝开放类型**：遇到 `Dynamic`、普通 `Fn`、`Map`、`Set` 或未实现 `JsDictScalar` 的 `defenum` 时在编译期报 `E_JS_FFI_CONTRACT`。
+  - `to-js-dict` 严格要求词法 `:features :js-ffi` 与 JS 目标（`:browser` / `:node`），在 `--static-core`、Native 与 WASM/WASI 下静态拒绝。
+
+```cirru.no-check
+defstruct TextureUsage (:bits Number)
+defimpl TextureUsage JsDictScalar
+  .to-js-scalar $ fn (self)
+    fn-type $ Fn TextureUsage (-> Number)
+    :bits self
+
+defenum TextureFormat (:rgba8unorm) (:bgra8unorm)
+defimpl TextureFormat JsDictScalar
+  .to-js-scalar $ fn (self)
+    fn-type $ Fn TextureFormat (-> String)
+    match self
+      (:rgba8unorm) |rgba8unorm
+      (:bgra8unorm) |bgra8unorm
+
+defstruct Extent3D (:width Number) (:height Number) (:depth-or-array-layers Number)
+
+defstruct TextureDesc
+  :label $ Option String
+  :size Extent3D
+  :mip-level-count $ Option Number
+  :format TextureFormat
+  :usage TextureUsage
+  :view-formats $ List TextureFormat
+
+defn create-texture-descriptor (desc)
+  fn-type $ Fn TextureDesc (-> JsObject) (:features :js-ffi)
+  to-js-dict desc
 ```
 
 ## 4. `Promise` 异步互操作（`JsPromise<T>` / `:async` / `js-await` / `js-for-await`）

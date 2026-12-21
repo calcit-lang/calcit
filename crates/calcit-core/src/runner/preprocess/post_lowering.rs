@@ -287,6 +287,7 @@ fn classify_list_call_evidence(
       | CalcitSyntax::JsCast
       | CalcitSyntax::TryJsCast
       | CalcitSyntax::TryJs
+      | CalcitSyntax::ToJsDict
       | CalcitSyntax::ParseCirruEdnAs
       | CalcitSyntax::TryParseCirruEdnAs
       | CalcitSyntax::TryParseJsonAs
@@ -325,6 +326,7 @@ fn should_enforce_invariant_a(items: &CalcitList) -> bool {
             | CalcitSyntax::Match
             | CalcitSyntax::Try
             | CalcitSyntax::TryJs
+            | CalcitSyntax::ToJsDict
             | CalcitSyntax::CoreLet
             | CalcitSyntax::Reset
             | CalcitSyntax::AssertType
@@ -498,6 +500,7 @@ fn visit_checked_nodes(expr: &Calcit, scope: &ScopeTypes, namespace: &str, visit
       | CalcitSyntax::JsCast
       | CalcitSyntax::TryJsCast
       | CalcitSyntax::TryJs
+      | CalcitSyntax::ToJsDict
       | CalcitSyntax::ParseCirruEdnAs
       | CalcitSyntax::TryParseCirruEdnAs
       | CalcitSyntax::TryParseJsonAs

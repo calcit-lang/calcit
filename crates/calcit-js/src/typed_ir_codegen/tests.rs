@@ -3707,3 +3707,172 @@ fn js_promise_defexternal_await_executes_async_in_node() {
     assert_eq!(stdout, "webgpu-ok:missing:42");
   }
 }
+
+#[test]
+fn emits_and_executes_to_js_dict_with_omitted_none_nested_structs_lists_externals_and_scalars() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |typed-ir-to-js-dict-unit)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.dict/main!) (:mode :js) (:reload-fn 'demo.dict/main!) (:target :node)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.dict
+    %{} 'FileEntry
+      :defs $ {}
+        'GpuDeviceHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal GpuDeviceHost (:target :node)
+            :id String
+          :examples $ []
+          :schema $ quote Trait
+        'make-device $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-device () (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => ({ id: 'gpu-0' })")
+          :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+        'make-cb $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-cb () (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => ((n) => n + 1)")
+          :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+        'TextureUsage $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct TextureUsage (:bits Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'TextureUsageScalar $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl TextureUsage JsDictScalar
+            .to-js-scalar $ fn (self)
+              fn-type $ Fn TextureUsage (-> Number)
+              :bits self
+          :examples $ []
+          :schema $ quote Impl
+        'TextureFormat $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum TextureFormat (:rgba8unorm) (:bgra8unorm)
+          :examples $ []
+          :schema $ quote EnumDef
+        'TextureFormatScalar $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl TextureFormat JsDictScalar
+            .to-js-scalar $ fn (self)
+              fn-type $ Fn TextureFormat (-> String)
+              match self
+                (:rgba8unorm) |rgba8unorm
+                (:bgra8unorm) |bgra8unorm
+          :examples $ []
+          :schema $ quote Impl
+        'Extent3D $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Extent3D
+            :width Number
+            :height Number
+            :depth-or-array-layers Number
+          :examples $ []
+          :schema $ quote StructDef
+        'TextureDesc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct TextureDesc
+            :label $ Option String
+            :size Extent3D
+            :mip-level-count $ Option Number
+            :format TextureFormat
+            :usage TextureUsage
+            :view-formats $ List TextureFormat
+            :extra-sizes $ List Extent3D
+            :device GpuDeviceHost
+            :on-ready JsCallable
+          :examples $ []
+          :schema $ quote StructDef
+        'TreeNode $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct TreeNode
+            :node-name String
+            :next-node $ Option TreeNode
+          :examples $ []
+          :schema $ quote StructDef
+        'build-dicts $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn build-dicts ()
+            let
+                raw-dev $ make-device
+                dev $ js-cast raw-dev GpuDeviceHost
+                cb $ js-callable (make-cb)
+                ext $ Extent3D :width 256 :height 128 :depth-or-array-layers 2
+                d1 $ TextureDesc :label None :size ext :mip-level-count (Some 4) :format (TextureFormat :rgba8unorm) :usage (TextureUsage :bits 16) :view-formats ([] (TextureFormat :rgba8unorm) (TextureFormat :bgra8unorm)) :extra-sizes ([] ext) :device dev :on-ready cb
+                d2 $ TextureDesc :label (Some |albedo) :size ext :mip-level-count None :format (TextureFormat :bgra8unorm) :usage (TextureUsage :bits 20) :view-formats ([] (TextureFormat :bgra8unorm)) :extra-sizes ([]) :device dev :on-ready cb
+                tree $ TreeNode :node-name |root :next-node (Some (TreeNode :node-name |leaf :next-node None))
+              calcit.js/&js-object :d1 (to-js-dict d1) :d2 (to-js-dict d2) :tree (to-js-dict tree) :rawDev raw-dev :cb cb
+          :examples $ []
+          :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            build-dicts
+          :examples $ []
+          :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.dict
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.dict",
+    &[
+      "GpuDeviceHost",
+      "make-device",
+      "make-cb",
+      "TextureUsage",
+      "TextureUsageScalar",
+      "TextureFormat",
+      "TextureFormatScalar",
+      "Extent3D",
+      "TextureDesc",
+      "TreeNode",
+      "build-dicts",
+      "main!",
+    ],
+  );
+  assert!(
+    !calcit_core::typed_ir::audit_static_core_ir(&ir).is_clean_static_core(),
+    "static-core audit must reject to-js-dict"
+  );
+  assert!(
+    audit_typed_js_target_ir(&ir).is_clean_static_core(),
+    "typed JS target audit must accept authorized to-js-dict"
+  );
+
+  let js = emit_typed_program_to_js(&ir).expect("emit to-js-dict typed JS");
+  let build_fn_js = extract_js_function_block(&js, "export function build_dicts(");
+  assert!(
+    !build_fn_js.contains("$toJsData"),
+    "to-js-dict must emit monomorphic inline object construction, never $toJsData:\n{build_fn_js}"
+  );
+  assert!(
+    build_fn_js.contains("depthOrArrayLayers") && build_fn_js.contains("mipLevelCount") && build_fn_js.contains("viewFormats"),
+    "expected camelCase keys in generated JS:\n{build_fn_js}"
+  );
+
+  let driver = r#"
+const out = main$bang();
+const { d1, d2, tree, rawDev, cb } = out;
+if ("label" in d1) throw new Error("expected label key omitted on None");
+if (Object.prototype.hasOwnProperty.call(d1, "label")) throw new Error("expected no own label property");
+if (d1.mipLevelCount !== 4) throw new Error("expected mipLevelCount === 4");
+if (d1.size.width !== 256 || d1.size.height !== 128 || d1.size.depthOrArrayLayers !== 2) {
+  throw new Error("unexpected nested size: " + JSON.stringify(d1.size));
+}
+if (d1.format !== "rgba8unorm") throw new Error("expected wire enum string rgba8unorm");
+if (d1.usage !== 16) throw new Error("expected bitflags scalar 16");
+if (!Array.isArray(d1.viewFormats) || d1.viewFormats.join(",") !== "rgba8unorm,bgra8unorm") {
+  throw new Error("unexpected viewFormats: " + JSON.stringify(d1.viewFormats));
+}
+if (!Array.isArray(d1.extraSizes) || d1.extraSizes.length !== 1 || d1.extraSizes[0].depthOrArrayLayers !== 2) {
+  throw new Error("unexpected extraSizes: " + JSON.stringify(d1.extraSizes));
+}
+if (d1.device !== rawDev) throw new Error("expected defexternal zero-copy passthrough");
+if (d1.onReady !== cb || d1.onReady(41) !== 42) throw new Error("expected JsCallable zero-copy passthrough");
+if (d2.label !== "albedo") throw new Error("expected d2.label === albedo");
+if ("mipLevelCount" in d2) throw new Error("expected d2.mipLevelCount omitted on None");
+if (tree.nodeName !== "root" || tree.nextNode.nodeName !== "leaf" || "nextNode" in tree.nextNode) {
+  throw new Error("unexpected recursive tree: " + JSON.stringify(tree));
+}
+console.log("OK");
+"#;
+  let stdout = run_in_node(&js, driver).expect("node must be available to verify to-js-dict runtime");
+  assert_eq!(stdout, "OK");
+}
