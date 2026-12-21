@@ -312,3 +312,176 @@ fn disk_cache_concurrent_cli_invocations_are_safe() {
     "no staging .tmp files should remain after concurrent runs: {files:?}"
   );
 }
+
+const MULTI_NS_PROJECT_SNAPSHOT: &str = r#"
+{} (:about "|Multi-namespace project without external deps") (:package |proj) (:version |0.1.0)
+  :entries $ {}
+    :default $ {} (:init-fn |proj.main/main!) (:reload-fn |proj.main/reload!) (:mode :native) (:modules $ [])
+  :files $ {}
+    |proj.leaf $ %{} :FileEntry
+      :defs $ {}
+        |Vec2 $ %{} :CodeEntry (:doc |)
+          :code $ quote
+            defstruct Vec2 (:x Number) (:y Number)
+        |add-leaf $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn Number Number (-> Number)
+          :code $ quote
+            defn add-leaf (a b) (+ a b)
+        |vec-sum $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn proj.leaf/Vec2 (-> Number)
+          :code $ quote
+            defn vec-sum (v) (+ (:x v) (:y v))
+      :ns $ %{} :NsEntry (:doc |)
+        :code $ quote (ns proj.leaf)
+    |proj.mid $ %{} :FileEntry
+      :defs $ {}
+        |use-leaf $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn Number Number (-> Number)
+          :code $ quote
+            defn use-leaf (x y)
+              let
+                  v $ Vec2 :x x :y y
+                + (add-leaf x y) (vec-sum v)
+      :ns $ %{} :NsEntry (:doc |)
+        :code $ quote
+          ns proj.mid
+            :require
+              proj.leaf :refer $ Vec2 add-leaf vec-sum
+    |proj.sibling $ %{} :FileEntry
+      :defs $ {}
+        |sib-calc $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn Number (-> Number)
+          :code $ quote
+            defn sib-calc (n) (* n 10)
+      :ns $ %{} :NsEntry (:doc |)
+        :code $ quote (ns proj.sibling)
+    |proj.main $ %{} :FileEntry
+      :defs $ {}
+        |main! $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Unit)
+          :code $ quote
+            defn main! ()
+              let
+                  _ $ + (use-leaf 2 3) (sib-calc 4)
+                , &unit
+        |reload! $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Unit)
+          :code $ quote
+            defn reload! () &unit
+      :ns $ %{} :NsEntry (:doc |)
+        :code $ quote
+          ns proj.main
+            :require
+              proj.mid :refer $ use-leaf
+              proj.sibling :refer $ sib-calc
+"#;
+
+#[test]
+fn project_ns_disk_cache_cold_vs_warm_and_targeted_invalidation() {
+  let dir = TempDir::new().expect("create tempdir");
+  let app_path = dir.path().join("calcit.cirru");
+  fs::write(&app_path, MULTI_NS_PROJECT_SNAPSHOT).expect("write multi-ns project");
+  let app_str = app_path.to_str().expect("utf-8 app path");
+
+  // 1. Cold --check-only populates one proj-prep-*.rmp per project namespace (4 total).
+  let cold = run_calcit(&[app_str, "--check-only"], &[]);
+  assert!(
+    cold.status.success(),
+    "cold check-only failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&cold.stdout),
+    String::from_utf8_lossy(&cold.stderr)
+  );
+  let files_after_cold: Vec<String> = list_cache_files(dir.path())
+    .into_iter()
+    .filter(|f| f.starts_with("proj-prep-") && f.ends_with(".rmp"))
+    .collect();
+  assert_eq!(
+    files_after_cold.len(),
+    4,
+    "expected 4 proj-prep cache files (leaf, mid, sibling, main), found: {files_after_cold:?}"
+  );
+
+  // 2. Warm --check-only produces identical output and creates no new cache files.
+  let warm = run_calcit(&[app_str, "--check-only"], &[]);
+  assert!(warm.status.success(), "warm check-only failed");
+  assert_eq!(
+    strip_check_timing(&String::from_utf8_lossy(&cold.stdout)),
+    strip_check_timing(&String::from_utf8_lossy(&warm.stdout)),
+    "cold vs warm --check-only stdout differed"
+  );
+  let files_after_warm: Vec<String> = list_cache_files(dir.path())
+    .into_iter()
+    .filter(|f| f.starts_with("proj-prep-") && f.ends_with(".rmp"))
+    .collect();
+  assert_eq!(files_after_cold, files_after_warm, "warm run should reuse exact cache files");
+
+  // 3. Query commands produce byte-for-byte identical EDN output cold vs warm.
+  let q_cold = run_calcit(
+    &[app_str, "query", "def", "proj.mid/use-leaf", "--format", "edn"],
+    &[("CALCIT_NO_DISK_CACHE", "1")],
+  );
+  let q_warm = run_calcit(&[app_str, "query", "def", "proj.mid/use-leaf", "--format", "edn"], &[]);
+  assert!(q_cold.status.success() && q_warm.status.success());
+  assert_eq!(q_cold.stdout, q_warm.stdout, "cold vs warm query def --format edn differed");
+
+  // 4. Editing 1 leaf project namespace invalidates ONLY leaf + reverse dependents (mid, main = 3 new files),
+  //    while independent sibling remains a cache hit (total = 4 + 3 = 7, not 8).
+  let edited_leaf = MULTI_NS_PROJECT_SNAPSHOT.replace("(+ a b)", "(+ a b 1)");
+  fs::write(&app_path, &edited_leaf).expect("write edited leaf");
+  let after_edit = run_calcit(&[app_str, "--check-only"], &[]);
+  assert!(
+    after_edit.status.success(),
+    "check-only after leaf edit failed:\n{}",
+    String::from_utf8_lossy(&after_edit.stderr)
+  );
+  let files_after_edit: Vec<String> = list_cache_files(dir.path())
+    .into_iter()
+    .filter(|f| f.starts_with("proj-prep-") && f.ends_with(".rmp"))
+    .collect();
+  assert_eq!(
+    files_after_edit.len(),
+    7,
+    "editing proj.leaf should invalidate only leaf/mid/main (3 new files) while proj.sibling hits cache; found: {files_after_edit:?}"
+  );
+
+  // 5. Introducing a type error in proj.leaf invalidates cache immediately and fails --check-only.
+  let broken_leaf = MULTI_NS_PROJECT_SNAPSHOT.replace("(+ a b)", "(+ a |not-a-number)");
+  fs::write(&app_path, &broken_leaf).expect("write broken leaf");
+  let broken = run_calcit(&[app_str, "--check-only"], &[]);
+  assert!(!broken.status.success(), "broken proj.leaf must fail --check-only");
+
+  // Restore original and verify clean recovery.
+  fs::write(&app_path, MULTI_NS_PROJECT_SNAPSHOT).expect("restore project");
+  let restored = run_calcit(&[app_str, "--check-only"], &[]);
+  assert!(restored.status.success(), "restored project should pass --check-only");
+}
+
+#[test]
+fn project_ns_disk_cache_never_serves_error_or_warning_namespaces_as_clean() {
+  let dir = TempDir::new().expect("create tempdir");
+  let app_path = dir.path().join("calcit.cirru");
+  let broken_project = MULTI_NS_PROJECT_SNAPSHOT.replace("(+ a b)", "(+ a |oops)");
+  fs::write(&app_path, &broken_project).expect("write broken project");
+  let app_str = app_path.to_str().expect("utf-8 app path");
+
+  // Run twice: error-producing namespaces must never be cached as clean.
+  let run1 = run_calcit(&[app_str, "--check-only"], &[]);
+  assert!(!run1.status.success(), "first run with type error must fail");
+  let run2 = run_calcit(&[app_str, "--check-only"], &[]);
+  assert!(!run2.status.success(), "second run with type error must still fail");
+  assert_eq!(run1.status.code(), run2.status.code());
+  assert_eq!(
+    String::from_utf8_lossy(&run1.stderr),
+    String::from_utf8_lossy(&run2.stderr),
+    "cold vs warm error diagnostics must be identical"
+  );
+  // Only proj.sibling (if reached) could be cached; proj.leaf / proj.mid / proj.main must not all be cached.
+  let cached_files: Vec<String> = list_cache_files(dir.path())
+    .into_iter()
+    .filter(|f| f.starts_with("proj-prep-") && f.ends_with(".rmp"))
+    .collect();
+  assert!(
+    cached_files.len() <= 1,
+    "error-producing namespaces must not be persisted to disk; found: {cached_files:?}"
+  );
+}

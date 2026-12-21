@@ -711,7 +711,7 @@ fn prepare_entry_snapshot(
   Ok(selected)
 }
 
-fn infer_entry(snapshot: &snapshot::Snapshot, project_namespaces: &HashSet<String>) -> EntryInference {
+fn infer_entry(snapshot: &snapshot::Snapshot, project_namespaces: &HashSet<String>, base_dir: &Path) -> EntryInference {
   let result = (|| {
     let entries = program_entries(snapshot)?;
     program::clear_runtime_caches_for_reload(entries.init_ns.clone(), entries.reload_ns.clone(), true)?;
@@ -720,6 +720,9 @@ fn infer_entry(snapshot: &snapshot::Snapshot, project_namespaces: &HashSet<Strin
       let mut data = program::PROGRAM_CODE_DATA.write().map_err(|_| "open program data".to_owned())?;
       *data = program::extract_program_data(snapshot)?;
     }
+    let cache_dir = calcit_core::disk_cache::cache_directory_for_base(base_dir);
+    calcit_core::disk_cache::configure_preprocess_cache_for_snapshot(snapshot, project_namespaces, Some(cache_dir));
+    let _disk_cache_flusher = calcit_core::disk_cache::DiskPreprocessCacheFlusher::new();
     let builtin_warnings = RefCell::new(Vec::new());
     runner::preprocess::ensure_ns_def_compiled(
       calcit_core::calcit::CORE_NS,
@@ -934,7 +937,7 @@ fn run_inner(options: &VerifyCommand, output_format: StructuredOutputFormat, sna
     )?;
     let entry = selected.active_entry()?;
     let target = target_label(entry);
-    let inference = infer_entry(&selected, &project_namespaces);
+    let inference = infer_entry(&selected, &project_namespaces, base_dir);
     for check in &profile.checks {
       let result = evaluate_check(*check, entry_name, &target, &revision, &inference);
       let failed = result.status == "failed";

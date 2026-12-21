@@ -183,8 +183,8 @@ fn emit_project_policy_advisories(ns: &str, def: &str, code: &Calcit, resolved_c
   }
 }
 
-fn disk_cache_eligible_external_def(ns: &str) -> bool {
-  if calcit::is_bundled_core_ns(ns) || should_emit_project_source_lint(ns) {
+fn disk_cache_eligible_def(ns: &str) -> bool {
+  if calcit::is_bundled_core_ns(ns) {
     return false;
   }
   !session::with_session(|s| {
@@ -198,11 +198,17 @@ fn disk_cache_eligible_external_def(ns: &str) -> bool {
 }
 
 fn current_disk_cache_policy_key(ns: &str) -> crate::disk_cache::PreprocessPolicyKey {
-  let require_assertion_proof = session::with_session(|s| s.audit.require_assertion_proof.get()) && !skips_default_proof(ns);
+  let (require_assertion_proof, single_pass_proof_mode) = session::with_session(|s| {
+    (
+      s.audit.require_assertion_proof.get() && !skips_default_proof(ns),
+      s.audit.single_pass_proof_mode.get(),
+    )
+  });
   crate::disk_cache::PreprocessPolicyKey {
     strict_types: is_strict_types_enabled(),
     static_core_mode: static_core_mode(),
     require_assertion_proof,
+    single_pass_proof_mode,
     deny_migration_warnings: is_deny_migration_warnings_enabled(),
     active_entry_target: program::active_entry_target(),
     active_feature_policy: program::active_feature_policy_snapshot(),
@@ -251,10 +257,11 @@ fn ensure_ns_def_preprocessed(
     return Ok(());
   }
 
-  let disk_cache_policy = disk_cache_eligible_external_def(ns).then(|| current_disk_cache_policy_key(ns));
+  let disk_cache_policy = disk_cache_eligible_def(ns).then(|| current_disk_cache_policy_key(ns));
   if let Some(ref policy_key) = disk_cache_policy
     && let Some((payload, dep_names)) = crate::disk_cache::try_load_cached_def(ns, def, policy_key)
   {
+    let schema = payload.schema.clone();
     let doc_ptr = Arc::as_ptr(&payload.doc).cast::<u8>() as usize;
     program::store_compiled_output(ns, def, payload);
     COMPILED_DEF_TARGETS
@@ -262,6 +269,7 @@ fn ensure_ns_def_preprocessed(
       .expect("write compiled def targets")
       .insert((Arc::from(ns), Arc::from(def)), (doc_ptr, program::active_entry_target()));
     mark_audit_proven(ns, def);
+    ensure_annotation_slot_representatives(ns, &schema, check_warnings, call_stack)?;
     let dep_result = with_preprocess_compile_guard(ns, def, || {
       for (dep_ns, dep_def) in &dep_names {
         if program::has_def_code(dep_ns, dep_def) {
@@ -390,21 +398,40 @@ fn ensure_ns_def_preprocessed(
     }
   });
 
-  let Some(()) = result? else { return Ok(()) };
-  if let (Some(policy_key), Some((warn_before, adv_before, inc_before, slots_before))) = (disk_cache_policy, cache_capture)
-    && check_warnings.borrow().len() == warn_before
-    && advisories_len() == adv_before
-    && program::included_files().len() == inc_before
-    && crate::calcit::type_annotation::declared_type_slots_len() == slots_before
-    && let Some(compiled) = program::lookup_compiled_def(ns, def)
-  {
-    let dep_names = program::collect_compiled_dep_names(&compiled.codegen_form);
-    let deps_are_external_or_core = dep_names.iter().all(|(dep_ns, dep_def)| {
-      (calcit::is_bundled_core_ns(dep_ns) || !should_emit_project_source_lint(dep_ns))
-        && program::lookup_compiled_def(dep_ns, dep_def).is_none_or(|dep| dep.synthesized_impl.is_none())
-    });
-    if deps_are_external_or_core {
-      crate::disk_cache::record_compiled_def(ns, def, &policy_key, &compiled);
+  let result = match result {
+    Ok(value) => value,
+    Err(err) => {
+      if disk_cache_policy.is_some() {
+        crate::disk_cache::mark_namespace_tainted(ns);
+      }
+      return Err(err);
+    }
+  };
+  let Some(()) = result else { return Ok(()) };
+  if let (Some(policy_key), Some((warn_before, adv_before, inc_before, slots_before))) = (disk_cache_policy, cache_capture) {
+    let is_clean = check_warnings.borrow().len() == warn_before
+      && advisories_len() == adv_before
+      && program::included_files().len() == inc_before
+      && crate::calcit::type_annotation::declared_type_slots_len() == slots_before;
+    if !is_clean {
+      crate::disk_cache::mark_namespace_tainted(ns);
+    } else if let Some(compiled) = program::lookup_compiled_def(ns, def) {
+      let is_project_ns = should_emit_project_source_lint(ns);
+      let dep_names = program::collect_compiled_dep_names(&compiled.codegen_form);
+      let deps_ok = dep_names.iter().all(|(dep_ns, dep_def)| {
+        let no_synth = program::lookup_compiled_def(dep_ns, dep_def).is_none_or(|dep| dep.synthesized_impl.is_none());
+        if !no_synth {
+          return false;
+        }
+        if is_project_ns {
+          crate::disk_cache::is_project_dep_covered(ns, dep_ns)
+        } else {
+          calcit::is_bundled_core_ns(dep_ns) || !should_emit_project_source_lint(dep_ns)
+        }
+      });
+      if deps_ok {
+        crate::disk_cache::record_compiled_def(ns, def, &policy_key, &compiled);
+      }
     }
   }
   Ok(())
