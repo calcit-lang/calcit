@@ -485,3 +485,78 @@ fn project_ns_disk_cache_never_serves_error_or_warning_namespaces_as_clean() {
     "error-producing namespaces must not be persisted to disk; found: {cached_files:?}"
   );
 }
+
+const TAGGED_TESTS_PROJECT_SNAPSHOT: &str = r#"
+{} (:about "|tagged tests project") (:package |proj) (:version |0.1.0)
+  :entries $ {}
+    :default $ {} (:init-fn |proj.main/main!) (:reload-fn |proj.main/main!) (:mode :native) (:modules $ [])
+  :files $ {}
+    |proj.main $ %{} :FileEntry
+      :defs $ {}
+        |alpha $ %{} :CodeEntry (:doc |)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote
+            defn alpha () 1
+          :tests $ []
+            {} (:name |alpha-tag)
+              :tags $ #{} :tag-alpha
+              :code $ quote
+                do (println |ran-alpha-test) (assert= (alpha) 1)
+        |beta $ %{} :CodeEntry (:doc |)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote
+            defn beta () 2
+          :tests $ []
+            {} (:name |beta-tag)
+              :tags $ #{} :tag-beta
+              :code $ quote
+                do (println |ran-beta-test) (assert= (beta) 2)
+        |main! $ %{} :CodeEntry (:doc |)
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+          :code $ quote
+            defn main! ()
+              let ((_ (+ (alpha) (beta)))) &unit
+      :ns $ %{} :NsEntry (:doc |)
+        :code $ quote (ns proj.main)
+"#;
+
+#[test]
+fn project_ns_disk_cache_does_not_collide_synthetic_tagged_tests() {
+  let dir = TempDir::new().expect("create tempdir");
+  let app_path = dir.path().join("calcit.cirru");
+  fs::write(&app_path, TAGGED_TESTS_PROJECT_SNAPSHOT).expect("write tagged tests project");
+  let app_str = app_path.to_str().expect("utf-8 app path");
+
+  // Run filtered `calcit test --tag tag-alpha` first, which synthesizes `&calcit:test:0`
+  // into `proj.main` and populates the project namespace disk cache.
+  let run_alpha = run_calcit(&[app_str, "test", "--tag", "tag-alpha", "--require-match"], &[]);
+  assert!(
+    run_alpha.status.success(),
+    "alpha test failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&run_alpha.stdout),
+    String::from_utf8_lossy(&run_alpha.stderr)
+  );
+  let alpha_stdout = String::from_utf8_lossy(&run_alpha.stdout);
+  assert!(
+    alpha_stdout.contains("ran-alpha-test") && !alpha_stdout.contains("ran-beta-test"),
+    "expected only alpha test output, got:\n{alpha_stdout}"
+  );
+
+  // Immediately run `calcit test --tag tag-beta` against the warm disk cache; its synthetic
+  // `&calcit:test:0` must execute beta's body, never alpha's cached synthetic body.
+  let run_beta = run_calcit(&[app_str, "test", "--tag", "tag-beta", "--require-match"], &[]);
+  assert!(
+    run_beta.status.success(),
+    "beta test failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&run_beta.stdout),
+    String::from_utf8_lossy(&run_beta.stderr)
+  );
+  let beta_stdout = String::from_utf8_lossy(&run_beta.stdout);
+  assert!(
+    beta_stdout.contains("ran-beta-test") && !beta_stdout.contains("ran-alpha-test"),
+    "expected only beta test output (no synthetic test cache collision), got:\n{beta_stdout}"
+  );
+}
