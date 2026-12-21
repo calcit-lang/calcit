@@ -60,6 +60,24 @@ fn normalize_js_check_only_flags(cli_args: &mut ToplevelCalcit) -> Result<(), St
   Ok(())
 }
 
+fn normalize_test_entry_flag(cli_args: &mut ToplevelCalcit) -> Result<(), String> {
+  let Some(CalcitCommand::Test(test_opts)) = &mut cli_args.subcommand else {
+    return Ok(());
+  };
+  match (cli_args.entry.as_deref(), test_opts.entry.as_deref()) {
+    (Some(top), Some(sub)) if top != sub => Err(format!("Conflicting `--entry` values: top-level `{top}` and `test --entry {sub}`.")),
+    (None, Some(sub)) => {
+      cli_args.entry = Some(sub.to_owned());
+      Ok(())
+    }
+    (Some(top), None) => {
+      test_opts.entry = Some(top.to_owned());
+      Ok(())
+    }
+    _ => Ok(()),
+  }
+}
+
 fn validate_cli_flags(cli_args: &ToplevelCalcit) -> Result<(bool, bool), String> {
   let allows_direct_check_only = matches!(&cli_args.subcommand, None | Some(CalcitCommand::EmitJs(_)));
   if cli_args.keep_going && !cli_args.check_only {
@@ -338,6 +356,7 @@ pub(crate) fn run_cli() -> Result<(), String> {
   runner::preprocess::set_deny_migration_warnings(cli_args.deny_migration_warnings || deny_migration_env);
 
   normalize_js_check_only_flags(&mut cli_args)?;
+  normalize_test_entry_flag(&mut cli_args)?;
   let (keep_going, public_check_scope) = validate_cli_flags(&cli_args)?;
 
   // Query/analyze commands may run preprocessing before the normal program-loading path.

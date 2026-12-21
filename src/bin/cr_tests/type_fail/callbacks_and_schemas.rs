@@ -1251,6 +1251,7 @@ fn strict_mode_runs_definition_tests_with_generated_function_schemas() {
     runner::preprocess::set_project_namespaces(&project_namespaces);
     let options = TestCommand {
       target: None,
+      entry: None,
       ns: None,
       definition: None,
       name: None,

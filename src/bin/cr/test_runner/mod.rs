@@ -103,6 +103,48 @@ pub(crate) struct BackendTestSummary {
   pub(crate) duration_ms: f64,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ExcludedSummary {
+  pub(crate) entry_scope: usize,
+  pub(crate) target_scope: usize,
+  pub(crate) explicit_filter: usize,
+  pub(crate) backend: usize,
+}
+
+impl ExcludedSummary {
+  pub(crate) fn total(&self) -> usize {
+    self.entry_scope + self.target_scope + self.explicit_filter + self.backend
+  }
+
+  pub(crate) fn is_empty(&self) -> bool {
+    self.total() == 0
+  }
+
+  pub(crate) fn format_human(&self) -> String {
+    let mut parts = Vec::new();
+    if self.entry_scope > 0 {
+      parts.push(format!("{} entry-scope", self.entry_scope));
+    }
+    if self.target_scope > 0 {
+      parts.push(format!("{} target-scope", self.target_scope));
+    }
+    if self.explicit_filter > 0 {
+      parts.push(format!("{} explicit-filter", self.explicit_filter));
+    }
+    if self.backend > 0 {
+      parts.push(format!("{} backend", self.backend));
+    }
+    parts.join(", ")
+  }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct EntryScopeInfo {
+  pub(crate) entry: String,
+  pub(crate) entry_target: Option<&'static str>,
+  pub(crate) entry_scoped: bool,
+}
+
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct TestReport {
   pub(crate) schema_version: u32,
@@ -110,11 +152,18 @@ pub(crate) struct TestReport {
   pub(crate) mode: &'static str,
   pub(crate) detail: &'static str,
   pub(crate) backend: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(crate) entry: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(crate) entry_target: Option<&'static str>,
+  pub(crate) entry_scoped: bool,
   pub(crate) selected: usize,
   pub(crate) executed: usize,
   pub(crate) passed: usize,
   pub(crate) failed: usize,
   pub(crate) skipped: usize,
+  #[serde(skip_serializing_if = "ExcludedSummary::is_empty")]
+  pub(crate) excluded: ExcludedSummary,
   pub(crate) duration_ms: f64,
   pub(crate) backends: Vec<BackendTestSummary>,
   pub(crate) tests: Vec<TestReportRow>,
@@ -153,15 +202,134 @@ pub(crate) fn parse_backends(raw: &str) -> Result<Vec<TestBackend>, String> {
   Ok(backends)
 }
 
+/// Collect project namespaces statically reachable from the active entry's
+/// `init-fn` and `reload-fn` via `:require` imports.
+pub(crate) fn collect_entry_reachable_namespaces(
+  snapshot: &snapshot::Snapshot,
+  project_namespaces: &HashSet<String>,
+) -> HashSet<String> {
+  let Ok(active_entry) = snapshot.active_entry() else {
+    return HashSet::new();
+  };
+  let mut stack = Vec::new();
+  for entry_fn in [&active_entry.init_fn, &active_entry.reload_fn] {
+    if let Ok((ns, _)) = util::string::extract_ns_def(entry_fn)
+      && snapshot.files.contains_key(&ns)
+    {
+      stack.push(ns);
+    }
+  }
+  let mut visited = HashSet::new();
+  while let Some(ns) = stack.pop() {
+    if !visited.insert(ns.clone()) {
+      continue;
+    }
+    let Some(file) = snapshot.files.get(&ns) else {
+      continue;
+    };
+    if let Ok(imports) = program::extract_import_map(&file.ns.code, &ns) {
+      for rule in imports.values() {
+        let target_ns = match rule.as_ref() {
+          program::ImportRule::NsAs(target) | program::ImportRule::NsReferDef(target, _) | program::ImportRule::NsDefault(target) => {
+            target.as_ref()
+          }
+        };
+        if snapshot.files.contains_key(target_ns) && !visited.contains(target_ns) {
+          stack.push(target_ns.to_owned());
+        }
+      }
+    }
+  }
+  visited.retain(|ns| project_namespaces.contains(ns));
+  visited
+}
+
+/// Classify whether a test's explicit target tags are incompatible with the
+/// active entry's declared `:target`.
+pub(crate) fn classify_entry_target_exclusion(
+  tags: &HashSet<String>,
+  active_entry_target: Option<snapshot::SnapshotTarget>,
+) -> Option<String> {
+  let target = active_entry_target?;
+  let has = |tag: &str| tags.contains(tag);
+  match target {
+    snapshot::SnapshotTarget::Native => {
+      if has("browser") {
+        Some("entry target :native excludes :browser test".to_owned())
+      } else if has("node") {
+        Some("entry target :native excludes :node test".to_owned())
+      } else if has("js-only") {
+        Some("entry target :native excludes :js-only test".to_owned())
+      } else if has("js-ffi") {
+        Some("entry target :native excludes :js-ffi test".to_owned())
+      } else if has("wasm-only") {
+        Some("entry target :native excludes :wasm-only test".to_owned())
+      } else if has("wasi-only") {
+        Some("entry target :native excludes :wasi-only test".to_owned())
+      } else {
+        None
+      }
+    }
+    snapshot::SnapshotTarget::Browser => {
+      if has("node") {
+        Some("entry target :browser excludes :node test".to_owned())
+      } else if has("native-only") {
+        Some("entry target :browser excludes :native-only test".to_owned())
+      } else if has("wasm-only") {
+        Some("entry target :browser excludes :wasm-only test".to_owned())
+      } else if has("wasi-only") {
+        Some("entry target :browser excludes :wasi-only test".to_owned())
+      } else {
+        None
+      }
+    }
+    snapshot::SnapshotTarget::Node => {
+      if has("browser") {
+        Some("entry target :node excludes :browser test".to_owned())
+      } else if has("native-only") {
+        Some("entry target :node excludes :native-only test".to_owned())
+      } else if has("wasm-only") {
+        Some("entry target :node excludes :wasm-only test".to_owned())
+      } else if has("wasi-only") {
+        Some("entry target :node excludes :wasi-only test".to_owned())
+      } else {
+        None
+      }
+    }
+    snapshot::SnapshotTarget::Wasm => {
+      if has("browser") {
+        Some("entry target :wasm excludes :browser test".to_owned())
+      } else if has("node") {
+        Some("entry target :wasm excludes :node test".to_owned())
+      } else if has("native-only") {
+        Some("entry target :wasm excludes :native-only test".to_owned())
+      } else if has("js-only") {
+        Some("entry target :wasm excludes :js-only test".to_owned())
+      } else if has("js-ffi") {
+        Some("entry target :wasm excludes :js-ffi test".to_owned())
+      } else {
+        None
+      }
+    }
+  }
+}
+
 /// Classify whether a test should be explicitly skipped on the target backend.
 ///
-/// In single-backend `--backend native` mode, `:js-ffi` / `:browser` / `:node`
-/// tests are NOT skipped so existing native tests (including negative native
-/// runtime boundary checks) retain 100% backward compatibility. In multi-backend
-/// mode (e.g. `--backend all`), JS-host tests are skipped on `native` and `wasm`
-/// while running on `js`.
-pub(crate) fn classify_backend_skip(test: &RunnableTest, backend: TestBackend, multi_backend: bool) -> Option<String> {
+/// In single-backend `--backend native` mode without a declared entry `:target`,
+/// `:js-ffi` / `:browser` / `:node` tests are NOT skipped so existing native
+/// tests (including negative native runtime boundary checks) retain 100%
+/// backward compatibility. In multi-backend mode (e.g. `--backend all`), or
+/// when an entry declares an explicit `:target`, JS-host tests are skipped on
+/// `native` and `wasm` while running on `js`.
+pub(crate) fn classify_backend_skip(
+  test: &RunnableTest,
+  backend: TestBackend,
+  multi_backend: bool,
+  active_entry_target: Option<snapshot::SnapshotTarget>,
+) -> Option<String> {
   let has = |tag: &str| test.tags.contains(tag);
+  let skip_js_host_on_native = multi_backend || active_entry_target.is_some();
   match backend {
     TestBackend::Native => {
       if has("js-only") {
@@ -170,11 +338,11 @@ pub(crate) fn classify_backend_skip(test: &RunnableTest, backend: TestBackend, m
         Some("backend-scoped tag :wasm-only".to_owned())
       } else if has("wasi-only") {
         Some("backend-scoped tag :wasi-only".to_owned())
-      } else if multi_backend && has("js-ffi") {
+      } else if skip_js_host_on_native && has("js-ffi") {
         Some("backend-scoped tag :js-ffi requires JS host".to_owned())
-      } else if multi_backend && has("browser") {
+      } else if skip_js_host_on_native && has("browser") {
         Some("backend-scoped tag :browser requires JS host".to_owned())
-      } else if multi_backend && has("node") {
+      } else if skip_js_host_on_native && has("node") {
         Some("backend-scoped tag :node requires JS host".to_owned())
       } else {
         None
@@ -235,7 +403,9 @@ pub(crate) fn make_test_report(
   make_multi_backend_test_report(
     mode,
     "native".to_owned(),
+    None,
     tests.len(),
+    ExcludedSummary::default(),
     duration_ms,
     summary_only,
     vec![BackendTestSummary {
@@ -251,10 +421,13 @@ pub(crate) fn make_test_report(
   )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn make_multi_backend_test_report(
   mode: &'static str,
   backend: String,
+  entry_scope: Option<&EntryScopeInfo>,
   selected: usize,
+  excluded: ExcludedSummary,
   duration_ms: f64,
   summary_only: bool,
   backends: Vec<BackendTestSummary>,
@@ -270,11 +443,15 @@ pub(crate) fn make_multi_backend_test_report(
     mode,
     detail: if summary_only { "summary" } else { "full" },
     backend,
+    entry: entry_scope.map(|info| info.entry.clone()),
+    entry_target: entry_scope.and_then(|info| info.entry_target),
+    entry_scoped: entry_scope.is_some_and(|info| info.entry_scoped),
     selected,
     executed,
     passed,
     failed,
     skipped,
+    excluded,
     duration_ms,
     backends,
     tests: rows,
@@ -333,6 +510,16 @@ pub(crate) fn run_tests(
   } else {
     Some(resolve_affected_definition_ids(&options.affected, snapshot)?)
   };
+  let active_entry_name = snapshot.active_entry_name().to_owned();
+  let active_entry_target = snapshot.active_entry().ok().and_then(|entry| entry.target);
+  let entry_scoped = scope.is_none() && (options.entry.is_some() || snapshot.entries.len() > 1);
+  let entry_reachable_namespaces = entry_scoped.then(|| collect_entry_reachable_namespaces(snapshot, project_namespaces));
+  let entry_scope_info = EntryScopeInfo {
+    entry: active_entry_name,
+    entry_target: active_entry_target.map(snapshot::SnapshotTarget::as_str),
+    entry_scoped,
+  };
+
   let required_tags = options.tag.iter().map(|tag| tag.trim_start_matches(':')).collect::<HashSet<_>>();
   let excluded_tags = options
     .exclude_tag
@@ -340,6 +527,7 @@ pub(crate) fn run_tests(
     .map(|tag| tag.trim_start_matches(':'))
     .collect::<HashSet<_>>();
   let mut tests = Vec::new();
+  let mut excluded = ExcludedSummary::default();
 
   let mut namespaces = snapshot.files.keys().collect::<Vec<_>>();
   namespaces.sort();
@@ -353,6 +541,12 @@ pub(crate) fn run_tests(
       continue;
     }
     let file = snapshot.files.get(namespace).expect("namespace key should exist");
+    if let Some(reachable) = &entry_reachable_namespaces
+      && !reachable.contains(namespace)
+    {
+      excluded.entry_scope += file.defs.values().map(|def| def.tests.len()).sum::<usize>();
+      continue;
+    }
     let mut definitions = file.defs.keys().collect::<Vec<_>>();
     definitions.sort();
     for definition in definitions {
@@ -364,12 +558,24 @@ pub(crate) fn run_tests(
       let entry = file.defs.get(definition).expect("definition key should exist");
       for test in &entry.tests {
         if options.name.as_ref().is_some_and(|name| name != &test.name) {
+          excluded.explicit_filter += 1;
           continue;
         }
         if !required_tags.iter().all(|tag| test.tags.iter().any(|item| item.ref_str() == *tag)) {
+          excluded.explicit_filter += 1;
           continue;
         }
         if excluded_tags.iter().any(|tag| test.tags.iter().any(|item| item.ref_str() == *tag)) {
+          excluded.explicit_filter += 1;
+          continue;
+        }
+        let tags: HashSet<String> = test
+          .tags
+          .iter()
+          .map(|tag| tag.ref_str().trim_start_matches(':').to_owned())
+          .collect();
+        if scope.is_none() && classify_entry_target_exclusion(&tags, active_entry_target).is_some() {
+          excluded.target_scope += 1;
           continue;
         }
         tests.push(RunnableTest {
@@ -378,11 +584,7 @@ pub(crate) fn run_tests(
           name: test.name.clone(),
           synthetic_definition: String::new(),
           code: test.code.clone(),
-          tags: test
-            .tags
-            .iter()
-            .map(|tag| tag.ref_str().trim_start_matches(':').to_owned())
-            .collect(),
+          tags,
           expect_trap: test.expect_trap.clone(),
         });
       }
@@ -391,7 +593,15 @@ pub(crate) fn run_tests(
 
   tests.sort_by_key(RunnableTest::id);
   if options.list && options.affected.is_empty() {
-    emit_list_result(output_format, structured_mode, options, &backends, &tests);
+    emit_list_result(
+      output_format,
+      structured_mode,
+      options,
+      &backends,
+      &entry_scope_info,
+      &excluded,
+      &tests,
+    );
     return Ok(());
   }
   if tests.is_empty() {
@@ -413,7 +623,9 @@ pub(crate) fn run_tests(
         &make_multi_backend_test_report(
           if options.list { "list" } else { "run" },
           options.backend.clone(),
+          Some(&entry_scope_info),
           0,
+          excluded.clone(),
           0.0,
           options.summary_only,
           summaries,
@@ -426,6 +638,9 @@ pub(crate) fn run_tests(
     }
     if !structured_mode {
       println!("No tests matched.");
+      if !excluded.is_empty() {
+        println!("Excluded/skipped: {}", excluded.format_human());
+      }
     }
     return Ok(());
   }
@@ -503,6 +718,7 @@ pub(crate) fn run_tests(
       .flat_map(|file| file.defs.values())
       .map(|definition| (definition.def_id, definition))
       .collect::<HashMap<_, _>>();
+    let before_affected = tests.len();
     tests.retain(|test| {
       native_compile_errors.contains_key(&test.id())
         || options
@@ -511,6 +727,7 @@ pub(crate) fn run_tests(
           .any(|target| target == &format!("{}/{}", test.namespace, test.definition))
         || compiled_test_depends_on(&compiled, &compiled_by_id, test, affected_ids)
     });
+    excluded.explicit_filter += before_affected.saturating_sub(tests.len());
   }
 
   if tests.is_empty() || options.list {
@@ -537,7 +754,9 @@ pub(crate) fn run_tests(
         &make_multi_backend_test_report(
           if options.list { "list" } else { "run" },
           options.backend.clone(),
+          Some(&entry_scope_info),
           0,
+          excluded.clone(),
           0.0,
           options.summary_only,
           summaries,
@@ -549,16 +768,34 @@ pub(crate) fn run_tests(
       return Err(error);
     } else if !structured_mode {
       println!("No tests are affected.");
+      if !excluded.is_empty() {
+        println!("Excluded/skipped: {}", excluded.format_human());
+      }
     }
     return Ok(());
   }
 
   if options.list {
-    emit_list_result(output_format, structured_mode, options, &backends, &tests);
+    emit_list_result(
+      output_format,
+      structured_mode,
+      options,
+      &backends,
+      &entry_scope_info,
+      &excluded,
+      &tests,
+    );
     return Ok(());
   }
 
   if !structured_mode {
+    if entry_scope_info.entry_scoped {
+      if let Some(target) = entry_scope_info.entry_target {
+        println!("Entry scope: {} (target :{target})", entry_scope_info.entry);
+      } else {
+        println!("Entry scope: {}", entry_scope_info.entry);
+      }
+    }
     if multi_backend {
       let names = backends.iter().map(|b| b.as_str()).collect::<Vec<_>>().join(", ");
       println!("Running {} test(s) across backends [{}]...", tests.len(), names);
@@ -595,7 +832,7 @@ pub(crate) fn run_tests(
     let mut skipped_map: HashMap<String, String> = HashMap::new();
     let mut runnable = Vec::new();
     for test in &tests {
-      if let Some(reason) = classify_backend_skip(test, backend, multi_backend) {
+      if let Some(reason) = classify_backend_skip(test, backend, multi_backend, active_entry_target) {
         skipped_map.insert(test.id(), reason);
       } else {
         runnable.push(test.clone());
@@ -700,10 +937,13 @@ pub(crate) fn run_tests(
   }
 
   let total_duration_ms = total_started.elapsed().as_secs_f64() * 1000.0;
+  excluded.backend = backend_summaries.iter().map(|summary| summary.skipped).sum();
   let report = make_multi_backend_test_report(
     "run",
     options.backend.clone(),
+    Some(&entry_scope_info),
     tests.len(),
+    excluded,
     total_duration_ms,
     options.summary_only,
     backend_summaries,
@@ -712,41 +952,46 @@ pub(crate) fn run_tests(
 
   if structured_mode {
     emit_test_report(output_format, &report);
-  } else if multi_backend {
-    println!();
-    for summary in &report.backends {
+  } else {
+    if multi_backend {
+      println!();
+      for summary in &report.backends {
+        println!(
+          "  [{}] {} passed; {} failed; {} skipped; {:.2}ms",
+          summary.backend,
+          summary.passed.to_string().green(),
+          summary.failed.to_string().red(),
+          summary.skipped.to_string().yellow(),
+          summary.duration_ms
+        );
+      }
       println!(
-        "  [{}] {} passed; {} failed; {} skipped; {:.2}ms",
-        summary.backend,
-        summary.passed.to_string().green(),
-        summary.failed.to_string().red(),
-        summary.skipped.to_string().yellow(),
-        summary.duration_ms
+        "Test result ({}): {} passed; {} failed; {} skipped; {:.2}ms",
+        options.backend,
+        report.passed.to_string().green(),
+        report.failed.to_string().red(),
+        report.skipped.to_string().yellow(),
+        report.duration_ms
+      );
+    } else if report.skipped > 0 {
+      println!(
+        "Test result: {} passed; {} failed; {} skipped; {:.2}ms",
+        report.passed.to_string().green(),
+        report.failed.to_string().red(),
+        report.skipped.to_string().yellow(),
+        report.duration_ms
+      );
+    } else {
+      println!(
+        "Test result: {} passed; {} failed; {:.2}ms",
+        report.passed.to_string().green(),
+        report.failed.to_string().red(),
+        report.duration_ms
       );
     }
-    println!(
-      "Test result ({}): {} passed; {} failed; {} skipped; {:.2}ms",
-      options.backend,
-      report.passed.to_string().green(),
-      report.failed.to_string().red(),
-      report.skipped.to_string().yellow(),
-      report.duration_ms
-    );
-  } else if report.skipped > 0 {
-    println!(
-      "Test result: {} passed; {} failed; {} skipped; {:.2}ms",
-      report.passed.to_string().green(),
-      report.failed.to_string().red(),
-      report.skipped.to_string().yellow(),
-      report.duration_ms
-    );
-  } else {
-    println!(
-      "Test result: {} passed; {} failed; {:.2}ms",
-      report.passed.to_string().green(),
-      report.failed.to_string().red(),
-      report.duration_ms
-    );
+    if !report.excluded.is_empty() {
+      println!("Excluded/skipped: {}", report.excluded.format_human());
+    }
   }
 
   if total_failures == 0 {
@@ -761,6 +1006,8 @@ fn emit_list_result(
   structured_mode: bool,
   options: &TestCommand,
   backends: &[TestBackend],
+  entry_scope_info: &EntryScopeInfo,
+  excluded: &ExcludedSummary,
   tests: &[RunnableTest],
 ) {
   if structured_mode {
@@ -796,7 +1043,9 @@ fn emit_list_result(
       &make_multi_backend_test_report(
         "list",
         options.backend.clone(),
+        Some(entry_scope_info),
         tests.len(),
+        excluded.clone(),
         0.0,
         options.summary_only,
         summaries,
@@ -808,6 +1057,9 @@ fn emit_list_result(
       println!("{}", test.id());
     }
     println!("{} test(s)", tests.len());
+    if !excluded.is_empty() {
+      println!("Excluded/skipped: {}", excluded.format_human());
+    }
   }
 }
 

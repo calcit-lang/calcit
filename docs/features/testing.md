@@ -139,6 +139,10 @@ calcit test --backend js --require-match
 calcit test --backend wasm --require-match
 calcit test --backend all --format edn --require-match
 
+# Multi-entry snapshots: scope discovery to a specific entry's reachable namespaces and target
+calcit test --entry server --require-match
+calcit test --entry default --backend js --require-match
+
 # Exact name and tags
 calcit test app.main --name adds-two-numbers
 calcit test --tag unit --tag fast
@@ -171,6 +175,15 @@ calcit test --tag unit --summary-only --format json
 - `:wasi-only`：在 `native`、`js`、`wasm` 后端跳过。
 - `:js-ffi`、`:browser`、`:node`：在 `wasm` 后端以及多后端（如 `--backend all`）的 `native` 阶段跳过；单独运行 `--backend native` 时保留原有原生行为。
 - `:macro-runtime`：在 `js`、`wasm` 后端跳过。
+
+### 多入口项目过滤（`--entry`）
+
+对于定义了多个 `:entries`（例如 `:default` 为 `:browser` 客户端、`:server` 为 `:native` 或 `:node` 服务端、`:wasi` 为 `:wasm`）的全栈 Snapshot，`calcit test` 默认感知当前激活入口，避免把另一入口专属命名空间或不兼容目标的测试硬塞进同一后端运行：
+
+- **入口可达范围**：传入 `--entry <name>`（支持 `calcit test --entry <name>` 与顶层 `calcit --entry <name> test`，两者冲突时报错）或 Snapshot 包含多个 `:entries` 且未指定显式命名空间/定义范围（`<ns>` / `--ns` / `--def`）时，仅从当前入口 `:init-fn` / `:reload-fn` 经 `:require` 静态可达的项目命名空间中发现测试；仅属于其它入口的命名空间计入 `entry-scope` 排除数。单入口 Snapshot 未显式传 `--entry` 时保持全项目命名空间发现，向后兼容。
+- **入口目标兼容**：当激活入口声明了 `:target`（`:native` / `:browser` / `:node` / `:wasm`）且未指定显式命名空间/定义范围时，带有与该目标冲突标签的测试（例如在 `:native` 入口下标注了 `:browser` / `:node` / `:js-only` / `:js-ffi` / `:wasm-only` / `:wasi-only` 的测试）归类为 `target-scope` 排除；在声明了 `:target` 的入口上使用 `--backend native` 时，`:browser` / `:node` / `:js-ffi` 测试会按 `backend` 原因显式跳过，避免在原生 VM 误触发宿主错误。
+- **排除与跳过摘要**：human 输出展示 `Entry scope: <entry> (target :<target>)` 以及 `Excluded/skipped: ...`，分别统计 `entry-scope`（入口不可达命名空间）、`target-scope`（入口目标不兼容）、`explicit-filter`（`--name` / `--tag` / `--exclude-tag` / `--affected`）与 `backend`（后端跳过）。`--format edn` 与 `--format json` 报告同步包含 `entry`、`entry_target`、`entry_scoped` 与 `excluded`（EDN 为 `:entry-target`、`:entry-scoped`、`:excluded`）字段。
+- **显式范围优先**：传入显式 `<ns>`、`<ns>/<def>` 或 `--ns` / `--def` 时，仍按显式目标定位测试，便于针对单个定义定向复现目标不匹配诊断。
 
 Each test is compiled as its own synthetic function and executed independently. Reports use the stable identifier `namespace/definition#test-name`.
 

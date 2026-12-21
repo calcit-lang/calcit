@@ -308,3 +308,218 @@ fn test_backend_all_edn_and_json_envelope_parity() {
   assert_eq!(summary_json["backends"].as_array().map(Vec::len), Some(3));
   assert!(summary_json["tests"].as_array().is_some_and(Vec::is_empty));
 }
+
+const MULTI_ENTRY_FULLSTACK_FIXTURE: &str = r#"{} (:package |fullstack-demo)
+  :entries $ {}
+    :default $ {} (:description |Browser client entry) (:init-fn 'app.browser/main!) (:mode :js) (:reload-fn 'app.browser/main!) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+    :server $ {} (:description |Native server entry) (:init-fn 'app.server/main!) (:mode :native) (:reload-fn 'app.server/main!) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.shared $ %{} 'FileEntry
+      :defs $ {}
+        'shared-add $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn shared-add (a b) (&+ a b)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+          :tests $ []
+            %{} 'TestEntry (:name |shared-math)
+              :code $ quote $ assert= 5 (shared-add 2 3)
+              :tags $ #{} :unit
+            %{} 'TestEntry (:name |browser-only-shared)
+              :code $ quote $ assert= 6 (shared-add 3 3)
+              :tags $ #{} :unit :browser
+            %{} 'TestEntry (:name |slow-shared)
+              :code $ quote $ assert= 8 (shared-add 4 4)
+              :tags $ #{} :unit :slow
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.shared
+    'app.browser $ %{} 'FileEntry
+      :defs $ {}
+        'dom-read $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn dom-read () 0
+          :examples $ []
+          :ffi $ {} (:target :browser)
+            :js $ {} $ :inline "|() => 42"
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
+          :tests $ []
+            %{} 'TestEntry (:name |browser-dom-test)
+              :code $ quote $ assert= 42 (dom-read)
+              :tags $ #{} :browser
+        'browser-pure $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn browser-pure () (shared-add 4 6)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :tests $ []
+            %{} 'TestEntry (:name |browser-pure-test)
+              :code $ quote $ assert= 10 (browser-pure)
+              :tags $ #{} :unit
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (do (browser-pure) &unit)
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote
+          ns app.browser
+            :require
+              app.shared :refer $ shared-add
+    'app.server $ %{} 'FileEntry
+      :defs $ {}
+        'server-only-op $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn server-only-op () (shared-add 90 9)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :tests $ []
+            %{} 'TestEntry (:name |server-op-test)
+              :code $ quote $ assert= 99 (server-only-op)
+              :tags $ #{} :unit :native-only
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (do (server-only-op) &unit)
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote
+          ns app.server
+            :require
+              app.shared :refer $ shared-add
+"#;
+
+#[test]
+fn test_multi_entry_scopes_discovery_and_reports_excluded_reasons() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot = root.path().join("calcit.cirru");
+  fs::write(&snapshot, MULTI_ENTRY_FULLSTACK_FIXTURE).expect("write multi-entry fixture");
+
+  // 1. `--entry server` scopes to app.server + app.shared, excluding app.browser (2 tests)
+  //    by entry-scope, browser-only-shared by target-scope, and slow-shared by explicit-filter.
+  let server_out = run_calcit_test(
+    root.path(),
+    &snapshot,
+    &["--entry", "server", "--exclude-tag", "slow", "--require-match", "--format", "json"],
+  );
+  assert!(
+    server_out.status.success(),
+    "server entry test failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&server_out.stdout),
+    String::from_utf8_lossy(&server_out.stderr)
+  );
+  let server_json: serde_json::Value = serde_json::from_slice(&server_out.stdout).expect("valid server JSON");
+  assert_eq!(server_json["entry"], "server");
+  assert_eq!(server_json["entry_target"], "native");
+  assert_eq!(server_json["entry_scoped"], true);
+  assert_eq!(server_json["selected"], 2);
+  assert_eq!(server_json["executed"], 2);
+  assert_eq!(server_json["passed"], 2);
+  assert_eq!(server_json["failed"], 0);
+  assert_eq!(server_json["skipped"], 0);
+  assert_eq!(server_json["excluded"]["entry_scope"], 2);
+  assert_eq!(server_json["excluded"]["target_scope"], 1);
+  assert_eq!(server_json["excluded"]["explicit_filter"], 1);
+  assert_eq!(server_json["excluded"]["backend"], 0);
+
+  // 2. Bare `calcit test` on a multi-entry snapshot defaults to `:default` (`:browser`),
+  //    excluding app.server by entry-scope and skipping `:browser` tests on the native backend.
+  let default_out = run_calcit_test(root.path(), &snapshot, &["--require-match", "--format", "json"]);
+  assert!(
+    default_out.status.success(),
+    "default entry test failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&default_out.stdout),
+    String::from_utf8_lossy(&default_out.stderr)
+  );
+  let default_json: serde_json::Value = serde_json::from_slice(&default_out.stdout).expect("valid default JSON");
+  assert_eq!(default_json["entry"], "default");
+  assert_eq!(default_json["entry_target"], "browser");
+  assert_eq!(default_json["entry_scoped"], true);
+  assert_eq!(default_json["selected"], 5);
+  assert_eq!(default_json["executed"], 3);
+  assert_eq!(default_json["passed"], 3);
+  assert_eq!(default_json["failed"], 0);
+  assert_eq!(default_json["skipped"], 2);
+  assert_eq!(default_json["excluded"]["entry_scope"], 1);
+  assert_eq!(default_json["excluded"]["target_scope"], 0);
+  assert_eq!(default_json["excluded"]["explicit_filter"], 0);
+  assert_eq!(default_json["excluded"]["backend"], 2);
+
+  // Human output includes both entry scope header and excluded/skipped breakdown.
+  let human_out = run_calcit_test(root.path(), &snapshot, &["--require-match"]);
+  assert!(
+    human_out.status.success(),
+    "human default entry test failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&human_out.stdout),
+    String::from_utf8_lossy(&human_out.stderr)
+  );
+  let human_stdout = String::from_utf8_lossy(&human_out.stdout);
+  assert!(
+    human_stdout.contains("Entry scope: default (target :browser)"),
+    "expected entry scope header in stdout:\n{human_stdout}"
+  );
+  assert!(
+    human_stdout.contains("Excluded/skipped: 1 entry-scope, 2 backend"),
+    "expected excluded/skipped summary in stdout:\n{human_stdout}"
+  );
+
+  // 3. Top-level `--entry server` behaves identically to `test --entry server`.
+  let top_level_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", root.path())
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none", "--entry", "server"])
+    .arg(&snapshot)
+    .args(["test", "--require-match", "--format", "json"])
+    .output()
+    .expect("Calcit CLI should run");
+  assert!(
+    top_level_out.status.success(),
+    "top-level --entry server test failed:\nstdout={}\nstderr={}",
+    String::from_utf8_lossy(&top_level_out.stdout),
+    String::from_utf8_lossy(&top_level_out.stderr)
+  );
+  let top_json: serde_json::Value = serde_json::from_slice(&top_level_out.stdout).expect("valid top-level JSON");
+  assert_eq!(top_json["entry"], "server");
+  assert_eq!(top_json["passed"], 3);
+  assert_eq!(top_json["excluded"]["entry_scope"], 2);
+  assert_eq!(top_json["excluded"]["target_scope"], 1);
+
+  // 4. Conflicting top-level and subcommand `--entry` must fail cleanly.
+  let conflict_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", root.path())
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none", "--entry", "default"])
+    .arg(&snapshot)
+    .args(["test", "--entry", "server"])
+    .output()
+    .expect("Calcit CLI should run");
+  assert!(!conflict_out.status.success(), "conflicting --entry values must fail");
+  assert!(
+    String::from_utf8_lossy(&conflict_out.stderr).contains("Conflicting `--entry` values"),
+    "stderr={}",
+    String::from_utf8_lossy(&conflict_out.stderr)
+  );
+
+  // 5. `--entry default --backend js` runs all 5 browser + shared tests including JS FFI.
+  if node_available() {
+    let browser_js_out = run_calcit_test(
+      root.path(),
+      &snapshot,
+      &["--entry", "default", "--backend", "js", "--require-match", "--format", "json"],
+    );
+    assert!(
+      browser_js_out.status.success(),
+      "browser JS entry test failed:\nstdout={}\nstderr={}",
+      String::from_utf8_lossy(&browser_js_out.stdout),
+      String::from_utf8_lossy(&browser_js_out.stderr)
+    );
+    let browser_js_json: serde_json::Value = serde_json::from_slice(&browser_js_out.stdout).expect("valid browser JS JSON");
+    assert_eq!(browser_js_json["entry"], "default");
+    assert_eq!(browser_js_json["entry_target"], "browser");
+    assert_eq!(browser_js_json["selected"], 5);
+    assert_eq!(browser_js_json["executed"], 5);
+    assert_eq!(browser_js_json["passed"], 5);
+    assert_eq!(browser_js_json["failed"], 0);
+    assert_eq!(browser_js_json["skipped"], 0);
+    assert_eq!(browser_js_json["excluded"]["entry_scope"], 1);
+  }
+}
