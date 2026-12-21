@@ -683,6 +683,24 @@ calcit fix --workflow strict --verify --summary-only
 - 缓存键绑定编译器 ABI 指纹（版本号、内嵌 `calcit.core` 修订、操作系统/架构、构建档位及可执行文件元数据）、外部依赖内容哈希、entry type-slot 以及全部生效的编译与策略开关（`strict_types`、`static_core`、证明审计、`deny_migration_warnings`、entry target、feature policy、Perceus `RefSafe` 与运行模式）；任意变化均自动切换桶或失效。
 - 写盘采用同目录临时文件原子重命名；缓存缺失、过期、不可读或损坏时静默回退到冷编译，不改变 CLI 输出与退出码。
 
+## 语义引用与传递影响面（`query refs`）
+
+修改函数签名、结构体字段、枚举变体、trait 方法或效应前，可通过 `calcit query refs` 定位直接语义引用，或加 `--transitive` 一次展开多跳反向调用链与受影响的 `:entries` / 挂载 `:tests`：
+
+```bash
+# 直接（1-hop）语义引用（默认行为，不返回传递字段）
+calcit query refs app.schema/User:email --format edn
+
+# 传递影响面分析：BFS 遍历反向引用图（环安全），返回 depth、via、affected-tests 与 affected-entries
+calcit query refs app.schema/User:email --transitive --format edn
+
+# 限制最大展开跳数（--max-depth >= 1，仅可与 --transitive 组合使用）
+calcit query refs app.core/leaf --transitive --max-depth 2 --summary-only --format json
+```
+
+- 不传 `--transitive` 时，human、`--format edn` 与 `--format json` 保持 100% 向后兼容。
+- 启用 `--transitive` 后，结果按 `(depth, definition)` 确定性排序，`depth = 1` 表示直接引用方，`depth >= 2` 表示传递引用方；`affected-entries` 汇总快照中所有可达任意受影响定义的 `:entries` 入口名称。
+
 ## Snapshot 语义差异
 
 升级 review 统一使用现有 `analyze program-diff` 入口，不再增加独立的 diff/query 命令：

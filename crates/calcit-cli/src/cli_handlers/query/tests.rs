@@ -1758,6 +1758,8 @@ mod examples_cirru_tests {
       limit: 0,
       summary_only: false,
       deps: false,
+      transitive: false,
+      max_depth: None,
       format: "json".to_owned(),
     }
   }

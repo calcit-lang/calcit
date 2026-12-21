@@ -351,6 +351,13 @@ fn render_query_explanation(cmd: &QueryCommand) -> Option<String> {
       if opts.summary_only {
         desc.push_str(" (summary only)");
       }
+      if opts.transitive {
+        desc.push_str(" (transitive impact");
+        if let Some(max_depth) = opts.max_depth {
+          desc.push_str(&format!(", max-depth={max_depth}"));
+        }
+        desc.push(')');
+      }
       desc
     }
   })
@@ -749,6 +756,8 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
       value "limit" => opts.limit; default "0",
       switch "summary-only" => opts.summary_only,
       switch "deps" => opts.deps,
+      switch "transitive" => opts.transitive,
+      opt_owned "max-depth" => opts.max_depth.map(|value| value.to_string()); default "none",
       value "format" => &opts.format; default "human"
     ),
   }

@@ -355,9 +355,13 @@ calcit query refs app.schema/Action:submit --ns app.main --limit 20 --format edn
 
 # 查询 deftrait 方法（区分 defimpl 实现 :trait-impl 与接收者调用 :method-call）
 calcit query refs app.traits/Render:.render --format edn
+
+# 展开传递影响面与反向调用链（含深度 hop、via 路径、受影响 :entries 与挂载 :tests）
+calcit query refs app.schema/User:email --transitive --format edn
+calcit query refs app.core/leaf --transitive --max-depth 2 --summary-only --format edn
 ```
 
-常用选项：`--field <name>`、`--variant <name>`、`--method <.name>`、`--ns <ns>`、`--limit <n>`、`--summary-only`、`--deps` 与 `--format human|edn|json`。
+常用选项：`--field <name>`、`--variant <name>`、`--method <.name>`、`--ns <ns>`、`--limit <n>`、`--summary-only`、`--deps`、`--transitive`、`--max-depth <n>` 与 `--format human|edn|json`。不传 `--transitive` 时仅返回直接（1-hop）语义引用；启用 `--transitive` 后按宽度优先遍历反向引用图（自动跳过环引用），并在结果中额外返回确定性排序的传递受影响定义（含 `depth`、`via`、`affected-tests-count` / `affected-tests`）与顶层 `affected-entries`。
 
 ### Search Text (`search`)
 

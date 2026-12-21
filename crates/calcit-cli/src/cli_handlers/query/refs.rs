@@ -28,7 +28,7 @@ use calcit_core::{program, runner};
 use cirru_parser::Cirru;
 use serde::Serialize;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -94,6 +94,20 @@ pub(super) struct RefsFilters {
   pub(super) deps: bool,
   pub(super) limit: usize,
   pub(super) summary_only: bool,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  pub(super) transitive: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) max_depth: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct TransitiveRefItem {
+  pub(super) definition: String,
+  pub(super) depth: usize,
+  pub(super) via: String,
+  pub(super) affected_tests_count: usize,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  pub(super) affected_tests: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -107,6 +121,16 @@ pub(super) struct RefsQueryData {
   pub(super) definitions: Vec<RefDefinitionSummary>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(super) items: Option<Vec<RefItem>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) transitive: Option<Vec<TransitiveRefItem>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) transitive_total: Option<usize>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) transitive_truncated: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) affected_entries: Option<Vec<String>>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(super) affected_tests_total: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -1385,10 +1409,121 @@ fn should_scan_namespace(snapshot: &snapshot::Snapshot, ns_name: &str, filter_ns
   namespace_source(snapshot, ns_name) == "project"
 }
 
+fn definition_tests_summary(snapshot: &snapshot::Snapshot, id: &str) -> (usize, Vec<String>) {
+  let Some((ns, def)) = id.split_once('/') else {
+    return (0, vec![]);
+  };
+  let Some(entry) = snapshot.files.get(ns).and_then(|file| file.defs.get(def)) else {
+    return (0, vec![]);
+  };
+  let mut names: Vec<String> = entry.tests.iter().map(|t| t.name.clone()).collect();
+  names.sort();
+  (names.len(), names)
+}
+
+struct TransitiveImpactResult {
+  items: Vec<TransitiveRefItem>,
+  truncated: bool,
+  affected_entries: Vec<String>,
+  affected_tests_total: usize,
+}
+
+fn compute_transitive_impact(
+  snapshot: &snapshot::Snapshot,
+  target_def_id: &str,
+  target_canonical: &str,
+  direct_definitions: &[RefDefinitionSummary],
+  referenced_by: &HashMap<String, BTreeSet<String>>,
+  max_depth: Option<usize>,
+) -> TransitiveImpactResult {
+  let mut visited: HashSet<String> = HashSet::new();
+  visited.insert(target_def_id.to_owned());
+
+  let mut items: Vec<TransitiveRefItem> = Vec::new();
+  let mut current_level: Vec<String> = Vec::new();
+
+  for summary in direct_definitions {
+    if visited.insert(summary.id.clone()) {
+      let (affected_tests_count, affected_tests) = definition_tests_summary(snapshot, &summary.id);
+      items.push(TransitiveRefItem {
+        definition: summary.id.clone(),
+        depth: 1,
+        via: target_canonical.to_owned(),
+        affected_tests_count,
+        affected_tests,
+      });
+      current_level.push(summary.id.clone());
+    }
+  }
+
+  let mut current_depth: usize = 1;
+  let mut truncated = false;
+
+  while !current_level.is_empty() {
+    current_level.sort();
+    let next_depth = current_depth + 1;
+    let within_limit = max_depth.is_none_or(|limit| next_depth <= limit);
+    let mut next_level: Vec<String> = Vec::new();
+
+    for parent in &current_level {
+      if let Some(referencers) = referenced_by.get(parent) {
+        for caller in referencers {
+          if visited.insert(caller.clone()) {
+            if within_limit {
+              let (affected_tests_count, affected_tests) = definition_tests_summary(snapshot, caller);
+              items.push(TransitiveRefItem {
+                definition: caller.clone(),
+                depth: next_depth,
+                via: parent.clone(),
+                affected_tests_count,
+                affected_tests,
+              });
+            } else {
+              truncated = true;
+            }
+            next_level.push(caller.clone());
+          }
+        }
+      }
+    }
+
+    current_level = next_level;
+    current_depth = next_depth;
+  }
+
+  items.sort_by(|a, b| (a.depth, a.definition.as_str()).cmp(&(b.depth, b.definition.as_str())));
+
+  let mut affected_entries: Vec<String> = snapshot
+    .entries
+    .iter()
+    .filter(|(_, entry)| {
+      (!entry.init_fn.is_empty() && visited.contains(&entry.init_fn))
+        || (!entry.reload_fn.is_empty() && visited.contains(&entry.reload_fn))
+    })
+    .map(|(name, _)| name.clone())
+    .collect();
+  affected_entries.sort();
+
+  let affected_tests_total = items.iter().map(|item| item.affected_tests_count).sum();
+
+  TransitiveImpactResult {
+    items,
+    truncated,
+    affected_entries,
+    affected_tests_total,
+  }
+}
+
 pub(super) fn build_refs_query_envelope(
   snapshot: &snapshot::Snapshot,
   opts: &QueryRefsCommand,
 ) -> Result<SemanticQueryEnvelope<RefsQueryData>, String> {
+  if opts.max_depth.is_some() && !opts.transitive {
+    return Err("`--max-depth` requires `--transitive`.".to_owned());
+  }
+  if opts.max_depth == Some(0) {
+    return Err("`--max-depth` must be at least 1 (omit `--max-depth` for unlimited traversal).".to_owned());
+  }
   if let Some(filter_ns) = opts.ns.as_deref()
     && !snapshot.files.contains_key(filter_ns)
   {
@@ -1405,6 +1540,7 @@ pub(super) fn build_refs_query_envelope(
     resolved_target,
     ResolvedRefTarget::StructField { .. } | ResolvedRefTarget::EnumVariant { .. } | ResolvedRefTarget::TraitMethod { .. }
   );
+  let should_compile = needs_preprocess || opts.transitive;
 
   let mut namespaces: Vec<&String> = snapshot
     .files
@@ -1414,6 +1550,7 @@ pub(super) fn build_refs_query_envelope(
   namespaces.sort();
 
   let mut items: Vec<RefItem> = Vec::new();
+  let mut referenced_by: HashMap<String, BTreeSet<String>> = HashMap::new();
   let warnings = RefCell::<Vec<LocatedWarning>>::new(vec![]);
 
   for ns_name in namespaces {
@@ -1429,18 +1566,28 @@ pub(super) fn build_refs_query_envelope(
     for def_name in def_names {
       let entry = &file_data.defs[def_name];
 
+      let compiled = if should_compile {
+        let _ = runner::preprocess::compile_source_def_for_snapshot(ns_name, def_name, &warnings, &CallStackList::default());
+        program::lookup_compiled_def(ns_name, def_name)
+      } else {
+        None
+      };
+
+      if opts.transitive {
+        let declared = program::lookup_def_schema(ns_name, def_name);
+        let edges = calcit_core::codegen::ir_sources::collect_def_edges(ns_name, def_name, entry, compiled.as_ref(), &declared);
+        let self_id = format!("{ns_name}/{def_name}");
+        for dep in edges.deps {
+          referenced_by.entry(dep).or_default().insert(self_id.clone());
+        }
+      }
+
       // Skip the nominal declaration itself when searching for its own member references.
       let is_target_decl = ns_name == &target_ns && def_name == &target_def;
       if is_target_decl && needs_preprocess {
         continue;
       }
 
-      let compiled = if needs_preprocess {
-        let _ = runner::preprocess::compile_source_def_for_snapshot(ns_name, def_name, &warnings, &CallStackList::default());
-        program::lookup_compiled_def(ns_name, def_name)
-      } else {
-        None
-      };
       let processed_root = compiled.as_ref().map(|c| &c.preprocessed_code);
 
       match &resolved_target {
@@ -1550,6 +1697,19 @@ pub(super) fn build_refs_query_envelope(
   };
 
   let target_info = resolved_target.info();
+  let transitive_result = if opts.transitive {
+    Some(compute_transitive_impact(
+      snapshot,
+      &canonical_def,
+      &target_info.canonical,
+      &definitions,
+      &referenced_by,
+      opts.max_depth,
+    ))
+  } else {
+    None
+  };
+
   let mut rev_parts = vec![
     "query.refs".to_owned(),
     target_info.canonical.clone(),
@@ -1563,6 +1723,18 @@ pub(super) fn build_refs_query_envelope(
   for def_summary in &definitions {
     rev_defs.insert((def_summary.namespace.clone(), def_summary.definition.clone()));
   }
+  if let Some(tr) = &transitive_result {
+    rev_parts.push("transitive".to_owned());
+    rev_parts.push(opts.max_depth.map(|d| d.to_string()).unwrap_or_default());
+    for entry_name in &tr.affected_entries {
+      rev_parts.push(format!("entry:{entry_name}"));
+    }
+    for item in &tr.items {
+      if let Some((ns, def)) = item.definition.split_once('/') {
+        rev_defs.insert((ns.to_owned(), def.to_owned()));
+      }
+    }
+  }
   for (ns, def) in rev_defs {
     if let Some(entry) = snapshot.files.get(&ns).and_then(|file| file.defs.get(&def)) {
       rev_parts.push(format!("{ns}/{def}:{}", snapshot::definition_revision(entry)?));
@@ -1571,6 +1743,17 @@ pub(super) fn build_refs_query_envelope(
   let rev_refs: Vec<&str> = rev_parts.iter().map(String::as_str).collect();
   let revision = semantic_revision(&rev_refs);
 
+  let (transitive, transitive_total, transitive_truncated, affected_entries, affected_tests_total) = match transitive_result {
+    Some(tr) => (
+      Some(tr.items.clone()),
+      Some(tr.items.len()),
+      Some(tr.truncated),
+      Some(tr.affected_entries),
+      Some(tr.affected_tests_total),
+    ),
+    None => (None, None, None, None, None),
+  };
+
   let data = RefsQueryData {
     target: target_info,
     filters: RefsFilters {
@@ -1578,6 +1761,8 @@ pub(super) fn build_refs_query_envelope(
       deps: opts.deps,
       limit: opts.limit,
       summary_only: opts.summary_only,
+      transitive: opts.transitive,
+      max_depth: opts.max_depth,
     },
     total,
     returned,
@@ -1585,6 +1770,11 @@ pub(super) fn build_refs_query_envelope(
     by_kind,
     definitions,
     items: output_items,
+    transitive,
+    transitive_total,
+    transitive_truncated,
+    affected_entries,
+    affected_tests_total,
   };
 
   Ok(SemanticQueryEnvelope {
@@ -1625,6 +1815,26 @@ pub(super) fn render_refs_human(envelope: &SemanticQueryEnvelope<RefsQueryData>)
   if let Some(filter_ns) = data.filters.ns.as_deref() {
     let _ = writeln!(&mut out, "- Namespace filter: `{filter_ns}`");
   }
+  if let Some(transitive_items) = &data.transitive {
+    let mut line = format!("- Transitive impact: {} definition(s)", transitive_items.len());
+    if data.transitive_truncated == Some(true)
+      && let Some(max_depth) = data.filters.max_depth
+    {
+      line.push_str(&format!(" (truncated at `--max-depth {max_depth}`)"));
+    }
+    let _ = writeln!(&mut out, "{line}");
+    if let Some(entries) = &data.affected_entries {
+      if entries.is_empty() {
+        let _ = writeln!(&mut out, "- Affected entries: _none_");
+      } else {
+        let rendered = entries.iter().map(|e| format!("`{e}`")).collect::<Vec<_>>().join(", ");
+        let _ = writeln!(&mut out, "- Affected entries: {rendered}");
+      }
+    }
+    if let Some(tests_total) = data.affected_tests_total {
+      let _ = writeln!(&mut out, "- Affected tests: {tests_total}");
+    }
+  }
   let _ = writeln!(&mut out, "- Revision: `{}`", envelope.revision);
 
   if data.total == 0 {
@@ -1643,10 +1853,7 @@ pub(super) fn render_refs_human(envelope: &SemanticQueryEnvelope<RefsQueryData>)
         format_kinds_breakdown(&summary.kinds)
       );
     }
-    return out;
-  }
-
-  if let Some(items) = &data.items {
+  } else if let Some(items) = &data.items {
     let _ = writeln!(&mut out, "\n## Matches\n");
     for item in items {
       let _ = writeln!(
@@ -1664,6 +1871,39 @@ pub(super) fn render_refs_human(envelope: &SemanticQueryEnvelope<RefsQueryData>)
         "\n_Showing {} of {} reference(s); increase `--limit` or pass `--limit 0` for all matches._",
         data.returned, data.total
       );
+    }
+  }
+
+  if let Some(transitive_items) = &data.transitive {
+    let _ = writeln!(&mut out, "\n## Transitive Impact\n");
+    if transitive_items.is_empty() {
+      let _ = writeln!(&mut out, "_No transitive callers found._");
+    } else {
+      for item in transitive_items {
+        if item.affected_tests_count > 0 {
+          let test_names = item
+            .affected_tests
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+          let _ = writeln!(
+            &mut out,
+            "- depth {}: `{}` (via `{}`, tests: {}: {})",
+            item.depth, item.definition, item.via, item.affected_tests_count, test_names
+          );
+        } else {
+          let _ = writeln!(&mut out, "- depth {}: `{}` (via `{}`)", item.depth, item.definition, item.via);
+        }
+      }
+      if data.transitive_truncated == Some(true)
+        && let Some(max_depth) = data.filters.max_depth
+      {
+        let _ = writeln!(
+          &mut out,
+          "\n_Transitive traversal truncated at `--max-depth {max_depth}`; increase or omit `--max-depth` for full impact._"
+        );
+      }
     }
   }
 
