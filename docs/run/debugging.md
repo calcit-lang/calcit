@@ -47,6 +47,9 @@ calcit calcit.cirru ir --sources-only
 | `:deps` | 编译后代码引用的定义，`ns/def` 字符串列表 |
 | `:types` | 仅项目定义：`[] path type` 列表，`path` 与 `query type-at --path` 使用同一套坐标，空字符串表示整个定义。包含调用表达式的结果类型、参数与局部变量（含 `Dynamic`）、以及调用内建函数或其他定义时调用头的签名；宏调用的头没有类型 |
 | `:hash` | 源码、schema 与文档的摘要，内容不变时保持不变 |
+| `:layer` | 定义所属分层：`:static-core`、`:js-ffi-boundary`、`:wasi-host-boundary`、`:native-ffi-boundary`、`:dynamic-boundary` 或 `:compile-time-macro` |
+| `:features` | 仅在声明或推导存在非空效果/边界特征时出现，按字母序排列的 tag 列表（如 `:io`、`:state`、`:js-ffi`） |
+| `:shape` / `:traits` / `:implementors` | 仅名义类型/trait 定义按需出现：结构/枚举/联合形状摘要、已实现的 trait 列表与 trait 的实现者列表 |
 | `:error` | 仅在该定义编译失败时出现 |
 
 `:meta` 记录 `:schema-version`、`:calcit-version`、`:package`、`:snapshot`、`:generated-at`（毫秒时间戳），以及 `:entries`：Snapshot 中每个入口的 `:init-fn`、`:reload-fn` 与 `:description`。

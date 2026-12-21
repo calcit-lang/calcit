@@ -657,7 +657,24 @@ calcit fix --workflow strict --verify --summary-only
 
 `calcit ir` 仅用于编译器内部表示与生成结果调试，不是普通应用的运行目标或 CI 完成证明。只有排查该层问题时才查看 `calcit ir --help`；日常项目验证仍使用直接运行、`--check-only`、`test` 或目标明确的 `js` / `wasm` / `wasi`。
 
-`calcit ir --sources-only --emit-path <dir>` 只写出给阅读工具（如 calcit-viewer）使用的 `:meta`、`:configs` 和 `:sources` 到指定输出目录（覆盖顶层 `--emit-path`），跳过展开后的 `:files`。`:sources` 按命名空间列出每个定义的原始源码、文档、声明 schema、编译器采用的类型、依赖的定义、按源码路径记录的推断类型和内容哈希，详见[开发调试](debugging.md#给阅读工具的-sources)。
+`calcit ir --sources-only --emit-path <dir>` 只写出给阅读工具（如 calcit-viewer）使用的 `:meta`、`:configs` 和 `:sources` 到指定输出目录（覆盖顶层 `--emit-path`），跳过展开后的 `:files`。`:sources` 按命名空间列出每个定义的原始源码、文档、声明 schema、编译器采用的类型、依赖的定义、按源码路径记录的推断类型、内容哈希、分层 `:layer`、`:features` 以及名义类型拓扑（`:shape` / `:traits` / `:implementors`），详见[开发调试](debugging.md#给阅读工具的-sources)。
+
+## 跨 CLI 磁盘预处理缓存
+
+自 `0.70.0` 起，短生命周期的 CLI 调用默认在 `<project>/.calcit/cache/` 维护两层二进制（`rmp-serde`）外部依赖磁盘缓存，加速未变化依赖模块的重复加载与预处理：
+
+- **模块快照缓存（`mod-snap-<key>.rmp`）**：缓存已解析并通过 schema 校验的外部模块 `Snapshot`、传递源文件哈希、模块解析映射与 JS FFI 命名空间来源。
+- **外部依赖预处理缓存（`dep-prep-<key>.rmp`）**：缓存未变化外部依赖命名空间中无告警的已预处理 `CompiledDef` 结果。
+
+环境变量控制：
+
+- `CALCIT_CACHE_DIR=<dir>`：将磁盘缓存目录重定向到指定路径（默认 `<project>/.calcit/cache/`）。
+- `CALCIT_NO_DISK_CACHE=1`（亦接受 `true` / `yes` / `on`）：关闭全部磁盘缓存并强制冷加载与冷预处理。
+
+失效与容错策略：
+
+- 缓存键绑定编译器 ABI 指纹（版本号、内嵌 `calcit.core` 修订、操作系统/架构、构建档位及可执行文件元数据）、外部依赖内容哈希、entry type-slot 以及全部生效的编译与策略开关（`strict_types`、`static_core`、证明审计、`deny_migration_warnings`、entry target、feature policy、Perceus `RefSafe` 与运行模式）；任意变化均自动切换桶或失效。
+- 写盘采用同目录临时文件原子重命名；缓存缺失、过期、不可读或损坏时静默回退到冷编译，不改变 CLI 输出与退出码。
 
 ## Snapshot 语义差异
 
