@@ -384,7 +384,7 @@ fn get_symbol_context_cirru(code: &Cirru, symbol: &str) -> String {
 /// - `alias/def` for every `:as` alias of the target namespace;
 /// - the bare name inside the target namespace, when it is `:refer`-ed from the target namespace,
 ///   or for `calcit.core` when no import rule or local definition (`defines_target_name`) rebinds it.
-pub(super) fn target_reference_symbols(
+pub(crate) fn target_reference_symbols(
   ns_name: &str,
   ns_code: &Cirru,
   defines_target_name: bool,

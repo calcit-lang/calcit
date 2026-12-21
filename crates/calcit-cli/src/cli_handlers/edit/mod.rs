@@ -37,6 +37,7 @@ mod apply_verify;
 mod definition;
 mod metadata;
 mod namespace;
+mod rename;
 mod transaction;
 mod tree_ops;
 
@@ -47,7 +48,8 @@ pub(super) use definition::move_node;
 pub(crate) use definition::{
   definition_head_is_macro, definition_head_macro_code, rename_definition_declaration, validate_definition_shape,
 };
-use definition::{handle_def, handle_mv_def, handle_rename, handle_rm_def, handle_split_def};
+use definition::{handle_def, handle_mv_def, handle_rm_def, handle_split_def};
+use rename::handle_rename;
 
 pub(crate) use metadata::find_edn_map_value_mut;
 use metadata::{handle_add_test, handle_ffi, handle_meta, handle_schema};
@@ -116,6 +118,7 @@ fn edit_mutates_snapshot(cmd: &EditSubcommand) -> bool {
     EditSubcommand::Scaffold(opts) => !opts.dry_run,
     EditSubcommand::Ns(opts) => !opts.dry_run,
     EditSubcommand::Meta(opts) => !opts.dry_run,
+    EditSubcommand::Rename(opts) => !opts.dry_run,
     // Git owns the merge driver's temporary files; no other writer can race on them.
     EditSubcommand::Merge(_) => false,
     _ => true,
@@ -131,7 +134,7 @@ fn resolve_edit_cursor_references(cmd: &mut EditCommand, snapshot_file: &str) ->
     EditSubcommand::Schema(opts) => Some(&mut opts.target),
     EditSubcommand::Ffi(opts) => Some(&mut opts.target),
     EditSubcommand::AddTest(opts) => Some(&mut opts.target),
-    EditSubcommand::Rename(opts) => Some(&mut opts.source),
+    EditSubcommand::Rename(opts) => Some(&mut opts.target),
     EditSubcommand::SplitDef(opts) => Some(&mut opts.target),
     EditSubcommand::Format(_)
     | EditSubcommand::Merge(_)
@@ -184,9 +187,17 @@ fn maintain_cursor_after_edit(cmd: &EditCommand, snapshot_file: &str) -> Result<
     EditSubcommand::MvDef(opts) => maintain_cursor_after_definition_move(snapshot_file, &opts.source, &opts.target),
     EditSubcommand::RmDef(opts) => maintain_cursor_after_definition_delete(snapshot_file, &opts.target),
     EditSubcommand::RmNs(opts) => maintain_cursor_after_namespace_delete(snapshot_file, &opts.namespace),
-    EditSubcommand::Rename(opts) => {
-      let (namespace, _) = parse_target(&opts.source)?;
-      maintain_cursor_after_definition_move(snapshot_file, &opts.source, &format!("{namespace}/{}", opts.new_name))
+    EditSubcommand::Rename(opts) if !opts.dry_run => {
+      if opts.field.is_none()
+        && opts.variant.is_none()
+        && let Some((namespace, def_part)) = opts.target.split_once('/')
+        && !def_part.contains(':')
+        && let Some(new_name) = opts.to.as_deref().or(opts.new_name.as_deref())
+      {
+        maintain_cursor_after_definition_move(snapshot_file, &opts.target, &format!("{namespace}/{new_name}"))
+      } else {
+        maintain_cursor_after_any_mutation(snapshot_file, "validated after edit rename")
+      }
     }
     EditSubcommand::SplitDef(opts) => {
       let (namespace, _) = parse_target(&opts.target)?;

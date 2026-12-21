@@ -86,7 +86,7 @@ pub enum EditSubcommand {
   AddImport(EditAddImportCommand),
   /// remove an import rule from namespace
   RmImport(EditRmImportCommand),
-  /// rename a definition within its namespace (no overwrite)
+  /// semantically rename a definition, nominal type, struct field, or enum variant across namespaces
   Rename(EditRenameCommand),
   /// extract a sub-expression into a new definition and replace in-place with the new name
   SplitDef(EditSplitDefCommand),
@@ -408,16 +408,43 @@ pub struct EditAddTestCommand {
   pub overwrite: bool,
 }
 
-/// rename a definition within its namespace (no overwrite)
+/// semantically rename a definition, nominal type, struct field, or enum variant across namespaces
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "rename")]
 pub struct EditRenameCommand {
-  /// source in format "namespace/definition"
+  /// target definition, nominal type, or member (e.g. "ns/def", "ns/Struct:field", "ns/Enum:variant", or unique bare name)
   #[argh(positional)]
-  pub source: String,
-  /// new definition name (within same namespace)
+  pub target: String,
+  /// optional positional new name (legacy shorthand for `--to <new-name>`)
   #[argh(positional)]
-  pub new_name: String,
+  pub new_name: Option<String>,
+  /// new name for the target definition, field, or variant
+  #[argh(option, long = "to")]
+  pub to: Option<String>,
+  /// rename a `defstruct` field on the target struct (e.g. `--field email` or `--field :email`)
+  #[argh(option, long = "field")]
+  pub field: Option<String>,
+  /// rename a `defenum` variant on the target enum (e.g. `--variant submit` or `--variant :submit`)
+  #[argh(option, long = "variant")]
+  pub variant: Option<String>,
+  /// require the snapshot content (or scoped revision) to match before applying
+  #[argh(option, long = "expected-revision")]
+  pub expected_revision: Option<String>,
+  /// alias for --expected-revision
+  #[argh(option, long = "expect-revision")]
+  pub expect_revision: Option<String>,
+  /// preview the rename in memory without writing the snapshot
+  #[argh(switch, long = "dry-run")]
+  pub dry_run: bool,
+  /// verify the mutated in-memory snapshot with preprocess/type checking before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
+  /// run affected definition-attached `:tests` (implies `--verify`) before writing to disk
+  #[argh(switch, long = "verify-tests")]
+  pub verify_tests: bool,
+  /// output format: human (default), edn (primary structured data), or json (interoperability)
+  #[argh(option, default = "String::from(\"human\")")]
+  pub format: String,
 }
 
 /// extract a sub-expression into a new definition and replace the original location with the new name

@@ -27,11 +27,12 @@ pub(super) use models::{
   TypeShape,
 };
 
+pub(crate) use resolve::resolve_definition_type_query;
 pub use resolve::{format_type_query_annotation, prepare_program_code_data_for_query, prepare_program_for_type_query};
 #[allow(unused_imports)]
 pub(super) use resolve::{
   is_nominal_or_alias_type_entry, is_nominal_type_definition_entry, is_trait_definition_entry, is_type_alias_definition_entry,
-  parse_type_annotation_query, resolve_definition_type_query, resolve_type_query_target,
+  parse_type_annotation_query, resolve_type_query_target,
 };
 
 #[allow(unused_imports)]
