@@ -44,7 +44,10 @@ calcit calcit.cirru ir --sources-only
 | `:kind` | 编译结果类别：`:fn`、`:macro`、`:value`、`:lazy-value` 等；calcit.core 中的语法（如 `defn`、`if`）为 `:syntax` |
 | `:schema` | 声明的 schema，精简写法字符串；未声明时为 `nil` |
 | `:type` | 编译器采用的类型，精简写法字符串 |
-| `:deps` | 编译后代码引用的定义，`ns/def` 字符串列表 |
+| `:deps` | 该定义引用的所有定义（编译后代码依赖、宏调用、声明 schema 中的名义类型/trait 引用以及名义/impl/alias 声明引用），按字母序去重的 `ns/def` 字符串列表（不含自身） |
+| `:calls` | 仅在非空时出现：该定义直接调用的目标定义（函数调用、`&call-spread`/`apply` 目标与源码宏调用），按字母序去重的 `ns/def` 字符串列表，恒为 `:deps` 的子集 |
+| `:callers` | 仅在非空时出现：直接调用该定义的定义列表（`:calls` 的精确反向索引），按字母序去重的 `ns/def` 字符串列表，恒为 `:referenced-by` 的子集 |
+| `:referenced-by` | 仅在非空时出现：引用该定义的全部定义列表（`:deps` 的精确反向索引），包含直接调用、高阶函数值引用、状态引用与类型/trait/impl 引用，按字母序去重的 `ns/def` 字符串列表 |
 | `:types` | 仅项目定义：`[] path type` 列表，`path` 与 `query type-at --path` 使用同一套坐标，空字符串表示整个定义。包含调用表达式的结果类型、参数与局部变量（含 `Dynamic`）、以及调用内建函数或其他定义时调用头的签名；宏调用的头没有类型 |
 | `:hash` | 源码、schema 与文档的摘要，内容不变时保持不变 |
 | `:layer` | 定义所属分层：`:static-core`、`:js-ffi-boundary`、`:wasi-host-boundary`、`:native-ffi-boundary`、`:dynamic-boundary` 或 `:compile-time-macro` |
