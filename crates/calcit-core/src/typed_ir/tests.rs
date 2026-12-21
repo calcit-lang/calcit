@@ -3887,7 +3887,6 @@ fn cross_namespace_external_trait_method_and_field_types_qualify_in_typed_ir() {
   let (_report, errors) = crate::typed_ir_lint::lint_typed_program_for_js(&ir);
   assert!(
     errors.is_empty(),
-    "CoreLint must accept cross-namespace external trait method/field return types, got: {:#?}",
-    errors
+    "CoreLint must accept cross-namespace external trait method/field return types, got: {errors:#?}"
   );
 }
