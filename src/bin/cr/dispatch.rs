@@ -38,10 +38,11 @@ fn normalize_js_check_only_flags(cli_args: &mut ToplevelCalcit) -> Result<(), St
     || js_opts.failures_only
     || js_opts.root_cause_only
     || js_opts.include_schemas
+    || js_opts.include_tests
     || js_opts.format.is_some();
   if has_check_only_subflags && !effective_check_only {
     return Err(
-      "`calcit js` diagnostic flags (`--all-defs`, `--keep-going`, `--summary-only`, `--failures-only`, `--root-cause-only`, `--include-schemas`, `--format`) require `--check-only`."
+      "`calcit js` diagnostic flags (`--all-defs`, `--keep-going`, `--summary-only`, `--failures-only`, `--root-cause-only`, `--include-schemas`, `--include-tests`, `--format`) require `--check-only`."
         .to_owned(),
     );
   }
@@ -53,6 +54,7 @@ fn normalize_js_check_only_flags(cli_args: &mut ToplevelCalcit) -> Result<(), St
     cli_args.failures_only |= js_opts.failures_only;
     cli_args.root_cause_only |= js_opts.root_cause_only;
     cli_args.include_schemas |= js_opts.include_schemas;
+    cli_args.include_tests |= js_opts.include_tests;
     if let Some(format) = &js_opts.format {
       cli_args.format = format.clone();
     }
@@ -126,6 +128,18 @@ fn validate_cli_flags(cli_args: &ToplevelCalcit) -> Result<(bool, bool), String>
   if cli_args.include_schemas && (!cli_args.check_only || !keep_going || public_check_scope || !allows_direct_check_only) {
     return Err("`--include-schemas` requires `--check-only` with `--all-defs` or `--keep-going`.".to_owned());
   }
+  if cli_args.include_tests && (!cli_args.check_only || !allows_direct_check_only) {
+    return Err("`--include-tests` is only available with `--check-only` (or `js --check-only`).".to_owned());
+  }
+  if cli_args.include_tests && cli_args.incremental {
+    return Err("`--check-only --include-tests` does not support `--incremental`; attached test checking always runs cold.".to_owned());
+  }
+  if cli_args.include_tests && public_check_scope {
+    return Err(
+      "`--include-tests` is not supported with `--check-only --ns`; use `--check-only --include-tests` or `--check-only --all-defs --include-tests`."
+        .to_owned(),
+    );
+  }
   if public_check_scope && (keep_going || cli_args.incremental) {
     return Err(
       "`--check-only --ns` checks the selected namespaces cold and reports every definition; drop `--keep-going`, `--all-defs`, and `--incremental`."
@@ -191,6 +205,7 @@ fn run_loaded_task(
         .all_defs
         .then(|| strict_check::AllDefsScope::from_snapshot(snapshot, project_namespaces, entries))
         .transpose()?;
+      let attached_tests_scope = cli_args.include_tests.then_some((snapshot, project_namespaces));
       strict_check::run(
         entries,
         &cli_args.format,
@@ -199,21 +214,30 @@ fn run_loaded_task(
         cli_args.failures_only,
         cli_args.root_cause_only,
         cli_args.include_schemas,
+        attached_tests_scope,
       )
-    } else if matches!(&cli_args.subcommand, Some(CalcitCommand::EmitJs(_))) {
-      run_js_check_only(entries).inspect(|_| print_open_family_summary())
-    } else if cli_args.static_core || calcit::typed_ir_eval::native_typed_ir_mode_enabled() {
-      run_strict_typed_ir_check_only(entries).inspect(|_| print_open_family_summary())
-    } else if use_configured_js_mode
-      || matches!(
-        selected_entry_target,
-        Some(snapshot::SnapshotTarget::Browser | snapshot::SnapshotTarget::Node)
-      )
-    {
-      run_js_check_only_if_eligible(entries).inspect(|_| print_open_family_summary())
     } else {
-      // Only the plain check-only report carries the open-type summary.
-      run_check_only(entries).inspect(|_| print_open_family_summary())
+      let check_result = if matches!(&cli_args.subcommand, Some(CalcitCommand::EmitJs(_))) {
+        run_js_check_only(entries)
+      } else if cli_args.static_core || calcit::typed_ir_eval::native_typed_ir_mode_enabled() {
+        run_strict_typed_ir_check_only(entries)
+      } else if use_configured_js_mode
+        || matches!(
+          selected_entry_target,
+          Some(snapshot::SnapshotTarget::Browser | snapshot::SnapshotTarget::Node)
+        )
+      {
+        run_js_check_only_if_eligible(entries)
+      } else {
+        // Only the plain check-only report carries the open-type summary.
+        run_check_only(entries)
+      };
+      check_result?;
+      if cli_args.include_tests {
+        strict_check::check_attached_tests_plain(snapshot, project_namespaces, entries, true)?;
+      }
+      print_open_family_summary();
+      Ok(())
     }
   } else if let Some(CalcitCommand::Fix(fix_options)) = &cli_args.subcommand {
     *eval_once = true;

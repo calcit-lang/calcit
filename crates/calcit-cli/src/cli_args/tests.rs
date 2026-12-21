@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn parses_check_only_include_tests_flags() {
+  let top = ToplevelCalcit::from_args(&["calcit"], &["--check-only", "--all-defs", "--include-tests"])
+    .expect("parse top-level --include-tests");
+  assert!(top.check_only);
+  assert!(top.all_defs);
+  assert!(top.include_tests);
+
+  let js =
+    ToplevelCalcit::from_args(&["calcit"], &["js", "--check-only", "--include-tests"]).expect("parse js --check-only --include-tests");
+  let Some(CalcitCommand::EmitJs(opts)) = js.subcommand else {
+    panic!("expected js subcommand");
+  };
+  assert!(opts.check_only);
+  assert!(opts.include_tests);
+}
+
+#[test]
 fn parses_config_unset_target() {
   let parsed = ToplevelCalcit::from_args(&["calcit"], &["config", "unset", "target"]).expect("parse config unset");
   let Some(CalcitCommand::Config(cmd)) = parsed.subcommand else {

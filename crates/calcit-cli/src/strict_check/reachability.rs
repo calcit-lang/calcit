@@ -69,50 +69,7 @@ impl AllDefsScope {
       }
     }
 
-    let selected_name = snapshot.active_entry_name();
-    let mut entry_names = snapshot.entries.keys().cloned().collect::<Vec<_>>();
-    entry_names.sort_by_key(|name| (name != selected_name, name != snapshot::DEFAULT_ENTRY_NAME, name.clone()));
-
-    let mut entry_contexts = Vec::with_capacity(entry_names.len());
-    for name in entry_names {
-      let entry = &snapshot.entries[&name];
-      let mut feature_policy = entry.feature_policy.clone();
-      feature_policy.entry("js-ffi".to_owned()).or_insert(FeaturePolicy::Error);
-      let (init_fn, reload_fn, init_ns, init_def, reload_ns, reload_def) = if name == selected_name {
-        (
-          selected_entries.init_fn.to_string(),
-          selected_entries.reload_fn.to_string(),
-          selected_entries.init_ns.to_string(),
-          selected_entries.init_def.to_string(),
-          selected_entries.reload_ns.to_string(),
-          selected_entries.reload_def.to_string(),
-        )
-      } else {
-        let (init_ns, init_def) = calcit_core::util::string::extract_ns_def(&entry.init_fn)?;
-        let (reload_ns, reload_def) = calcit_core::util::string::extract_ns_def(&entry.reload_fn)?;
-        (
-          entry.init_fn.clone(),
-          entry.reload_fn.clone(),
-          init_ns,
-          init_def,
-          reload_ns,
-          reload_def,
-        )
-      };
-      entry_contexts.push(EntryCheckContext {
-        name,
-        init_fn,
-        reload_fn,
-        init_ns,
-        init_def,
-        reload_ns,
-        reload_def,
-        mode: entry.mode,
-        target: entry.target,
-        type_slots: entry.type_slots.clone(),
-        feature_policy,
-      });
-    }
+    let entry_contexts = build_entry_contexts(snapshot, selected_entries)?;
 
     let include_core = roots.iter().any(|(ns, _)| calcit_core::calcit::is_bundled_core_ns(ns));
     let non_js_reachability = collect_non_js_reachable_definitions(
@@ -144,6 +101,57 @@ impl AllDefsScope {
     }
     targets.len() >= 2
   }
+}
+
+pub(super) fn build_entry_contexts(
+  snapshot: &snapshot::Snapshot,
+  selected_entries: &ProgramEntries,
+) -> Result<Vec<EntryCheckContext>, String> {
+  let selected_name = snapshot.active_entry_name();
+  let mut entry_names = snapshot.entries.keys().cloned().collect::<Vec<_>>();
+  entry_names.sort_by_key(|name| (name != selected_name, name != snapshot::DEFAULT_ENTRY_NAME, name.clone()));
+
+  let mut entry_contexts = Vec::with_capacity(entry_names.len());
+  for name in entry_names {
+    let entry = &snapshot.entries[&name];
+    let mut feature_policy = entry.feature_policy.clone();
+    feature_policy.entry("js-ffi".to_owned()).or_insert(FeaturePolicy::Error);
+    let (init_fn, reload_fn, init_ns, init_def, reload_ns, reload_def) = if name == selected_name {
+      (
+        selected_entries.init_fn.to_string(),
+        selected_entries.reload_fn.to_string(),
+        selected_entries.init_ns.to_string(),
+        selected_entries.init_def.to_string(),
+        selected_entries.reload_ns.to_string(),
+        selected_entries.reload_def.to_string(),
+      )
+    } else {
+      let (init_ns, init_def) = calcit_core::util::string::extract_ns_def(&entry.init_fn)?;
+      let (reload_ns, reload_def) = calcit_core::util::string::extract_ns_def(&entry.reload_fn)?;
+      (
+        entry.init_fn.clone(),
+        entry.reload_fn.clone(),
+        init_ns,
+        init_def,
+        reload_ns,
+        reload_def,
+      )
+    };
+    entry_contexts.push(EntryCheckContext {
+      name,
+      init_fn,
+      reload_fn,
+      init_ns,
+      init_def,
+      reload_ns,
+      reload_def,
+      mode: entry.mode,
+      target: entry.target,
+      type_slots: entry.type_slots.clone(),
+      feature_policy,
+    });
+  }
+  Ok(entry_contexts)
 }
 
 pub(crate) fn is_js_target(target: Option<SnapshotTarget>) -> bool {

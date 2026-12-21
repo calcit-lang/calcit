@@ -67,6 +67,9 @@ pub struct ToplevelCalcit {
   /// with --check-only and --all-defs or --keep-going, attach compact call-site snippets and deduplicated caller/callee schemas to diagnostics
   #[argh(switch, long = "include-schemas")]
   pub include_schemas: bool,
+  /// with --check-only, also statically preprocess and type-check definition-attached :tests blocks
+  #[argh(switch, long = "include-tests")]
+  pub include_tests: bool,
   /// check-only report format: human, edn, or json
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,
