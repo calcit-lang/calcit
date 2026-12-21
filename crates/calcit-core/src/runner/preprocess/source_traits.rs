@@ -128,6 +128,38 @@ pub(super) fn parse_trait_member_kind_from_source(form: &Calcit) -> CalcitTraitM
 pub(super) type TraitMemberSpecs = (Vec<EdnTag>, Vec<Arc<CalcitTypeAnnotation>>, Vec<CalcitTraitMemberKind>);
 
 fn qualify_bare_field_type_refs(form: &Calcit, file_ns: &str) -> Calcit {
+  fn is_quote_head(head: &Calcit) -> bool {
+    match head {
+      Calcit::Syntax(CalcitSyntax::Quote, _) => true,
+      Calcit::Symbol { sym, .. } => sym.as_ref() == "quote",
+      Calcit::Import(CalcitImport { ns, def, .. }) => &**ns == calcit::CORE_NS && &**def == "quote",
+      _ => false,
+    }
+  }
+  fn is_callable_schema_head(item: &Calcit) -> bool {
+    match item {
+      Calcit::Symbol { sym, .. } => matches!(sym.trim_start_matches('\''), "Fn" | "Macro"),
+      Calcit::List(list) => {
+        list.len() == 2 && list.first().is_some_and(is_quote_head) && list.get(1).is_some_and(is_callable_schema_head)
+      }
+      _ => false,
+    }
+  }
+  fn is_tuple_head(item: &Calcit) -> bool {
+    match item {
+      Calcit::Proc(CalcitProc::NativeEnum) => true,
+      Calcit::Symbol { sym, .. } => sym.as_ref() == "::",
+      Calcit::Import(CalcitImport { ns, def, .. }) => &**ns == calcit::CORE_NS && &**def == "::",
+      _ => false,
+    }
+  }
+  fn is_callable_schema_form(list: &CalcitList) -> bool {
+    match list.first() {
+      Some(head) if is_callable_schema_head(head) => true,
+      Some(head) if is_tuple_head(head) => list.get(1).is_some_and(is_callable_schema_head),
+      _ => false,
+    }
+  }
   match form {
     Calcit::Symbol { sym, info, location }
       if !sym.starts_with('\'')
@@ -148,6 +180,11 @@ fn qualify_bare_field_type_refs(form: &Calcit, file_ns: &str) -> Calcit {
         form.to_owned()
       }
     }
+    // Preserve callable schemas before parsing so lexical `:generics` (e.g. `T`)
+    // bind as `TypeVar` rather than being rewritten to a same-named definition in
+    // `file_ns`; unrelated nominal `TypeRef`s inside the parsed `Fn` are qualified
+    // afterwards via `qualify_schema_type_refs_in_ns`.
+    Calcit::List(list) if is_callable_schema_form(list) => form.to_owned(),
     Calcit::List(list) => Calcit::from(
       list
         .iter()
@@ -182,7 +219,8 @@ pub(super) fn parse_trait_method_specs_from_source<'a>(
         CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&type_form, &[])
       } else {
         let field_form = qualify_bare_field_type_refs(&type_form, file_ns);
-        CalcitTypeAnnotation::parse_type_annotation_form(&field_form)
+        let parsed = CalcitTypeAnnotation::parse_type_annotation_form(&field_form);
+        crate::typed_ir::qualify_schema_type_refs_in_ns(&parsed, file_ns)
       }
     });
     methods.push(method_name);

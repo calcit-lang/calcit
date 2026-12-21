@@ -3890,3 +3890,68 @@ fn cross_namespace_external_trait_method_and_field_types_qualify_in_typed_ir() {
     "CoreLint must accept cross-namespace external trait method/field return types, got: {errors:#?}"
   );
 }
+
+#[test]
+fn trait_callable_field_preserves_lexical_generics_while_qualifying_nominal_refs() {
+  let _guard = crate::program::lock_program_test_state();
+  let src = r#"
+{} (:package |demo) (:about |)
+  :entries $ {}
+    :default $ {} (:init-fn |demo.callable/main!) (:reload-fn |demo.callable/main!) (:mode :js) (:target :browser) (:modules $ [])
+  :files $ {}
+    |demo.callable $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.callable
+      :defs $ {}
+        |T $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct T (:x Number)
+          :examples $ []
+        |Item $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Item (:id String)
+          :examples $ []
+        |Host $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defexternal Host (:target :browser)
+              :map-fn $ :: 'Fn $ {} (:generics $ [] 'T) (:args $ [] T Item) (:return T)
+          :examples $ []
+        |main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+"#;
+  let edn = cirru_edn::parse(src).expect("parse edn");
+  let mut snap = crate::snapshot::load_snapshot_data(&edn, "callable_field_generics.cirru").expect("load snap");
+  let core = crate::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let prev = crate::program::PROGRAM_CODE_DATA.read().expect("read program").clone();
+  {
+    let mut prgm = crate::program::PROGRAM_CODE_DATA.write().expect("write program");
+    *prgm = crate::program::extract_program_data(&snap).expect("extract program");
+  }
+  let trait_def = crate::runner::preprocess::lookup_source_backed_trait_def("demo.callable", "Host");
+  *crate::program::PROGRAM_CODE_DATA.write().expect("restore program") = prev;
+
+  let trait_def = trait_def.expect("Host trait should parse from source");
+  let field_idx = trait_def.field_index("map-fn").expect("Host should declare :map-fn field");
+  let field_ty = &trait_def.method_types[field_idx];
+  let CalcitTypeAnnotation::Fn(sig) = field_ty.as_ref() else {
+    panic!("expected Fn field schema, got: {field_ty:?}");
+  };
+  assert!(
+    matches!(sig.arg_types.first().map(AsRef::as_ref), Some(CalcitTypeAnnotation::TypeVar(v)) if v.as_ref() == "T"),
+    "generic arg T must remain TypeVar(T), got: {:?}",
+    sig.arg_types.first()
+  );
+  assert!(
+    matches!(sig.arg_types.get(1).map(AsRef::as_ref), Some(CalcitTypeAnnotation::Struct(s, _)) if s.definition_ref.as_deref() == Some("demo.callable/Item")),
+    "nominal arg Item must resolve to demo.callable/Item, got: {:?}",
+    sig.arg_types.get(1)
+  );
+  assert!(
+    matches!(sig.return_type.as_ref(), CalcitTypeAnnotation::TypeVar(v) if v.as_ref() == "T"),
+    "generic return T must remain TypeVar(T), got: {:?}",
+    sig.return_type
+  );
+}
