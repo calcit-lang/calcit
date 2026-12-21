@@ -355,3 +355,207 @@ fn ir_sources_emit_nominal_shape_traits_and_implementors() {
   );
   assert!(!has_member(labelled, Edn::tag("traits")));
 }
+
+fn opt_str_list(value: &Edn, key: &str) -> Vec<String> {
+  if has_member(value, Edn::tag(key)) {
+    str_list(member(value, Edn::tag(key)))
+  } else {
+    vec![]
+  }
+}
+
+fn assert_call_graph_invariants(ir: &Edn) {
+  use std::collections::{BTreeMap, BTreeSet};
+
+  let Edn::Map(sources) = member(ir, Edn::tag("sources")) else {
+    panic!("expected :sources map");
+  };
+
+  let mut defs_by_id: BTreeMap<String, &Edn> = BTreeMap::new();
+  for (ns_key, ns_val) in &sources.0 {
+    let Edn::Str(ns) = ns_key else {
+      panic!("expected string namespace key: {ns_key}");
+    };
+    let Edn::Map(defs) = member(ns_val, Edn::tag("defs")) else {
+      panic!("expected :defs map in {ns}");
+    };
+    for (def_key, def_val) in &defs.0 {
+      let Edn::Str(def) = def_key else {
+        panic!("expected string def key in {ns}: {def_key}");
+      };
+      defs_by_id.insert(format!("{ns}/{def}"), def_val);
+    }
+  }
+
+  for (id, def_val) in &defs_by_id {
+    let deps = str_list(member(def_val, Edn::tag("deps")));
+    let calls = opt_str_list(def_val, "calls");
+    let callers = opt_str_list(def_val, "callers");
+    let referenced_by = opt_str_list(def_val, "referenced-by");
+
+    for (label, list) in [
+      ("deps", &deps),
+      ("calls", &calls),
+      ("callers", &callers),
+      ("referenced-by", &referenced_by),
+    ] {
+      let unique: Vec<String> = list.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect();
+      assert_eq!(list, &unique, "{id} :{label} must be strictly sorted and deduplicated");
+      assert!(!list.contains(id), "{id} :{label} must exclude self-reference");
+    }
+
+    let dep_set: BTreeSet<&String> = deps.iter().collect();
+    for callee in &calls {
+      assert!(dep_set.contains(callee), "{id}: callee {callee} must also appear in :deps");
+      if let Some(target_def) = defs_by_id.get(callee) {
+        let target_callers = opt_str_list(target_def, "callers");
+        assert!(
+          target_callers.contains(id),
+          "{id} calls {callee}, so {callee} :callers must contain {id}: {target_callers:?}"
+        );
+      }
+    }
+
+    for dep in &deps {
+      if let Some(target_def) = defs_by_id.get(dep) {
+        let target_refs = opt_str_list(target_def, "referenced-by");
+        assert!(
+          target_refs.contains(id),
+          "{id} depends on {dep}, so {dep} :referenced-by must contain {id}: {target_refs:?}"
+        );
+      }
+    }
+
+    let ref_set: BTreeSet<&String> = referenced_by.iter().collect();
+    for caller in &callers {
+      assert!(ref_set.contains(caller), "{id}: caller {caller} must also appear in :referenced-by");
+      let caller_def = defs_by_id
+        .get(caller)
+        .unwrap_or_else(|| panic!("{id} :callers references unknown def {caller}"));
+      assert!(
+        opt_str_list(caller_def, "calls").contains(id),
+        "{caller} is in {id} :callers, so {caller} :calls must contain {id}"
+      );
+    }
+
+    for referrer in &referenced_by {
+      let referrer_def = defs_by_id
+        .get(referrer)
+        .unwrap_or_else(|| panic!("{id} :referenced-by references unknown def {referrer}"));
+      assert!(
+        str_list(member(referrer_def, Edn::tag("deps"))).contains(id),
+        "{referrer} is in {id} :referenced-by, so {referrer} :deps must contain {id}"
+      );
+    }
+  }
+}
+
+#[test]
+fn ir_sources_emit_call_graph_and_reverse_references() {
+  let directory = tempfile::tempdir().expect("create emit directory");
+  let ir = emit_ir(directory.path(), &["--sources-only"]);
+
+  assert_call_graph_invariants(&ir);
+
+  let sources = member(&ir, Edn::tag("sources"));
+  let app_defs = member(member(sources, Edn::str("app.main")), Edn::tag("defs"));
+  let macro_defs = member(member(sources, Edn::str("app.macros")), Edn::tag("defs"));
+
+  // Direct call edge: `main!` -> `double`.
+  let main = member(app_defs, Edn::str("main!"));
+  assert_eq!(str_list(member(main, Edn::tag("calls"))), vec!["app.main/double"]);
+  assert!(!has_member(main, Edn::tag("callers")));
+  assert!(!has_member(main, Edn::tag("referenced-by")));
+
+  // Higher-order value reference (`map-double` passes `double` to `map`) appears in
+  // `:deps` / `:referenced-by` without polluting `:calls` / `:callers`.
+  let map_double = member(app_defs, Edn::str("map-double"));
+  assert_eq!(str_list(member(map_double, Edn::tag("calls"))), vec!["calcit.core/&list:map"]);
+  assert_eq!(
+    str_list(member(map_double, Edn::tag("deps"))),
+    vec!["app.main/double", "calcit.core/&list:map"]
+  );
+
+  let double = member(app_defs, Edn::str("double"));
+  assert_eq!(str_list(member(double, Edn::tag("calls"))), vec!["calcit.core/*"]);
+  assert_eq!(str_list(member(double, Edn::tag("callers"))), vec!["app.main/main!"]);
+  assert_eq!(
+    str_list(member(double, Edn::tag("referenced-by"))),
+    vec!["app.main/main!", "app.main/map-double"]
+  );
+
+  // Macro call edge survives preprocessing: `qualified-macro` -> `app.macros/twice`.
+  let qualified_macro = member(app_defs, Edn::str("qualified-macro"));
+  assert_eq!(str_list(member(qualified_macro, Edn::tag("calls"))), vec!["app.macros/twice"]);
+  assert_eq!(str_list(member(qualified_macro, Edn::tag("deps"))), vec!["app.macros/twice"]);
+
+  let twice = member(macro_defs, Edn::str("twice"));
+  assert_eq!(str_list(member(twice, Edn::tag("callers"))), vec!["app.main/qualified-macro"]);
+  assert_eq!(str_list(member(twice, Edn::tag("referenced-by"))), vec!["app.main/qualified-macro"]);
+
+  // Schema-only and typed-decode nominal references flow into `Point`'s `:referenced-by`.
+  let point_x = member(app_defs, Edn::str("point-x"));
+  assert!(!has_member(point_x, Edn::tag("calls")));
+  assert_eq!(str_list(member(point_x, Edn::tag("deps"))), vec!["app.main/Point"]);
+
+  let point = member(app_defs, Edn::str("Point"));
+  assert!(!has_member(point, Edn::tag("callers")));
+  assert_eq!(
+    str_list(member(point, Edn::tag("referenced-by"))),
+    vec!["app.main/point-x", "app.main/read-point"]
+  );
+
+  // Mutable state ref usage appears in `:referenced-by` without `:callers`.
+  let counter = member(app_defs, Edn::str("*counter"));
+  assert!(!has_member(counter, Edn::tag("callers")));
+  assert_eq!(str_list(member(counter, Edn::tag("referenced-by"))), vec!["app.main/log-and-bump!"]);
+
+  // Nominal/impl/alias cross-references.
+  let boxed = member(app_defs, Edn::str("Boxed"));
+  assert_eq!(
+    str_list(member(boxed, Edn::tag("referenced-by"))),
+    vec!["app.main/BoxedLabelledImpl", "app.main/NumBox"]
+  );
+  let num_box = member(app_defs, Edn::str("NumBox"));
+  assert_eq!(str_list(member(num_box, Edn::tag("deps"))), vec!["app.main/Boxed"]);
+  let labelled = member(app_defs, Edn::str("Labelled"));
+  assert_eq!(
+    str_list(member(labelled, Edn::tag("referenced-by"))),
+    vec![
+      "app.main/Boxed",
+      "app.main/BoxedLabelledImpl",
+      "app.main/Choice",
+      "app.main/ChoiceLabelledImpl"
+    ]
+  );
+
+  // Self-recursive definition excludes itself from `:calls`, `:callers`, `:deps`, `:referenced-by`.
+  let countdown = member(app_defs, Edn::str("countdown"));
+  assert!(!opt_str_list(countdown, "calls").contains(&"app.main/countdown".to_owned()));
+  assert!(!has_member(countdown, Edn::tag("callers")));
+  assert!(!has_member(countdown, Edn::tag("referenced-by")));
+
+  // Unreferenced definition omits `:callers` and `:referenced-by`.
+  let unused = member(app_defs, Edn::str("unused"));
+  assert!(!has_member(unused, Edn::tag("callers")));
+  assert!(!has_member(unused, Edn::tag("referenced-by")));
+}
+
+#[test]
+fn full_ir_also_emits_call_graph_and_reverse_references() {
+  let directory = tempfile::tempdir().expect("create emit directory");
+  let ir = emit_ir(directory.path(), &[]);
+
+  assert!(has_member(&ir, Edn::tag("files")));
+  assert_call_graph_invariants(&ir);
+
+  let app_defs = member(member(member(&ir, Edn::tag("sources")), Edn::str("app.main")), Edn::tag("defs"));
+  assert_eq!(
+    str_list(member(member(app_defs, Edn::str("double")), Edn::tag("callers"))),
+    vec!["app.main/main!"]
+  );
+  assert_eq!(
+    str_list(member(member(app_defs, Edn::str("Point")), Edn::tag("referenced-by"))),
+    vec!["app.main/point-x", "app.main/read-point"]
+  );
+}

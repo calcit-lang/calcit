@@ -63,6 +63,11 @@
           :code $ quote $ defunion Scalar String Number
           :examples $ []
           :schema $ quote UnionDef
+        'countdown $ %{} 'CodeEntry (:doc "|Self-recursive countdown to test self-edge exclusion")
+          :code $ quote $ defn countdown (n)
+            if (<= n 0) 0 $ countdown (- n 1)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
         'double $ %{} 'CodeEntry (:doc "|Twice the input")
           :code $ quote $ defn double (n)
             let
@@ -85,6 +90,14 @@
           :code $ quote $ defn main! () (double 21)
           :examples $ []
           :schema $ quote $ Fn (-> Number)
+        'map-double $ %{} 'CodeEntry (:doc "|Higher-order reference to double without direct call")
+          :code $ quote $ defn map-double (xs) (map xs double)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> (List Number))
+        'point-x $ %{} 'CodeEntry (:doc "|Schema-only nominal type reference")
+          :code $ quote $ defn point-x (p) (:x p)
+          :examples $ []
+          :schema $ quote $ Fn Point (-> Number)
         'qualified-macro $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn qualified-macro () (app.macros/twice 1)
           :examples $ []
