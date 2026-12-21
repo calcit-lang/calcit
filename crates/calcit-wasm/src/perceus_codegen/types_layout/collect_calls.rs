@@ -236,6 +236,13 @@ impl TypeRegistry {
       CalcitProc::TypeOf => {
         self.uses_type_of = true;
       }
+      CalcitProc::NativeCirruType => {
+        self.intern_tag(&EdnTag::new("leaf"));
+        self.intern_tag(&EdnTag::new("list"));
+      }
+      CalcitProc::NativeCirruQuoteToList => {
+        self.uses_heap_list = true;
+      }
       CalcitProc::NativeNumberFits => {
         for refinement in [
           CalcitNumericRefinement::Int8,

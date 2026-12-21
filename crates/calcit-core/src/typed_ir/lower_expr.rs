@@ -968,7 +968,7 @@ fn lower_list_expr(
       | CalcitProc::NativeJsCallableCheck),
     ) => lower_js_proc_expr(*proc, items, scope, compiled),
     Calcit::Proc(proc) => {
-      if matches!(proc, CalcitProc::FormatToLisp | CalcitProc::FormatToCirru)
+      if matches!(proc, CalcitProc::FormatToLisp | CalcitProc::FormatToCirru | CalcitProc::PrStr)
         && items.len() == 2
         && let Some(Calcit::List(quote_items)) = items.get(1)
         && matches!(quote_items.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
@@ -976,6 +976,8 @@ fn lower_list_expr(
       {
         let formatted = if *proc == CalcitProc::FormatToLisp {
           crate::builtins::meta::format_to_lisp(std::slice::from_ref(datum))
+        } else if *proc == CalcitProc::PrStr {
+          Ok(Calcit::Str(Arc::from(format!("{datum}"))))
         } else {
           crate::builtins::meta::format_to_cirru(std::slice::from_ref(datum))
         };

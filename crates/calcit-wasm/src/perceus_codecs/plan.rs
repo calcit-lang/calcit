@@ -99,6 +99,22 @@ pub(crate) fn prepare_codecs_for_program(
     plan.uses_sb = true;
     registry.intern_string(b"parse-cirru-list failed: invalid Cirru syntax");
   }
+  if plan.uses_cirru_quote_parse {
+    let quote_ty = Arc::new(CalcitTypeAnnotation::CirruQuote);
+    registry.collect_type(quote_ty.as_ref());
+    registry.collect_type(result_str_err_type(quote_ty).as_ref());
+    plan.uses_cirru_parser = true;
+    plan.uses_sb = true;
+    registry.intern_string(b"parse-cirru failed: invalid Cirru syntax");
+  }
+  if plan.uses_cirru_quote_to_list {
+    let list_ty = cirru_node_list_type();
+    registry.collect_type(list_ty.as_ref());
+    registry.uses_heap_list = true;
+  }
+  if plan.uses_turn_tag || plan.uses_tag_compare {
+    registry.ensure_scalar_format_strings();
+  }
   if plan.uses_cirru_emit {
     plan.uses_sb = true;
   }
@@ -517,6 +533,9 @@ fn register_edn_shape_decoder(
     return Ok(());
   }
   let graph = parse_shape_graph_json(shape_json).map_err(|msg| PerceusCodegenError::new(owner, msg))?;
+  if graph.nodes.iter().any(|n| matches!(n, ShapeNode::CirruQuote)) {
+    plan.uses_cirru_quote_parse = true;
+  }
   let node_types = prepare_shape_graph_types(owner, &graph, plan, registry)?;
   let node_count = graph.nodes.len();
   plan.edn_decoders.insert(
@@ -1489,8 +1508,31 @@ fn scan_expr_for_codecs(
         CalcitProc::ParseCirruList | CalcitProc::NativeTryParseCirruList => {
           plan.uses_cirru_list_parse = true;
         }
+        CalcitProc::ParseCirru | CalcitProc::NativeTryParseCirru => {
+          plan.uses_cirru_quote_parse = true;
+        }
+        CalcitProc::NativeCirruQuoteToList => {
+          plan.uses_cirru_quote_to_list = true;
+        }
+        CalcitProc::TurnTag => {
+          plan.uses_turn_tag = true;
+        }
+        CalcitProc::NativeCompare => {
+          if let Some(a0) = args.first() {
+            let a_eff = resolve_effective_expr_type(a0, local_types);
+            if matches!(a_eff.as_ref(), CalcitTypeAnnotation::Tag) {
+              plan.uses_tag_compare = true;
+            }
+          }
+        }
         CalcitProc::FormatCirru | CalcitProc::FormatCirruOneLiner => {
           plan.uses_cirru_emit = true;
+        }
+        CalcitProc::FormatToLisp | CalcitProc::PrStr => {
+          if let Some(a0) = args.first() {
+            let a_eff = resolve_effective_expr_type(a0, local_types);
+            register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0)?;
+          }
         }
         CalcitProc::NativeStr | CalcitProc::TurnString | CalcitProc::NativeStrConcat => {
           for a in args {
@@ -1524,6 +1566,15 @@ fn scan_expr_for_codecs(
         }
         "parse-cirru-list" if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) => {
           plan.uses_cirru_list_parse = true;
+        }
+        "parse-cirru" if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) => {
+          plan.uses_cirru_quote_parse = true;
+        }
+        "to-list" if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::CirruQuote) => {
+          plan.uses_cirru_quote_to_list = true;
+        }
+        "compare" if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::Tag) => {
+          plan.uses_tag_compare = true;
         }
         "to-string" | "format" if is_numeric_str_format_target(recv_eff.as_ref()) => {
           plan.uses_number_format = true;
@@ -1569,6 +1620,15 @@ fn scan_expr_for_codecs(
         }
         "parse-cirru-list" if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) => {
           plan.uses_cirru_list_parse = true;
+        }
+        "parse-cirru" if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) => {
+          plan.uses_cirru_quote_parse = true;
+        }
+        "to-list" if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::CirruQuote) => {
+          plan.uses_cirru_quote_to_list = true;
+        }
+        "compare" if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::Tag) => {
+          plan.uses_tag_compare = true;
         }
         "to-string" | "format" if is_numeric_str_format_target(recv_eff.as_ref()) => {
           plan.uses_number_format = true;
@@ -1882,8 +1942,20 @@ fn scan_core_codec_op(
     "parse-cirru-list" | "try-parse-cirru-list" => {
       plan.uses_cirru_list_parse = true;
     }
+    "parse-cirru" | "try-parse-cirru" => {
+      plan.uses_cirru_quote_parse = true;
+    }
+    "cirru-quote:to-list" => {
+      plan.uses_cirru_quote_to_list = true;
+    }
     "format-cirru" | "format-cirru-one-liner" => {
       plan.uses_cirru_emit = true;
+    }
+    "format-to-lisp" | "to-lispy-string" => {
+      if let Some(a0) = args.first() {
+        let a_eff = resolve_effective_expr_type(a0, local_types);
+        register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0)?;
+      }
     }
     "try-parse-cirru-edn-as" | "parse-cirru-edn-as" => {
       let Some(PerceusExprKind::Literal(TypedLiteral::Str(shape_json))) = args.get(1).map(|a| &a.kind) else {

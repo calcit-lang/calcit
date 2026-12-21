@@ -119,6 +119,7 @@ pub(super) fn build_fn_edn_decode_node(
     | ShapeNode::Symbol
     | ShapeNode::Tag
     | ShapeNode::Buffer
+    | ShapeNode::CirruQuote
     | ShapeNode::MapOption { .. } => {
       decode_scalars::emit_decode_scalar_or_option(&mut f, &ctx, node)?;
     }

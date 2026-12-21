@@ -18,6 +18,7 @@ mod map_decode;
 mod map_encode;
 mod plan;
 mod string_builder;
+mod tag_runtime;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -46,8 +47,9 @@ use cirru_emit::{
 };
 use cirru_parse::{
   build_fn_cirru_alloc_node, build_fn_cirru_append_form, build_fn_cirru_free_arena, build_fn_cirru_has_later_key,
-  build_fn_cirru_node_to_val, build_fn_cirru_parse, build_fn_cirru_parse_items, build_fn_cirru_parse_list,
-  build_fn_cirru_parse_list_entry, build_fn_cirru_push_child, build_fn_cirru_same_form,
+  build_fn_cirru_node_to_quote, build_fn_cirru_node_to_val, build_fn_cirru_parse, build_fn_cirru_parse_items,
+  build_fn_cirru_parse_list, build_fn_cirru_parse_list_entry, build_fn_cirru_parse_quote_entry, build_fn_cirru_push_child,
+  build_fn_cirru_quote_to_val, build_fn_cirru_same_form,
 };
 use edn_emit::{build_fn_edn_fmt_ev, build_fn_edn_formatter};
 use edn_parse::{build_fn_edn_decode_entry, build_fn_edn_decode_node, build_fn_edn_parse_ev_entry, build_fn_edn_parse_ev_node};
@@ -61,8 +63,10 @@ use map_decode::{build_fn_map_decode_entry, build_fn_map_decode_node};
 use map_encode::{build_fn_map_encode_entry, build_fn_map_encode_node};
 use string_builder::{
   build_fn_sb_ensure, build_fn_sb_finish, build_fn_sb_free, build_fn_sb_new, build_fn_sb_push_bytes, build_fn_sb_push_cirru_token,
-  build_fn_sb_push_edn_f64, build_fn_sb_push_indent, build_fn_sb_push_json_f64, build_fn_sb_push_json_str, build_fn_sb_push_u8,
+  build_fn_sb_push_display_str, build_fn_sb_push_edn_f64, build_fn_sb_push_indent, build_fn_sb_push_json_f64,
+  build_fn_sb_push_json_str, build_fn_sb_push_u8,
 };
+use tag_runtime::{build_fn_tag_compare, build_fn_turn_tag};
 
 #[derive(Clone, Debug)]
 struct EdnShapeDecoderSpec {
@@ -150,7 +154,11 @@ pub(crate) struct CodecModulePlan {
   uses_json_parse: bool,
   uses_cirru_parser: bool,
   uses_cirru_list_parse: bool,
+  uses_cirru_quote_parse: bool,
+  uses_cirru_quote_to_list: bool,
   uses_cirru_emit: bool,
+  uses_turn_tag: bool,
+  uses_tag_compare: bool,
   uses_edn_value_parse: bool,
   uses_number_parse: bool,
 
@@ -161,6 +169,7 @@ pub(crate) struct CodecModulePlan {
   fn_sb_push_indent: u32,
   fn_sb_push_json_str: u32,
   fn_sb_push_cirru_token: u32,
+  fn_sb_push_display_str: u32,
   fn_sb_push_json_f64: u32,
   fn_sb_push_edn_f64: u32,
   uses_edn_number_format: bool,
@@ -192,6 +201,11 @@ pub(crate) struct CodecModulePlan {
   fn_cirru_parse_list: u32,
   fn_cirru_node_to_val: u32,
   fn_cirru_parse_list_entry: u32,
+  fn_cirru_node_to_quote: u32,
+  fn_cirru_parse_quote_entry: u32,
+  fn_cirru_quote_to_val: u32,
+  pub(crate) fn_turn_tag: u32,
+  pub(crate) fn_tag_compare: u32,
   fn_cirru_push_leaf: u32,
   fn_cirru_push_inline: u32,
   fn_cirru_one_liner: u32,
@@ -399,6 +413,7 @@ impl CodecModulePlan {
       self.fn_sb_push_indent = reg(vec![ValType::I32, ValType::I32], vec![]);
       self.fn_sb_push_json_str = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
       self.fn_sb_push_cirru_token = reg(vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32], vec![]);
+      self.fn_sb_push_display_str = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
       if !self.json_serializers.is_empty() {
         self.fn_sb_push_json_f64 = reg(vec![ValType::I32, ValType::F64], vec![]);
       }
@@ -469,10 +484,25 @@ impl CodecModulePlan {
       self.fn_cirru_free_arena = reg(vec![ValType::I32], vec![]);
     }
 
-    if self.uses_cirru_list_parse {
+    if self.uses_cirru_list_parse || self.uses_cirru_quote_parse {
       self.fn_cirru_parse_list = reg(vec![ValType::I32], vec![ValType::I32]);
+    }
+    if self.uses_cirru_list_parse {
       self.fn_cirru_node_to_val = reg(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
       self.fn_cirru_parse_list_entry = reg(vec![ValType::I32], vec![ValType::I32]);
+    }
+    if self.uses_cirru_quote_parse {
+      self.fn_cirru_node_to_quote = reg(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_parse_quote_entry = reg(vec![ValType::I32], vec![ValType::I32]);
+    }
+    if self.uses_cirru_quote_to_list {
+      self.fn_cirru_quote_to_val = reg(vec![ValType::I32], vec![ValType::I32]);
+    }
+    if self.uses_turn_tag {
+      self.fn_turn_tag = reg(vec![ValType::I32], vec![ValType::I32]);
+    }
+    if self.uses_tag_compare {
+      self.fn_tag_compare = reg(vec![ValType::I32, ValType::I32], vec![ValType::F64]);
     }
 
     if self.uses_cirru_emit {
@@ -572,6 +602,7 @@ impl CodecModulePlan {
       code_sec.function(&build_fn_sb_push_indent(self.fn_sb_push_u8));
       code_sec.function(&build_fn_sb_push_json_str(self.fn_sb_push_u8));
       code_sec.function(&build_fn_sb_push_cirru_token(self.fn_sb_push_u8, self.fn_sb_push_bytes));
+      code_sec.function(&build_fn_sb_push_display_str(self.fn_sb_push_u8, self.fn_sb_push_bytes));
       if !self.json_serializers.is_empty() {
         code_sec.function(&build_fn_sb_push_json_f64(
           self.fn_sb_push_bytes,
@@ -634,10 +665,25 @@ impl CodecModulePlan {
       code_sec.function(&build_fn_cirru_free_arena(self, io));
     }
 
-    if self.uses_cirru_list_parse {
+    if self.uses_cirru_list_parse || self.uses_cirru_quote_parse {
       code_sec.function(&build_fn_cirru_parse_list(self, io));
+    }
+    if self.uses_cirru_list_parse {
       code_sec.function(&build_fn_cirru_node_to_val(self, io));
       code_sec.function(&build_fn_cirru_parse_list_entry(self, env)?);
+    }
+    if self.uses_cirru_quote_parse {
+      code_sec.function(&build_fn_cirru_node_to_quote(self, io));
+      code_sec.function(&build_fn_cirru_parse_quote_entry(self, env)?);
+    }
+    if self.uses_cirru_quote_to_list {
+      code_sec.function(&build_fn_cirru_quote_to_val(self, io));
+    }
+    if self.uses_turn_tag {
+      code_sec.function(&build_fn_turn_tag(env));
+    }
+    if self.uses_tag_compare {
+      code_sec.function(&build_fn_tag_compare(env));
     }
 
     if self.uses_cirru_emit {

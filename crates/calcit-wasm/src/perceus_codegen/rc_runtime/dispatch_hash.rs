@@ -102,6 +102,78 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_hash_borrow(
   cg.emit(Instruction::End);
   cg.block_depth -= 1;
 
+  // CirruQuote (DESC_CIRRU_QUOTE)
+  cg.emit(Instruction::LocalGet(desc));
+  cg.emit(Instruction::I32Const(DESC_CIRRU_QUOTE));
+  cg.emit(Instruction::I32Eq);
+  cg.emit(Instruction::If(BlockType::Empty));
+  cg.block_depth += 1;
+  {
+    let h = cg.alloc_local(ValType::I32);
+    let len = cg.alloc_local(ValType::I32);
+    let idx = cg.alloc_local(ValType::I32);
+    cg.emit(Instruction::LocalGet(ptr));
+    cg.emit(Instruction::I32Load(mem_i32(8)));
+    cg.emit(Instruction::I32Eqz);
+    cg.emit(Instruction::If(BlockType::Empty));
+    cg.block_depth += 1;
+    {
+      cg.emit(Instruction::I32Const(0x51A7_C101u32 as i32));
+      cg.emit(Instruction::LocalGet(ptr));
+      cg.emit(Instruction::I32Load(mem_i32(12)));
+      cg.emit(Instruction::Call(FN_DISPATCH_HASH_BORROW));
+      cg.emit(Instruction::I32Xor);
+      cg.emit(Instruction::I32Const(0x0100_0193));
+      cg.emit(Instruction::I32Mul);
+      cg.emit(Instruction::Return);
+    }
+    cg.emit(Instruction::Else);
+    {
+      cg.emit(Instruction::LocalGet(ptr));
+      cg.emit(Instruction::I32Load(mem_i32(12)));
+      cg.emit(Instruction::LocalTee(len));
+      cg.emit(Instruction::I32Const(0x51A7_C102u32 as i32));
+      cg.emit(Instruction::I32Xor);
+      cg.emit(Instruction::LocalSet(h));
+      cg.emit(Instruction::I32Const(0));
+      cg.emit(Instruction::LocalSet(idx));
+      cg.emit(Instruction::Block(BlockType::Empty));
+      cg.emit(Instruction::Loop(BlockType::Empty));
+      cg.block_depth += 2;
+      {
+        cg.emit(Instruction::LocalGet(idx));
+        cg.emit(Instruction::LocalGet(len));
+        cg.emit(Instruction::I32GeU);
+        cg.emit(Instruction::BrIf(1));
+
+        cg.emit(Instruction::LocalGet(h));
+        cg.emit(Instruction::LocalGet(ptr));
+        cg.emit(Instruction::LocalGet(idx));
+        cg.emit(Instruction::I32Const(3));
+        cg.emit(Instruction::I32Shl);
+        cg.emit(Instruction::I32Add);
+        cg.emit(Instruction::I32Load(mem_i32(16)));
+        cg.emit(Instruction::Call(FN_DISPATCH_HASH_BORROW));
+        cg.emit(Instruction::I32Xor);
+        cg.emit(Instruction::I32Const(0x0100_0193));
+        cg.emit(Instruction::I32Mul);
+        cg.emit(Instruction::LocalSet(h));
+
+        emit_cg_inc_i32(&mut cg, idx);
+        cg.emit(Instruction::Br(0));
+      }
+      cg.emit(Instruction::End);
+      cg.emit(Instruction::End);
+      cg.block_depth -= 2;
+      cg.emit(Instruction::LocalGet(h));
+      cg.emit(Instruction::Return);
+    }
+    cg.emit(Instruction::End);
+    cg.block_depth -= 1;
+  }
+  cg.emit(Instruction::End);
+  cg.block_depth -= 1;
+
   // AnonymousEnum
   if env.registry.uses_anon_enum {
     let number_any_tag = env.registry.any_type_ids.get("number").copied().unwrap_or(-1);

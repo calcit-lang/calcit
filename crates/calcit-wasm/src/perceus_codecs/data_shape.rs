@@ -35,6 +35,7 @@ pub(crate) enum ShapeNode {
   Symbol,
   Tag,
   Buffer,
+  CirruQuote,
   MapOption {
     id: String,
     inner: usize,
@@ -345,6 +346,7 @@ pub(crate) fn parse_shape_graph_json(raw: &str) -> Result<ShapeGraph, String> {
       "symbol" => ShapeNode::Symbol,
       "tag" => ShapeNode::Tag,
       "buffer" => ShapeNode::Buffer,
+      "quote" => ShapeNode::CirruQuote,
       "map_option" => ShapeNode::MapOption {
         id: item.get("id").and_then(MiniJson::as_str).unwrap_or("calcit.core/Option").to_owned(),
         inner: item.get("inner").and_then(MiniJson::as_usize).ok_or("missing `inner`")?,
@@ -476,6 +478,7 @@ pub(super) fn shape_node_to_type_annotation_with_opts(
     ShapeNode::Symbol => Ok(Arc::new(CalcitTypeAnnotation::Symbol)),
     ShapeNode::Tag => Ok(Arc::new(CalcitTypeAnnotation::Tag)),
     ShapeNode::Buffer => Ok(Arc::new(CalcitTypeAnnotation::Buffer)),
+    ShapeNode::CirruQuote => Ok(Arc::new(CalcitTypeAnnotation::CirruQuote)),
     ShapeNode::MapOption { id, inner } => {
       let inner_ty = shape_node_to_type_annotation_with_opts(graph, *inner, registry, depth + 1, allow_ref)?;
       Ok(Arc::new(CalcitTypeAnnotation::TypeRef(
