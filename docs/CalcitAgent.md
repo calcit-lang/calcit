@@ -698,7 +698,7 @@ JavaScript 生成使用已有的 `--emit-path`，允许目标目录的父层尚�
 完整声明、`:modules`、发布和排错流程见 `calcit docs read js-interop.md --full`。自 `0.64.0` 起该命令离线直读编译进当前 CLI 二进制的同版本内嵌文档（无需同步外部文档 checkout）；如本机 CLI 版本落后，应升级 CLI 而非把旧版输出当作当前功能证据。
 
 自 `0.74.0` 起，编写 WebGPU / DOM / Node 等 `:features :js-ffi` 边界层时，优先使用不破坏 Typed Core 的四项类型化 JS FFI 机制，避免手写散装 `js-object` 与冗余 `js-cast`：
-- **`defexternal`**：声明宿主对象能力（方法 `.foo` 与属性 `:prop Type`，支持跨模块按声明命名空间自动限定返回类型），属性读取使用 `(.-prop host)` / `(.?-prop host)`。
+- **`defexternal`**：声明宿主对象能力（方法 `.foo` 与属性 `:prop Type`，支持跨模块按声明命名空间自动限定返回类型），已映射属性读取使用 `(.-prop host)`（或返回 `JsNullish<T>` 的 `(host :prop)`；注意原生可选链 `(.?-prop host)` 仅读取字面量 JS 属性名，不应用 `:names` 映射）。
 - **`defexternal-union`**：声明仅用于输入/零拷贝透传的 JS 宿主对象联合（如 `defexternal-union BufferSource (:target :browser) ArrayBufferHost Float32ArrayHost Uint32ArrayHost`），不可用 `match` 解构，自动归类为 `js-ffi-boundary`。
 - **`to-js-dict` + `JsDictScalar`**：在 `:features :js-ffi` 内把闭合名义 `defstruct` 编译期单态编码为原生 JS plain object（`kebab-case -> camelCase` 键名，`Option` 字段在 `:none` 时自动省略，`List<U>` 转原生 JS `Array`，`defexternal` / `defexternal-union` / `JsObject` / `JsCallable` 及闭合“宿主 + JS 标量” `defunion` 零拷贝透传，线格式名义枚举/bitflags 实现 `calcit.core/JsDictScalar` 的 `.to-js-scalar`）。
 - **`JsPromise<T>` + `calcit.js/js-await`**：异步宿主方法声明返回 `(JsPromise T)`（如 `(JsPromise (JsNullish GpuAdapter))`），配合 `calcit.js/js-await` 直接保留解包后的静态类型 `T`，无需二次 `js-cast`。
