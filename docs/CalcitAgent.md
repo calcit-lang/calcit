@@ -87,7 +87,7 @@ Snapshot 是结构化数据。理解程序时先选与任务对应的视图，�
 | --- | --- |
 | 了解一个模块 | `query ns <ns>` 看 imports；`query defs <ns> --signatures` 看每个定义的签名与 doc 首行 |
 | 理解一个定义 | `query schema`、`query def --only examples`（加 `--format cirru` 仅看可写回 Cirru、省去重复 JSON AST）、`query def --only tests`、`query def --summary`；需要依赖、用法与诊断时用 `query context --format edn` |
-| 修改前评估影响 | `query refs <target>` 查顶层定义、名义类型、`defstruct` 字段（`ns/Type:field`）、`defenum` 变体（`ns/Enum:variant`）与 `deftrait` 方法（`ns/Trait:.method`）的全项目语义引用；`query usages <ns/def>` 查源级符号候选；跨定义调用链用 `analyze call-graph` |
+| 修改前评估影响 | `query refs <target>` 查顶层定义、名义类型、`defstruct` 字段（`ns/Type:field`）、`defenum` 变体（`ns/Enum:variant`）与 `deftrait` 方法（`ns/Trait:.method`）的全项目语义引用；加 `--transitive`（可选 `--max-depth <n>`）按宽度优先展开反向引用链并汇总受影响 `:entries` 与挂载 `:tests`；`query usages <ns/def>` 查源级符号候选；跨定义调用链用 `analyze call-graph` |
 | 排查类型问题 | `query type-at <ns/def> --path code@...` 与诊断里的 evidence；接收者方法用 `query type Option` / `Result` / `'Option Number'` |
 | 定位要改的节点 | `query search <pattern> --ns <prefix>` / `query find` 给出路径，再 `tree show` 看真实 subtree |
 | 需要完整代码 | `query def`（大定义会分块）；要整段改写时用可写回的定义视图 |

@@ -552,17 +552,17 @@ pub(crate) fn type_display(annotation: &CalcitTypeAnnotation) -> String {
   }
 }
 
-#[derive(Default)]
-struct DefEdgeSet {
-  deps: Vec<String>,
-  calls: Vec<String>,
+#[derive(Debug, Default, Clone)]
+pub struct DefEdgeSet {
+  pub deps: Vec<String>,
+  pub calls: Vec<String>,
 }
 
 /// Outgoing definition-level dependency and call edges, as sorted `ns/def` strings.
 /// Combines compiled code edges (imports, typed decode data shapes, nominal/method
 /// targets), declared schema type/trait references, source macro calls, and
 /// nominal/impl/alias declaration references, excluding self-references.
-fn collect_def_edges(
+pub fn collect_def_edges(
   ns: &str,
   def: &str,
   entry: &CodeEntry,

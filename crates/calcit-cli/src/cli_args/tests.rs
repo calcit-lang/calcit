@@ -419,7 +419,18 @@ fn query_refs_subcommand_parses_inline_and_flag_options() {
 
   let flagged = ToplevelCalcit::from_args(
     &["calcit"],
-    &["app.cirru", "query", "refs", "app.traits/Render", "--method", ".render", "--deps"],
+    &[
+      "app.cirru",
+      "query",
+      "refs",
+      "app.traits/Render",
+      "--method",
+      ".render",
+      "--deps",
+      "--transitive",
+      "--max-depth",
+      "3",
+    ],
   )
   .expect("parse query refs --method");
   let Some(CalcitCommand::Query(QueryCommand {
@@ -428,6 +439,8 @@ fn query_refs_subcommand_parses_inline_and_flag_options() {
   else {
     panic!("expected query refs subcommand");
   };
+  assert!(refs_flagged.transitive);
+  assert_eq!(refs_flagged.max_depth, Some(3));
   assert_eq!(refs_flagged.target, "app.traits/Render");
   assert_eq!(refs_flagged.method.as_deref(), Some(".render"));
   assert!(refs_flagged.deps);

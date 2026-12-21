@@ -163,6 +163,12 @@ pub struct QueryRefsCommand {
   /// include references from dependency and core namespaces
   #[argh(switch)]
   pub deps: bool,
+  /// follow reverse references transitively to report multi-hop callers, affected entries, and attached tests
+  #[argh(switch)]
+  pub transitive: bool,
+  /// maximum hop depth when using --transitive (1 = direct references only; omit for unlimited)
+  #[argh(option, long = "max-depth")]
+  pub max_depth: Option<usize>,
   /// output format: Markdown-compatible human (default), edn, or json
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,
