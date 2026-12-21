@@ -186,7 +186,7 @@ fn validate_js_cast_fn_abi_type(
             location.clone(),
           )
         })?;
-        if let Some(target) = union_def.external_target() {
+        if let Some(target) = union_def.effective_external_target() {
           validate_js_ffi_target(
             target,
             syntax_name,

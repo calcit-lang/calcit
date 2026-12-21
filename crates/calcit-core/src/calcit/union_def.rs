@@ -77,6 +77,14 @@ impl CalcitUnionDef {
     }
     crate::snapshot::parse_ffi_target(&ffi).ok().flatten()
   }
+
+  /// Effective target of this `defexternal-union`: its declared `:target` if present,
+  /// or the target inferred from its member `defexternal` / nested `defexternal-union` types.
+  pub fn effective_external_target(&self) -> Option<crate::snapshot::SnapshotTarget> {
+    self
+      .external_target()
+      .or_else(|| self.checked_external_members_with_target(false).ok().and_then(|(_, target)| target))
+  }
 }
 
 /// The runtime kind that tells union members apart. Each kind may appear at
@@ -197,7 +205,17 @@ impl CalcitUnionDef {
   }
 
   fn checked_external_members_impl(&self, require_complete: bool) -> Result<Vec<UnionMember>, String> {
+    self
+      .checked_external_members_with_target(require_complete)
+      .map(|(members, _)| members)
+  }
+
+  fn checked_external_members_with_target(
+    &self,
+    require_complete: bool,
+  ) -> Result<(Vec<UnionMember>, Option<crate::snapshot::SnapshotTarget>), String> {
     use crate::snapshot::SnapshotTarget;
+    use std::collections::HashMap;
     let union_name = self.display_name();
     let declared_target = self.external_target();
     if let Some(target @ (SnapshotTarget::Native | SnapshotTarget::Wasm)) = declared_target {
@@ -208,19 +226,12 @@ impl CalcitUnionDef {
     }
     let mut visiting = vec![union_name.clone()];
     let mut effective_target = declared_target;
-    let raw_members = self.collect_external_members(&mut visiting, None, declared_target, &mut effective_target)?;
-    // Deduplicate flattened host traits while preserving declaration order so
-    // diamond-nested `defexternal-union` hierarchies stay valid.
-    let mut members: Vec<UnionMember> = Vec::with_capacity(raw_members.len());
-    for member in raw_members {
-      if !members.iter().any(|existing| existing.definition == member.definition) {
-        members.push(member);
-      }
-    }
+    let mut memo: HashMap<String, (Vec<UnionMember>, Option<SnapshotTarget>)> = HashMap::new();
+    let members = self.collect_external_members(&mut visiting, None, declared_target, &mut effective_target, &mut memo)?;
     if require_complete && members.len() < 2 {
       return Err(format!("defexternal-union {union_name} needs at least two member types"));
     }
-    Ok(members)
+    Ok((members, effective_target))
   }
 
   fn collect_external_members(
@@ -229,6 +240,7 @@ impl CalcitUnionDef {
     fallback_namespace: Option<&str>,
     expected_target: Option<crate::snapshot::SnapshotTarget>,
     effective_target: &mut Option<crate::snapshot::SnapshotTarget>,
+    memo: &mut std::collections::HashMap<String, (Vec<UnionMember>, Option<crate::snapshot::SnapshotTarget>)>,
   ) -> Result<Vec<UnionMember>, String> {
     use crate::snapshot::SnapshotTarget;
     let union_name = self.display_name();
@@ -237,7 +249,12 @@ impl CalcitUnionDef {
       .and_then(|reference| reference.rsplit_once('/'))
       .map(|(ns, _)| ns)
       .or(fallback_namespace);
-    let mut members = vec![];
+    let mut members: Vec<UnionMember> = vec![];
+    let push_unique = |dest: &mut Vec<UnionMember>, member: UnionMember| {
+      if !dest.iter().any(|existing| existing.definition == member.definition) {
+        dest.push(member);
+      }
+    };
     for annotation in self.members() {
       let annotation = match declaring_namespace {
         Some(ns) => super::type_refs::qualify_namespace_type_refs(annotation, ns),
@@ -272,7 +289,26 @@ impl CalcitUnionDef {
             actual.as_str()
           ));
         }
-        if let Some(actual) = nested_target {
+        let (child_members, child_effective) = if let Some(cached) = memo.get(&nested_name).cloned() {
+          cached
+        } else {
+          visiting.push(nested_name.clone());
+          let mut local_effective = nested_target;
+          let expanded = nested.collect_external_members(visiting, declaring_namespace, nested_target, &mut local_effective, memo)?;
+          visiting.pop();
+          memo.insert(nested_name.clone(), (expanded.clone(), local_effective));
+          (expanded, local_effective)
+        };
+        if let Some(actual) = child_effective {
+          if let Some(expected) = expected_target
+            && actual != expected
+          {
+            return Err(format!(
+              "defexternal-union {union_name} targets `{}`, but member `{nested_name}` targets `{}`",
+              expected.as_str(),
+              actual.as_str()
+            ));
+          }
           if let Some(prev) = *effective_target
             && prev != actual
           {
@@ -284,10 +320,9 @@ impl CalcitUnionDef {
           }
           *effective_target = Some(actual);
         }
-        visiting.push(nested_name);
-        let child_expected = expected_target.or(nested_target);
-        members.extend(nested.collect_external_members(visiting, declaring_namespace, child_expected, effective_target)?);
-        visiting.pop();
+        for member in child_members {
+          push_unique(&mut members, member);
+        }
         continue;
       }
       if let Some((trait_def, (ns, def))) = annotation.resolve_to_external_object_trait_with_ref() {
@@ -321,12 +356,15 @@ impl CalcitUnionDef {
           }
           *effective_target = Some(actual);
         }
-        members.push(UnionMember {
-          annotation: Arc::new(CalcitTypeAnnotation::trait_bound(trait_def)),
-          kind: UnionMemberKind::ExternalObject,
-          pattern_name: short_name(&reference),
-          definition: Some((ns, def)),
-        });
+        push_unique(
+          &mut members,
+          UnionMember {
+            annotation: Arc::new(CalcitTypeAnnotation::trait_bound(trait_def)),
+            kind: UnionMemberKind::ExternalObject,
+            pattern_name: short_name(&reference),
+            definition: Some((ns, def)),
+          },
+        );
         continue;
       }
       return Err(format!(

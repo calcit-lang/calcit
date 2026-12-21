@@ -265,6 +265,52 @@ pub(super) fn validate_program_js_sources(program: &ProgramCodeData) -> Result<(
     validate_js_source_with,
   };
   let has_head = |code: &Calcit, expected: &str| matches!(code, Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol {sym,..}) if sym.as_ref() == expected));
+  fn external_union_matches_in_program(
+    program: &ProgramCodeData,
+    ns: &str,
+    name: &str,
+    target: crate::snapshot::SnapshotTarget,
+    visited: &mut std::collections::HashSet<(String, String)>,
+  ) -> bool {
+    use crate::js_ffi_source::{ffi_external_union_target_matches, ffi_host_target_matches, ffi_host_type_path};
+    let key = (ns.to_owned(), name.to_owned());
+    if !visited.insert(key) {
+      return true;
+    }
+    let Some(file) = program.get(ns) else { return false };
+    let Some(host) = file.defs.get(name) else { return false };
+    let Calcit::List(items) = &host.code else { return false };
+    if !matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "defunion")
+      || !host.ffi.as_ref().is_some_and(|ffi| ffi_external_union_target_matches(ffi, target))
+    {
+      return false;
+    }
+    let has_def = |m_ns: &str, m_def: &str| program.get(m_ns).is_some_and(|f| f.defs.contains_key(m_def));
+    for member in items.iter().skip(2) {
+      let member_ann = match member {
+        Calcit::Symbol { sym, .. } => CalcitTypeAnnotation::TypeRef(sym.to_owned(), Arc::new(vec![])),
+        _ => continue,
+      };
+      let Some((m_ns, m_name)) = ffi_host_type_path(&member_ann, ns, &file.import_map, has_def) else {
+        continue;
+      };
+      let Some(m_entry) = program.get(m_ns).and_then(|f| f.defs.get(m_name)) else {
+        continue;
+      };
+      let is_trait = matches!(&m_entry.code, Calcit::List(mi) if matches!(mi.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "deftrait"));
+      if is_trait {
+        if !m_entry.ffi.as_ref().is_some_and(|ffi| ffi_host_target_matches(ffi, target)) {
+          return false;
+        }
+      } else if matches!(&m_entry.code, Calcit::List(mi) if matches!(mi.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "defunion"))
+        && m_entry.ffi.as_ref().is_some_and(crate::snapshot::ffi_metadata_is_external_union)
+        && !external_union_matches_in_program(program, m_ns, m_name, target, visited)
+      {
+        return false;
+      }
+    }
+    true
+  }
   let resolve = |value: &CalcitTypeAnnotation, target, position: JsAbiPosition, owner: &str, file: &ProgramFileData| {
     let has_def = |ns: &str, def: &str| program.get(ns).is_some_and(|f| f.defs.contains_key(def));
     if is_core_js_ffi_opaque_type_in(value, owner, &file.import_map, has_def) {
@@ -277,7 +323,8 @@ pub(super) fn validate_program_js_sources(program: &ProgramCodeData) -> Result<(
       (has_head(&host.code, "deftrait") && host.ffi.as_ref().is_some_and(|ffi| ffi_host_target_matches(ffi, target)))
         || (position == JsAbiPosition::Input
           && has_head(&host.code, "defunion")
-          && host.ffi.as_ref().is_some_and(|ffi| ffi_external_union_target_matches(ffi, target)))
+          && host.ffi.as_ref().is_some_and(|ffi| ffi_external_union_target_matches(ffi, target))
+          && external_union_matches_in_program(program, ns, name, target, &mut std::collections::HashSet::new()))
     })
   };
   for (ns, file) in program {
