@@ -60,7 +60,7 @@ pub use self::type_syntax::{
   data_definition_clause_count, defimpl_type_and_trait_symbols, is_opaque_defimpl_key, load_historical_snapshot_data,
   migrate_data_definition_clauses, migrate_decoder_type_argument, render_file_entry_content, render_snapshot_content,
   save_snapshot_to_file, shorten_option_constructors, shorten_snapshot_option_constructors, shorten_snapshot_type_names,
-  unquote_assertion_type_names, unquote_compound_types, unquote_declaration_types,
+  snapshot_references_def_key, unquote_assertion_type_names, unquote_compound_types, unquote_declaration_types,
 };
 
 /// Named declaration heads accepted by the structured definition editor.

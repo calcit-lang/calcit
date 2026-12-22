@@ -266,8 +266,10 @@ pub(super) fn apply_def_in_memory(
   }
 
   // Canonicalize opaque generated `defimpl <Type> <Trait>` keys (e.g. `%A`, `%r`)
-  // to deterministic `'TypeName:TraitName` keys on write.
+  // to deterministic `'TypeName:TraitName` keys on write, unless the existing key
+  // is explicitly referenced elsewhere in the snapshot.
   let stored_definition = if snapshot::is_opaque_defimpl_key(resolved_definition)
+    && (!exists || !snapshot::snapshot_references_def_key(snapshot, namespace, resolved_definition))
     && let Cirru::List(items) = &syntax_tree
     && let Some(Cirru::Leaf(head)) = items.first()
     && is_core_defimpl(snapshot_file, snapshot, namespace, head)?
@@ -296,7 +298,7 @@ pub(super) fn apply_def_in_memory(
   Ok((exists, stored_definition))
 }
 
-pub(super) fn handle_def(opts: &EditDefCommand, snapshot_file: &str) -> Result<(), String> {
+pub(super) fn handle_def(opts: &EditDefCommand, snapshot_file: &str) -> Result<String, String> {
   let (namespace, definition) = parse_target(&opts.target)?;
 
   let raw = read_code_input(&opts.file, &opts.code)?.ok_or(ERR_CODE_INPUT_REQUIRED)?;
@@ -357,7 +359,7 @@ pub(super) fn handle_def(opts: &EditDefCommand, snapshot_file: &str) -> Result<(
     tips.add(format!("Example: calcit tree show '{namespace}/{resolved_definition}'"));
     tips.print();
   }
-  Ok(())
+  Ok(format!("{namespace}/{stored_definition}"))
 }
 
 pub(super) fn format_existing_definition_advice(

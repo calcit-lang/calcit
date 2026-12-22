@@ -1734,13 +1734,86 @@ pub fn canonical_defimpl_key_for_defs(
   choose_available_defimpl_key(defs, current_key, raw_type, raw_trait, false)
 }
 
+fn cirru_contains_def_key_ref(node: &Cirru, target_ns: &str, key: &str, match_unqualified: bool) -> bool {
+  match node {
+    Cirru::Leaf(leaf) => {
+      let text = leaf.as_ref();
+      let bare = text.strip_prefix('@').unwrap_or(text);
+      if match_unqualified && bare == key {
+        return true;
+      }
+      if let Some((prefix, suffix)) = bare.rsplit_once('/')
+        && suffix == key
+        && (prefix == target_ns || !prefix.is_empty())
+      {
+        return true;
+      }
+      false
+    }
+    Cirru::List(items) => items
+      .iter()
+      .any(|item| cirru_contains_def_key_ref(item, target_ns, key, match_unqualified)),
+  }
+}
+
+/// Returns true when any other definition, namespace import, or entry in `snapshot`
+/// explicitly references `(target_ns, key)`. Canonicalizing a referenced key in place
+/// would break local or imported symbol resolution, so callers should retain it.
+pub fn snapshot_references_def_key(snapshot: &Snapshot, target_ns: &str, key: &str) -> bool {
+  let qualified = format!("{target_ns}/{key}");
+  if snapshot
+    .entries
+    .values()
+    .any(|entry| entry.init_fn == qualified || entry.reload_fn == qualified)
+  {
+    return true;
+  }
+  for (ns_name, file) in &snapshot.files {
+    // Check `:ns` forms (e.g. `:refer $ %A`) using unqualified matching as well.
+    if cirru_contains_def_key_ref(&file.ns.code, target_ns, key, true) {
+      return true;
+    }
+    let same_ns = ns_name == target_ns;
+    for (def_name, entry) in &file.defs {
+      if same_ns && def_name == key {
+        continue;
+      }
+      if cirru_contains_def_key_ref(&entry.code, target_ns, key, same_ns)
+        || entry
+          .examples
+          .iter()
+          .any(|ex| cirru_contains_def_key_ref(ex, target_ns, key, same_ns))
+        || entry
+          .tests
+          .iter()
+          .any(|test| cirru_contains_def_key_ref(&test.code, target_ns, key, same_ns))
+      {
+        return true;
+      }
+    }
+  }
+  false
+}
+
 /// Canonicalize opaque `defimpl <Type> <Trait>` keys (such as `'%A`, `'%r`, or
 /// `__defimpl_*`) in every namespace of `snapshot` into deterministic `'TypeName:TraitName`
-/// keys with collision disambiguation. Returns the number of keys renamed.
-pub fn canonicalize_snapshot_defimpl_keys(snapshot: &mut Snapshot) -> usize {
-  let mut renamed_count = 0usize;
+/// keys with collision disambiguation. Keys explicitly referenced elsewhere in the snapshot
+/// are retained unchanged to preserve symbol resolution. Returns `(namespace, old_key, new_key)`
+/// for every renamed key.
+pub fn canonicalize_snapshot_defimpl_keys(snapshot: &mut Snapshot) -> Vec<(String, String, String)> {
+  struct DefimplCandidate {
+    old_key: String,
+    raw_type: String,
+    raw_trait: String,
+    primary: String,
+  }
 
-  for file in snapshot.files.values_mut() {
+  let mut namespaces: Vec<String> = snapshot.files.keys().cloned().collect();
+  namespaces.sort();
+
+  let mut per_ns_candidates: Vec<(String, Vec<DefimplCandidate>)> = Vec::new();
+  for ns in &namespaces {
+    let file = &snapshot.files[ns];
     // Do not rewrite namespaces that shadow `defimpl` with a local macro.
     let shadows_defimpl = file
       .defs
@@ -1750,7 +1823,7 @@ pub fn canonicalize_snapshot_defimpl_keys(snapshot: &mut Snapshot) -> usize {
       continue;
     }
 
-    let mut candidates: Vec<(String, String, String, String)> = file
+    let mut candidates: Vec<DefimplCandidate> = file
       .defs
       .iter()
       .filter_map(|(key, entry)| {
@@ -1758,8 +1831,16 @@ pub fn canonicalize_snapshot_defimpl_keys(snapshot: &mut Snapshot) -> usize {
           return None;
         }
         let (raw_type, raw_trait) = defimpl_type_and_trait_symbols(&entry.code)?;
+        if snapshot_references_def_key(snapshot, ns, key) {
+          return None;
+        }
         let (primary, _) = defimpl_candidate_keys(raw_type, raw_trait);
-        Some((key.clone(), raw_type.to_owned(), raw_trait.to_owned(), primary))
+        Some(DefimplCandidate {
+          old_key: key.clone(),
+          raw_type: raw_type.to_owned(),
+          raw_trait: raw_trait.to_owned(),
+          primary,
+        })
       })
       .collect();
     if candidates.is_empty() {
@@ -1767,24 +1848,35 @@ pub fn canonicalize_snapshot_defimpl_keys(snapshot: &mut Snapshot) -> usize {
     }
 
     // Sort by original key for 100% deterministic assignment across HashMap runs.
-    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    candidates.sort_by(|a, b| a.old_key.cmp(&b.old_key));
+    per_ns_candidates.push((ns.clone(), candidates));
+  }
 
+  let mut renames = Vec::new();
+  for (ns, candidates) in per_ns_candidates {
+    let file = snapshot.files.get_mut(&ns).expect("namespace exists");
     let mut primary_counts: HashMap<String, usize> = HashMap::new();
-    for (_, _, _, primary) in &candidates {
-      *primary_counts.entry(primary.clone()).or_insert(0) += 1;
+    for candidate in &candidates {
+      *primary_counts.entry(candidate.primary.clone()).or_insert(0) += 1;
     }
 
-    for (old_key, raw_type, raw_trait, primary) in candidates {
-      let prefer_qualified = primary_counts.get(&primary).copied().unwrap_or(0) > 1;
-      let new_key = choose_available_defimpl_key(&file.defs, Some(&old_key), &raw_type, &raw_trait, prefer_qualified);
-      if new_key != old_key
-        && let Some(entry) = file.defs.remove(&old_key)
+    for candidate in candidates {
+      let prefer_qualified = primary_counts.get(&candidate.primary).copied().unwrap_or(0) > 1;
+      let new_key = choose_available_defimpl_key(
+        &file.defs,
+        Some(&candidate.old_key),
+        &candidate.raw_type,
+        &candidate.raw_trait,
+        prefer_qualified,
+      );
+      if new_key != candidate.old_key
+        && let Some(entry) = file.defs.remove(&candidate.old_key)
       {
-        file.defs.insert(new_key, entry);
-        renamed_count += 1;
+        file.defs.insert(new_key.clone(), entry);
+        renames.push((ns.clone(), candidate.old_key, new_key));
       }
     }
   }
 
-  renamed_count
+  renames
 }

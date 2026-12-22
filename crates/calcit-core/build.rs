@@ -177,7 +177,7 @@ fn parse_snapshot_entry(data: &Edn) -> Result<SnapshotEntry, String> {
     value => Some(from_edn(value).map_err(|e| format!("entry `:target`: {e}"))?),
   };
   let mode = match map.get_or_nil("mode") {
-    Edn::Nil => match target.as_deref() {
+    Edn::Nil => match target.as_deref().map(|t| t.trim_start_matches(':')) {
       Some("browser" | "node") => SnapshotRunMode::Js,
       Some("native" | "wasm") => SnapshotRunMode::Native,
       _ => return Err("entry `:mode` must be :native or :js, got Nil".to_owned()),

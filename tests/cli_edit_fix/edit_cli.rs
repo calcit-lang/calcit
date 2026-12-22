@@ -1362,11 +1362,13 @@ fn edit_def_round_trips_repository_program_definitions() {
     let source = fs::read_to_string(&snapshot).unwrap();
     let data = cirru_edn::parse(&source).unwrap();
     let original = calcit::snapshot::load_snapshot_data(&data, snapshot.to_str().unwrap()).unwrap();
+    let mut expected_keys: std::collections::HashMap<(String, String), String> = std::collections::HashMap::new();
     for (namespace, file) in &original.files {
       // Path metadata is synthesized by the loader, not persisted program code.
       if namespace == &format!("{}.$meta", original.package) {
         continue;
       }
+      let mut evolving_defs = file.defs.clone();
       for (name, entry) in &file.defs {
         let target = format!("{namespace}/{name}");
         let code = syntax_json(&entry.code).to_string();
@@ -1377,6 +1379,21 @@ fn edit_def_round_trips_repository_program_definitions() {
           ),
           &format!("round-trip {} {target}", program.display()),
         );
+        let stored_name = if calcit::snapshot::is_opaque_defimpl_key(name)
+          && !calcit::snapshot::snapshot_references_def_key(&original, namespace, name)
+          && let Some((raw_type, raw_trait)) = calcit::snapshot::defimpl_type_and_trait_symbols(&entry.code)
+        {
+          let canonical = calcit::snapshot::canonical_defimpl_key_for_defs(&evolving_defs, Some(name), raw_type, raw_trait);
+          if canonical != *name
+            && let Some(moved) = evolving_defs.remove(name)
+          {
+            evolving_defs.insert(canonical.clone(), moved);
+          }
+          canonical
+        } else {
+          name.clone()
+        };
+        expected_keys.insert((namespace.clone(), name.clone()), stored_name);
         definitions += 1;
         if matches!(&entry.code, cirru_parser::Cirru::List(items) if items.first().is_some_and(|head| head.eq_leaf("fn"))) {
           anonymous_functions += 1;
@@ -1387,18 +1404,16 @@ fn edit_def_round_trips_repository_program_definitions() {
     let loaded = calcit::snapshot::load_snapshot_data(&rewritten, snapshot.to_str().unwrap()).unwrap();
     for (namespace, file) in &original.files {
       for (name, entry) in &file.defs {
-        let loaded_entry = loaded.files[namespace].defs.get(name).or_else(|| {
-          if calcit::snapshot::is_opaque_defimpl_key(name)
-            && let Some((raw_type, raw_trait)) = calcit::snapshot::defimpl_type_and_trait_symbols(&entry.code)
-          {
-            let canonical = calcit::snapshot::canonical_defimpl_key_for_defs(&file.defs, Some(name), raw_type, raw_trait);
-            loaded.files[namespace].defs.get(&canonical)
-          } else {
-            None
-          }
+        let stored_name = expected_keys
+          .get(&(namespace.clone(), name.clone()))
+          .map(String::as_str)
+          .unwrap_or(name.as_str());
+        let loaded_entry = loaded.files[namespace].defs.get(stored_name).unwrap_or_else(|| {
+          panic!(
+            "missing round-tripped definition: {} {namespace}/{name} (expected {stored_name})",
+            program.display()
+          )
         });
-        let loaded_entry =
-          loaded_entry.unwrap_or_else(|| panic!("missing round-tripped definition: {} {namespace}/{name}", program.display()));
         assert_eq!(
           calcit::snapshot::definition_revision(entry).unwrap(),
           calcit::snapshot::definition_revision(loaded_entry).unwrap(),

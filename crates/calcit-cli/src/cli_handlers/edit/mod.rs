@@ -85,13 +85,17 @@ pub fn handle_edit_command(cmd: &EditCommand, snapshot_file: &str) -> Result<(),
   }
   let mut resolved = cmd.clone();
   resolve_edit_cursor_references(&mut resolved, snapshot_file)?;
+  let mut def_stored_target: Option<String> = None;
   let result = match &resolved.subcommand {
     EditSubcommand::Format(opts) => handle_format(opts, snapshot_file),
     EditSubcommand::Merge(opts) => handle_merge(opts, snapshot_file),
     EditSubcommand::Transaction(opts) => handle_transaction(opts, snapshot_file),
     EditSubcommand::Apply(opts) => handle_apply(opts, snapshot_file),
     EditSubcommand::Scaffold(opts) => handle_scaffold_command(opts, snapshot_file),
-    EditSubcommand::Def(opts) => handle_def(opts, snapshot_file),
+    EditSubcommand::Def(opts) => {
+      def_stored_target = Some(handle_def(opts, snapshot_file)?);
+      Ok(())
+    }
     EditSubcommand::MvDef(opts) => handle_mv_def(opts, snapshot_file),
     EditSubcommand::RmDef(opts) => handle_rm_def(opts, snapshot_file),
     EditSubcommand::Rename(opts) => handle_rename(opts, snapshot_file),
@@ -108,7 +112,7 @@ pub fn handle_edit_command(cmd: &EditCommand, snapshot_file: &str) -> Result<(),
     EditSubcommand::RmImport(opts) => handle_rm_import(opts, snapshot_file),
   };
   result?;
-  maintain_cursor_after_edit(&resolved, snapshot_file)
+  maintain_cursor_after_edit(&resolved, snapshot_file, def_stored_target.as_deref())
 }
 
 fn edit_mutates_snapshot(cmd: &EditSubcommand) -> bool {
@@ -181,9 +185,15 @@ fn resolve_edit_cursor_references(cmd: &mut EditCommand, snapshot_file: &str) ->
   Ok(())
 }
 
-fn maintain_cursor_after_edit(cmd: &EditCommand, snapshot_file: &str) -> Result<(), String> {
+fn maintain_cursor_after_edit(cmd: &EditCommand, snapshot_file: &str, def_stored_target: Option<&str>) -> Result<(), String> {
   match &cmd.subcommand {
-    EditSubcommand::Def(opts) => maintain_cursor_after_definition_replace(snapshot_file, &opts.target),
+    EditSubcommand::Def(opts) => {
+      let final_target = def_stored_target.unwrap_or(&opts.target);
+      if final_target != opts.target {
+        maintain_cursor_after_definition_move(snapshot_file, &opts.target, final_target)?;
+      }
+      maintain_cursor_after_definition_replace(snapshot_file, final_target)
+    }
     EditSubcommand::MvDef(opts) => maintain_cursor_after_definition_move(snapshot_file, &opts.source, &opts.target),
     EditSubcommand::RmDef(opts) => maintain_cursor_after_definition_delete(snapshot_file, &opts.target),
     EditSubcommand::RmNs(opts) => maintain_cursor_after_namespace_delete(snapshot_file, &opts.namespace),
@@ -477,7 +487,8 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
   let shortened_options = snapshot::shorten_snapshot_option_constructors(&mut snapshot);
   let dependency_namespaces = load_dependency_namespaces(&snapshot, snapshot_file);
   let shortened_type_names = snapshot::shorten_snapshot_type_names(&mut snapshot, dependency_namespaces.as_ref());
-  let canonicalized_defimpl_keys = snapshot::canonicalize_snapshot_defimpl_keys(&mut snapshot);
+  let canonicalized_defimpl_renames = snapshot::canonicalize_snapshot_defimpl_keys(&mut snapshot);
+  let canonicalized_defimpl_keys = canonicalized_defimpl_renames.len();
   let formatted_content = render_snapshot_content(&snapshot)?;
 
   let snapshot_changed = formatted_content != original_content;
@@ -506,6 +517,9 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
   }
   if let Some(staged) = staged_deps {
     staged.commit()?;
+  }
+  for (ns, old_key, new_key) in &canonicalized_defimpl_renames {
+    maintain_cursor_after_definition_move(snapshot_file, &format!("{ns}/{old_key}"), &format!("{ns}/{new_key}"))?;
   }
 
   if let Some(update) = &pending_deps_update {

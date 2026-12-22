@@ -4398,6 +4398,10 @@ fn canonicalize_defimpl_keys_is_deterministic_idempotent_and_collision_free() {
           :code $ quote $ defimpl Taken Trait (.run $ fn (self) 2)
         '%dup2 $ %{} 'CodeEntry
           :code $ quote $ defimpl Taken Trait (.run $ fn (self) 3)
+        '%refd $ %{} 'CodeEntry
+          :code $ quote $ defimpl RefBox RefTrait (.run $ fn (self) 4)
+        'uses-refd $ %{} 'CodeEntry
+          :code $ quote $ defn uses-refd () %refd
       :ns $ %{} 'NsEntry
         :code $ quote $ ns demo.main
     'demo.shadow $ %{} 'FileEntry
@@ -4416,10 +4420,13 @@ fn canonicalize_defimpl_keys_is_deterministic_idempotent_and_collision_free() {
   assert!(snapshot.files["demo.main"].defs.contains_key("%r"));
 
   let renamed = canonicalize_snapshot_defimpl_keys(&mut snapshot);
-  assert_eq!(renamed, 7, "all 7 opaque defimpl keys in demo.main should be renamed");
   assert_eq!(
-    canonicalize_snapshot_defimpl_keys(&mut snapshot),
-    0,
+    renamed.len(),
+    7,
+    "all 7 unreferenced opaque defimpl keys in demo.main should be renamed"
+  );
+  assert!(
+    canonicalize_snapshot_defimpl_keys(&mut snapshot).is_empty(),
     "canonicalization must be idempotent"
   );
 
@@ -4433,10 +4440,14 @@ fn canonicalize_defimpl_keys_is_deterministic_idempotent_and_collision_free() {
   assert!(defs.contains_key("Taken:Trait"));
   assert!(defs.contains_key("Taken:Trait-2"));
   assert!(defs.contains_key("Taken:Trait-3"));
+  assert!(
+    defs.contains_key("%refd"),
+    "explicitly referenced opaque defimpl key must be preserved"
+  );
   assert!(!defs.contains_key("%A"));
   assert!(!defs.contains_key("%r"));
   assert!(!defs.contains_key("__defimpl_Wrap_0"));
-  assert_eq!(defs.len(), 9, "no entries may be lost or overwritten");
+  assert_eq!(defs.len(), 11, "no entries may be lost or overwritten");
 
   // Namespace shadowing `defimpl` with a local macro must be left untouched.
   assert!(snapshot.files["demo.shadow"].defs.contains_key("%keep"));
