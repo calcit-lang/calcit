@@ -6880,17 +6880,20 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
 
   // Dual-entry (:default :native + :js :browser) also passes `--check-only --all-defs` on the default :native entry.
   let dual_entry_snapshot = directory.0.join("dual-native-js.cirru");
-  fs::write(
-    &dual_entry_snapshot,
-    migrated_source.replace(
-      ":entries $ {} $ :default\n    {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
-      ":entries $ {}\n    :default $ {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
-    ).replace(
-      "      :type-slots $ {}\n  :files",
-      "      :type-slots $ {}\n    :js $ {} (:description |) (:init-fn 'repro.main/main!) (:mode :js) (:reload-fn 'repro.main/reload!) (:target :browser)\n      :feature-policy $ {}\n      :modules $ []\n      :type-slots $ {}\n  :files",
-    ),
-  )
-  .expect("write dual native+js snapshot");
+  let dual_entry_source = migrated_source
+    .replace(
+      ":entries $ {} $ :default\n    {} (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
+      ":entries $ {}\n    :default $ {} (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
+    )
+    .replace(
+      "      :modules $ []\n  :files",
+      "      :modules $ []\n    :js $ {} (:init-fn 'repro.main/main!) (:mode :js) (:reload-fn 'repro.main/reload!) (:target :browser)\n      :modules $ []\n  :files",
+    );
+  assert!(
+    dual_entry_source.contains(":js $ {}"),
+    "dual-entry replacement must insert :js entry:\n{dual_entry_source}"
+  );
+  fs::write(&dual_entry_snapshot, dual_entry_source).expect("write dual native+js snapshot");
   assert_success(
     &run_calcit(&dual_entry_snapshot, &["--check-only", "--all-defs", "--format", "json"]),
     "dual-entry native+browser --all-defs must succeed on default :native entry",
@@ -7317,19 +7320,20 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   // 10. `--init-fn` CLI override, macro-expanded call from `:native`, and alternate `:native` entry `:modules`
   //     all prevent false isolation on `--check-only --ns` and `--all-defs`!
   let init_override_snapshot = directory.0.join("init-fn-override.cirru");
-  fs::write(
-    &init_override_snapshot,
-    migrated_source
-      .replace(
-        ":require $ repro.core :refer $ add-one",
-        ":require $ repro.core :refer $ add-one to-js",
-      )
-      .replace(
-        "'reload! $ %{} 'CodeEntry (:doc |)",
-        "'alt-main! $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ defn alt-main! () (let ((_ $ to-js 1)) &unit)\n          :examples $ []\n          :schema $ quote $ Fn (-> Unit)\n        'reload! $ %{} 'CodeEntry (:doc |)",
-      ),
-  )
-  .expect("write init-fn override snapshot");
+  let init_override_source = migrated_source
+    .replace(
+      ":require $ repro.core :refer $ add-one",
+      ":require $ repro.core :refer $ add-one to-js",
+    )
+    .replace(
+      "'reload! $ %{} 'CodeEntry",
+      "'alt-main! $ %{} 'CodeEntry\n          :code $ quote $ defn alt-main! () (let ((_ $ to-js 1)) &unit)\n          :schema $ quote $ Fn (-> Unit)\n        'reload! $ %{} 'CodeEntry",
+    );
+  assert!(
+    init_override_source.contains("'alt-main!"),
+    "init-override replacement must insert alt-main!:\n{init_override_source}"
+  );
+  fs::write(&init_override_snapshot, init_override_source).expect("write init-fn override snapshot");
   assert_success(
     &run_calcit(&init_override_snapshot, &["--check-only", "--ns", "repro.core", "--format", "json"]),
     "without --init-fn override, unreachable to-js passes --ns",
@@ -7430,19 +7434,20 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   )
   .expect("write alt-entry-mod.cirru");
   let alt_entry_snapshot = directory.0.join("alt-entry-with-mod.cirru");
-  fs::write(
-    &alt_entry_snapshot,
-    migrated_source
-      .replace(
-        ":entries $ {} $ :default\n    {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
-        ":entries $ {}\n    :default $ {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
-      )
-      .replace(
-        "      :type-slots $ {}\n  :files",
-        "      :type-slots $ {}\n    :alt $ {} (:description |) (:init-fn 'alt.mod/main!) (:mode :native) (:reload-fn 'alt.mod/reload!) (:target :native)\n      :feature-policy $ {}\n      :modules $ [] |./alt-entry-mod.cirru\n      :type-slots $ {}\n  :files",
-      ),
-  )
-  .expect("write alt-entry-with-mod.cirru");
+  let alt_entry_source = migrated_source
+    .replace(
+      ":entries $ {} $ :default\n    {} (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
+      ":entries $ {}\n    :default $ {} (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
+    )
+    .replace(
+      "      :modules $ []\n  :files",
+      "      :modules $ []\n    :alt $ {} (:init-fn 'alt.mod/main!) (:mode :native) (:reload-fn 'alt.mod/reload!) (:target :native)\n      :modules $ [] |./alt-entry-mod.cirru\n  :files",
+    );
+  assert!(
+    alt_entry_source.contains(":alt $ {}"),
+    "alt-entry replacement must insert :alt entry:\n{alt_entry_source}"
+  );
+  fs::write(&alt_entry_snapshot, alt_entry_source).expect("write alt-entry-with-mod.cirru");
   let alt_entry_ns = run_calcit(&alt_entry_snapshot, &["--check-only", "--ns", "repro.core", "--format", "json"]);
   assert!(
     !alt_entry_ns.status.success(),

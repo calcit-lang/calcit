@@ -11,7 +11,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.75.0"
+version = "0.76.0"
 authors = ["jiyinyiyong <jiyinyiyong@gmail.com>"]
 edition = "2024"
 rust-version = "1.100.0"
@@ -20,16 +20,16 @@ homepage = "http://calcit-lang.org"
 repository = "https://github.com/calcit-lang/calcit"
 
 [workspace.dependencies]
-calcit-cli = { version = "=0.75.0", path = "crates/calcit-cli" }
-calcit-core = { version = "=0.75.0", path = "crates/calcit-core" }
-calcit-js = { version = "=0.75.0", path = "crates/calcit-js" }
-calcit-wasm = { version = "=0.75.0", path = "crates/calcit-wasm" }
+calcit-cli = { version = "=0.76.0", path = "crates/calcit-cli" }
+calcit-core = { version = "=0.76.0", path = "crates/calcit-core" }
+calcit-js = { version = "=0.76.0", path = "crates/calcit-js" }
+calcit-wasm = { version = "=0.76.0", path = "crates/calcit-wasm" }
 argh = "0.1.19"
 base64 = "0.22.1"
 bisection_key = "0.0.1"
 calcit-bindgen = "=0.1.12"
 calcit_native_ffi = { version = "0.1.3", default-features = false }
-cirru_edn = "0.8.2"
+cirru_edn = "0.8.3"
 cirru_parser = "=0.2.17"
 colored = "3.1.1"
 ctrlc = "3.5.2"
