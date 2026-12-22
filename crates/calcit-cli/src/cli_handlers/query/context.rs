@@ -286,7 +286,9 @@ pub(super) fn js_ffi_owner(input_path: &str, snapshot: &snapshot::Snapshot, name
     });
   }
   let module_folder = calcit_core::project_module_folder(base_dir);
-  for module_path in &snapshot.active_entry().ok()?.modules {
+  let module_paths =
+    calcit_core::resolve_effective_module_paths(&snapshot.active_entry().ok()?.modules, base_dir, &module_folder, false).ok()?;
+  for module_path in &module_paths {
     if let Ok(loaded) = load_module_with_sources_silent(module_path, base_dir, &module_folder)
       && let Some(owner) = loaded.namespace_sources.get(namespace)
     {

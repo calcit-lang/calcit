@@ -549,7 +549,12 @@ pub fn load_snapshot_for_incremental_analysis(
     Err(reason) => {
       first_reason.get_or_insert_with(|| reason.clone());
       let snapshot = cli_handlers::load_main_snapshot(snapshot_file)?;
-      let unit = match build_cached_snapshot_unit(snapshot.clone(), [PathBuf::from(snapshot_file)], []) {
+      let mut main_sources = vec![PathBuf::from(snapshot_file)];
+      let deps_path = base_dir.join("deps.cirru");
+      if deps_path.is_file() {
+        main_sources.push(deps_path);
+      }
+      let unit = match build_cached_snapshot_unit(snapshot.clone(), main_sources, []) {
         Ok(unit) => unit,
         Err(error) => {
           cacheable = false;
@@ -565,9 +570,8 @@ pub fn load_snapshot_for_incremental_analysis(
   snapshot.select_entry(selected_entry)?;
   let active_entry = snapshot.active_entry_name().to_owned();
   let project_namespaces = snapshot.files.keys().cloned().collect::<HashSet<_>>();
-  let mut modules_to_load = snapshot.active_entry()?.modules.clone();
-  let mut seen_modules = HashSet::new();
-  modules_to_load.retain(|module_path| seen_modules.insert(module_path.to_owned()));
+  let modules_to_load =
+    calcit_core::resolve_effective_module_paths(&snapshot.active_entry()?.modules, base_dir, &module_folder, false)?;
 
   let mut module_units = BTreeMap::new();
   let mut module_hits = 0;

@@ -107,7 +107,7 @@ pub(super) fn prepare_snapshot_for_verify(staged: &Snapshot, snapshot_file: &str
   let core_snapshot = calcit_core::core_snapshot()?;
 
   let mut selected = staged.clone();
-  let module_paths = selected.active_entry()?.modules.clone();
+  let module_paths = calcit_core::resolve_effective_module_paths(&selected.active_entry()?.modules, base_dir, &module_folder, false)?;
   for module_path in module_paths {
     let loaded = calcit_core::load_module(&module_path, base_dir, &module_folder)?;
     calcit_core::merge_project_module_files(&mut selected, &loaded, &module_path)?;

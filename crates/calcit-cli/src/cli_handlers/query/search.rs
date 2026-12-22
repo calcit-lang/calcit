@@ -15,7 +15,7 @@ use colored::Colorize;
 use md5::{Digest, Md5};
 use serde::Serialize;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -145,11 +145,10 @@ pub(super) fn load_snapshot_for_search(input_path: &str, options: &SearchCommonO
     }
   }
 
-  let mut modules_to_load = snapshot.active_entry()?.modules.clone();
-  let mut seen_modules = HashSet::new();
-  modules_to_load.retain(|module_path| seen_modules.insert(module_path.to_owned()));
   let base_dir = Path::new(input_path).parent().unwrap_or_else(|| Path::new("."));
   let module_folder = calcit_core::project_module_folder(base_dir);
+  let modules_to_load =
+    calcit_core::resolve_effective_module_paths(&snapshot.active_entry()?.modules, base_dir, &module_folder, false)?;
 
   for module_path in &modules_to_load {
     match load_module_silent(module_path, base_dir, &module_folder) {

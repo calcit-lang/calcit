@@ -282,8 +282,9 @@ pub(crate) fn configure_js_namespace_sources_for_incremental_check(
 ) -> Result<(), String> {
   let base_dir = Path::new(snapshot_file).parent().unwrap_or_else(|| Path::new("."));
   let module_folder = calcit::project_module_folder(base_dir);
+  let effective_modules = calcit::resolve_effective_module_paths(module_paths, base_dir, &module_folder, false)?;
   let mut js_namespace_sources: HashMap<String, calcit::JsNamespaceSource> = HashMap::new();
-  for module_path in module_paths {
+  for module_path in &effective_modules {
     let loaded = calcit::load_module_with_sources(module_path, base_dir, &module_folder)?;
     merge_js_namespace_sources(&mut js_namespace_sources, loaded.namespace_sources)?;
   }

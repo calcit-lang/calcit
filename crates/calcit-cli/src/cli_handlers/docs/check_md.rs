@@ -123,12 +123,12 @@ fn ensure_runtime_initialized() {
 
 pub(super) fn collect_check_md_module_paths(entry: &str, deps: &[String]) -> Result<Vec<String>, String> {
   let snapshot = load_entry_snapshot_for_check_md(entry)?;
-  let mut module_paths = snapshot.active_entry()?.modules.clone();
-  module_paths.extend(deps.iter().cloned());
-
-  let mut seen_modules: HashSet<String> = HashSet::new();
-  module_paths.retain(|module_path| seen_modules.insert(module_path.to_owned()));
-  Ok(module_paths)
+  let entry_path = PathBuf::from(entry);
+  let base_dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
+  let module_folder = calcit_core::project_module_folder(base_dir);
+  let mut explicit = snapshot.active_entry()?.modules.clone();
+  explicit.extend(deps.iter().cloned());
+  calcit_core::resolve_effective_module_paths(&explicit, base_dir, &module_folder, false)
 }
 
 pub(crate) fn load_entry_snapshot_for_check_md(entry: &str) -> Result<snapshot::Snapshot, String> {

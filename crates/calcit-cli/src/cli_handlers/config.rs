@@ -468,8 +468,8 @@ fn handle_modules(opts: &ConfigModulesCommand, input_path: &str) -> Result<(), S
       let module_folder = calcit_core::project_module_folder(base_dir);
       let name = opts.entry.as_deref().unwrap_or(snapshot::DEFAULT_ENTRY_NAME);
       let entry = snapshot.entries.get(name).ok_or_else(|| missing_entry_error(&snapshot, name))?;
-      let modules = entry
-        .modules
+      let effective_modules = calcit_core::resolve_effective_module_paths(&entry.modules, base_dir, &module_folder, false)?;
+      let modules = effective_modules
         .iter()
         .map(|module_path| match load_module_silent(module_path, base_dir, &module_folder) {
           Ok(module_snapshot) => ModuleConfigJson {
@@ -500,7 +500,8 @@ fn handle_modules(opts: &ConfigModulesCommand, input_path: &str) -> Result<(), S
   let name = opts.entry.as_deref().unwrap_or(snapshot::DEFAULT_ENTRY_NAME);
   let (label, modules) = {
     let entry = snapshot.entries.get(name).ok_or_else(|| missing_entry_error(&snapshot, name))?;
-    (format!("Modules in entry '{name}':"), entry.modules.clone())
+    let effective = calcit_core::resolve_effective_module_paths(&entry.modules, base_dir, &module_folder, false)?;
+    (format!("Modules in entry '{name}':"), effective)
   };
 
   println!("{}", label.bold());
