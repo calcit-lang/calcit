@@ -219,7 +219,7 @@ defwasm-export ingest-stream (stream)
 
 ### 4.3 WASI 0.3 CLI 命令与宿主能力
 
-默认 `calcit wasi` 生成 WASI 0.3.1 `wasi:cli/command` 组件，内置参数、环境变量、时钟、安全随机数与 preopen 文件系统访问：
+默认 `calcit wasi` 生成 WASI 0.3.1 `wasi:cli/command` 组件，内置参数、环境变量、时钟、安全随机数与 preopen 文件系统访问（`FsPath` 支持 `.exists?`、`.read-text`、`.write-text!`、`.read-bytes`、`.write-bytes!`、`.create-dir-all!`、`.remove-file!`、`.rename!`、`.read-dir` 与 `.walk-dir`，全部标记 `:io` 效应，core `calcit wasm` 明确报 `E_WASM_CAPABILITY` 拒绝）：
 
 ```cirru.no-check
 defn main! ()

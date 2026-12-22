@@ -78,3 +78,70 @@ test ! -e "$CASE_ROOT/method-eval-check/program.wasm"
   "$CASE_ROOT/method-eval/program.wasm" >"$CASE_ROOT/method-eval-output"
 markers=$(grep -Ex 'receiver|argument|api!' "$CASE_ROOT/method-eval-output")
 [[ "$markers" == $'receiver\nargument\napi!' ]]
+
+# Smoke-test all 6 WASI 0.3.1 FsPath parity methods inside a preopened temp dir
+mkdir -p "$CASE_ROOT/fspath-parity/workspace"
+cat >"$CASE_ROOT/fspath-parity.cirru" <<'EOF'
+{} (:package |wasi-fspath-parity)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                nested $ fs:path |workspace/a/b/c
+                file1 $ fs:path |workspace/a/b/c/data.bin
+                file2 $ fs:path |workspace/a/b/c/moved.bin
+                outside $ fs:path |outside/nope
+                payload $ &buffer 0 255 128 42
+                _ $ assert= false (.exists? nested)
+                _ $ assert= false (.exists? outside)
+                _ $ assert= true (.ok? (.create-dir-all! nested))
+                _ $ assert= true (.exists? nested)
+                _ $ assert= true (.ok? (.create-dir-all! nested))
+                _ $ assert= true (.err? (.create-dir-all! outside))
+                _ $ assert= true (.ok? (.write-bytes! file1 payload))
+                _ $ assert= true (.exists? file1)
+                _ $ assert= true (.err? (.create-dir-all! file1))
+                read1 $ .read-bytes file1
+                _ $ assert= true $ match read1
+                  (:ok buf) (&= buf payload)
+                  (:err _) false
+                _ $ assert= true (.ok? (.rename! file1 file2))
+                _ $ assert= false (.exists? file1)
+                _ $ assert= true (.exists? file2)
+                read2 $ .read-bytes file2
+                _ $ assert= true $ match read2
+                  (:ok buf) (&= buf payload)
+                  (:err _) false
+                _ $ assert= true (.err? (.rename! file1 file2))
+                _ $ assert= true (.ok? (.remove-file! file2))
+                _ $ assert= false (.exists? file2)
+                _ $ assert= true (.err? (.remove-file! file2))
+              println |fspath-parity-ok
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+EOF
+
+"$CALCIT_BIN" wasi "$CASE_ROOT/fspath-parity.cirru" --boundary component --emit-path "$CASE_ROOT/fspath-parity-out"
+"$WASMTIME_BIN" run -S p3 \
+  -W component-model-async-stackful=y \
+  -W component-model-more-async-builtins=y \
+  --dir "$CASE_ROOT/fspath-parity/workspace::/workspace" \
+  "$CASE_ROOT/fspath-parity-out/program.wasm" >"$CASE_ROOT/fspath-parity-stdout"
+grep -Fxq 'fspath-parity-ok' "$CASE_ROOT/fspath-parity-stdout"
+
+# Core browser WASM must reject FsPath parity methods with E_WASM_CAPABILITY
+if core_err=$("$CALCIT_BIN" wasm "$CASE_ROOT/fspath-parity.cirru" --check-only --emit-path "$CASE_ROOT/fspath-parity-core" 2>&1); then
+  echo "expected core calcit wasm to reject FsPath parity methods" >&2
+  exit 1
+fi
+grep -q 'E_WASM_CAPABILITY' <<<"$core_err"
+

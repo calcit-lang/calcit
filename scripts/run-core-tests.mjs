@@ -19,7 +19,7 @@
 // backends must match its native trace. A run that selects zero tests fails.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -615,7 +615,14 @@ const runJs = async (tests) => {
   // Node is a file-capable JS host; browser hosts inject nothing (see ts-src).
   const previousInjections = globalThis.__calcit_injections__;
   globalThis.__calcit_injections__ = {
+    exists: (path) => existsSync(path),
     read_file: (path) => readFileSync(path, "utf8"),
+    write_file: (path, content) => writeFileSync(path, content, "utf8"),
+    read_bytes: (path) => new Uint8Array(readFileSync(path)),
+    write_bytes: (path, bytes) => writeFileSync(path, bytes),
+    create_dir_all: (path) => { mkdirSync(path, { recursive: true }); },
+    remove_file: (path) => unlinkSync(path),
+    rename: (from, to) => renameSync(from, to),
     read_dir: (path, recursive) => readdirSync(path, { recursive: recursive === true }).map((item) => join(path, item)),
   };
   try {

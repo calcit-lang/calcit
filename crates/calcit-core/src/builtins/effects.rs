@@ -333,6 +333,52 @@ pub fn fs_write_bytes(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
 }
 
+pub fn fs_exists(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  let [Calcit::Str(path)] = xs else {
+    return CalcitErr::err_str(CalcitErrKind::Type, "&fs-exists? expected a path string");
+  };
+  Ok(Calcit::Bool(std::path::Path::new(&**path).exists()))
+}
+
+pub fn fs_create_dir_all(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  let [result @ Calcit::EnumDef(_), Calcit::Str(path), Calcit::Str(message)] = xs else {
+    return CalcitErr::err_str(CalcitErrKind::Type, "&fs-create-dir-all expected Result, path, and error prefix");
+  };
+  match fs::create_dir_all(&**path) {
+    Ok(()) => new_named_enum_value(&[result.clone(), Calcit::tag("ok"), Calcit::Unit]),
+    Err(error) => new_named_enum_value(&[result.clone(), Calcit::tag("err"), Calcit::new_str(format!("{message}: {error}"))]),
+  }
+}
+
+pub fn fs_remove_file(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  let [result @ Calcit::EnumDef(_), Calcit::Str(path), Calcit::Str(message)] = xs else {
+    return CalcitErr::err_str(CalcitErrKind::Type, "&fs-remove-file expected Result, path, and error prefix");
+  };
+  match fs::remove_file(&**path) {
+    Ok(()) => new_named_enum_value(&[result.clone(), Calcit::tag("ok"), Calcit::Unit]),
+    Err(error) => new_named_enum_value(&[result.clone(), Calcit::tag("err"), Calcit::new_str(format!("{message}: {error}"))]),
+  }
+}
+
+pub fn fs_rename(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  let [
+    result @ Calcit::EnumDef(_),
+    Calcit::Str(from),
+    Calcit::Str(to),
+    Calcit::Str(message),
+  ] = xs
+  else {
+    return CalcitErr::err_str(
+      CalcitErrKind::Type,
+      "&fs-rename expected Result, source path, destination path, and error prefix",
+    );
+  };
+  match fs::rename(&**from, &**to) {
+    Ok(()) => new_named_enum_value(&[result.clone(), Calcit::tag("ok"), Calcit::Unit]),
+    Err(error) => new_named_enum_value(&[result.clone(), Calcit::tag("err"), Calcit::new_str(format!("{message}: {error}"))]),
+  }
+}
+
 /// Consume bounded stdin without replacing malformed UTF-8 or closing fd 0.
 pub fn read_stdin_text(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   use std::io::Read;

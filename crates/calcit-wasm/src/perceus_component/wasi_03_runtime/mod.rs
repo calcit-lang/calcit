@@ -2,6 +2,7 @@
 
 mod cli;
 mod fs_io;
+mod fs_ops;
 mod fs_read_dir;
 mod random_clock;
 mod stream_stdin;

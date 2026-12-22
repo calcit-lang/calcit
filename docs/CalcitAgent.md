@@ -568,13 +568,13 @@ let
 ```
 
 `fs:path` 把 UTF-8 字符串显式构造成 `FsPath`，不执行规范化或文件系统访问。
-`FsPath` 上的 `.read-text`、`.read-dir`、`.walk-dir` 与 `.write-text!` 返回
+`FsPath` 上的 `.exists?` 返回 `Bool`，`.read-text`、`.read-bytes`、`.read-dir`、`.walk-dir`、`.write-text!`、`.write-bytes!`、`.create-dir-all!`、`.remove-file!` 与 `.rename!` 返回
 `Result<...,String>`；旧 `.write-text` 已在 0.29.0 删除（`E_REMOVED_SYNTAX`）。String 不提供文件效果方法。旧 `try-read-file` / `try-write-file`
 已退役，应改用 `fs:path` 后调用对应方法；`try-read-dir` 和底层 raising procedures
 暂留为兼容入口。
 FfiTask 取消使用 `.cancel!` / `.cancel-with!`；旧 `.cancel` / `.cancel-with` 已在 0.31.0 删除。
-这些文件效果支持 native 与生成的 JavaScript。WASI command 还支持基于 preopen 的
-文本读写与 `.read-dir`；core WASM 明确拒绝宿主文件效果，`.walk-dir` 尚未接入 WASI。
+这些文件效果支持 native 与生成的 JavaScript。WASI 0.3.1 command 支持基于 preopen 的
+`.exists?`、`.read-text`、`.write-text!`、`.read-bytes`、`.write-bytes!`、`.create-dir-all!`、`.remove-file!`、`.rename!` 与 `.read-dir`；core WASM 明确拒绝宿主文件效果。
 
 `wait-ms` 是同步等待接口，接收 `0..4294967295` 的整数毫秒并返回
 `Result<Unit,String>`。零值不触发 host；小数、负数、溢出或缺少阻塞能力都进入错误
@@ -589,7 +589,7 @@ Result 错误类型需要转换时显式使用 `.map-err`。
 核心方法约定（详查 `query type '<Type>'` 与 `query def '<ns/def>' --only examples`；历史改名桥接见 [升级手册](run/upgrade.md) 与 [历史迁移记录](run/upgrade-history.md)）：
 
 - **缺值与错误恢复**：非 nil 判断用 `non-nil?`，Option/Result 优先接收者方法（`.some?`/`.none?`、`.ok?`/`.err?`、`.map`/`.and-then`/`.map-err`/`.or-else`/`.unwrap-or`；`.unwrap` 仅用于已证明非空/成功位置）；`JsNullish<T>` 使用 `js-present?`/`js-nullish?`。
-- **文件、任务与时钟**：`fs:path` 构造 `FsPath`，用 `.read-text` / `.read-dir` / `.walk-dir` / `.write-text!` 返回 `Result<..., String>`（native/JS 支持；WASI command 支持 preopen 读写与 `.read-dir`，core WASM 拒绝）；`FfiTask` 取消用 `.cancel!` / `.cancel-with!`；`wait-ms` 接收 `0..4294967295` 整数毫秒并返回 `Result<Unit, String>`；经过时间用 `monotonic-time-ms`，epoch 时间用 `unix-time-ms`（WASI 0.3 command 暂不支持时钟）。
+- **文件、任务与时钟**：`fs:path` 构造 `FsPath`，用 `.exists?` 返回 `Bool`，用 `.read-text` / `.read-bytes` / `.read-dir` / `.walk-dir` / `.write-text!` / `.write-bytes!` / `.create-dir-all!` / `.remove-file!` / `.rename!` 返回 `Result<..., String>`（native/JS 与 WASI 0.3.1 command preopen 均支持，core WASM 拒绝）；`FfiTask` 取消用 `.cancel!` / `.cancel-with!`；`wait-ms` 接收 `0..4294967295` 整数毫秒并返回 `Result<Unit, String>`；经过时间用 `monotonic-time-ms`，epoch 时间用 `unix-time-ms`。
 - **数值与名义转换**：整数判断用 `integer?`；String 到 Tag/Symbol 使用 `to-tag` / `to-symbol`（`to-symbol` 已支持 Native/JS/WASM，`to-tag` 需要运行时 tag intern，不支持 WASM）；显示统一按需选 `to-string` / `str` / `.show` / `.debug`。
 - **集合与成员操作**：List 追加用 `.append`、拼接用 `.concat`、累加用 `.fold`、分隔用 `.intersperse`；Map 更新用 `.assoc`/`.dissoc`、去重值用 `.distinct-values`；Set 更新用 `.include`/`.exclude`；成员查询按接收者区分 List/String/Enum `.contains-index?`、Map `.contains-key?`/`.contains-value?`、List/Set/String `.includes?`、Struct `.contains-field? :field`。
 - **封闭解析、Struct 边界与 0.62–0.70 规范**：未知结构文本统一用 `json:parse`（`Result JsonValue String`）或 `edn:parse`（`Result EdnValue String`）；已知形状的一步式强类型编解码统一用 `try-parse-cirru-edn-as` / `try-decode-map-as` 与 `0.69.9` 新增的 `try-parse-json-as` / `format-json-as`（三端共享编译期 `DataShapeGraph` 校验；`defstruct` 中声明的静态字面量字段默认值在解码缺失字段时自动回填，但显式类型不匹配或 `nil`/`null` 仍严格拒绝，详见[受检数据编解码](data/edn.md)）。旧开放入口 `json-parse`、`try-parse-json`/`.parse-json`、`parse-cirru-edn`、`try-parse-cirru-edn`/`.parse-cirru-edn`、`type-of`、`struct?`、`turn-tag` 已于 `0.62.0` 移除；开放 Struct 转 Map 用 `try-struct->map`，受检动态 Struct 字段更新用 `try-struct-assoc`，异构单态容器用 `any:box` / `any:downcast`；`defstruct`/`defenum`/`defunion` 仅允许在命名空间顶层声明（`0.63.0` 禁止局部声明并移除 `AnyEnum`/裸 `Enum`），`fn-type` 支持直接展开 `deftype` 函数类型别名；Typed Core JS 中 `:refer` 精确匹配 JS 导出名（不自动改写连字符），裸 JS 默认/具名导出函数通过 `js-cast` / `try-js-cast` 赋予闭合 `Fn` 签名，宿主异常在 `:js-ffi` 中用 `try-js` 捕获为 `Result`。自 `0.64.0` 起：用户代码禁止 `Nil`/`:nil` 类型注解（`E_NIL_LITERAL_FORBIDDEN`）、普通表达式裸 `nil`（`E_NIL_LITERAL_FORBIDDEN`）、普通 `nil->option`（`E_LEGACY_NIL_USAGE`）以及裸 `::` / `%{}` / `?{}`（`E_LEGACY_SYNTAX`，Struct 统一使用直接构造器）；`foldr-shortcut` 回调收敛为 `ControlFlow<U>`。自 `0.65.0` 起：`assoc-in`/`update-in`/`get-in`/`dissoc-in`/`contains-in?`/`pairs-map`/`apply` 已物理移除（`E_REMOVED_CORE_FUNCTION`），用户侧变长参数 `& args`（`E_REMOVED_SYNTAX`，改用 `List<T>` 或尾部 `Option<T>`）及用户侧 `try`（`E_REMOVED_SYNTAX`，改用 `Result<T, E>` + `let?` / `try-js` / `:expect-trap`）均已退役。自 `0.68.0` 起：遗留 `calcit.core/Data`、运行时 `(eval expr)` 及开放解析原语 `&try-parse-cirru-edn` / `&try-parse-json` 均已物理移除（分别报 `E_REMOVED_CORE_FUNCTION` / `E_REMOVED_SYNTAX`），`BufList` 升级为泛型参数化的 `BufList T`（`&buf-list:to-list` 返回 `List T`），局部函数类型标注统一使用 `fn-type`（旧名 `hint-fn` 于 `0.69.0` 物理退役并报 `E_REMOVED_SYNTAX`）。

@@ -22,6 +22,9 @@ fn skipped(proc: CalcitProc) -> bool {
       | WriteFile
       | NativeFsWriteBytes
       | NativeFsWriteText
+      | NativeFsCreateDirAll
+      | NativeFsRemoveFile
+      | NativeFsRename
       | NativeDisplayStack
       | NativeResetGenSymIndex
       | RegisterCalcitBuiltinImpls

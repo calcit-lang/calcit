@@ -26,9 +26,9 @@ use super::validation::{
   validate_perceus_http_exports, validate_perceus_http_imports, validate_perceus_realtime_component,
 };
 use super::{
-  CABI_MAX_FLAT_PARAMS, CABI_MAX_FLAT_RESULTS, ComponentModulePlan, FS_READ_BYTES_ERR_MSG, FS_READ_ERR_MSG, FS_WRITE_ERR_MSG,
-  HTTP_STATIC_BAD_REQUEST_MSG, HTTP_STATIC_BODY_TOO_LARGE_MSG, HTTP_STATIC_CONTENT_TYPE_KEY, HTTP_STATIC_CONTENT_TYPE_TEXT_PLAIN,
-  HTTP_STATIC_INTERNAL_ERROR_MSG, READ_STDIN_ERR_MSG,
+  CABI_MAX_FLAT_PARAMS, CABI_MAX_FLAT_RESULTS, ComponentModulePlan, FS_CREATE_DIR_ALL_ERR_MSG, FS_READ_BYTES_ERR_MSG, FS_READ_ERR_MSG,
+  FS_REMOVE_FILE_ERR_MSG, FS_RENAME_ERR_MSG, FS_WRITE_ERR_MSG, HTTP_STATIC_BAD_REQUEST_MSG, HTTP_STATIC_BODY_TOO_LARGE_MSG,
+  HTTP_STATIC_CONTENT_TYPE_KEY, HTTP_STATIC_CONTENT_TYPE_TEXT_PLAIN, HTTP_STATIC_INTERNAL_ERROR_MSG, READ_STDIN_ERR_MSG,
 };
 
 fn resolve_wasm_import_module_symbol(ns: &str, def_name: &str) -> Option<(String, String)> {
@@ -407,6 +407,15 @@ pub(crate) fn prepare_component_for_program(
   if plan.uses_fs_write || plan.uses_preview1_fs_write {
     let _ = registry.intern_string(FS_WRITE_ERR_MSG);
   }
+  if plan.uses_fs_create_dir_all {
+    let _ = registry.intern_string(FS_CREATE_DIR_ALL_ERR_MSG);
+  }
+  if plan.uses_fs_remove_file {
+    let _ = registry.intern_string(FS_REMOVE_FILE_ERR_MSG);
+  }
+  if plan.uses_fs_rename {
+    let _ = registry.intern_string(FS_RENAME_ERR_MSG);
+  }
   if plan.uses_fs_read_dir || plan.uses_preview1_fs_read_dir {
     let _ = registry.intern_string(b"fs-path:read-dir failed");
     let _ = registry.intern_string(b"fs-path:walk-dir failed");
@@ -439,16 +448,21 @@ pub(crate) fn prepare_component_for_program(
     ));
     plan.res_buffer_string_layout = ensure_enum_layout(registry, None, res_buf.as_ref());
   }
-  if plan.uses_fs_write || plan.uses_preview1_fs_write || plan.uses_wait || plan.uses_preview1_poll {
+  if plan.uses_fs_write
+    || plan.uses_fs_create_dir_all
+    || plan.uses_fs_remove_file
+    || plan.uses_fs_rename
+    || plan.uses_preview1_fs_write
+    || plan.uses_wait
+    || plan.uses_preview1_poll
+  {
     let res_unit = Arc::new(CalcitTypeAnnotation::TypeRef(
       Arc::from("calcit.core/Result"),
       Arc::new(vec![unit_ty, str_ty.clone()]),
     ));
     plan.res_unit_string_layout = ensure_enum_layout(registry, None, res_unit.as_ref());
   }
-  if plan.uses_fs_read
-    || plan.uses_fs_write
-    || plan.uses_fs_read_dir
+  if plan.uses_any_wasi_03_fs()
     || plan.uses_preview1_fs_read
     || plan.uses_preview1_fs_write
     || plan.uses_preview1_fs_read_dir
@@ -570,16 +584,50 @@ pub(crate) fn prepare_component_for_program(
             );
             plan.add_import(m, "[future-drop-readable-1]read-via-stream", vec![ValType::I32], vec![]);
           }
-          if plan.uses_fs_read || plan.uses_fs_write || plan.uses_fs_read_dir {
+          if plan.uses_any_wasi_03_fs() {
             plan.add_import("wasi:filesystem/preopens@0.3.1", "get-directories", vec![ValType::I32], vec![]);
             let ft = "wasi:filesystem/types@0.3.1";
             plan.add_import(ft, "[resource-drop]descriptor", vec![ValType::I32], vec![]);
-            plan.add_import(
-              ft,
-              "[async-lower][method]descriptor.open-at",
-              vec![ValType::I32, ValType::I32],
-              vec![ValType::I32],
-            );
+            if plan.uses_fs_read || plan.uses_fs_write || plan.uses_fs_read_dir {
+              plan.add_import(
+                ft,
+                "[async-lower][method]descriptor.open-at",
+                vec![ValType::I32, ValType::I32],
+                vec![ValType::I32],
+              );
+            }
+            if plan.uses_fs_exists || plan.uses_fs_create_dir_all {
+              plan.add_import(
+                ft,
+                "[async-lower][method]descriptor.stat-at",
+                vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+                vec![ValType::I32],
+              );
+            }
+            if plan.uses_fs_create_dir_all {
+              plan.add_import(
+                ft,
+                "[async-lower][method]descriptor.create-directory-at",
+                vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+                vec![ValType::I32],
+              );
+            }
+            if plan.uses_fs_remove_file {
+              plan.add_import(
+                ft,
+                "[async-lower][method]descriptor.unlink-file-at",
+                vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+                vec![ValType::I32],
+              );
+            }
+            if plan.uses_fs_rename {
+              plan.add_import(
+                ft,
+                "[async-lower][method]descriptor.rename-at",
+                vec![ValType::I32, ValType::I32],
+                vec![ValType::I32],
+              );
+            }
             if plan.uses_fs_read {
               plan.add_import(
                 ft,
@@ -1262,6 +1310,22 @@ fn scan_expr_wasi_usage(
             plan.needs_utf8_validator = true;
           }
         }
+        CalcitProc::NativeFsExists => {
+          require_wasi_component_capability(owner, "FsPath .exists?", options, false)?;
+          plan.uses_fs_exists = true;
+        }
+        CalcitProc::NativeFsCreateDirAll => {
+          require_wasi_component_capability(owner, "FsPath .create-dir-all!", options, false)?;
+          plan.uses_fs_create_dir_all = true;
+        }
+        CalcitProc::NativeFsRemoveFile => {
+          require_wasi_component_capability(owner, "FsPath .remove-file!", options, false)?;
+          plan.uses_fs_remove_file = true;
+        }
+        CalcitProc::NativeFsRename => {
+          require_wasi_component_capability(owner, "FsPath .rename!", options, false)?;
+          plan.uses_fs_rename = true;
+        }
         _ => {}
       }
     }
@@ -1299,6 +1363,22 @@ fn scan_expr_wasi_usage(
               plan.uses_preview1_fs_read_dir = true;
               plan.needs_utf8_validator = true;
             }
+          }
+          "exists?" => {
+            require_wasi_component_capability(owner, "FsPath .exists?", options, false)?;
+            plan.uses_fs_exists = true;
+          }
+          "create-dir-all!" => {
+            require_wasi_component_capability(owner, "FsPath .create-dir-all!", options, false)?;
+            plan.uses_fs_create_dir_all = true;
+          }
+          "remove-file!" => {
+            require_wasi_component_capability(owner, "FsPath .remove-file!", options, false)?;
+            plan.uses_fs_remove_file = true;
+          }
+          "rename!" => {
+            require_wasi_component_capability(owner, "FsPath .rename!", options, false)?;
+            plan.uses_fs_rename = true;
           }
           "to-string" => {
             plan.fs_path_layout = ensure_struct_layout(registry, None, r_clean.as_ref());
@@ -1348,6 +1428,22 @@ fn scan_expr_wasi_usage(
               plan.uses_preview1_fs_read_dir = true;
               plan.needs_utf8_validator = true;
             }
+          }
+          "exists?" => {
+            require_wasi_component_capability(owner, "FsPath .exists?", options, false)?;
+            plan.uses_fs_exists = true;
+          }
+          "create-dir-all!" => {
+            require_wasi_component_capability(owner, "FsPath .create-dir-all!", options, false)?;
+            plan.uses_fs_create_dir_all = true;
+          }
+          "remove-file!" => {
+            require_wasi_component_capability(owner, "FsPath .remove-file!", options, false)?;
+            plan.uses_fs_remove_file = true;
+          }
+          "rename!" => {
+            require_wasi_component_capability(owner, "FsPath .rename!", options, false)?;
+            plan.uses_fs_rename = true;
           }
           "to-string" => {
             plan.fs_path_layout = ensure_struct_layout(registry, None, r_clean.as_ref());

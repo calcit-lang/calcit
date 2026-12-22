@@ -74,12 +74,16 @@ pub(crate) fn proc_effect(proc: &CalcitProc) -> Option<Effect> {
     | ReadFile
     | NativeFsReadBytes
     | NativeFsReadText
+    | NativeFsExists
     | NativeReadStdinText
     | NativeFsReadDir
     | ReadDir
     | WriteFile
     | NativeFsWriteBytes
     | NativeFsWriteText
+    | NativeFsCreateDirAll
+    | NativeFsRemoveFile
+    | NativeFsRename
     | UnixTimeMs
     | MonotonicTimeMs
     | NativeWaitMs

@@ -255,7 +255,16 @@ impl Checker<'_> {
     if declaring.definition_ref.as_deref() == Some("calcit.core/FsPathOps")
       && matches!(
         method_name,
-        "read-text" | "write-text!" | "read-bytes" | "write-bytes!" | "read-dir" | "walk-dir"
+        "read-text"
+          | "write-text!"
+          | "read-bytes"
+          | "write-bytes!"
+          | "exists?"
+          | "create-dir-all!"
+          | "remove-file!"
+          | "rename!"
+          | "read-dir"
+          | "walk-dir"
       )
     {
       let trigger = format!("uses FsPath .{method_name}");

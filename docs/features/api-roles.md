@@ -319,6 +319,8 @@ assert= true $ &str:includes? |abc |b
 | 带初值的 List 折叠 | List<T> | `items .fold initial reducer` | U，reducer 为 Fn(U,T) → U |
 | 判断 Option 有值 | Option<T> | `value .some?` | Bool，不是非 nil 判断 |
 | 写入 UTF-8 文件 | FsPath | `path .write-text! content` | Result<Unit,String>，须处理失败 |
+| 读取/写入原始字节 | FsPath | `path .read-bytes` / `path .write-bytes! buf` | Result<Buffer,String> / Result<Unit,String> |
+| 路径存在/建目录/删文件/重命名 | FsPath | `path .exists?` / `path .create-dir-all!` / `path .remove-file!` / `path .rename! dst` | Bool / Result<Unit,String> |
 
 ```bash
 calcit docs read api-roles.md '逐族命名决策'

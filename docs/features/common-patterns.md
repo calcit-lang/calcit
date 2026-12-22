@@ -143,7 +143,7 @@ let
 
 ## 7. 受检文件读写（`FsPath`）
 
-`fs:path` 构造名义 `FsPath`；`.read-text`、`.write-text!`、`.read-dir`、`.walk-dir` 统一返回 `Result`（标记 `:io` 效应）：
+`fs:path` 构造名义 `FsPath`；`.exists?` 返回 `Bool`，`.read-text`、`.write-text!`、`.read-bytes`、`.write-bytes!`、`.create-dir-all!`、`.remove-file!`、`.rename!`、`.read-dir`、`.walk-dir` 统一返回 `Result`（均标记 `:io` 效应）：
 
 ```cirru.no-run
 let
@@ -298,6 +298,6 @@ let
 
 ## 限制
 
-- `FsPath` 文本读写在 Native、Node JS 与 WASI 0.3 Command（preopen 目录内上限 4 MiB）均受支持；浏览器 JS 不提供文件系统目录遍历。
+- `FsPath` 文本/字节读写与目录/路径操作（`.exists?`、`.read-text`、`.write-text!`、`.read-bytes`、`.write-bytes!`、`.create-dir-all!`、`.remove-file!`、`.rename!`、`.read-dir`）在 Native、Node JS 与 WASI 0.3 Command（preopen 目录内文件读写上限 4 MiB）均受支持；浏览器 JS 不提供文件系统目录遍历。
 - `defunion` 仅支持具名非泛型闭合类型，且要求各展开成员具有不同的运行时种类。
 - `(:features :erased-cache)` 仅放行词法范围内的 `unsafe-coerce` 而不授予 `:js-ffi` 权限；在项目默认 `:dynamic :error` 门禁下，使用 `Dynamic` / `unsafe-coerce` 的过渡适配器仍受显式开放边界约束，且不可用于 `--static-core` 或 WASM 目标。

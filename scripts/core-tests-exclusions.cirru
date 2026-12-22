@@ -189,6 +189,7 @@
       |calcit.core/cirru-quote:to-list#evaluates-receivers-once "|unsupported: E_WASM_TARGET: test catches runtime errors"
       |calcit.core/format-cirru-one-liner#rejects-spread-non-list "|unsupported: E_WASM_TARGET: try is retired on WASM/WASI"
       |calcit.core/fs:path#fs-path-contract "|unsupported: reaches `calcit.core/fs-path:write-text`: E_WASM_CAPABILITY: filesystem writes are unavailable for the core WASM target"
+      |calcit.core/fs:path#fs-path-parity-contract "|unsupported: reaches `calcit.core/fs-path:exists?`: E_WASM_CAPABILITY: filesystem effects are unavailable for the core WASM target"
       |calcit.core/fs:path#missing-directory-keeps-string-error "|unsupported: E_WASM_CAPABILITY: filesystem directory reads are unavailable for the core WASM target"
       |calcit.core/fs:path#preserves-nominal-child-paths "|unsupported: E_WASM_CAPABILITY: filesystem directory reads are unavailable for the core WASM target"
       |calcit.core/fs:path#write-text-effect-contract "|unsupported: reaches `calcit.core/fs-path:write-text`: E_WASM_CAPABILITY: filesystem writes are unavailable for the core WASM target"

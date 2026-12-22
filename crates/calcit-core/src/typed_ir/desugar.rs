@@ -829,10 +829,14 @@ fn core_facade_to_method(def_name: &str, argc: usize) -> Option<&'static str> {
 
     // FsPath facades
     ("fs-path:to-string", 1) => Some("to-string"),
+    ("fs-path:exists?", 1) => Some("exists?"),
     ("fs-path:read-text", 1) => Some("read-text"),
     ("fs-path:read-bytes", 1) => Some("read-bytes"),
     ("fs-path:write-text" | "fs-path:write-text!", 2) => Some("write-text!"),
     ("fs-path:write-bytes" | "fs-path:write-bytes!", 2) => Some("write-bytes!"),
+    ("fs-path:create-dir-all" | "fs-path:create-dir-all!", 1) => Some("create-dir-all!"),
+    ("fs-path:remove-file" | "fs-path:remove-file!", 1) => Some("remove-file!"),
+    ("fs-path:rename" | "fs-path:rename!", 2) => Some("rename!"),
     ("fs-path:read-dir", 1) => Some("read-dir"),
     ("fs-path:walk-dir", 1) => Some("walk-dir"),
 

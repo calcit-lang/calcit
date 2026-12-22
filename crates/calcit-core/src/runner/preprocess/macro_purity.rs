@@ -29,6 +29,9 @@ fn classify_node(node: &Calcit) -> Option<PurityFinding> {
       CalcitProc::WriteFile => Some(PurityFinding::Impure("write-file".to_owned())),
       CalcitProc::NativeFsWriteText => Some(PurityFinding::Impure("fs-path:write-text!".to_owned())),
       CalcitProc::NativeFsWriteBytes => Some(PurityFinding::Impure("fs-path:write-bytes!".to_owned())),
+      CalcitProc::NativeFsCreateDirAll => Some(PurityFinding::Impure("fs-path:create-dir-all!".to_owned())),
+      CalcitProc::NativeFsRemoveFile => Some(PurityFinding::Impure("fs-path:remove-file!".to_owned())),
+      CalcitProc::NativeFsRename => Some(PurityFinding::Impure("fs-path:rename!".to_owned())),
       CalcitProc::Quit => Some(PurityFinding::Impure("quit!".to_owned())),
       CalcitProc::GetEnv => Some(PurityFinding::Impure("get-env".to_owned())),
       CalcitProc::UnixTimeMs => Some(PurityFinding::Impure("unix-time-ms".to_owned())),
@@ -39,6 +42,7 @@ fn classify_node(node: &Calcit) -> Option<PurityFinding> {
       CalcitProc::ReadFile => Some(PurityFinding::ReadFile("read-file".to_owned())),
       CalcitProc::NativeFsReadText => Some(PurityFinding::ReadFile("fs-path:read-text".to_owned())),
       CalcitProc::NativeFsReadBytes => Some(PurityFinding::ReadFile("fs-path:read-bytes".to_owned())),
+      CalcitProc::NativeFsExists => Some(PurityFinding::ReadFile("fs-path:exists?".to_owned())),
       _ => None,
     },
     Calcit::Syntax(syntax, _) => match syntax {
@@ -57,6 +61,13 @@ fn classify_node(node: &Calcit) -> Option<PurityFinding> {
           "fs-path:write-bytes" | "fs-path:write-bytes!" | "&fs-write-bytes" => {
             Some(PurityFinding::Impure("fs-path:write-bytes!".to_owned()))
           }
+          "fs-path:create-dir-all" | "fs-path:create-dir-all!" | "&fs-create-dir-all" => {
+            Some(PurityFinding::Impure("fs-path:create-dir-all!".to_owned()))
+          }
+          "fs-path:remove-file" | "fs-path:remove-file!" | "&fs-remove-file" => {
+            Some(PurityFinding::Impure("fs-path:remove-file!".to_owned()))
+          }
+          "fs-path:rename" | "fs-path:rename!" | "&fs-rename" => Some(PurityFinding::Impure("fs-path:rename!".to_owned())),
           "quit!" => Some(PurityFinding::Impure("quit!".to_owned())),
           "get-env" | "&get-env" => Some(PurityFinding::Impure("get-env".to_owned())),
           "unix-time-ms" => Some(PurityFinding::Impure("unix-time-ms".to_owned())),
@@ -73,6 +84,7 @@ fn classify_node(node: &Calcit) -> Option<PurityFinding> {
           "read-file" | "&read-file" => Some(PurityFinding::ReadFile("read-file".to_owned())),
           "fs-path:read-text" | "&fs-read-text" => Some(PurityFinding::ReadFile("fs-path:read-text".to_owned())),
           "fs-path:read-bytes" | "&fs-read-bytes" => Some(PurityFinding::ReadFile("fs-path:read-bytes".to_owned())),
+          "fs-path:exists?" | "&fs-exists?" => Some(PurityFinding::ReadFile("fs-path:exists?".to_owned())),
           _ => None,
         }
       } else if import.ns.as_ref() == "calcit.js" {
@@ -95,8 +107,12 @@ fn classify_node(node: &Calcit) -> Option<PurityFinding> {
         match name.as_ref() {
           "write-text!" => Some(PurityFinding::Impure("fs-path:write-text!".to_owned())),
           "write-bytes!" => Some(PurityFinding::Impure("fs-path:write-bytes!".to_owned())),
+          "create-dir-all!" => Some(PurityFinding::Impure("fs-path:create-dir-all!".to_owned())),
+          "remove-file!" => Some(PurityFinding::Impure("fs-path:remove-file!".to_owned())),
+          "rename!" => Some(PurityFinding::Impure("fs-path:rename!".to_owned())),
           "read-text" => Some(PurityFinding::ReadFile("fs-path:read-text".to_owned())),
           "read-bytes" => Some(PurityFinding::ReadFile("fs-path:read-bytes".to_owned())),
+          "exists?" => Some(PurityFinding::ReadFile("fs-path:exists?".to_owned())),
           _ => None,
         }
       } else {

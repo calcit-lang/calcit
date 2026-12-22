@@ -1294,6 +1294,20 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
       }
       format!("({}, $fsWriteBytes({}, {}, {}))", emitted[0], emitted[1], emitted[2], emitted[3])
     }
+    NativeFsExists => check_unary(proc, &emitted, ctx, |p| format!("$fsExists({p})")),
+    NativeFsCreateDirAll => check_ternary(proc, &emitted, ctx, |res_def, p, host_err| {
+      format!("({res_def}, $fsCreateDirAll({p}, {host_err}))")
+    }),
+    NativeFsRemoveFile => check_ternary(proc, &emitted, ctx, |res_def, p, host_err| {
+      format!("({res_def}, $fsRemoveFile({p}, {host_err}))")
+    }),
+    NativeFsRename => {
+      if emitted.len() != 4 {
+        ctx.push_error(format!("proc `{proc}` expects 4 arguments, got {}", emitted.len()));
+        return "undefined".to_owned();
+      }
+      format!("({}, $fsRename({}, {}, {}))", emitted[0], emitted[1], emitted[2], emitted[3])
+    }
     NativeFsReadDir => match emitted.as_slice() {
       [res_def, path_def, p, host_err] => format!("({res_def}, {path_def}, $fsReadDir({p}, {host_err}, false))"),
       [res_def, path_def, p, host_err, rec] => format!("({res_def}, {path_def}, $fsReadDir({p}, {host_err}, {rec}))"),

@@ -2043,8 +2043,12 @@ export let buffer_$q_ = (x: CalcitValue): boolean => {
 export let _$n_str_$o_escape = (x: string) => JSON.stringify(assertString(x, "&str:escape"));
 
 export type CalcitFileInjections = {
+  exists?: (path: string) => unknown;
   read_bytes?: (path: string) => unknown;
   write_bytes?: (path: string, bytes: Uint8Array) => unknown;
+  create_dir_all?: (path: string) => unknown;
+  remove_file?: (path: string) => unknown;
+  rename?: (from: string, to: string) => unknown;
   read_stdin?: (maximumBytes: number) => unknown;
   read_file?: (path: string) => unknown;
   read_dir?: (path: string, recursive: boolean) => unknown;
@@ -2118,6 +2122,42 @@ export let _$n_fs_write_bytes = (resultType: CalcitEnumDef, path: string, conten
   try {
     if (!(content instanceof Uint8Array)) throw new TypeError("write_bytes expects a Calcit Buffer");
     requireSyncFileResult(get_file_injection("write_bytes")(path, new Uint8Array(content)), "write_bytes");
+    return new CalcitEnumValue(newTag("ok"), [undefined], resultType);
+  } catch (cause) {
+    return new CalcitEnumValue(newTag("err"), [`${hostError}: ${cause instanceof Error ? cause.message : String(cause)}`], resultType);
+  }
+};
+
+export let _$n_fs_exists_$q_ = (path: string): boolean => {
+  if (inNodeJs) {
+    const exists = requireSyncFileResult(get_file_injection("exists")(path), "exists");
+    if (typeof exists !== "boolean") throw new TypeError(`exists injection must return boolean, got ${typeof exists}`);
+    return exists;
+  }
+  return localStorage.getItem(path) !== null;
+};
+
+export let _$n_fs_create_dir_all = (resultType: CalcitEnumDef, path: string, hostError: string): CalcitEnumValue => {
+  try {
+    requireSyncFileResult(get_file_injection("create_dir_all")(path), "create_dir_all");
+    return new CalcitEnumValue(newTag("ok"), [undefined], resultType);
+  } catch (cause) {
+    return new CalcitEnumValue(newTag("err"), [`${hostError}: ${cause instanceof Error ? cause.message : String(cause)}`], resultType);
+  }
+};
+
+export let _$n_fs_remove_file = (resultType: CalcitEnumDef, path: string, hostError: string): CalcitEnumValue => {
+  try {
+    requireSyncFileResult(get_file_injection("remove_file")(path), "remove_file");
+    return new CalcitEnumValue(newTag("ok"), [undefined], resultType);
+  } catch (cause) {
+    return new CalcitEnumValue(newTag("err"), [`${hostError}: ${cause instanceof Error ? cause.message : String(cause)}`], resultType);
+  }
+};
+
+export let _$n_fs_rename = (resultType: CalcitEnumDef, from: string, to: string, hostError: string): CalcitEnumValue => {
+  try {
+    requireSyncFileResult(get_file_injection("rename")(from, to), "rename");
     return new CalcitEnumValue(newTag("ok"), [undefined], resultType);
   } catch (cause) {
     return new CalcitEnumValue(newTag("err"), [`${hostError}: ${cause instanceof Error ? cause.message : String(cause)}`], resultType);

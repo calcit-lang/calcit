@@ -115,10 +115,14 @@ fn is_forbidden_proc(proc: &CalcitProc) -> Option<&'static str> {
     | NativeSecureRandomBytes
     | NativeFsReadText
     | NativeFsReadBytes
+    | NativeFsExists
     | NativeReadStdinText
     | NativeFsReadDir
     | NativeFsWriteText
     | NativeFsWriteBytes
+    | NativeFsCreateDirAll
+    | NativeFsRemoveFile
+    | NativeFsRename
     | WriteFile => Some("host-specific or non-portable runtime primitive"),
     _ => None,
   }
