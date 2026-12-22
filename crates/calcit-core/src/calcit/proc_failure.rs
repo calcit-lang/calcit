@@ -95,7 +95,7 @@ impl CalcitProc {
       Raise | Todo | Unreachable | NativeUnreachable => Raises("always"),
       Quit => Raises("the exit code is not an integer in 0..255; otherwise the process exits"),
       GetEnv => Result("`Option :none` when the variable is unset"),
-      GetArgs | MonotonicTimeMs => Total,
+      GetArgs | MonotonicTimeMs | NativeFsExists => Total,
       UnixTimeMs => Raises("the system clock is before the Unix epoch"),
       NativeWaitMs
       | NativeSecureRandomBytes
@@ -104,7 +104,10 @@ impl CalcitProc {
       | NativeReadStdinText
       | NativeFsReadDir
       | NativeFsWriteText
-      | NativeFsWriteBytes => Result(HOST_RESULT),
+      | NativeFsWriteBytes
+      | NativeFsCreateDirAll
+      | NativeFsRemoveFile
+      | NativeFsRename => Result(HOST_RESULT),
       ReadFile | ReadDir | WriteFile => Raises(HOST_IO),
 
       // predicates

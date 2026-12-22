@@ -448,6 +448,41 @@ pub(crate) fn try_emit_wasi_method(
       emit_wasi_fs_path_read_dir_expr(ctx, receiver, true)?;
       Ok(true)
     }
+    "exists?" => {
+      ctx.expect_arity(".exists?", args, 0)?;
+      ctx.emit_expr(receiver)?;
+      let fn_idx = ctx.component.fn_fs_exists.expect("fn_fs_exists");
+      ctx.emit_raw(Instruction::Call(fn_idx));
+      Ok(true)
+    }
+    "create-dir-all!" => {
+      ctx.expect_arity(".create-dir-all!", args, 0)?;
+      ctx.emit_expr(receiver)?;
+      let fn_idx = ctx.component.fn_fs_create_dir_all.expect("fn_fs_create_dir_all");
+      ctx.emit_raw(Instruction::Call(fn_idx));
+      Ok(true)
+    }
+    "remove-file!" => {
+      ctx.expect_arity(".remove-file!", args, 0)?;
+      ctx.emit_expr(receiver)?;
+      let fn_idx = ctx.component.fn_fs_remove_file.expect("fn_fs_remove_file");
+      ctx.emit_raw(Instruction::Call(fn_idx));
+      Ok(true)
+    }
+    "rename!" => {
+      ctx.expect_arity(".rename!", args, 1)?;
+      ctx.emit_expr(receiver)?;
+      let r_loc = ctx.alloc_local(ValType::I32);
+      ctx.emit(Instruction::LocalSet(r_loc));
+      ctx.emit_expr(&args[0])?;
+      let a_loc = ctx.alloc_local(ValType::I32);
+      ctx.emit(Instruction::LocalSet(a_loc));
+      ctx.emit(Instruction::LocalGet(r_loc));
+      ctx.emit(Instruction::LocalGet(a_loc));
+      let fn_idx = ctx.component.fn_fs_rename.expect("fn_fs_rename");
+      ctx.emit_raw(Instruction::Call(fn_idx));
+      Ok(true)
+    }
     "to-string" => {
       ctx.expect_arity(".to-string", args, 0)?;
       emit_fs_path_to_string(ctx, receiver)?;

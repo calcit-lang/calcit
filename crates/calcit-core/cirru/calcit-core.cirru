@@ -2676,6 +2676,20 @@
           :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :internal
+        '&fs-create-dir-all $ %{} 'CodeEntry
+          :doc "|内部递归目录创建边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn EnumDef String String
+            -> $ Result Unit String
+            :features :io
+          :tags $ #{} :builtin :file :internal :io :wasi
+        '&fs-exists? $ %{} 'CodeEntry
+          :doc "|内部路径存在检查边界；供 FsPath .exists? 与 backend lowering 使用。"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn String (-> Bool) (:features :io)
+          :tags $ #{} :builtin :file :internal :io :wasi
         '&fs-read-bytes $ %{} 'CodeEntry
           :doc "|内部 二进制 文件读取边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
@@ -2704,6 +2718,22 @@
           :examples $ []
           :schema $ quote $ Fn EnumDef String String
             -> $ Result String String
+          :tags $ #{} :builtin :file :internal :io :wasi
+        '&fs-remove-file $ %{} 'CodeEntry
+          :doc "|内部文件删除边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn EnumDef String String
+            -> $ Result Unit String
+            :features :io
+          :tags $ #{} :builtin :file :internal :io :wasi
+        '&fs-rename $ %{} 'CodeEntry
+          :doc "|内部文件重命名边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn EnumDef String String String
+            -> $ Result Unit String
+            :features :io
           :tags $ #{} :builtin :file :internal :io :wasi
         '&fs-write-bytes $ %{} 'CodeEntry
           :doc "|内部 二进制 文件写入边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
@@ -6380,10 +6410,24 @@
           :tags $ #{} :core :data :wasi
         'FsPathOps $ %{} 'CodeEntry (:doc "|Internal method contract for FsPath values.")
           :code $ quote $ deftrait FsPathOps
-            .read-bytes $ Fn FsPath $ -> (Result Buffer String)
-            .write-bytes! $ Fn FsPath Buffer $ -> (Result Unit String)
+            .exists? $ Fn FsPath (-> Bool) (:features :io)
+            .read-bytes $ Fn FsPath
+              -> $ Result Buffer String
+              :features :io
+            .write-bytes! $ Fn FsPath Buffer
+              -> $ Result Unit String
+              :features :io
             .read-text $ Fn FsPath $ -> (Result String String)
             .write-text! $ Fn FsPath String $ -> (Result Unit String)
+            .create-dir-all! $ Fn FsPath
+              -> $ Result Unit String
+              :features :io
+            .remove-file! $ Fn FsPath
+              -> $ Result Unit String
+              :features :io
+            .rename! $ Fn FsPath FsPath
+              -> $ Result Unit String
+              :features :io
             .read-dir $ Fn FsPath $ ->
               Result (List FsPath) String
             .walk-dir $ Fn FsPath $ ->
@@ -6393,7 +6437,7 @@
           :schema $ quote Trait
           :tags $ #{} :internal :trait :wasi
         'FsPathOpsImpl $ %{} 'CodeEntry (:doc "|Internal FsPath method implementation.")
-          :code $ quote $ defimpl FsPath FsPathOps (.read-bytes fs-path:read-bytes) (.write-bytes! fs-path:write-bytes) (.read-text fs-path:read-text) (.write-text! fs-path:write-text) (.read-dir fs-path:read-dir) (.walk-dir fs-path:walk-dir) (.to-string fs-path:to-string)
+          :code $ quote $ defimpl FsPath FsPathOps (.exists? fs-path:exists?) (.read-bytes fs-path:read-bytes) (.write-bytes! fs-path:write-bytes) (.read-text fs-path:read-text) (.write-text! fs-path:write-text) (.create-dir-all! fs-path:create-dir-all) (.remove-file! fs-path:remove-file) (.rename! fs-path:rename) (.read-dir fs-path:read-dir) (.walk-dir fs-path:walk-dir) (.to-string fs-path:to-string)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl :wasi
@@ -12602,6 +12646,22 @@
                   {} (:a 3) (:b 2) (:c 1)
                   , res
               :tags $ #{} :core :unit
+        'fs-path:create-dir-all $ %{} 'CodeEntry
+          :doc "|递归创建 FsPath 指向的目录并返回 Result<Unit,String>；WASI 只访问 host 显式授予的 preopen。"
+          :code $ quote $ defn fs-path:create-dir-all (self)
+            &fs-create-dir-all Result (:value self) "|fs-path:create-dir-all failed"
+          :examples $ []
+          :schema $ quote $ Fn FsPath
+            -> $ Result Unit String
+            :features :io
+          :tags $ #{} :file :internal :io :wasi
+        'fs-path:exists? $ %{} 'CodeEntry
+          :doc "|检查 FsPath 指向的路径是否存在；WASI 只访问 host 显式授予的 preopen。"
+          :code $ quote $ defn fs-path:exists? (self)
+            &fs-exists? $ :value self
+          :examples $ []
+          :schema $ quote $ Fn FsPath (-> Bool) (:features :io)
+          :tags $ #{} :file :internal :io :wasi
         'fs-path:read-bytes $ %{} 'CodeEntry
           :doc "|读取 FsPath 指向的原始字节并返回 Result<Buffer,String>；WASI 只访问 host 显式授予的 preopen。"
           :code $ quote $ defn fs-path:read-bytes (self)
@@ -12609,6 +12669,7 @@
           :examples $ []
           :schema $ quote $ Fn FsPath
             -> $ Result Buffer String
+            :features :io
           :tags $ #{} :file :internal :io :wasi
         'fs-path:read-dir $ %{} 'CodeEntry
           :doc "|枚举 FsPath 的即时子项，并以确定顺序返回 Result<List<FsPath>,String>。"
@@ -12625,6 +12686,24 @@
           :examples $ []
           :schema $ quote $ Fn FsPath
             -> $ Result String String
+          :tags $ #{} :file :internal :io :wasi
+        'fs-path:remove-file $ %{} 'CodeEntry
+          :doc "|删除 FsPath 指向的文件并返回 Result<Unit,String>；WASI 只访问 host 显式授予的 preopen。"
+          :code $ quote $ defn fs-path:remove-file (self)
+            &fs-remove-file Result (:value self) "|fs-path:remove-file failed"
+          :examples $ []
+          :schema $ quote $ Fn FsPath
+            -> $ Result Unit String
+            :features :io
+          :tags $ #{} :file :internal :io :wasi
+        'fs-path:rename $ %{} 'CodeEntry
+          :doc "|把 FsPath 重命名为目标 FsPath 并返回 Result<Unit,String>；WASI 只访问 host 显式授予的 preopen。"
+          :code $ quote $ defn fs-path:rename (self target)
+            &fs-rename Result (:value self) (:value target) "|fs-path:rename failed"
+          :examples $ []
+          :schema $ quote $ Fn FsPath FsPath
+            -> $ Result Unit String
+            :features :io
           :tags $ #{} :file :internal :io :wasi
         'fs-path:to-string $ %{} 'CodeEntry (:doc "|Return the stored UTF-8 path string.")
           :code $ quote $ defn fs-path:to-string (self) (:value self)
@@ -12647,6 +12726,7 @@
             assert= true $ .err? $ .write-bytes! (fs:path |/calcit-agent-example-missing-parent/file/) (&buffer 255)
           :schema $ quote $ Fn FsPath Buffer
             -> $ Result Unit String
+            :features :io
           :tags $ #{} :file :internal :io :wasi
         'fs-path:write-text $ %{} 'CodeEntry
           :doc "|把 UTF-8 文本写入 FsPath 并返回 Result<Unit,String>；WASI 只访问 host 显式授予的 preopen。"
@@ -12712,6 +12792,37 @@
                 assert= |Cargo.toml $ .to-string $ fs:path |Cargo.toml
                 assert= |assets/data.cirru $ :value $ fs:path |assets/data.cirru
               :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |fs-path-parity-contract)
+              :code $ quote $ do
+                let
+                    fixture $ fs:path |tests/fixtures/read-dir/child.txt
+                    missing $ fs:path |/calcit-result-contract-does-not-exist/file
+                    missing-target $ fs:path |/calcit-result-contract-does-not-exist/renamed
+                    exists-yes $ .exists? fixture
+                    exists-no $ .exists? missing
+                    bytes-ok $ .read-bytes fixture
+                    bytes-err $ .read-bytes missing
+                    write-err $ .write-bytes! missing $ &buffer 1 2 3
+                    mkdir-err $ .create-dir-all! $ fs:path |tests/fixtures/read-dir/child.txt/sub
+                    rm-err $ .remove-file! missing
+                    rename-err $ .rename! missing missing-target
+                  assert-type exists-yes Bool
+                  assert-type exists-no Bool
+                  assert-type bytes-ok $ Result Buffer String
+                  assert-type bytes-err $ Result Buffer String
+                  assert-type write-err $ Result Unit String
+                  assert-type mkdir-err $ Result Unit String
+                  assert-type rm-err $ Result Unit String
+                  assert-type rename-err $ Result Unit String
+                  assert= true exists-yes
+                  assert= false exists-no
+                  assert= true $ .ok? bytes-ok
+                  assert= true $ .err? bytes-err
+                  assert= true $ .err? write-err
+                  assert= true $ .err? mkdir-err
+                  assert= true $ .err? rm-err
+                  assert= true $ .err? rename-err
+              :tags $ #{} :file :unit
         'generate-id! $ %{} 'CodeEntry
           :doc "|Generate a unique identifier string.\nSyntax: (generate-id!), (generate-id! size), or (generate-id! size charset)\nParams: size (optional non-negative integer), charset (optional non-empty string)\nReturns: unique string ID"
           :code $ quote &runtime-implementation
@@ -18246,8 +18357,7 @@
         'to-js-dict $ %{} 'CodeEntry
           :doc "|Compile-time typed JavaScript plain-object dictionary encoder inside a `:js-ffi` adapter. Accepts a closed nominal `defstruct` and emits monomorphic inline JS object construction with kebab-case -> camelCase keys, omitting `Option` fields on `:none`, converting `List<U>` to native JS `Array`, passing `defexternal`/`JsObject`/`JsCallable` through zero-copy, and invoking `.to-js-scalar` on `JsDictScalar` implementors. Rejects `Dynamic`, `Fn`, `Map`, `Set`, and non-`JsDictScalar` enums at compile time. Syntax: (to-js-dict value). Unavailable on Native, WASM/WASI, and `--static-core`."
           :code $ quote &runtime-implementation
-          :examples $ [] $ quote
-            ; to-js-dict desc
+          :examples $ [] $ quote (; to-js-dict desc)
           :schema $ quote $ Fn T (-> JsObject) (:generics T) (:features :js-ffi)
           :tags $ #{} :builtin :interop :js-ffi :syntax
         'to-lispy-string $ %{} 'CodeEntry

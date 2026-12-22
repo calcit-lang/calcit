@@ -239,10 +239,14 @@ function $callMethod(receiver, method, ...args) {
   if (receiver && receiver.__struct === "calcit.core/FsPath") {
     switch (method) {
       case "to-string": return receiver.value;
+      case "exists?": return $fsExists(receiver.value);
       case "read-text": return $fsReadText(receiver.value, "fs-path:read-text failed");
       case "write-text!": return $fsWriteText(receiver.value, args[0], "fs-path:write-text failed");
       case "read-bytes": return $fsReadBytes(receiver.value, "fs-path:read-bytes failed");
       case "write-bytes!": return $fsWriteBytes(receiver.value, args[0], "fs-path:write-bytes failed");
+      case "create-dir-all!": return $fsCreateDirAll(receiver.value, "fs-path:create-dir-all failed");
+      case "remove-file!": return $fsRemoveFile(receiver.value, "fs-path:remove-file failed");
+      case "rename!": return $fsRename(receiver.value, args[0].value, "fs-path:rename failed");
       case "read-dir": return $fsReadDir(receiver.value, "fs-path:read-dir failed", false);
       case "walk-dir": return $fsReadDir(receiver.value, "fs-path:walk-dir failed", true);
       case "eq?": return $eq(receiver, args[0]);
@@ -5574,6 +5578,44 @@ function $fsWriteBytes(path, content, hostError) {
   try {
     if (!(content instanceof Uint8Array)) throw new TypeError("write_bytes expects a Calcit Buffer");
     $requireSyncFileResult($getFileInjection("write_bytes")(path, new Uint8Array(content)), "write_bytes");
+    return $ok(undefined);
+  } catch (cause) {
+    return $err(`${hostError}: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+}
+
+function $fsExists(path) {
+  if ($inNodeJs) {
+    const exists = $requireSyncFileResult($getFileInjection("exists")(path), "exists");
+    if (typeof exists !== "boolean") throw new TypeError(`exists injection must return boolean, got ${typeof exists}`);
+    return exists;
+  }
+  return localStorage.getItem(path) !== null;
+}
+
+function $fsCreateDirAll(path, hostError) {
+  try {
+    if (path !== "") {
+      $requireSyncFileResult($getFileInjection("create_dir_all")(path), "create_dir_all");
+    }
+    return $ok(undefined);
+  } catch (cause) {
+    return $err(`${hostError}: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+}
+
+function $fsRemoveFile(path, hostError) {
+  try {
+    $requireSyncFileResult($getFileInjection("remove_file")(path), "remove_file");
+    return $ok(undefined);
+  } catch (cause) {
+    return $err(`${hostError}: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+}
+
+function $fsRename(from, to, hostError) {
+  try {
+    $requireSyncFileResult($getFileInjection("rename")(from, to), "rename");
     return $ok(undefined);
   } catch (cause) {
     return $err(`${hostError}: ${cause instanceof Error ? cause.message : String(cause)}`);

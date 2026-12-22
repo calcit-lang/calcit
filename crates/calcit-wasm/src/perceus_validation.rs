@@ -819,18 +819,34 @@ pub(crate) fn expr_uses_wasi_file(expr: &Calcit) -> bool {
     Calcit::List(xs) => xs.iter().any(expr_uses_wasi_file),
     Calcit::Fn { info, .. } => info.body.iter().any(expr_uses_wasi_file),
     Calcit::Proc(
-      CalcitProc::NativeFsReadText | CalcitProc::NativeFsWriteText | CalcitProc::NativeFsReadBytes | CalcitProc::NativeFsWriteBytes,
+      CalcitProc::NativeFsReadText
+      | CalcitProc::NativeFsWriteText
+      | CalcitProc::NativeFsReadBytes
+      | CalcitProc::NativeFsWriteBytes
+      | CalcitProc::NativeFsExists
+      | CalcitProc::NativeFsCreateDirAll
+      | CalcitProc::NativeFsRemoveFile
+      | CalcitProc::NativeFsRename,
     ) => true,
     Calcit::Import(CalcitImport { ns, def, .. }) => {
       ns.as_ref() == "calcit.core"
         && matches!(
           def.as_ref(),
-          "fs-path:read-text" | "fs-path:write-text" | "fs-path:read-bytes" | "fs-path:write-bytes"
+          "fs-path:read-text"
+            | "fs-path:write-text"
+            | "fs-path:read-bytes"
+            | "fs-path:write-bytes"
+            | "fs-path:exists?"
+            | "fs-path:create-dir-all"
+            | "fs-path:remove-file"
+            | "fs-path:rename"
         )
     }
     Calcit::Method(name, MethodKind::Invoke(receiver)) => {
-      matches!(name.as_ref(), "read-text" | "write-text!" | "read-bytes" | "write-bytes!")
-        && matches!(receiver.as_ref(), CalcitTypeAnnotation::TypeRef(type_name, _) if type_name.as_ref() == "calcit.core/FsPath")
+      matches!(
+        name.as_ref(),
+        "read-text" | "write-text!" | "read-bytes" | "write-bytes!" | "exists?" | "create-dir-all!" | "remove-file!" | "rename!"
+      ) && matches!(receiver.as_ref(), CalcitTypeAnnotation::TypeRef(type_name, _) if type_name.as_ref() == "calcit.core/FsPath")
     }
     _ => false,
   }

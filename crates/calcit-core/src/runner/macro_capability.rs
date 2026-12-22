@@ -104,7 +104,7 @@ fn proc_policy(proc: CalcitProc) -> Option<CapabilityPolicy> {
   use CalcitProc::*;
   let required = match proc {
     GetEnv | GetArgs => MacroCapability::EnvRead,
-    ReadFile | ReadDir | NativeFsReadText | NativeFsReadBytes => MacroCapability::FsRead,
+    ReadFile | ReadDir | NativeFsReadText | NativeFsReadBytes | NativeFsExists => MacroCapability::FsRead,
     NativeGetOs | NativeGetCalcitBackend | NativeGetCalcitRunningMode => MacroCapability::PlatformRead,
     UnixTimeMs | MonotonicTimeMs => MacroCapability::ClockRead,
     GenerateId
@@ -115,7 +115,9 @@ fn proc_policy(proc: CalcitProc) -> Option<CapabilityPolicy> {
     | NativeBufListConcat
     | Ref
     | AtomDeref => MacroCapability::MutableState,
-    WriteFile | NativeFsWriteText | NativeFsWriteBytes => return Some(CapabilityPolicy::Forbidden(MacroCapability::FsWrite)),
+    WriteFile | NativeFsWriteText | NativeFsWriteBytes | NativeFsCreateDirAll | NativeFsRemoveFile | NativeFsRename => {
+      return Some(CapabilityPolicy::Forbidden(MacroCapability::FsWrite));
+    }
     NativeWaitMs | NativeReadStdinText | NativeSecureRandomBytes => return Some(CapabilityPolicy::Forbidden(MacroCapability::Process)),
     Quit => return Some(CapabilityPolicy::Forbidden(MacroCapability::Process)),
     _ => return None,

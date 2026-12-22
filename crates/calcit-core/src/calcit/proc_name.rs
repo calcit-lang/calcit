@@ -133,6 +133,8 @@ pub enum CalcitProc {
   NativeFsReadText,
   #[strum(serialize = "&fs-read-bytes")]
   NativeFsReadBytes,
+  #[strum(serialize = "&fs-exists?")]
+  NativeFsExists,
   #[strum(serialize = "&read-stdin-text")]
   NativeReadStdinText,
   #[strum(serialize = "&fs-read-dir")]
@@ -145,6 +147,12 @@ pub enum CalcitProc {
   NativeFsWriteText,
   #[strum(serialize = "&fs-write-bytes")]
   NativeFsWriteBytes,
+  #[strum(serialize = "&fs-create-dir-all")]
+  NativeFsCreateDirAll,
+  #[strum(serialize = "&fs-remove-file")]
+  NativeFsRemoveFile,
+  #[strum(serialize = "&fs-rename")]
+  NativeFsRename,
   #[strum(serialize = "list?")]
   ListQuestion,
   #[strum(serialize = "tag?")]

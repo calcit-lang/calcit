@@ -67,6 +67,9 @@ const READ_STDIN_ERR_MSG: &[u8] = b"read-stdin-text failed: host read error, inv
 const FS_READ_ERR_MSG: &[u8] = b"FsPath .read-text failed: host read error, invalid UTF-8, denied path, or file exceeds 4 MiB";
 const FS_READ_BYTES_ERR_MSG: &[u8] = b"FsPath .read-bytes failed: host read error, denied path, or file exceeds 4 MiB";
 const FS_WRITE_ERR_MSG: &[u8] = b"FsPath .write-text! failed: host write error, denied path, or payload exceeds 4 MiB";
+const FS_CREATE_DIR_ALL_ERR_MSG: &[u8] = b"FsPath .create-dir-all! failed: host error or denied path";
+const FS_REMOVE_FILE_ERR_MSG: &[u8] = b"FsPath .remove-file! failed: host error or denied path";
+const FS_RENAME_ERR_MSG: &[u8] = b"FsPath .rename! failed: host error or denied path";
 
 fn mem_i16(offset: u64) -> MemArg {
   MemArg {
@@ -150,6 +153,10 @@ pub(crate) struct ComponentModulePlan {
   uses_fs_read: bool,
   uses_fs_write: bool,
   uses_fs_read_dir: bool,
+  uses_fs_exists: bool,
+  uses_fs_create_dir_all: bool,
+  uses_fs_remove_file: bool,
+  uses_fs_rename: bool,
   uses_wait: bool,
   uses_monotonic_clock: bool,
   uses_wall_clock: bool,
@@ -187,6 +194,11 @@ pub(crate) struct ComponentModulePlan {
   pub(crate) fn_fs_read_bytes: Option<u32>,
   pub(crate) fn_fs_write_bytes: Option<u32>,
   pub(crate) fn_fs_read_dir: Option<u32>,
+  fn_fs_stat_at: Option<u32>,
+  pub(crate) fn_fs_exists: Option<u32>,
+  pub(crate) fn_fs_create_dir_all: Option<u32>,
+  pub(crate) fn_fs_remove_file: Option<u32>,
+  pub(crate) fn_fs_rename: Option<u32>,
   fn_wasi_cli_run: Option<(u32, u32, bool, bool)>, // (run_idx, entry_idx, entry_ret_is_heap, is_async)
 
   // WASI HTTP 0.2.12 helper function indices & streaming state
@@ -249,13 +261,21 @@ impl ComponentModulePlan {
     self.host_import_map[&(module.to_owned(), name.to_owned())]
   }
 
+  fn uses_any_wasi_03_fs(&self) -> bool {
+    self.uses_fs_read
+      || self.uses_fs_write
+      || self.uses_fs_read_dir
+      || self.uses_fs_exists
+      || self.uses_fs_create_dir_all
+      || self.uses_fs_remove_file
+      || self.uses_fs_rename
+  }
+
   fn uses_async_wasi_cli(&self) -> bool {
     self.uses_stdout
       || self.uses_stderr
       || self.uses_stdin
-      || self.uses_fs_read
-      || self.uses_fs_write
-      || self.uses_fs_read_dir
+      || self.uses_any_wasi_03_fs()
       || self.uses_wait
       || self.import_adapters.values().any(|a| a.is_async)
   }
@@ -417,13 +437,15 @@ impl ComponentModulePlan {
       if self.uses_stdin {
         self.fn_cli_read_stdin = Some(reg_fn(vec![], vec![ValType::I32]));
       }
-      if self.uses_fs_read || self.uses_fs_write || self.uses_fs_read_dir {
+      if self.uses_any_wasi_03_fs() {
         self.fn_fs_route_path = Some(reg_fn(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]));
         self.fn_fs_select_preopen = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
-        self.fn_fs_open_at = Some(reg_fn(
-          vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
-          vec![ValType::I32],
-        ));
+        if self.uses_fs_read || self.uses_fs_write || self.uses_fs_read_dir {
+          self.fn_fs_open_at = Some(reg_fn(
+            vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+            vec![ValType::I32],
+          ));
+        }
         if self.uses_fs_read {
           self.fn_fs_read_raw = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
           self.fn_fs_read_text = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
@@ -437,6 +459,21 @@ impl ComponentModulePlan {
             vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
             vec![ValType::I32],
           ));
+        }
+        if self.uses_fs_exists || self.uses_fs_create_dir_all {
+          self.fn_fs_stat_at = Some(reg_fn(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]));
+        }
+        if self.uses_fs_exists {
+          self.fn_fs_exists = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+        }
+        if self.uses_fs_create_dir_all {
+          self.fn_fs_create_dir_all = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+        }
+        if self.uses_fs_remove_file {
+          self.fn_fs_remove_file = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+        }
+        if self.uses_fs_rename {
+          self.fn_fs_rename = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
         }
       }
 
@@ -612,10 +649,12 @@ impl ComponentModulePlan {
       if self.uses_stdin {
         code_sec.function(&self.build_wasi_03_read_stdin_fn(env));
       }
-      if self.uses_fs_read || self.uses_fs_write || self.uses_fs_read_dir {
+      if self.uses_any_wasi_03_fs() {
         code_sec.function(&build_wasi_03_route_path_fn());
         code_sec.function(&self.build_wasi_03_select_preopen_fn());
-        code_sec.function(&self.build_wasi_03_open_at_fn());
+        if self.uses_fs_read || self.uses_fs_write || self.uses_fs_read_dir {
+          code_sec.function(&self.build_wasi_03_open_at_fn());
+        }
         if self.uses_fs_read {
           code_sec.function(&self.build_wasi_03_fs_read_raw_fn());
           code_sec.function(&self.build_wasi_03_fs_read_result_fn(env, true));
@@ -626,6 +665,21 @@ impl ComponentModulePlan {
         }
         if self.uses_fs_read_dir {
           code_sec.function(&self.build_wasi_03_fs_read_dir_fn(env));
+        }
+        if self.uses_fs_exists || self.uses_fs_create_dir_all {
+          code_sec.function(&self.build_wasi_03_fs_stat_at_fn());
+        }
+        if self.uses_fs_exists {
+          code_sec.function(&self.build_wasi_03_fs_exists_fn(env));
+        }
+        if self.uses_fs_create_dir_all {
+          code_sec.function(&self.build_wasi_03_fs_create_dir_all_fn(env));
+        }
+        if self.uses_fs_remove_file {
+          code_sec.function(&self.build_wasi_03_fs_remove_file_fn(env));
+        }
+        if self.uses_fs_rename {
+          code_sec.function(&self.build_wasi_03_fs_rename_fn(env));
         }
       }
       if let Some((_, entry_func_idx, entry_ret_is_heap, is_async)) = self.fn_wasi_cli_run {
