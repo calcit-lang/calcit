@@ -4170,6 +4170,354 @@ fn merge_driver_reports_namespace_deletion_conflicts() {
   }
 }
 
+/// Positional `calcit edit merge <base> <ours> <theirs> [--output <path>] [--format edn|json]`
+/// supports clean merges, `--output`, fail-closed conflict reporting, and historical baselines.
+#[test]
+fn edit_merge_positional_output_formats_fail_closed_and_historical_baseline() {
+  let directory = TestDirectory::create();
+  let base = directory.0.join("base.cirru");
+  let ours = directory.0.join("ours.cirru");
+  let theirs = directory.0.join("theirs.cirru");
+  let merged_out = directory.0.join("merged.cirru");
+
+  let seed = prepare_minimal_snapshot(&directory);
+  assert_success(&run_calcit(&seed, &["edit", "format"]), "format seed");
+  fs::copy(&seed, &base).unwrap();
+  fs::copy(&seed, &ours).unwrap();
+  fs::copy(&seed, &theirs).unwrap();
+
+  // Add disjoint definitions and disjoint `:require` rules on each side.
+  assert_success(&run_calcit(&ours, &["edit", "add-ns", "app.alpha"]), "add app.alpha");
+  assert_success(
+    &run_calcit(
+      &ours,
+      &[
+        "edit",
+        "add-import",
+        "app.main",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ app.alpha :as alpha",
+      ],
+    ),
+    "add ours import",
+  );
+  assert_success(
+    &run_calcit(
+      &ours,
+      &[
+        "edit",
+        "def",
+        "app.main/from-ours",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn from-ours () 1",
+      ],
+    ),
+    "add ours def",
+  );
+
+  assert_success(&run_calcit(&theirs, &["edit", "add-ns", "app.beta"]), "add app.beta");
+  assert_success(
+    &run_calcit(
+      &theirs,
+      &[
+        "edit",
+        "add-import",
+        "app.main",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ app.beta :as beta",
+      ],
+    ),
+    "add theirs import",
+  );
+  assert_success(
+    &run_calcit(
+      &theirs,
+      &[
+        "edit",
+        "def",
+        "app.main/from-theirs",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn from-theirs () 2",
+      ],
+    ),
+    "add theirs def",
+  );
+
+  let ours_before = fs::read(&ours).unwrap();
+  let run_positional = |args: &[&str]| {
+    Command::new(env!("CARGO_BIN_EXE_calcit"))
+      .current_dir(&directory.0)
+      .arg("--tips-level")
+      .arg("none")
+      .args(args)
+      .output()
+      .expect("calcit edit merge should run")
+  };
+
+  // Merge to explicit `--output` leaving `<ours>` untouched.
+  let out_res = run_positional(&[
+    "edit",
+    "merge",
+    base.to_str().unwrap(),
+    ours.to_str().unwrap(),
+    theirs.to_str().unwrap(),
+    "--output",
+    merged_out.to_str().unwrap(),
+    "--format",
+    "json",
+  ]);
+  assert_success(&out_res, "positional merge with --output");
+  assert_eq!(fs::read(&ours).unwrap(), ours_before, "`--output` must not touch `<ours>`");
+  let report: serde_json::Value =
+    serde_json::from_slice(&out_res.stdout).expect("merge --format json must emit a single JSON document");
+  assert_eq!(report["ok"], true);
+  assert_eq!(report["status"], "merged");
+  assert_eq!(report["written"], true);
+  assert_eq!(report["conflict_count"], 0);
+  query_definition(&merged_out, "app.main/from-ours");
+  query_definition(&merged_out, "app.main/from-theirs");
+  let merged_text = fs::read_to_string(&merged_out).unwrap();
+  assert!(merged_text.contains("app.alpha :as alpha"), "{merged_text}");
+  assert!(merged_text.contains("app.beta :as beta"), "{merged_text}");
+
+  // Conflict must be fail-closed: `<ours>` stays byte-for-byte intact and `--format edn` / `--format json` report exact conflict.
+  assert_success(
+    &run_calcit(
+      &ours,
+      &[
+        "edit",
+        "def",
+        "app.main/main!",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn main! () (println |ours)",
+      ],
+    ),
+    "edit main! in ours",
+  );
+  assert_success(
+    &run_calcit(
+      &theirs,
+      &[
+        "edit",
+        "def",
+        "app.main/main!",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn main! () (println |theirs)",
+      ],
+    ),
+    "edit main! in theirs",
+  );
+  let ours_before_conflict = fs::read(&ours).unwrap();
+  let conflict_json = run_positional(&[
+    "edit",
+    "merge",
+    base.to_str().unwrap(),
+    ours.to_str().unwrap(),
+    theirs.to_str().unwrap(),
+    "--format",
+    "json",
+  ]);
+  assert!(!conflict_json.status.success(), "conflicting merge must exit non-zero");
+  assert_eq!(
+    fs::read(&ours).unwrap(),
+    ours_before_conflict,
+    "fail-closed conflict must leave `<ours>` untouched"
+  );
+  assert!(
+    !String::from_utf8_lossy(&ours_before_conflict).contains("<<<<<<<"),
+    "no text conflict markers may ever be written"
+  );
+  let conflict_payload: serde_json::Value =
+    serde_json::from_slice(&conflict_json.stdout).expect("conflict --format json must be valid JSON");
+  assert_eq!(conflict_payload["ok"], false);
+  assert_eq!(conflict_payload["status"], "conflict");
+  assert_eq!(conflict_payload["written"], false);
+  assert_eq!(conflict_payload["conflict_count"], 1);
+  assert_eq!(conflict_payload["conflicts"][0]["unit"], "def:app.main/main!");
+
+  let conflict_edn = run_positional(&[
+    "edit",
+    "merge",
+    base.to_str().unwrap(),
+    ours.to_str().unwrap(),
+    theirs.to_str().unwrap(),
+    "--format",
+    "edn",
+  ]);
+  assert!(!conflict_edn.status.success(), "conflicting merge --format edn must exit non-zero");
+  let edn_stdout = String::from_utf8_lossy(&conflict_edn.stdout);
+  let parsed_edn = cirru_edn::parse(&edn_stdout).expect("conflict --format edn must be a single parseable EDN document");
+  assert!(edn_stdout.contains("def:app.main/main!"), "{parsed_edn:?}");
+
+  // Historical baseline with legacy `[]` `:require` syntax merges cleanly with canonical branches.
+  let legacy_base = directory.0.join("legacy-base.cirru");
+  let legacy_content = fs::read_to_string(&base)
+    .unwrap()
+    .replace("(ns app.main)", "(ns app.main (:require ([] app.util :refer ([] u1))))");
+  fs::write(&legacy_base, &legacy_content).unwrap();
+  let canon_ours = directory.0.join("canon-ours.cirru");
+  let canon_theirs = directory.0.join("canon-theirs.cirru");
+  let canon_base_content = fs::read_to_string(&base)
+    .unwrap()
+    .replace("(ns app.main)", "(ns app.main (:require (app.util :refer (u1))))");
+  fs::write(&canon_ours, &canon_base_content).unwrap();
+  fs::write(&canon_theirs, &canon_base_content).unwrap();
+  assert_success(
+    &run_calcit(
+      &canon_ours,
+      &[
+        "edit",
+        "def",
+        "app.main/only-ours",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn only-ours () 7",
+      ],
+    ),
+    "add only-ours",
+  );
+  assert_success(
+    &run_calcit(
+      &canon_theirs,
+      &[
+        "edit",
+        "def",
+        "app.main/only-theirs",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn only-theirs () 8",
+      ],
+    ),
+    "add only-theirs",
+  );
+  let hist_merge = run_positional(&[
+    "edit",
+    "merge",
+    legacy_base.to_str().unwrap(),
+    canon_ours.to_str().unwrap(),
+    canon_theirs.to_str().unwrap(),
+  ]);
+  assert_success(&hist_merge, "historical legacy-require baseline must merge cleanly");
+  query_definition(&canon_ours, "app.main/only-ours");
+  query_definition(&canon_ours, "app.main/only-theirs");
+}
+
+/// `calcit edit merge --setup-git` configures repo-local `.git/config` and `.gitattributes`
+/// idempotently without touching global Git config, and enables automatic Git 3-way AST merges.
+#[test]
+fn edit_merge_setup_git_configures_repo_local_driver_and_merges() {
+  let directory = TestDirectory::create();
+  let root = &directory.0;
+  let snapshot = prepare_minimal_snapshot(&directory);
+  assert_success(&run_calcit(&snapshot, &["edit", "format"]), "format base");
+
+  assert!(git(root, &["init", "-q", "-b", "main"]).status.success());
+
+  let setup1 = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .current_dir(root)
+    .args(["--tips-level", "none", "edit", "merge", "--setup-git", "--format", "json"])
+    .output()
+    .expect("setup-git should run");
+  assert_success(&setup1, "first --setup-git");
+  let payload1: serde_json::Value = serde_json::from_slice(&setup1.stdout).expect("setup-git JSON");
+  assert_eq!(payload1["ok"], true);
+  assert_eq!(payload1["driver_name"], "calcit-snapshot");
+  assert_eq!(payload1["driver_command"], "calcit edit merge %O %A %B");
+  assert_eq!(payload1["git_config_scope"], "local");
+  assert_eq!(payload1["gitattributes_status"], "created");
+
+  let attrs = fs::read_to_string(root.join(".gitattributes")).unwrap();
+  assert_eq!(attrs, "calcit.cirru merge=calcit-snapshot\n");
+  let driver_cfg = git(root, &["config", "--local", "--get", "merge.calcit-snapshot.driver"]);
+  assert!(driver_cfg.status.success());
+  assert_eq!(String::from_utf8_lossy(&driver_cfg.stdout).trim(), "calcit edit merge %O %A %B");
+
+  // Re-running is idempotent.
+  let setup2 = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .current_dir(root)
+    .args(["--tips-level", "none", "edit", "merge", "--setup-git", "--format", "json"])
+    .output()
+    .expect("second setup-git should run");
+  assert_success(&setup2, "second --setup-git");
+  let payload2: serde_json::Value = serde_json::from_slice(&setup2.stdout).expect("second setup-git JSON");
+  assert_eq!(payload2["gitattributes_status"], "unchanged");
+
+  // Override driver path to the test binary (since `calcit` may not be in PATH during `cargo test`)
+  // while keeping the exact positional `%O %A %B` invocation contract.
+  let test_driver = format!("{} --tips-level none edit merge %O %A %B", env!("CARGO_BIN_EXE_calcit"));
+  assert!(
+    git(root, &["config", "--local", "merge.calcit-snapshot.driver", &test_driver])
+      .status
+      .success()
+  );
+
+  assert!(git(root, &["add", "calcit.cirru", ".gitattributes"]).status.success());
+  assert!(git(root, &["commit", "-qm", "base"]).status.success());
+
+  assert!(git(root, &["switch", "-qc", "branch-b"]).status.success());
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "def",
+        "app.main/from-b",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn from-b () 20",
+      ],
+    ),
+    "add from-b",
+  );
+  assert!(git(root, &["commit", "-qam", "branch-b"]).status.success());
+
+  assert!(git(root, &["switch", "-q", "main"]).status.success());
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "def",
+        "app.main/from-a",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn from-a () 10",
+      ],
+    ),
+    "add from-a",
+  );
+  assert!(git(root, &["commit", "-qam", "branch-a"]).status.success());
+
+  let merged = git(root, &["merge", "--no-edit", "branch-b"]);
+  assert!(merged.status.success(), "{}", String::from_utf8_lossy(&merged.stderr));
+  query_definition(&snapshot, "app.main/from-a");
+  query_definition(&snapshot, "app.main/from-b");
+}
+
 #[test]
 fn edit_meta_updates_doc_tags_examples_and_tests_with_guards_and_formats() {
   let directory = TestDirectory::create();

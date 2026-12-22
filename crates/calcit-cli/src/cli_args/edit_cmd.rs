@@ -108,15 +108,27 @@ pub struct EditFormatCommand {
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "merge")]
-/// three-way merge another Snapshot version into this one per namespace and definition; for Git use
-/// `merge.calcit.driver = calcit %A edit merge --base %O --theirs %B`
+/// three-way AST merge for Snapshot files (`calcit edit merge <base> <ours> <theirs> [--output <path>]`),
+/// or configure the repo-local Git merge driver (`calcit edit merge --setup-git`)
 pub struct EditMergeCommand {
-  /// common ancestor Snapshot file
+  /// positional Snapshot files: `<base> <ours> <theirs>`
+  #[argh(positional)]
+  pub files: Vec<String>,
+  /// common ancestor Snapshot file (compatibility option form: `calcit <ours> edit merge --base <base> --theirs <theirs>`)
   #[argh(option)]
-  pub base: String,
-  /// the other side's Snapshot file to merge in
+  pub base: Option<String>,
+  /// other branch ("theirs") Snapshot file (compatibility option form)
   #[argh(option)]
-  pub theirs: String,
+  pub theirs: Option<String>,
+  /// write merged Snapshot to this path instead of atomically overwriting `<ours>`
+  #[argh(option, short = 'o')]
+  pub output: Option<String>,
+  /// output format: human (default), edn (primary structured data), or json (interoperability)
+  #[argh(option, default = "String::from(\"human\")")]
+  pub format: String,
+  /// configure repo-local `.git/config` (`merge.calcit-snapshot.driver`) and `.gitattributes` (`calcit.cirru merge=calcit-snapshot`)
+  #[argh(switch, long = "setup-git")]
+  pub setup_git: bool,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]

@@ -10,7 +10,7 @@
 //!
 //! Syntax-node commands select `cirru` or `json-ast` explicitly; `auto` remains for compatibility.
 
-use crate::cli_args::{EditCommand, EditFormatCommand, EditMergeCommand, EditSubcommand};
+use crate::cli_args::{EditCommand, EditFormatCommand, EditSubcommand};
 use calcit_core::snapshot::{self, CodeEntry, Snapshot, render_snapshot_content, save_snapshot_to_file};
 use cirru_edn::Edn;
 use colored::Colorize;
@@ -35,6 +35,7 @@ use super::tree_mutation::TreeCursorMutation;
 mod apply;
 mod apply_verify;
 mod definition;
+mod merge;
 mod metadata;
 mod namespace;
 mod rename;
@@ -87,7 +88,7 @@ pub fn handle_edit_command(cmd: &EditCommand, snapshot_file: &str) -> Result<(),
   resolve_edit_cursor_references(&mut resolved, snapshot_file)?;
   let result = match &resolved.subcommand {
     EditSubcommand::Format(opts) => handle_format(opts, snapshot_file),
-    EditSubcommand::Merge(opts) => handle_merge(opts, snapshot_file),
+    EditSubcommand::Merge(opts) => merge::handle_merge(opts, snapshot_file),
     EditSubcommand::Transaction(opts) => handle_transaction(opts, snapshot_file),
     EditSubcommand::Apply(opts) => handle_apply(opts, snapshot_file),
     EditSubcommand::Scaffold(opts) => handle_scaffold_command(opts, snapshot_file),
@@ -224,45 +225,6 @@ fn maintain_cursor_after_edit(cmd: &EditCommand, snapshot_file: &str) -> Result<
     EditSubcommand::Ns(opts) if !opts.dry_run => maintain_cursor_after_any_mutation(snapshot_file, "validated after edit ns"),
     _ => Ok(()),
   }
-}
-
-/// Merge `--theirs` into this Snapshot relative to `--base`, one definition at a time.
-/// The result is written in canonical format; conflicting units keep our version
-/// and make the command fail so Git reports the conflict.
-fn handle_merge(opts: &EditMergeCommand, snapshot_file: &str) -> Result<(), String> {
-  let base = load_snapshot(&opts.base)?;
-  let ours = load_snapshot(snapshot_file)?;
-  let theirs = load_snapshot(&opts.theirs)?;
-  let result = super::snapshot_scope::merge_snapshots(&base, &ours, &theirs)?;
-  let content = render_snapshot_content(&result.merged)?;
-  fs::write(snapshot_file, content.as_bytes()).map_err(|error| format!("Failed to write merged Snapshot {snapshot_file}: {error}"))?;
-  if result.conflicts.is_empty() {
-    println!("{} Merged Snapshot per definition into '{}'", "✓".green(), snapshot_file.cyan());
-    println!("Run `calcit --check-only` and the project tests before committing the merge.");
-    return Ok(());
-  }
-  println!("# Snapshot merge conflicts\n");
-  println!("Both sides changed these units differently; the file keeps our version of each:\n");
-  for unit in &result.conflicts {
-    println!("- `{unit}`");
-    if let Some(path) = unit.strip_prefix("def:")
-      && let Some((namespace, definition)) = path.split_once('/')
-    {
-      for (label, side) in [("base", &base), ("ours", &ours), ("theirs", &theirs)] {
-        match side.files.get(namespace).and_then(|file| file.defs.get(definition)) {
-          Some(entry) => println!(
-            "  - {label}: `{}`",
-            entry.code.format_one_liner().unwrap_or_else(|_| "(unprintable)".to_owned())
-          ),
-          None => println!("  - {label}: _(absent)_"),
-        }
-      }
-    }
-  }
-  Err(format!(
-    "{} Snapshot unit(s) conflict; resolve them with `calcit edit`, then run `calcit --check-only`",
-    result.conflicts.len()
-  ))
 }
 
 /// Namespaces of every module the snapshot's entries load, so `edit format`

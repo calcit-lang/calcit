@@ -492,3 +492,59 @@ fn parses_test_backend_and_scope_flags() {
   assert!(opts.summary_only);
   assert_eq!(opts.format, "edn");
 }
+
+#[test]
+fn parses_edit_merge_positional_and_setup_git_forms() {
+  let positional = ToplevelCalcit::from_args(
+    &["calcit"],
+    &[
+      "edit",
+      "merge",
+      "base.cirru",
+      "ours.cirru",
+      "theirs.cirru",
+      "--output",
+      "merged.cirru",
+      "--format",
+      "edn",
+    ],
+  )
+  .expect("parse positional edit merge");
+  let Some(CalcitCommand::Edit(edit_cmd)) = positional.subcommand else {
+    panic!("expected edit subcommand");
+  };
+  let EditSubcommand::Merge(opts) = edit_cmd.subcommand else {
+    panic!("expected edit merge subcommand");
+  };
+  assert_eq!(opts.files, vec!["base.cirru", "ours.cirru", "theirs.cirru"]);
+  assert_eq!(opts.output.as_deref(), Some("merged.cirru"));
+  assert_eq!(opts.format, "edn");
+  assert!(!opts.setup_git);
+
+  let setup = ToplevelCalcit::from_args(&["calcit"], &["edit", "merge", "--setup-git", "--format", "json"])
+    .expect("parse edit merge --setup-git");
+  let Some(CalcitCommand::Edit(edit_cmd)) = setup.subcommand else {
+    panic!("expected edit subcommand");
+  };
+  let EditSubcommand::Merge(opts) = edit_cmd.subcommand else {
+    panic!("expected edit merge subcommand");
+  };
+  assert!(opts.setup_git);
+  assert!(opts.files.is_empty());
+  assert_eq!(opts.format, "json");
+
+  let legacy = ToplevelCalcit::from_args(
+    &["calcit"],
+    &["ours.cirru", "edit", "merge", "--base", "base.cirru", "--theirs", "theirs.cirru"],
+  )
+  .expect("parse legacy edit merge");
+  assert_eq!(legacy.input, "ours.cirru");
+  let Some(CalcitCommand::Edit(edit_cmd)) = legacy.subcommand else {
+    panic!("expected edit subcommand");
+  };
+  let EditSubcommand::Merge(opts) = edit_cmd.subcommand else {
+    panic!("expected edit merge subcommand");
+  };
+  assert_eq!(opts.base.as_deref(), Some("base.cirru"));
+  assert_eq!(opts.theirs.as_deref(), Some("theirs.cirru"));
+}

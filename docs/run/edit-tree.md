@@ -340,18 +340,30 @@ calcit calcit.cirru edit transaction --file a.cirru --expect-revision 'scope:def
 
 同一 Snapshot 的写入仍由写锁串行执行；scoped revision 让多个 Agent 修改不同定义时依次提交而不必重新预览。
 
-#### Git 合并驱动
+#### 结构化三路合并与 Git 合并驱动
 
-`calcit <ours> edit merge --base <base> --theirs <theirs>` 按命名空间与定义做三方合并，把结果以规范格式写回 `<ours>`。
-只有一方修改的单元直接采用，双方改成相同内容的单元保留一份；双方改得不同的单元保留我方版本，命令列出这些单元
-（定义会显示 base/ours/theirs 的单行代码）并以非零状态退出，Git 因此把文件标为冲突。在仓库中启用：
+`calcit edit merge <base> <ours> <theirs> [--output <path>] [--format human|edn|json]` 按语义 AST 粒度（`namespace/def`、`ns :require`、`entry.field` 与顶层元数据）做三路合并：
+
+- 未传 `--output` 时，在无冲突情况下以规范格式原子覆盖 `<ours>` 并以 `0` 退出（直接兼容 Git custom merge driver 的 `%O %A %B` 约定）；
+- 仅一侧新增、修改或删除的单元直接采纳，两侧做出语义等价修改（`definition_revision` 相同）的单元自动收敛；
+- 两侧对同一命名空间新增不冲突的 `ns :require` 规则或同一 `:refer` 规则的符号列表会自动合并去重，若同一 alias 或 refer 符号指向不同目标则报冲突；
+- `:entries` 按 `(entry, field)` 粒度合并，`:modules` 等列表支持确定性并集去重；
+- 存在真实语义冲突时采用 Fail-Closed 策略：绝不写入文本 `<<<<<<<` 标记或部分覆盖目标文件，保留 `<ours>` 原状，输出冲突列表（支持 `--format edn` / `--format json`）并以非零状态退出。
+
+在本地仓库一键启用 Git merge driver（仅写仓库本地 `.git/config` 与 `.gitattributes`，不修改全局 Git 配置）：
 
 ```bash
-echo 'calcit.cirru merge=calcit' >> .gitattributes
-git config merge.calcit.driver 'calcit %A edit merge --base %O --theirs %B'
+calcit edit merge --setup-git
 ```
 
-对方删除命名空间、我方新增或修改其中定义时，会保留冲突定义并报告 `ns:<namespace>` 冲突；命名空间未被我方修改时可以正常删除。
+等价手动配置：
+
+```bash
+echo 'calcit.cirru merge=calcit-snapshot' >> .gitattributes
+git config --local merge.calcit-snapshot.driver 'calcit edit merge %O %A %B'
+```
+
+旧写法 `calcit <ours> edit merge --base <base> --theirs <theirs>` 仍保持兼容。对方删除命名空间、我方新增或修改其中定义时，会保留我方文件并报告 `ns:<namespace>` 与对应 `def:<namespace>/<def>` 冲突；命名空间未被我方修改时可以正常删除。
 
 合并完成后运行 `calcit --check-only` 与项目测试，再提交合并结果。
 
