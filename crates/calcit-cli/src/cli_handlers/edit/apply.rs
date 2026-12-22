@@ -1136,8 +1136,8 @@ fn execute_single_op(
         *allow_unknown_head,
         false,
       )
-      .map(|existed| {
-        let full_target = format!("{namespace}/{definition}");
+      .map(|(existed, stored_definition)| {
+        let full_target = format!("{namespace}/{stored_definition}");
         let verb = if existed { "Updated" } else { "Created" };
         (full_target.clone(), format!("{verb} definition '{full_target}'"))
       })

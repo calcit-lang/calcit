@@ -206,7 +206,9 @@ pub(crate) fn validate_definition_shape(
 }
 
 /// Apply a definition creation or overwrite in memory without saving to disk.
-/// Returns `Ok(true)` if an existing definition was updated, or `Ok(false)` if created.
+/// Returns `Ok((updated, stored_definition))` where `updated` is `true` if an existing
+/// definition was updated and `stored_definition` is the final key stored in `:defs`
+/// (which may be canonicalized for opaque `defimpl` keys).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn apply_def_in_memory(
   snapshot: &mut Snapshot,
@@ -217,7 +219,7 @@ pub(super) fn apply_def_in_memory(
   overwrite: bool,
   allow_unknown_head: bool,
   emit_advice: bool,
-) -> Result<bool, String> {
+) -> Result<(bool, String), String> {
   let derived_macro_schema = snapshot::conservative_macro_schema(&syntax_tree, &format!("definition '{namespace}/{definition}'"))?;
   snapshot::validate_defexternal_shorthand(&syntax_tree, &format!("{namespace}/{definition}"))?;
 
@@ -263,18 +265,35 @@ pub(super) fn apply_def_in_memory(
     ));
   }
 
+  // Canonicalize opaque generated `defimpl <Type> <Trait>` keys (e.g. `%A`, `%r`)
+  // to deterministic `'TypeName:TraitName` keys on write.
+  let stored_definition = if snapshot::is_opaque_defimpl_key(resolved_definition)
+    && let Cirru::List(items) = &syntax_tree
+    && let Some(Cirru::Leaf(head)) = items.first()
+    && is_core_defimpl(snapshot_file, snapshot, namespace, head)?
+    && let Some((raw_type, raw_trait)) = snapshot::defimpl_type_and_trait_symbols(&syntax_tree)
+  {
+    snapshot::canonical_defimpl_key_for_defs(
+      &snapshot.files[namespace].defs,
+      exists.then_some(resolved_definition),
+      raw_type,
+      raw_trait,
+    )
+  } else {
+    resolved_definition.to_string()
+  };
+
   // Create or overwrite definition.
   // For overwrite, preserve existing metadata (doc/examples/schema) and only replace code.
   let mut code_entry = previous_entry.unwrap_or_else(|| CodeEntry::from_code(syntax_tree.clone()));
   replace_definition_code(&mut code_entry, syntax_tree, derived_macro_schema);
-  snapshot
-    .files
-    .get_mut(namespace)
-    .expect("validated local namespace")
-    .defs
-    .insert(resolved_definition.to_string(), code_entry);
+  let defs = &mut snapshot.files.get_mut(namespace).expect("validated local namespace").defs;
+  if exists && stored_definition != resolved_definition {
+    defs.remove(resolved_definition);
+  }
+  defs.insert(stored_definition.clone(), code_entry);
 
-  Ok(exists)
+  Ok((exists, stored_definition))
 }
 
 pub(super) fn handle_def(opts: &EditDefCommand, snapshot_file: &str) -> Result<(), String> {
@@ -285,7 +304,7 @@ pub(super) fn handle_def(opts: &EditDefCommand, snapshot_file: &str) -> Result<(
   let syntax_tree = decode_mutation_syntax_input(&raw, opts.input_format)?;
 
   let mut snapshot = load_snapshot(snapshot_file)?;
-  let exists = apply_def_in_memory(
+  let (exists, stored_definition) = apply_def_in_memory(
     &mut snapshot,
     snapshot_file,
     namespace,
@@ -298,7 +317,7 @@ pub(super) fn handle_def(opts: &EditDefCommand, snapshot_file: &str) -> Result<(
 
   save_snapshot(&snapshot, snapshot_file)?;
 
-  let resolved_definition = definition;
+  let resolved_definition = stored_definition.as_str();
   let action_label = if exists { "Updated" } else { "Created" };
 
   println!(

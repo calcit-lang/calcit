@@ -477,6 +477,7 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
   let shortened_options = snapshot::shorten_snapshot_option_constructors(&mut snapshot);
   let dependency_namespaces = load_dependency_namespaces(&snapshot, snapshot_file);
   let shortened_type_names = snapshot::shorten_snapshot_type_names(&mut snapshot, dependency_namespaces.as_ref());
+  let canonicalized_defimpl_keys = snapshot::canonicalize_snapshot_defimpl_keys(&mut snapshot);
   let formatted_content = render_snapshot_content(&snapshot)?;
 
   let snapshot_changed = formatted_content != original_content;
@@ -547,6 +548,9 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
       "{} Shortened {shortened_type_names} fully qualified type name(s) in schemas to the name the namespace resolves",
       "✓".green()
     );
+  }
+  if canonicalized_defimpl_keys > 0 {
+    println!("{} Canonicalized {canonicalized_defimpl_keys} opaque `defimpl` key(s)", "✓".green());
   }
   for (field, value) in &dropped_fields {
     println!("{} Dropped legacy entry field `{field}`: {value}", "✓".green());

@@ -4206,3 +4206,238 @@ fn canonicalize_snapshot_hint_fn_rewrites_code_examples_and_tests_while_preservi
   let type_rewrites = canonicalize_snapshot_type_syntax(&mut snapshot);
   assert_eq!(type_rewrites, 0, "already canonical type forms stay stable when composed");
 }
+
+#[test]
+fn render_snapshot_omits_default_empty_metadata_and_round_trips_losslessly() {
+  let raw = r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+    :rich $ {} (:description "|documented entry") (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!) (:target :browser)
+      :feature-policy $ {} (:io :warn)
+      :modules $ []
+      :type-slots $ {} (:store 'demo.main/State)
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'empty-meta $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn empty-meta () 1
+          :examples $ []
+        'with-meta $ %{} 'CodeEntry (:doc "|has docs")
+          :code $ quote $ defn with-meta () 2
+          :examples $ [] $ quote $ with-meta
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+    'demo.documented $ %{} 'FileEntry
+      :defs $ {}
+        'x $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ def x 1
+          :examples $ []
+      :ns $ %{} 'NsEntry (:doc "|ns doc")
+        :code $ quote $ ns demo.documented
+"#;
+  let parsed = cirru_edn::parse(raw).expect("parse legacy snapshot");
+  let loaded = load_snapshot_data(&parsed, "calcit.cirru").expect("load legacy snapshot");
+  let original_rev = definition_revision(&loaded.files["demo.main"].defs["empty-meta"]).expect("compute original revision");
+
+  let rendered = render_snapshot_content(&loaded).expect("render compact snapshot");
+  assert!(!rendered.contains(":doc |"), "empty :doc should be omitted:\n{rendered}");
+  assert_eq!(
+    rendered.matches(":examples").count(),
+    1,
+    "only non-empty :examples should be emitted:\n{rendered}"
+  );
+  assert!(
+    !rendered.contains(":description |"),
+    "empty :description should be omitted:\n{rendered}"
+  );
+  assert_eq!(
+    rendered.matches(":type-slots").count(),
+    1,
+    "only non-empty :type-slots should be emitted:\n{rendered}"
+  );
+  assert_eq!(
+    rendered.matches(":feature-policy").count(),
+    1,
+    "only non-empty :feature-policy should be emitted:\n{rendered}"
+  );
+  // Keep `:mode` emitted in 0.76.x for <= 0.75.0 reader compatibility.
+  assert!(
+    rendered.contains(":mode :native"),
+    "native :mode should still be emitted:\n{rendered}"
+  );
+  assert!(rendered.contains(":mode :js"), "js :mode should still be emitted:\n{rendered}");
+  // Non-empty metadata must still be written.
+  assert!(
+    rendered.contains("|documented entry"),
+    "non-empty :description preserved:\n{rendered}"
+  );
+  assert!(rendered.contains("|has docs"), "non-empty CodeEntry :doc preserved:\n{rendered}");
+  assert!(rendered.contains(":examples"), "non-empty :examples preserved:\n{rendered}");
+  assert!(rendered.contains("|ns doc"), "non-empty NsEntry :doc preserved:\n{rendered}");
+  assert!(rendered.contains(":type-slots"), "non-empty :type-slots preserved:\n{rendered}");
+  assert!(
+    rendered.contains(":feature-policy"),
+    "non-empty :feature-policy preserved:\n{rendered}"
+  );
+
+  // Strict reload must round-trip losslessly and keep definition_revision invariant.
+  let reparsed = cirru_edn::parse(&rendered).expect("reparse compact snapshot");
+  let reloaded = load_snapshot_data(&reparsed, "calcit.cirru").expect("reload compact snapshot");
+  assert_eq!(reloaded.entries, loaded.entries);
+  assert_eq!(reloaded.files, loaded.files);
+  assert_eq!(
+    definition_revision(&reloaded.files["demo.main"].defs["empty-meta"]).expect("recompute revision"),
+    original_rev,
+    "omitting default empty :doc/:examples must not alter definition_revision"
+  );
+}
+
+#[test]
+fn binary_rmp_deserialization_defaults_omitted_doc_on_code_and_ns_entries() {
+  #[derive(Serialize)]
+  struct MinimalNsEntry {
+    code: Cirru,
+  }
+  #[derive(Serialize)]
+  struct MinimalRawCodeEntry {
+    code: Cirru,
+  }
+
+  let ns_bytes = rmp_serde::to_vec_named(&MinimalNsEntry {
+    code: Cirru::List(vec![Cirru::leaf("ns"), Cirru::leaf("demo.main")]),
+  })
+  .expect("serialize MinimalNsEntry");
+  let ns: NsEntry = rmp_serde::from_slice(&ns_bytes).expect("deserialize NsEntry without doc");
+  assert!(ns.doc.is_empty());
+
+  let code_bytes = rmp_serde::to_vec_named(&MinimalRawCodeEntry {
+    code: Cirru::List(vec![Cirru::leaf("def"), Cirru::leaf("x"), Cirru::leaf("1")]),
+  })
+  .expect("serialize MinimalRawCodeEntry");
+  let raw_entry: RawCodeEntry = rmp_serde::from_slice(&code_bytes).expect("deserialize RawCodeEntry without doc");
+  assert!(raw_entry.doc.is_empty());
+  let code_entry: CodeEntry = rmp_serde::from_slice(&code_bytes).expect("deserialize CodeEntry without doc");
+  assert!(code_entry.doc.is_empty());
+}
+
+#[test]
+fn wide_read_infers_mode_from_target_and_still_emits_mode_on_write() {
+  let raw = r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:target :browser)
+    :cli $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:target :node)
+    :bin $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:target :native)
+    :wasm $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:target :wasm)
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry
+          :code $ quote $ defn main! () 1
+      :ns $ %{} 'NsEntry
+        :code $ quote $ ns demo.main
+"#;
+  let parsed = cirru_edn::parse(raw).expect("parse snapshot without :mode");
+  let loaded = load_snapshot_data(&parsed, "calcit.cirru").expect("wide-read :mode from :target");
+  assert_eq!(loaded.entries["default"].mode, SnapshotRunMode::Js);
+  assert_eq!(loaded.entries["cli"].mode, SnapshotRunMode::Js);
+  assert_eq!(loaded.entries["bin"].mode, SnapshotRunMode::Native);
+  assert_eq!(loaded.entries["wasm"].mode, SnapshotRunMode::Native);
+
+  // Writing back continues to emit `:mode` for <= 0.75.0 compatibility.
+  let rendered = render_snapshot_content(&loaded).expect("render wide-read snapshot");
+  assert!(rendered.contains(":mode :js"), "expected emitted :mode :js:\n{rendered}");
+  assert!(rendered.contains(":mode :native"), "expected emitted :mode :native:\n{rendered}");
+
+  // Omitting both `:mode` and `:target` must still be rejected in strict load.
+  let missing_both = r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!)
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry
+          :code $ quote $ defn main! () 1
+      :ns $ %{} 'NsEntry
+        :code $ quote $ ns demo.main
+"#;
+  let parsed_missing = cirru_edn::parse(missing_both).expect("parse snapshot missing mode and target");
+  let error = load_snapshot_data(&parsed_missing, "calcit.cirru").expect_err("missing both mode and target must fail");
+  assert!(error.contains("entries.default: missing `:mode`"), "error: {error}");
+}
+
+#[test]
+fn canonicalize_defimpl_keys_is_deterministic_idempotent_and_collision_free() {
+  let raw = r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!)
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        '%A $ %{} 'CodeEntry
+          :code $ quote $ defimpl AtomBox AtomDerefTrait (.deref $ fn (self) 1)
+        '%r $ %{} 'CodeEntry
+          :code $ quote $ defimpl Demo DemoGetTrait (.get $ fn (self) 2)
+        '__defimpl_Wrap_0 $ %{} 'CodeEntry
+          :code $ quote $ defimpl Wrap calcit.core/Show (.show $ fn (self) |ok)
+        'Deref $ %{} 'CodeEntry
+          :code $ quote $ defimpl ValueBox DerefTrait (.deref $ fn (self) 3)
+        '%c1 $ %{} 'CodeEntry
+          :code $ quote $ defimpl a.model/Point a.traits/Label (.label $ fn (self) |a)
+        '%c2 $ %{} 'CodeEntry
+          :code $ quote $ defimpl b.model/Point b.traits/Label (.label $ fn (self) |b)
+        'Taken:Trait $ %{} 'CodeEntry
+          :code $ quote $ defimpl Taken Trait (.run $ fn (self) 1)
+        '%dup1 $ %{} 'CodeEntry
+          :code $ quote $ defimpl Taken Trait (.run $ fn (self) 2)
+        '%dup2 $ %{} 'CodeEntry
+          :code $ quote $ defimpl Taken Trait (.run $ fn (self) 3)
+      :ns $ %{} 'NsEntry
+        :code $ quote $ ns demo.main
+    'demo.shadow $ %{} 'FileEntry
+      :defs $ {}
+        'defimpl $ %{} 'CodeEntry
+          :code $ quote $ defmacro defimpl (a b) a
+          :schema $ quote $ Macro Syntax Syntax (-> (Expr Dynamic))
+        '%keep $ %{} 'CodeEntry
+          :code $ quote $ defimpl LocalType LocalTrait
+      :ns $ %{} 'NsEntry
+        :code $ quote $ ns demo.shadow
+"#;
+  let parsed = cirru_edn::parse(raw).expect("parse defimpl snapshot");
+  let mut snapshot = load_snapshot_data(&parsed, "calcit.cirru").expect("legacy opaque keys must still load");
+  assert!(snapshot.files["demo.main"].defs.contains_key("%A"));
+  assert!(snapshot.files["demo.main"].defs.contains_key("%r"));
+
+  let renamed = canonicalize_snapshot_defimpl_keys(&mut snapshot);
+  assert_eq!(renamed, 7, "all 7 opaque defimpl keys in demo.main should be renamed");
+  assert_eq!(
+    canonicalize_snapshot_defimpl_keys(&mut snapshot),
+    0,
+    "canonicalization must be idempotent"
+  );
+
+  let defs = &snapshot.files["demo.main"].defs;
+  assert!(defs.contains_key("AtomBox:AtomDerefTrait"));
+  assert!(defs.contains_key("Demo:DemoGetTrait"));
+  assert!(defs.contains_key("Wrap:Show"));
+  assert!(defs.contains_key("Deref"), "non-opaque semantic key must stay unchanged");
+  assert!(defs.contains_key("a.model.Point:a.traits.Label"));
+  assert!(defs.contains_key("b.model.Point:b.traits.Label"));
+  assert!(defs.contains_key("Taken:Trait"));
+  assert!(defs.contains_key("Taken:Trait-2"));
+  assert!(defs.contains_key("Taken:Trait-3"));
+  assert!(!defs.contains_key("%A"));
+  assert!(!defs.contains_key("%r"));
+  assert!(!defs.contains_key("__defimpl_Wrap_0"));
+  assert_eq!(defs.len(), 9, "no entries may be lost or overwritten");
+
+  // Namespace shadowing `defimpl` with a local macro must be left untouched.
+  assert!(snapshot.files["demo.shadow"].defs.contains_key("%keep"));
+}
