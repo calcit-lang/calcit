@@ -1,3 +1,5 @@
+#[path = "cli_core/auto_mount_deps_cli.rs"]
+mod auto_mount_deps_cli;
 #[path = "cli_core/call_stack_renderer.rs"]
 mod call_stack_renderer;
 #[path = "cli_core/check_only_include_tests_cli.rs"]

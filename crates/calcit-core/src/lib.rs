@@ -80,6 +80,164 @@ pub fn module_manifest_version(root: &Path) -> Result<Option<String>, String> {
   }
 }
 
+fn dependency_spec_to_module_path(spec: &str, deps_path: &Path, section: &str) -> Result<String, String> {
+  let trimmed = spec.trim().trim_end_matches('/');
+  let repo = trimmed.rsplit('/').next().unwrap_or(trimmed);
+  let repo = repo.strip_suffix(".git").unwrap_or(repo);
+  if repo.is_empty() || repo == "." || repo == ".." {
+    return Err(format!(
+      "Invalid dependency key `{spec}` in {} :{section}: cannot derive module directory name",
+      deps_path.display()
+    ));
+  }
+  Ok(format!("{repo}/"))
+}
+
+fn collect_deps_section_modules(
+  deps: &cirru_edn::EdnMapView,
+  section: &str,
+  deps_path: &Path,
+  out: &mut std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+  match deps.get_or_nil(section) {
+    Edn::Nil => Ok(()),
+    Edn::Map(entries) => {
+      for key in entries.0.keys() {
+        let Edn::Str(spec) = key else {
+          return Err(format!(
+            "Invalid dependency key in {} :{section}: expected a string, got {key}",
+            deps_path.display()
+          ));
+        };
+        out.insert(dependency_spec_to_module_path(spec, deps_path, section)?);
+      }
+      Ok(())
+    }
+    value => Err(format!(
+      "Invalid :{section} in {}: expected a map, got {value}",
+      deps_path.display()
+    )),
+  }
+}
+
+/// Read auto-mounted `<repo>/` module paths from a sibling `deps.cirru` manifest.
+///
+/// Always includes `:dependencies`; includes `:dev-dependencies` only when
+/// `include_dev` is `true` (e.g., `calcit test` or `--include-tests`).
+/// Returns a deterministic sorted list, or an empty list when no `deps.cirru`
+/// exists beside the snapshot.
+pub fn read_deps_module_paths(root: &Path, include_dev: bool) -> Result<Vec<String>, String> {
+  let deps_path = root.join("deps.cirru");
+  if !deps_path.exists() {
+    return Ok(Vec::new());
+  }
+  let content = fs::read_to_string(&deps_path).map_err(|error| format!("Failed to read {}: {error}", deps_path.display()))?;
+  let data = cirru_edn::parse(&content).map_err(|error| format!("Failed to parse {}: {error}", deps_path.display()))?;
+  let deps = data
+    .view_map()
+    .map_err(|error| format!("Invalid dependency manifest {}: {error}", deps_path.display()))?;
+  let mut modules = std::collections::BTreeSet::new();
+  collect_deps_section_modules(&deps, "dependencies", &deps_path, &mut modules)?;
+  if include_dev {
+    collect_deps_section_modules(&deps, "dev-dependencies", &deps_path, &mut modules)?;
+  }
+  Ok(modules.into_iter().collect())
+}
+
+fn lexical_normalize_path(path: &Path) -> PathBuf {
+  use std::path::Component;
+  let mut normalized = PathBuf::new();
+  for component in path.components() {
+    match component {
+      Component::CurDir => {}
+      Component::ParentDir => {
+        if matches!(normalized.components().next_back(), Some(Component::Normal(_))) {
+          normalized.pop();
+        } else if !normalized.is_absolute() {
+          normalized.push(component.as_os_str());
+        }
+      }
+      other => normalized.push(other.as_os_str()),
+    }
+  }
+  normalized
+}
+
+fn normalized_module_snapshot_identity(module_path: &str, base_dir: &Path, module_folder: &Path) -> PathBuf {
+  let (_, resolved, _) = resolve_module_snapshot_path(module_path, base_dir, module_folder);
+  if let Ok(canon) = fs::canonicalize(&resolved) {
+    return canon;
+  }
+  if let Some(parent) = resolved.parent()
+    && let Some(file_name) = resolved.file_name()
+    && let Ok(canon_parent) = fs::canonicalize(parent)
+  {
+    return canon_parent.join(file_name);
+  }
+  let absolute = if resolved.is_absolute() {
+    resolved
+  } else if let Ok(cwd) = std::env::current_dir() {
+    cwd.join(resolved)
+  } else {
+    resolved
+  };
+  lexical_normalize_path(&absolute)
+}
+
+/// Resolve the effective module list for a snapshot entry by preserving all
+/// explicit `:modules` entries in declared order first and appending
+/// auto-derived `<repo>/` entries from sibling `deps.cirru` in deterministic
+/// lexicographical order, deduplicated by canonical resolved snapshot path.
+pub fn resolve_effective_module_paths(
+  explicit_modules: &[String],
+  base_dir: &Path,
+  module_folder: &Path,
+  include_dev: bool,
+) -> Result<Vec<String>, String> {
+  let mut seen = HashSet::new();
+  let mut effective = Vec::with_capacity(explicit_modules.len());
+  for module_path in explicit_modules {
+    let identity = normalized_module_snapshot_identity(module_path, base_dir, module_folder);
+    if seen.insert(identity) {
+      effective.push(module_path.clone());
+    }
+  }
+  for auto_module in read_deps_module_paths(base_dir, include_dev)? {
+    let identity = normalized_module_snapshot_identity(&auto_module, base_dir, module_folder);
+    if seen.insert(identity) {
+      effective.push(auto_module);
+    }
+  }
+  Ok(effective)
+}
+
+/// Resolve the union of effective module paths across all entries of a snapshot,
+/// keeping the active entry's explicit modules first, followed by other entries
+/// in sorted entry-name order, then sibling `deps.cirru` modules in sorted order,
+/// deduplicated by canonical resolved snapshot path.
+pub fn resolve_all_entries_effective_module_paths(
+  snapshot: &snapshot::Snapshot,
+  base_dir: &Path,
+  module_folder: &Path,
+  include_dev: bool,
+) -> Result<Vec<String>, String> {
+  let mut explicit = Vec::new();
+  if let Ok(active) = snapshot.active_entry() {
+    explicit.extend(active.modules.iter().cloned());
+  }
+  let mut entry_names = snapshot.entries.keys().cloned().collect::<Vec<_>>();
+  entry_names.sort();
+  for name in entry_names {
+    if name == snapshot.active_entry_name() {
+      continue;
+    }
+    if let Some(entry) = snapshot.entries.get(&name) {
+      explicit.extend(entry.modules.iter().cloned());
+    }
+  }
+  resolve_effective_module_paths(&explicit, base_dir, module_folder, include_dev)
+}
+
 #[cfg(test)]
 mod module_manifest_version_tests {
   use super::module_manifest_version;
@@ -618,6 +776,14 @@ fn load_module_recursive(
     }
     let mut content = match fs::read_to_string(&fullpath) {
       Ok(content) => content,
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.starts_with("./") && !Path::new(path).is_absolute() => {
+        last_error = Some(format!(
+          "Failed to read {} ({e}). Module `{path}` is not materialized under '{}'; run `caps` to materialize `.calcit/modules/`.",
+          fullpath.display(),
+          module_folder.display()
+        ));
+        continue;
+      }
       Err(e) => {
         last_error = Some(format!("Failed to read {}: {e}", fullpath.display()));
         continue;
@@ -669,7 +835,15 @@ fn load_module_recursive(
           }
         }
 
-        let dependencies = snapshot.active_entry()?.modules.clone();
+        let deps_path = root.join("deps.cirru");
+        if deps_path.is_file()
+          && let Ok(deps_bytes) = fs::read(&deps_path)
+          && let Ok(canon_deps) = fs::canonicalize(&deps_path)
+        {
+          source_hashes.insert(canon_deps.to_string_lossy().into_owned(), disk_cache::md5_hex(&deps_bytes));
+        }
+
+        let dependencies = resolve_effective_module_paths(&snapshot.active_entry()?.modules, root, module_folder, false)?;
         for dependency in dependencies {
           let dependency_snapshot = load_module_recursive(
             &dependency,
@@ -760,8 +934,8 @@ pub fn merge_project_module_files(
 #[cfg(test)]
 mod module_resolution_tests {
   use super::{
-    load_module, merge_module_files, merge_project_module_files, project_module_folder, resolve_module_snapshot_candidates,
-    validate_snapshot_path,
+    load_module, merge_module_files, merge_project_module_files, project_module_folder, read_deps_module_paths,
+    resolve_effective_module_paths, resolve_module_snapshot_candidates, validate_snapshot_path,
   };
   use std::fs;
   use std::path::{Path, PathBuf};
@@ -1008,5 +1182,122 @@ mod module_resolution_tests {
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].1, module);
     fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn deps_cirru_auto_mounts_dependencies_in_sorted_order_and_scopes_dev_dependencies() {
+    let root = tempfile::tempdir().expect("tempdir");
+    assert_eq!(read_deps_module_paths(root.path(), false).unwrap(), Vec::<String>::new());
+    assert_eq!(read_deps_module_paths(root.path(), true).unwrap(), Vec::<String>::new());
+
+    fs::write(
+      root.path().join("deps.cirru"),
+      "{} (:version |0.1.0)\n  :dependencies $ {} (|calcit-lang/zeta |0.1.0) (|Respo/alpha.calcit |0.2.0)\n  :dev-dependencies $ {} (|calcit-lang/lilac |0.5.0) (|calcit-lang/alpha.calcit |0.2.0)\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+      read_deps_module_paths(root.path(), false).unwrap(),
+      vec!["alpha.calcit/".to_owned(), "zeta/".to_owned()]
+    );
+    assert_eq!(
+      read_deps_module_paths(root.path(), true).unwrap(),
+      vec!["alpha.calcit/".to_owned(), "lilac/".to_owned(), "zeta/".to_owned()]
+    );
+  }
+
+  #[test]
+  fn resolve_effective_module_paths_preserves_explicit_order_and_deduplicates_by_canonical_path() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let project = root.path();
+    write_module(project, "memof", &[], "memof.core");
+    write_module(project, "respo.calcit", &[], "respo.core");
+    write_module(project, "lilac", &[], "lilac.core");
+    fs::write(project.join("local-helper.cirru"), "").unwrap();
+    fs::write(project.join(".calcit/modules/memof/sub-entry.cirru"), "").unwrap();
+    fs::write(
+      project.join("deps.cirru"),
+      "{} (:version |0.1.0)\n  :dependencies $ {} (|calcit-lang/respo.calcit |0.1.0) (|calcit-lang/memof |0.0.72)\n  :dev-dependencies $ {} (|calcit-lang/lilac |0.5.0)\n",
+    )
+    .unwrap();
+
+    let module_folder = project_module_folder(project);
+    let explicit = vec![
+      "./local-helper.cirru".to_owned(),
+      "memof/calcit.cirru".to_owned(),
+      "memof/".to_owned(),
+      "./.calcit/modules/memof/calcit.cirru".to_owned(),
+      "memof/sub-entry.cirru".to_owned(),
+    ];
+
+    let prod = resolve_effective_module_paths(&explicit, project, &module_folder, false).unwrap();
+    assert_eq!(
+      prod,
+      vec![
+        "./local-helper.cirru".to_owned(),
+        "memof/calcit.cirru".to_owned(),
+        "memof/sub-entry.cirru".to_owned(),
+        "respo.calcit/".to_owned(),
+      ]
+    );
+
+    let test_paths = resolve_effective_module_paths(&explicit, project, &module_folder, true).unwrap();
+    assert_eq!(
+      test_paths,
+      vec![
+        "./local-helper.cirru".to_owned(),
+        "memof/calcit.cirru".to_owned(),
+        "memof/sub-entry.cirru".to_owned(),
+        "lilac/".to_owned(),
+        "respo.calcit/".to_owned(),
+      ]
+    );
+  }
+
+  #[test]
+  fn read_deps_module_paths_reports_invalid_manifest_errors() {
+    let root = tempfile::tempdir().expect("tempdir");
+    fs::write(root.path().join("deps.cirru"), "{} (:dependencies 123)\n").unwrap();
+    let err = read_deps_module_paths(root.path(), false).unwrap_err();
+    assert!(err.contains("Invalid :dependencies"), "err: {err}");
+
+    fs::write(root.path().join("deps.cirru"), "{} (:dependencies $ {} (:tag-key |0.1.0))\n").unwrap();
+    let err = read_deps_module_paths(root.path(), false).unwrap_err();
+    assert!(err.contains("expected a string"), "err: {err}");
+
+    fs::write(root.path().join("deps.cirru"), "{} (:dependencies $ {} (|org/.. |0.1.0))\n").unwrap();
+    let err = read_deps_module_paths(root.path(), false).unwrap_err();
+    assert!(err.contains("cannot derive module directory name"), "err: {err}");
+  }
+
+  #[test]
+  fn load_module_auto_mounts_transitive_deps_cirru_without_dev_dependencies() {
+    let root = tempfile::tempdir().expect("tempdir");
+    write_module(root.path(), "a", &[], "a.core");
+    write_module(root.path(), "b", &[], "b.core");
+    write_module(root.path(), "dev-only", &[], "dev-only.core");
+    fs::write(
+      root.path().join(".calcit/modules/a/deps.cirru"),
+      "{} (:version |0.1.0)\n  :dependencies $ {} (|org/b |0.1.0)\n  :dev-dependencies $ {} (|org/dev-only |0.1.0)\n",
+    )
+    .unwrap();
+
+    let module_folder = project_module_folder(root.path());
+    let loaded = load_module("a/", root.path(), &module_folder).unwrap();
+    assert!(loaded.files.contains_key("a.core"));
+    assert!(loaded.files.contains_key("b.core"));
+    assert!(
+      !loaded.files.contains_key("dev-only.core"),
+      "transitive module's :dev-dependencies must not be auto-mounted"
+    );
+  }
+
+  #[test]
+  fn missing_materialized_module_error_guides_user_to_run_caps() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let module_folder = project_module_folder(root.path());
+    let err = load_module("missing-pkg/", root.path(), &module_folder).unwrap_err();
+    assert!(err.contains("caps"), "expected caps guidance, got: {err}");
+    assert!(err.contains(".calcit/modules/"), "expected .calcit/modules/ hint, got: {err}");
   }
 }

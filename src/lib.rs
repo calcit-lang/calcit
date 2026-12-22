@@ -1,8 +1,9 @@
 pub use calcit_core::{
   DEFAULT_SNAPSHOT_FILE, LEGACY_SNAPSHOT_FILE, LoadedModuleSnapshot, ProgramEntries, core_snapshot, core_snapshot_revision,
   load_core_snapshot, load_module, load_module_with_sources, merge_module_files, merge_project_module_files, module_manifest_version,
-  project_module_folder, quiet_tool_output, resolve_module_snapshot_candidates, resolve_module_snapshot_path, run_compiled_program,
-  run_program, run_program_with_docs, set_quiet_tool_output, validate_snapshot_path,
+  project_module_folder, quiet_tool_output, read_deps_module_paths, resolve_all_entries_effective_module_paths,
+  resolve_effective_module_paths, resolve_module_snapshot_candidates, resolve_module_snapshot_path, run_compiled_program, run_program,
+  run_program_with_docs, set_quiet_tool_output, validate_snapshot_path,
 };
 
 pub use calcit_cli::{call_graph_diff, call_tree, cli_args, def_diff, detailed_snapshot, effects_graph, program_diff};

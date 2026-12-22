@@ -242,9 +242,19 @@ pub(crate) fn collect_non_js_reachable_definitions(
   }
 
   let selected_name = snapshot.active_entry_name();
-  let active_modules: HashSet<&str> = snapshot
+  let active_modules: HashSet<String> = snapshot
     .active_entry()
-    .map(|entry| entry.modules.iter().map(String::as_str).collect())
+    .map(|entry| {
+      if let Some(base_dir) = opts.base_dir {
+        let module_folder = calcit_core::project_module_folder(base_dir);
+        calcit_core::resolve_effective_module_paths(&entry.modules, base_dir, &module_folder, false)
+          .unwrap_or_else(|_| entry.modules.clone())
+          .into_iter()
+          .collect()
+      } else {
+        entry.modules.iter().cloned().collect()
+      }
+    })
     .unwrap_or_default();
 
   let mut entry_names = snapshot.entries.keys().cloned().collect::<Vec<_>>();

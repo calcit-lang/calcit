@@ -210,32 +210,25 @@ fn load_project_snapshot(
   }
 
   // Project-wide checks and fixes visit definitions outside the selected entry.
-  let active_entry_modules = snapshot.active_entry()?.modules.clone();
+  let include_dev_deps = cli_args.include_tests || matches!(&cli_args.subcommand, Some(CalcitCommand::Test(_)));
+  let active_entry_modules =
+    calcit::resolve_effective_module_paths(&snapshot.active_entry()?.modules, base_dir, module_folder, include_dev_deps)?;
   let required_module_target = match &cli_args.subcommand {
     Some(CalcitCommand::EmitWasi(options)) => snapshot::ModuleTarget::from_wasi_world(&options.world),
     Some(CalcitCommand::EmitWasm(_)) => Some(snapshot::ModuleTarget::Wasm),
     _ => snapshot.active_entry()?.target.map(snapshot::ModuleTarget::from_snapshot_target),
   };
-  let mut module_paths = active_entry_modules.clone();
-  if cli_args.all_defs
+  let module_paths = if cli_args.all_defs
     || cli_args.include_tests
     || matches!(&cli_args.subcommand, Some(CalcitCommand::Fix(options)) if options.ns.is_none())
     || matches!(
       &cli_args.subcommand,
       Some(CalcitCommand::Analyze(analyze_cmd)) if matches!(analyze_cmd.subcommand, AnalyzeSubcommand::TypedIr(_))
-    )
-  {
-    let mut entry_names = snapshot.entries.keys().cloned().collect::<Vec<_>>();
-    entry_names.sort();
-    for name in entry_names {
-      let entry = snapshot.entries.get(&name).expect("entry name came from snapshot");
-      for module_path in &entry.modules {
-        if !module_paths.contains(module_path) {
-          module_paths.push(module_path.clone());
-        }
-      }
-    }
-  }
+    ) {
+    calcit::resolve_all_entries_effective_module_paths(snapshot, base_dir, module_folder, include_dev_deps)?
+  } else {
+    active_entry_modules.clone()
+  };
   for module_path in &module_paths {
     let loaded = calcit::load_module_with_sources(module_path, base_dir, module_folder)?;
     if active_entry_modules.contains(module_path)

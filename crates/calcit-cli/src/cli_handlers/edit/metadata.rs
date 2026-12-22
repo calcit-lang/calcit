@@ -857,12 +857,20 @@ fn validate_selected_js_ffi(snapshot: &Snapshot, snapshot_file: &str, namespace:
       let folder = calcit_core::project_module_folder(base_dir);
       let mut modules = Vec::new();
       let mut errors = Vec::new();
-      for path in snapshot
-        .entries
-        .values()
-        .flat_map(|entry| &entry.modules)
-        .collect::<std::collections::BTreeSet<_>>()
-      {
+      let module_paths = match calcit_core::resolve_all_entries_effective_module_paths(snapshot, base_dir, &folder, false) {
+        Ok(paths) => paths,
+        Err(error) => {
+          errors.push(error);
+          snapshot
+            .entries
+            .values()
+            .flat_map(|entry| entry.modules.iter().cloned())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+        }
+      };
+      for path in &module_paths {
         match super::super::load_module_with_sources_silent(path, base_dir, &folder) {
           Ok(module) => modules.push(module),
           Err(error) => errors.push(format!("{path}: {error}")),

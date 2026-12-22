@@ -727,7 +727,7 @@ where
   } else {
     snapshot::ModuleTarget::Wasm
   };
-  let module_paths = snapshot.active_entry()?.modules.clone();
+  let module_paths = calcit_core::resolve_effective_module_paths(&snapshot.active_entry()?.modules, base_dir, &module_folder, false)?;
   let mut loaded_module_namespace_sets: Vec<HashSet<String>> = Vec::with_capacity(module_paths.len());
   for module_path in &module_paths {
     let loaded = calcit_core::load_module(module_path, base_dir, &module_folder)?;

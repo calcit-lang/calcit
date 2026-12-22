@@ -271,16 +271,11 @@ fn handle_merge(opts: &EditMergeCommand, snapshot_file: &str) -> Result<(), Stri
 pub(super) fn load_dependency_namespaces(snapshot: &snapshot::Snapshot, snapshot_file: &str) -> Option<HashSet<String>> {
   let base_dir = Path::new(snapshot_file).parent().unwrap_or_else(|| Path::new("."));
   let module_folder = calcit_core::project_module_folder(base_dir);
+  let module_paths = calcit_core::resolve_all_entries_effective_module_paths(snapshot, base_dir, &module_folder, false).ok()?;
   let mut namespaces = HashSet::new();
-  let mut seen = HashSet::new();
-  for entry in snapshot.entries.values() {
-    for module_path in &entry.modules {
-      if !seen.insert(module_path.clone()) {
-        continue;
-      }
-      let module = calcit_core::load_module(module_path, base_dir, &module_folder).ok()?;
-      namespaces.extend(module.files.keys().cloned());
-    }
+  for module_path in &module_paths {
+    let module = calcit_core::load_module(module_path, base_dir, &module_folder).ok()?;
+    namespaces.extend(module.files.keys().cloned());
   }
   Some(namespaces)
 }

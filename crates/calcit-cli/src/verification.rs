@@ -388,10 +388,12 @@ fn snapshot_requires_calcit_procs(snapshot: &snapshot::Snapshot, base_dir: &Path
   let module_folder = calcit_core::project_module_folder(base_dir);
   let mut checked_modules = HashSet::new();
   for entry_name in active_entries {
-    if let Some(entry) = snapshot.entries.get(entry_name) {
-      for module_path in &entry.modules {
+    if let Some(entry) = snapshot.entries.get(entry_name)
+      && let Ok(module_paths) = calcit_core::resolve_effective_module_paths(&entry.modules, base_dir, &module_folder, false)
+    {
+      for module_path in module_paths {
         if checked_modules.insert(module_path.clone())
-          && let Ok(loaded) = calcit_core::load_module(module_path, base_dir, &module_folder)
+          && let Ok(loaded) = calcit_core::load_module(&module_path, base_dir, &module_folder)
           && files_mention_procs(&loaded)
         {
           return true;
@@ -694,7 +696,7 @@ fn prepare_entry_snapshot(
 ) -> Result<snapshot::Snapshot, String> {
   let mut selected = base_snapshot.clone();
   selected.select_entry(Some(entry_name))?;
-  let module_paths = selected.active_entry()?.modules.clone();
+  let module_paths = calcit_core::resolve_effective_module_paths(&selected.active_entry()?.modules, base_dir, module_folder, false)?;
   for module_path in module_paths {
     if !module_cache.contains_key(&module_path) {
       let loaded = calcit_core::load_module(&module_path, base_dir, module_folder)?;

@@ -70,13 +70,9 @@ pub(crate) fn definition_head_macro_code(
   // activate unrelated definitions while validating a mutation.
   let base_dir = Path::new(snapshot_file).parent().unwrap_or_else(|| Path::new("."));
   let module_folder = calcit_core::project_module_folder(base_dir);
-  let modules = snapshot
-    .entries
-    .values()
-    .flat_map(|entry| entry.modules.iter())
-    .collect::<std::collections::BTreeSet<_>>();
+  let modules = calcit_core::resolve_all_entries_effective_module_paths(snapshot, base_dir, &module_folder, false)?;
   let mut load_errors = Vec::new();
-  for module in modules {
+  for module in &modules {
     match super::super::load_module_with_sources_silent(module, base_dir, &module_folder) {
       Ok(loaded) => {
         if let Some(file) = loaded.snapshot.files.get(source_ns) {

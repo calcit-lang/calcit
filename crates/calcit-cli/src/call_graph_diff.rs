@@ -124,7 +124,7 @@ fn attach_modules_and_core(
   module_folder: &Path,
   core_snapshot: &Snapshot,
 ) -> Result<(), String> {
-  let module_paths = snapshot.active_entry()?.modules.to_vec();
+  let module_paths = calcit_core::resolve_effective_module_paths(&snapshot.active_entry()?.modules, base_dir, module_folder, false)?;
   for module_path in &module_paths {
     let module_data = calcit_core::load_module(module_path, base_dir, module_folder)?;
     calcit_core::merge_project_module_files(snapshot, &module_data, module_path)?;
