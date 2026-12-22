@@ -249,7 +249,7 @@ checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 
 [[package]]
 name = "calcit"
-version = "0.75.0"
+version = "0.76.0"
 dependencies = [
  "argh",
  "base64",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "calcit-cli"
-version = "0.75.0"
+version = "0.76.0"
 dependencies = [
  "argh",
  "bisection_key",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "calcit-core"
-version = "0.75.0"
+version = "0.76.0"
 dependencies = [
  "calcit_native_ffi",
  "cirru_edn",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "calcit-js"
-version = "0.75.0"
+version = "0.76.0"
 dependencies = [
  "base64",
  "calcit-core",
@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "calcit-wasm"
-version = "0.75.0"
+version = "0.76.0"
 dependencies = [
  "calcit-bindgen",
  "calcit-core",
@@ -480,9 +480,9 @@ dependencies = [
 
 [[package]]
 name = "cirru_edn"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0aaef6ec8c941fd5c10b110df2163c0a84a5d5ada2a82109de3d836ca82ea94"
+checksum = "30543ffbd676a33e1cc7d3206819e0596c0f54979be9089e58e129841c0aa7d9"
 dependencies = [
  "cirru_parser",
  "cjk",
