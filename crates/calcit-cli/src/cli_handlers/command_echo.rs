@@ -925,8 +925,15 @@ fn push_edit(tokens: &mut Vec<String>, cmd: &EditCommand) {
   match &cmd.subcommand {
     EditSubcommand::Format(_) => {}
     EditSubcommand::Merge(opts) => {
-      echo_items!(tokens, opt "base" => Some(opts.base.as_str()); default "none");
-      echo_items!(tokens, opt "theirs" => Some(opts.theirs.as_str()); default "none");
+      echo_items!(
+        tokens,
+        opt "base" => opts.base.as_deref().or_else(|| opts.files.first().map(String::as_str)); default "none",
+        opt "ours" => opts.files.get(1).map(String::as_str); default "none",
+        opt "theirs" => opts.theirs.as_deref().or_else(|| opts.files.get(2).map(String::as_str)); default "none",
+        opt "output" => opts.output.as_deref(); default "none",
+        switch "setup-git" => opts.setup_git,
+        value "format" => &opts.format; default "human"
+      );
     }
     EditSubcommand::Transaction(opts) => {
       echo_items!(
