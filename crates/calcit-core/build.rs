@@ -65,6 +65,7 @@ pub struct SnapshotEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeEntry {
+  #[serde(default)]
   pub doc: String,
   #[serde(default)]
   pub examples: Vec<Cirru>,
@@ -91,6 +92,7 @@ pub struct TestEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NsEntry {
+  #[serde(default)]
   pub doc: String,
   pub code: Cirru,
 }
@@ -170,7 +172,16 @@ fn parse_snapshot_entry(data: &Edn) -> Result<SnapshotEntry, String> {
       "entry `:{key}` must be a namespace/definition string or symbol, got {other:?}"
     )),
   };
+  let target: Option<String> = match map.get_or_nil("target") {
+    Edn::Nil => None,
+    value => Some(from_edn(value).map_err(|e| format!("entry `:target`: {e}"))?),
+  };
   let mode = match map.get_or_nil("mode") {
+    Edn::Nil => match target.as_deref().map(|t| t.trim_start_matches(':')) {
+      Some("browser" | "node") => SnapshotRunMode::Js,
+      Some("native" | "wasm") => SnapshotRunMode::Native,
+      _ => return Err("entry `:mode` must be :native or :js, got Nil".to_owned()),
+    },
     Edn::Tag(tag) if tag.ref_str() == "native" => SnapshotRunMode::Native,
     Edn::Tag(tag) if tag.ref_str() == "js" => SnapshotRunMode::Js,
     Edn::Str(text) | Edn::Symbol(text) if text.trim_start_matches(':') == "native" => SnapshotRunMode::Native,
@@ -181,17 +192,23 @@ fn parse_snapshot_entry(data: &Edn) -> Result<SnapshotEntry, String> {
     mode,
     init_fn: ns_def("init-fn")?,
     reload_fn: ns_def("reload-fn")?,
-    description: from_edn(map.get_or_nil("description")).map_err(|e| format!("entry `:description`: {e}"))?,
-    modules: from_edn(map.get_or_nil("modules")).map_err(|e| format!("entry `:modules`: {e}"))?,
-    type_slots: from_edn(map.get_or_nil("type-slots")).map_err(|e| format!("entry `:type-slots`: {e}"))?,
+    description: match map.get_or_nil("description") {
+      Edn::Nil => String::new(),
+      value => from_edn(value).map_err(|e| format!("entry `:description`: {e}"))?,
+    },
+    modules: match map.get_or_nil("modules") {
+      Edn::Nil => Vec::new(),
+      value => from_edn(value).map_err(|e| format!("entry `:modules`: {e}"))?,
+    },
+    type_slots: match map.get_or_nil("type-slots") {
+      Edn::Nil => HashMap::new(),
+      value => from_edn(value).map_err(|e| format!("entry `:type-slots`: {e}"))?,
+    },
     feature_policy: match map.get_or_nil("feature-policy") {
       Edn::Nil => HashMap::new(),
       value => parse_feature_policy(&value)?,
     },
-    target: match map.get_or_nil("target") {
-      Edn::Nil => None,
-      value => Some(from_edn(value).map_err(|e| format!("entry `:target`: {e}"))?),
-    },
+    target,
   })
 }
 

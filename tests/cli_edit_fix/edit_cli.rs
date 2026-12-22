@@ -1362,11 +1362,13 @@ fn edit_def_round_trips_repository_program_definitions() {
     let source = fs::read_to_string(&snapshot).unwrap();
     let data = cirru_edn::parse(&source).unwrap();
     let original = calcit::snapshot::load_snapshot_data(&data, snapshot.to_str().unwrap()).unwrap();
+    let mut expected_keys: std::collections::HashMap<(String, String), String> = std::collections::HashMap::new();
     for (namespace, file) in &original.files {
       // Path metadata is synthesized by the loader, not persisted program code.
       if namespace == &format!("{}.$meta", original.package) {
         continue;
       }
+      let mut evolving_defs = file.defs.clone();
       for (name, entry) in &file.defs {
         let target = format!("{namespace}/{name}");
         let code = syntax_json(&entry.code).to_string();
@@ -1377,6 +1379,21 @@ fn edit_def_round_trips_repository_program_definitions() {
           ),
           &format!("round-trip {} {target}", program.display()),
         );
+        let stored_name = if calcit::snapshot::is_opaque_defimpl_key(name)
+          && !calcit::snapshot::snapshot_references_def_key(&original, namespace, name)
+          && let Some((raw_type, raw_trait)) = calcit::snapshot::defimpl_type_and_trait_symbols(&entry.code)
+        {
+          let canonical = calcit::snapshot::canonical_defimpl_key_for_defs(&evolving_defs, Some(name), raw_type, raw_trait);
+          if canonical != *name
+            && let Some(moved) = evolving_defs.remove(name)
+          {
+            evolving_defs.insert(canonical.clone(), moved);
+          }
+          canonical
+        } else {
+          name.clone()
+        };
+        expected_keys.insert((namespace.clone(), name.clone()), stored_name);
         definitions += 1;
         if matches!(&entry.code, cirru_parser::Cirru::List(items) if items.first().is_some_and(|head| head.eq_leaf("fn"))) {
           anonymous_functions += 1;
@@ -1387,9 +1404,19 @@ fn edit_def_round_trips_repository_program_definitions() {
     let loaded = calcit::snapshot::load_snapshot_data(&rewritten, snapshot.to_str().unwrap()).unwrap();
     for (namespace, file) in &original.files {
       for (name, entry) in &file.defs {
+        let stored_name = expected_keys
+          .get(&(namespace.clone(), name.clone()))
+          .map(String::as_str)
+          .unwrap_or(name.as_str());
+        let loaded_entry = loaded.files[namespace].defs.get(stored_name).unwrap_or_else(|| {
+          panic!(
+            "missing round-tripped definition: {} {namespace}/{name} (expected {stored_name})",
+            program.display()
+          )
+        });
         assert_eq!(
           calcit::snapshot::definition_revision(entry).unwrap(),
-          calcit::snapshot::definition_revision(&loaded.files[namespace].defs[name]).unwrap(),
+          calcit::snapshot::definition_revision(loaded_entry).unwrap(),
           "round-trip must retain all definition metadata: {} {namespace}/{name}",
           program.display()
         );
@@ -2760,8 +2787,12 @@ fn query_ns_file_entry_data_writes_back_byte_identically() {
   }
 
   // For a canonically formatted Snapshot the data is exactly the namespace's slice of the file.
-  let file = fs::read_to_string("calcit/test-def-meta.cirru").unwrap();
-  let text = query_ns_view(Path::new("calcit/test-def-meta.cirru"), "test-def-meta.main");
+  let formatted_dir = TestDirectory::create();
+  let formatted_snapshot = formatted_dir.snapshot();
+  fs::copy("calcit/test-def-meta.cirru", &formatted_snapshot).unwrap();
+  assert_success(&run_calcit(&formatted_snapshot, &["edit", "format"]), "format test-def-meta.cirru");
+  let file = fs::read_to_string(&formatted_snapshot).unwrap();
+  let text = query_ns_view(&formatted_snapshot, "test-def-meta.main");
   let indented = text.lines().map(|line| format!("    {line}\n")).collect::<String>();
   assert!(file.contains(&indented), "data is not a slice of the Snapshot:\n{text}");
 }

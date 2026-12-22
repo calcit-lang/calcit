@@ -645,8 +645,8 @@ fn edit_transaction_meta_and_ns_replace_removed_edit_entries() {
 
   let view = edit_ok(&project, &["query", "ns", "app.main", "--format", "cirru"]);
   let view = String::from_utf8_lossy(&view.stdout).into_owned();
-  assert!(view.contains("'NsEntry (:doc |)"), "{view}");
-  let changed = view.replace("'NsEntry (:doc |)", "'NsEntry (:doc \"|Demo namespace.\")");
+  assert!(view.contains("'NsEntry $ :code"), "{view}");
+  let changed = view.replace("'NsEntry $ :code\n    ", "'NsEntry (:doc \"|Demo namespace.\")\n    :code $ ");
   let output = edit_ok(&project, &["edit", "ns", "app.main", "--code", &changed]);
   assert!(hint_lines(&output).is_empty());
   assert!(snapshot_text(&project).contains("Demo namespace."), "{}", snapshot_text(&project));

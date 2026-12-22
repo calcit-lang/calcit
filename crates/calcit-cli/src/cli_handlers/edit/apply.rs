@@ -1136,8 +1136,8 @@ fn execute_single_op(
         *allow_unknown_head,
         false,
       )
-      .map(|existed| {
-        let full_target = format!("{namespace}/{definition}");
+      .map(|(existed, stored_definition)| {
+        let full_target = format!("{namespace}/{stored_definition}");
         let verb = if existed { "Updated" } else { "Created" };
         (full_target.clone(), format!("{verb} definition '{full_target}'"))
       })
@@ -1278,10 +1278,140 @@ pub(crate) fn run_apply_batch(
     _ => None,
   };
 
+  fn retarget_apply_op(op: &ApplyOp, renamed: &std::collections::HashMap<String, String>) -> ApplyOp {
+    let map_target = |t: &String| renamed.get(t).cloned().unwrap_or_else(|| t.clone());
+    match op {
+      ApplyOp::SetDef {
+        target,
+        code,
+        overwrite,
+        allow_unknown_head,
+      } => ApplyOp::SetDef {
+        target: map_target(target),
+        code: code.clone(),
+        overwrite: *overwrite,
+        allow_unknown_head: *allow_unknown_head,
+      },
+      ApplyOp::AddDef {
+        target,
+        code,
+        overwrite,
+        allow_unknown_head,
+      } => ApplyOp::AddDef {
+        target: map_target(target),
+        code: code.clone(),
+        overwrite: *overwrite,
+        allow_unknown_head: *allow_unknown_head,
+      },
+      ApplyOp::RmDef { target } => ApplyOp::RmDef {
+        target: map_target(target),
+      },
+      ApplyOp::MvDef { source, target } => ApplyOp::MvDef {
+        source: map_target(source),
+        target: map_target(target),
+      },
+      ApplyOp::SetDoc { target, doc } => ApplyOp::SetDoc {
+        target: map_target(target),
+        doc: doc.clone(),
+      },
+      ApplyOp::SetSchema {
+        target,
+        schema,
+        clear,
+        add_feature,
+      } => ApplyOp::SetSchema {
+        target: map_target(target),
+        schema: schema.clone(),
+        clear: *clear,
+        add_feature: add_feature.clone(),
+      },
+      ApplyOp::SetExamples { target, examples } => ApplyOp::SetExamples {
+        target: map_target(target),
+        examples: examples.clone(),
+      },
+      ApplyOp::TreeReplace {
+        target,
+        path,
+        code,
+        expect,
+      } => ApplyOp::TreeReplace {
+        target: map_target(target),
+        path: path.clone(),
+        code: code.clone(),
+        expect: expect.clone(),
+      },
+      ApplyOp::TreeSearchReplace {
+        target,
+        pattern,
+        code,
+        regex,
+        pick,
+        selector,
+      } => ApplyOp::TreeSearchReplace {
+        target: map_target(target),
+        pattern: pattern.clone(),
+        code: code.clone(),
+        regex: *regex,
+        pick: *pick,
+        selector: selector.clone(),
+      },
+      ApplyOp::TreeInsertBefore {
+        target,
+        path,
+        code,
+        expect,
+      } => ApplyOp::TreeInsertBefore {
+        target: map_target(target),
+        path: path.clone(),
+        code: code.clone(),
+        expect: expect.clone(),
+      },
+      ApplyOp::TreeInsertAfter {
+        target,
+        path,
+        code,
+        expect,
+      } => ApplyOp::TreeInsertAfter {
+        target: map_target(target),
+        path: path.clone(),
+        code: code.clone(),
+        expect: expect.clone(),
+      },
+      ApplyOp::TreeDelete { target, path, expect } => ApplyOp::TreeDelete {
+        target: map_target(target),
+        path: path.clone(),
+        expect: expect.clone(),
+      },
+      ApplyOp::TreeAppend {
+        target,
+        path,
+        code,
+        expect,
+      } => ApplyOp::TreeAppend {
+        target: map_target(target),
+        path: path.clone(),
+        code: code.clone(),
+        expect: expect.clone(),
+      },
+    }
+  }
+
   let mut staged = original_snapshot;
   let mut reports = Vec::with_capacity(operations.len());
+  let mut renamed_targets: std::collections::HashMap<String, String> = std::collections::HashMap::new();
   for (index, op) in operations.iter().enumerate() {
-    reports.push(execute_single_op(&mut staged, snapshot_file, index, op)?);
+    let effective_op = if renamed_targets.is_empty() {
+      op.clone()
+    } else {
+      retarget_apply_op(op, &renamed_targets)
+    };
+    let report = execute_single_op(&mut staged, snapshot_file, index, &effective_op)?;
+    if let ApplyOp::SetDef { target, .. } | ApplyOp::AddDef { target, .. } = &effective_op
+      && report.target != *target
+    {
+      renamed_targets.insert(target.clone(), report.target.clone());
+    }
+    reports.push(report);
   }
 
   let staged_units = snapshot_scope::snapshot_units(&staged).map_err(|err| ApplyError::generic("E_APPLY_RENDER_ERROR", err))?;

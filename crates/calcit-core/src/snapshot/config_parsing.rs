@@ -45,8 +45,16 @@ pub(super) fn parse_optional_snapshot_config_string_field(data: &EdnMapView, key
   }
 }
 
-pub(super) fn parse_snapshot_run_mode(data: &EdnMapView, owner: &str, require_mode: bool) -> Result<SnapshotRunMode, String> {
+pub(super) fn parse_snapshot_run_mode(
+  data: &EdnMapView,
+  target: Option<SnapshotTarget>,
+  owner: &str,
+  require_mode: bool,
+) -> Result<SnapshotRunMode, String> {
   let Some(value) = data.get(&Edn::tag("mode")) else {
+    if let Some(target) = target {
+      return Ok(target.default_run_mode());
+    }
     return if require_mode {
       Err(format!("{owner}: missing `:mode` field; expected `:native` or `:js`"))
     } else {
@@ -75,7 +83,11 @@ pub(super) fn parse_snapshot_entry_with_context(data: Edn, owner: &str, require_
     .view_map()
     .map_err(|e| format!("{owner}: failed to parse entry map: {e}; got {}", format_edn_preview(&data)))?;
 
-  let mode = parse_snapshot_run_mode(&data, owner, require_mode)?;
+  let target = match data.get(&Edn::tag("target")) {
+    Some(value) => Some(parse_snapshot_target(value, owner)?),
+    None => None,
+  };
+  let mode = parse_snapshot_run_mode(&data, target, owner, require_mode)?;
   let init_fn = parse_snapshot_ns_def_field(&data, "init-fn", owner)?;
   let reload_fn = parse_snapshot_ns_def_field(&data, "reload-fn", owner)?;
   let description = parse_optional_snapshot_config_string_field(&data, "description", owner)?;
@@ -92,10 +104,6 @@ pub(super) fn parse_snapshot_entry_with_context(data: Edn, owner: &str, require_
   let feature_policy = match data.get(&Edn::tag("feature-policy")) {
     Some(value) => parse_snapshot_feature_policy(value, owner)?,
     None => HashMap::new(),
-  };
-  let target = match data.get(&Edn::tag("target")) {
-    Some(value) => Some(parse_snapshot_target(value, owner)?),
-    None => None,
   };
 
   Ok(SnapshotEntry {

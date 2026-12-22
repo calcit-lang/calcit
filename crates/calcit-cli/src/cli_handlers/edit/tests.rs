@@ -1354,3 +1354,122 @@ fn deps_calcit_version_replacement_preserves_quotes_and_multiline_layout() {
     "{} (:version |0.1.0)\n  :calcit-version \"|0.67.0\"\n  :dependencies $ {} (|org/pkg |0.65.0)\n"
   );
 }
+
+#[test]
+fn edit_format_compacts_empty_metadata_and_canonicalizes_opaque_defimpl_keys() {
+  use crate::cli_args::{EditCommand, EditSubcommand};
+
+  let fixture = TestSnapshot::from_fixture();
+  let source = r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        '%A $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Box Show (.show $ fn (self) |ok)
+          :examples $ []
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 1
+          :examples $ []
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#;
+  fs::write(&fixture.path, source).expect("write fixture snapshot");
+  let path = fixture.snapshot_string();
+
+  let cmd = EditCommand {
+    subcommand: EditSubcommand::Format(EditFormatCommand {
+      drop_legacy_entry_fields: vec![],
+      update_calcit_version: false,
+    }),
+  };
+  super::handle_edit_command(&cmd, &path).expect("first edit format succeeds");
+  let formatted_once = fs::read_to_string(&fixture.path).expect("read formatted snapshot");
+  assert!(!formatted_once.contains(":doc |)"), "{formatted_once}");
+  assert!(!formatted_once.contains(":examples $ []"), "{formatted_once}");
+  assert!(!formatted_once.contains(":description |"), "{formatted_once}");
+  assert!(!formatted_once.contains(":type-slots $ {}"), "{formatted_once}");
+  assert!(!formatted_once.contains(":feature-policy $ {}"), "{formatted_once}");
+  assert!(formatted_once.contains(":mode :native"), "{formatted_once}");
+  assert!(formatted_once.contains("'Box:Show"), "{formatted_once}");
+  assert!(!formatted_once.contains("'%A"), "{formatted_once}");
+
+  // Running `edit format` a second time must be a no-op.
+  super::handle_edit_command(&cmd, &path).expect("second edit format succeeds");
+  let formatted_twice = fs::read_to_string(&fixture.path).expect("read formatted snapshot again");
+  assert_eq!(formatted_once, formatted_twice, "edit format must be idempotent");
+}
+
+#[test]
+fn edit_def_canonicalizes_opaque_defimpl_keys_and_preserves_semantic_keys() {
+  use crate::cli_args::{EditCommand, EditDefCommand, EditSubcommand, SyntaxInputFormat};
+
+  let fixture = TestSnapshot::from_fixture();
+  let path = fixture.snapshot_string();
+
+  // Creating with an opaque key `%new-impl` stores under `Point:Label`.
+  let create_opaque = EditCommand {
+    subcommand: EditSubcommand::Def(EditDefCommand {
+      target: "app.main/%new-impl".to_owned(),
+      code: Some("quote $ defimpl Point Label (.label $ fn (self) |p)".to_owned()),
+      file: None,
+      input_format: SyntaxInputFormat::Cirru,
+      overwrite: false,
+      allow_unknown_head: false,
+    }),
+  };
+  super::handle_edit_command(&create_opaque, &path).expect("create defimpl with opaque key");
+  let snapshot = load_snapshot(&path).expect("reload snapshot");
+  assert!(snapshot.files["app.main"].defs.contains_key("Point:Label"));
+  assert!(!snapshot.files["app.main"].defs.contains_key("%new-impl"));
+
+  // Creating with a non-opaque semantic key preserves that key.
+  let create_semantic = EditCommand {
+    subcommand: EditSubcommand::Def(EditDefCommand {
+      target: "app.main/PointShowImpl".to_owned(),
+      code: Some("quote $ defimpl Point Show (.show $ fn (self) |s)".to_owned()),
+      file: None,
+      input_format: SyntaxInputFormat::Cirru,
+      overwrite: false,
+      allow_unknown_head: false,
+    }),
+  };
+  super::handle_edit_command(&create_semantic, &path).expect("create defimpl with semantic key");
+  let snapshot = load_snapshot(&path).expect("reload snapshot");
+  assert!(snapshot.files["app.main"].defs.contains_key("PointShowImpl"));
+
+  // Overwriting an existing legacy opaque key migrates it to `Box:Show` and preserves `:doc`.
+  let mut legacy = snapshot;
+  let mut legacy_entry = calcit_core::snapshot::CodeEntry::from_code(
+    parse_input_to_cirru("quote $ defimpl Box Show (.show $ fn (self) |old)").expect("parse legacy defimpl"),
+  );
+  legacy_entry.doc = "preserve me".to_owned();
+  legacy
+    .files
+    .get_mut("app.main")
+    .expect("app.main")
+    .defs
+    .insert("%legacy-impl".to_owned(), legacy_entry);
+  super::save_snapshot(&legacy, &path).expect("save legacy snapshot");
+
+  let overwrite_opaque = EditCommand {
+    subcommand: EditSubcommand::Def(EditDefCommand {
+      target: "app.main/%legacy-impl".to_owned(),
+      code: Some("quote $ defimpl Box Show (.show $ fn (self) |new)".to_owned()),
+      file: None,
+      input_format: SyntaxInputFormat::Cirru,
+      overwrite: true,
+      allow_unknown_head: false,
+    }),
+  };
+  super::handle_edit_command(&overwrite_opaque, &path).expect("overwrite opaque defimpl key");
+  let migrated = load_snapshot(&path).expect("reload migrated snapshot");
+  assert!(!migrated.files["app.main"].defs.contains_key("%legacy-impl"));
+  let migrated_entry = migrated.files["app.main"].defs.get("Box:Show").expect("migrated to Box:Show");
+  assert_eq!(migrated_entry.doc, "preserve me");
+}

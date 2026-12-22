@@ -55,11 +55,12 @@ pub use self::schema_validation::{
   reject_legacy_schema_input, schema_cirru_to_edn, schema_edn_to_cirru, validate_schema_for_write,
 };
 pub use self::type_syntax::{
-  LegacyQuotedDeclarationHit, canonicalize_snapshot_hint_fn, canonicalize_snapshot_require_lists, canonicalize_snapshot_type_syntax,
-  collect_legacy_quoted_declaration_hits, data_definition_clause_count, load_historical_snapshot_data, migrate_data_definition_clauses,
-  migrate_decoder_type_argument, render_file_entry_content, render_snapshot_content, save_snapshot_to_file,
-  shorten_option_constructors, shorten_snapshot_option_constructors, shorten_snapshot_type_names, unquote_assertion_type_names,
-  unquote_compound_types, unquote_declaration_types,
+  LegacyQuotedDeclarationHit, canonical_defimpl_key_for_defs, canonicalize_snapshot_defimpl_keys, canonicalize_snapshot_hint_fn,
+  canonicalize_snapshot_require_lists, canonicalize_snapshot_type_syntax, collect_legacy_quoted_declaration_hits,
+  data_definition_clause_count, defimpl_type_and_trait_symbols, is_opaque_defimpl_key, load_historical_snapshot_data,
+  migrate_data_definition_clauses, migrate_decoder_type_argument, render_file_entry_content, render_snapshot_content,
+  save_snapshot_to_file, shorten_option_constructors, shorten_snapshot_option_constructors, shorten_snapshot_type_names,
+  snapshot_references_def_key, unquote_assertion_type_names, unquote_compound_types, unquote_declaration_types,
 };
 
 /// Named declaration heads accepted by the structured definition editor.
@@ -261,6 +262,14 @@ impl SnapshotTarget {
       Self::Node => "node",
       Self::Native => "native",
       Self::Wasm => "wasm",
+    }
+  }
+
+  /// Infer the legacy `:mode` implied by this `:target` when `:mode` is omitted on read.
+  pub fn default_run_mode(self) -> SnapshotRunMode {
+    match self {
+      Self::Browser | Self::Node => SnapshotRunMode::Js,
+      Self::Native | Self::Wasm => SnapshotRunMode::Native,
     }
   }
 }
@@ -651,6 +660,7 @@ impl Default for VerificationConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NsEntry {
+  #[serde(default)]
   pub doc: String,
   pub code: Cirru,
 }
@@ -663,6 +673,7 @@ pub struct FileInSnapShot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct RawCodeEntry {
+  #[serde(default)]
   pub doc: String,
   #[serde(default)]
   pub examples: Vec<Cirru>,
@@ -987,19 +998,23 @@ impl TryFrom<Edn> for NsEntry {
 
 impl From<NsEntry> for Edn {
   fn from(data: NsEntry) -> Self {
-    Edn::struct_from_pairs("NsEntry", &[("doc".into(), data.doc.into()), ("code".into(), data.code.into())])
+    let mut pairs = Vec::with_capacity(2);
+    if !data.doc.is_empty() {
+      pairs.push(("doc".into(), data.doc.into()));
+    }
+    pairs.push(("code".into(), data.code.into()));
+    Edn::struct_from_pairs("NsEntry", &pairs)
   }
 }
 
 impl From<&NsEntry> for Edn {
   fn from(data: &NsEntry) -> Self {
-    Edn::struct_from_pairs(
-      "NsEntry",
-      &[
-        ("doc".into(), data.doc.to_owned().into()),
-        ("code".into(), data.code.to_owned().into()),
-      ],
-    )
+    let mut pairs = Vec::with_capacity(2);
+    if !data.doc.is_empty() {
+      pairs.push(("doc".into(), data.doc.to_owned().into()));
+    }
+    pairs.push(("code".into(), data.code.to_owned().into()));
+    Edn::struct_from_pairs("NsEntry", &pairs)
   }
 }
 
@@ -1476,24 +1491,24 @@ fn normalize_type_edn(edn: &Edn) -> Edn {
 
 fn code_entry_edn_pairs(data: &CodeEntry) -> Vec<(EdnTag, Edn)> {
   let schema = normalize_schema_for_code(&data.code, &data.schema);
-  let mut pairs = vec![
-    ("doc".into(), data.doc.to_owned().into()),
-    ("examples".into(), data.examples.to_owned().into()),
-    ("code".into(), data.code.to_owned().into()),
-  ];
+  let mut pairs = Vec::new();
+  if !data.doc.is_empty() {
+    pairs.push(("doc".into(), data.doc.to_owned().into()));
+  }
+  if !data.examples.is_empty() {
+    pairs.push(("examples".into(), data.examples.to_owned().into()));
+  }
+  if !data.tags.is_empty() {
+    pairs.push(("tags".into(), tags_to_edn(&data.tags)));
+  }
+  if !data.tests.is_empty() {
+    pairs.push(("tests".into(), Edn::List(EdnListView(data.tests.iter().map(Edn::from).collect()))));
+  }
+  pairs.push(("code".into(), data.code.to_owned().into()));
   // Absence is an inference hole, not an explicit open boundary. Preserve
   // that distinction through every structural edit and format round trip.
   if !schema_annotation_is_missing(&schema) {
     pairs.push(("schema".into(), schema_annotation_to_storage_edn(schema.as_ref())));
-  }
-  if !data.tests.is_empty() {
-    pairs.insert(
-      2,
-      ("tests".into(), Edn::List(EdnListView(data.tests.iter().map(Edn::from).collect()))),
-    );
-  }
-  if !data.tags.is_empty() {
-    pairs.insert(2, ("tags".into(), tags_to_edn(&data.tags)));
   }
   if let Some(ffi) = &data.ffi {
     pairs.push(("ffi".into(), ffi.clone()));
@@ -1624,6 +1639,7 @@ impl From<&TestEntry> for Edn {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeEntry {
+  #[serde(default)]
   pub doc: String,
   #[serde(default)]
   pub examples: Vec<Cirru>,

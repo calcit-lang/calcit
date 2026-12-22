@@ -1514,13 +1514,19 @@ pub fn render_snapshot_content(snapshot: &Snapshot) -> Result<String, String> {
     entry_map.insert_key("mode", Edn::tag(v.mode.as_str()));
     entry_map.insert_key("init-fn", Edn::Symbol(v.init_fn.as_str().into()));
     entry_map.insert_key("reload-fn", Edn::Symbol(v.reload_fn.as_str().into()));
-    entry_map.insert_key("description", Edn::Str(v.description.as_str().into()));
+    if !v.description.is_empty() {
+      entry_map.insert_key("description", Edn::Str(v.description.as_str().into()));
+    }
     entry_map.insert_key(
       "modules",
       Edn::from(v.modules.iter().map(|s| Edn::Str(s.as_str().into())).collect::<Vec<_>>()),
     );
-    entry_map.insert_key("type-slots", type_slots_to_edn(&v.type_slots));
-    entry_map.insert_key("feature-policy", feature_policy_to_edn(&v.feature_policy));
+    if !v.type_slots.is_empty() {
+      entry_map.insert_key("type-slots", type_slots_to_edn(&v.type_slots));
+    }
+    if !v.feature_policy.is_empty() {
+      entry_map.insert_key("feature-policy", feature_policy_to_edn(&v.feature_policy));
+    }
     if let Some(target) = v.target {
       entry_map.insert_key("target", Edn::tag(target.as_str()));
     }
@@ -1632,4 +1638,245 @@ pub fn save_snapshot_to_file<P: AsRef<Path>>(snapshot_path: P, snapshot: &Snapsh
   let content = render_snapshot_content(snapshot)?;
 
   crate::util::atomic_write::write_snapshot(snapshot_path, content.as_bytes())
+}
+
+/// Returns true when a `defimpl` storage key is a legacy opaque/generated identifier
+/// (such as `'%A`, `'%r`, or synthetic `__defimpl_*` keys) rather than a semantic name.
+pub fn is_opaque_defimpl_key(key: &str) -> bool {
+  (key.starts_with('%') && !key.contains(':')) || key.starts_with("__defimpl_")
+}
+
+fn is_defimpl_symbol_leaf(value: &str) -> bool {
+  !value.is_empty()
+    && !value.starts_with(':')
+    && !value.starts_with('|')
+    && !value.starts_with('"')
+    && !value.chars().any(char::is_whitespace)
+}
+
+/// Extract `(receiver_type, trait_name)` symbol text from a `defimpl <Type> <Trait> ...` form.
+pub fn defimpl_type_and_trait_symbols(code: &Cirru) -> Option<(&str, &str)> {
+  let Cirru::List(items) = code else {
+    return None;
+  };
+  let Some(Cirru::Leaf(head)) = items.first() else {
+    return None;
+  };
+  if head.as_ref() != "defimpl" && !head.ends_with("/defimpl") {
+    return None;
+  }
+  let (Some(Cirru::Leaf(raw_type)), Some(Cirru::Leaf(raw_trait))) = (items.get(1), items.get(2)) else {
+    return None;
+  };
+  if !is_defimpl_symbol_leaf(raw_type) || !is_defimpl_symbol_leaf(raw_trait) {
+    return None;
+  }
+  Some((raw_type.as_ref(), raw_trait.as_ref()))
+}
+
+fn local_symbol_segment(symbol: &str) -> &str {
+  symbol.rsplit_once('/').map_or(symbol, |(_, local)| local)
+}
+
+fn sanitize_defimpl_symbol_segment(symbol: &str) -> String {
+  symbol.replace('/', ".")
+}
+
+fn defimpl_candidate_keys(raw_type: &str, raw_trait: &str) -> (String, String) {
+  let primary = format!("{}:{}", local_symbol_segment(raw_type), local_symbol_segment(raw_trait));
+  let qualified = format!(
+    "{}:{}",
+    sanitize_defimpl_symbol_segment(raw_type),
+    sanitize_defimpl_symbol_segment(raw_trait)
+  );
+  (primary, qualified)
+}
+
+fn choose_available_defimpl_key(
+  defs: &HashMap<String, CodeEntry>,
+  current_key: Option<&str>,
+  raw_type: &str,
+  raw_trait: &str,
+  prefer_qualified: bool,
+) -> String {
+  let (primary, qualified) = defimpl_candidate_keys(raw_type, raw_trait);
+  let is_available = |candidate: &str| !defs.contains_key(candidate) || current_key == Some(candidate);
+
+  if !prefer_qualified && is_available(&primary) {
+    return primary;
+  }
+  if qualified != primary && is_available(&qualified) {
+    return qualified;
+  }
+  if is_available(&primary) {
+    return primary;
+  }
+
+  let base = if qualified != primary { qualified } else { primary };
+  for index in 2usize.. {
+    let candidate = format!("{base}-{index}");
+    if is_available(&candidate) {
+      return candidate;
+    }
+  }
+  unreachable!("usize range exhausted while disambiguating defimpl key")
+}
+
+/// Compute a deterministic, collision-free canonical key for a `defimpl <Type> <Trait>`
+/// entry within `defs`. Uses `TypeName:TraitName` when unoccupied, falling back to a
+/// qualified `ns.TypeName:ns.TraitName` form or numeric suffix on collision.
+pub fn canonical_defimpl_key_for_defs(
+  defs: &HashMap<String, CodeEntry>,
+  current_key: Option<&str>,
+  raw_type: &str,
+  raw_trait: &str,
+) -> String {
+  choose_available_defimpl_key(defs, current_key, raw_type, raw_trait, false)
+}
+
+fn cirru_contains_def_key_ref(node: &Cirru, target_ns: &str, key: &str, match_unqualified: bool) -> bool {
+  match node {
+    Cirru::Leaf(leaf) => {
+      let text = leaf.as_ref();
+      let bare = text.strip_prefix('@').unwrap_or(text);
+      if match_unqualified && bare == key {
+        return true;
+      }
+      if let Some((prefix, suffix)) = bare.rsplit_once('/')
+        && suffix == key
+        && (prefix == target_ns || !prefix.is_empty())
+      {
+        return true;
+      }
+      false
+    }
+    Cirru::List(items) => items
+      .iter()
+      .any(|item| cirru_contains_def_key_ref(item, target_ns, key, match_unqualified)),
+  }
+}
+
+/// Returns true when any other definition, namespace import, or entry in `snapshot`
+/// explicitly references `(target_ns, key)`. Canonicalizing a referenced key in place
+/// would break local or imported symbol resolution, so callers should retain it.
+pub fn snapshot_references_def_key(snapshot: &Snapshot, target_ns: &str, key: &str) -> bool {
+  let qualified = format!("{target_ns}/{key}");
+  if snapshot
+    .entries
+    .values()
+    .any(|entry| entry.init_fn == qualified || entry.reload_fn == qualified)
+  {
+    return true;
+  }
+  for (ns_name, file) in &snapshot.files {
+    // Check `:ns` forms (e.g. `:refer $ %A`) using unqualified matching as well.
+    if cirru_contains_def_key_ref(&file.ns.code, target_ns, key, true) {
+      return true;
+    }
+    let same_ns = ns_name == target_ns;
+    for (def_name, entry) in &file.defs {
+      if same_ns && def_name == key {
+        continue;
+      }
+      if cirru_contains_def_key_ref(&entry.code, target_ns, key, same_ns)
+        || entry
+          .examples
+          .iter()
+          .any(|ex| cirru_contains_def_key_ref(ex, target_ns, key, same_ns))
+        || entry
+          .tests
+          .iter()
+          .any(|test| cirru_contains_def_key_ref(&test.code, target_ns, key, same_ns))
+      {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+/// Canonicalize opaque `defimpl <Type> <Trait>` keys (such as `'%A`, `'%r`, or
+/// `__defimpl_*`) in every namespace of `snapshot` into deterministic `'TypeName:TraitName`
+/// keys with collision disambiguation. Keys explicitly referenced elsewhere in the snapshot
+/// are retained unchanged to preserve symbol resolution. Returns `(namespace, old_key, new_key)`
+/// for every renamed key.
+pub fn canonicalize_snapshot_defimpl_keys(snapshot: &mut Snapshot) -> Vec<(String, String, String)> {
+  struct DefimplCandidate {
+    old_key: String,
+    raw_type: String,
+    raw_trait: String,
+    primary: String,
+  }
+
+  let mut namespaces: Vec<String> = snapshot.files.keys().cloned().collect();
+  namespaces.sort();
+
+  let mut per_ns_candidates: Vec<(String, Vec<DefimplCandidate>)> = Vec::new();
+  for ns in &namespaces {
+    let file = &snapshot.files[ns];
+    // Do not rewrite namespaces that shadow `defimpl` with a local macro.
+    let shadows_defimpl = file
+      .defs
+      .get("defimpl")
+      .is_some_and(|entry| matches!(&entry.code, Cirru::List(items) if items.first().is_some_and(|head| head.eq_leaf("defmacro"))));
+    if shadows_defimpl {
+      continue;
+    }
+
+    let mut candidates: Vec<DefimplCandidate> = file
+      .defs
+      .iter()
+      .filter_map(|(key, entry)| {
+        if !is_opaque_defimpl_key(key) {
+          return None;
+        }
+        let (raw_type, raw_trait) = defimpl_type_and_trait_symbols(&entry.code)?;
+        if snapshot_references_def_key(snapshot, ns, key) {
+          return None;
+        }
+        let (primary, _) = defimpl_candidate_keys(raw_type, raw_trait);
+        Some(DefimplCandidate {
+          old_key: key.clone(),
+          raw_type: raw_type.to_owned(),
+          raw_trait: raw_trait.to_owned(),
+          primary,
+        })
+      })
+      .collect();
+    if candidates.is_empty() {
+      continue;
+    }
+
+    // Sort by original key for 100% deterministic assignment across HashMap runs.
+    candidates.sort_by(|a, b| a.old_key.cmp(&b.old_key));
+    per_ns_candidates.push((ns.clone(), candidates));
+  }
+
+  let mut renames = Vec::new();
+  for (ns, candidates) in per_ns_candidates {
+    let file = snapshot.files.get_mut(&ns).expect("namespace exists");
+    let mut primary_counts: HashMap<String, usize> = HashMap::new();
+    for candidate in &candidates {
+      *primary_counts.entry(candidate.primary.clone()).or_insert(0) += 1;
+    }
+
+    for candidate in candidates {
+      let prefer_qualified = primary_counts.get(&candidate.primary).copied().unwrap_or(0) > 1;
+      let new_key = choose_available_defimpl_key(
+        &file.defs,
+        Some(&candidate.old_key),
+        &candidate.raw_type,
+        &candidate.raw_trait,
+        prefer_qualified,
+      );
+      if new_key != candidate.old_key
+        && let Some(entry) = file.defs.remove(&candidate.old_key)
+      {
+        file.defs.insert(new_key.clone(), entry);
+        renames.push((ns.clone(), candidate.old_key, new_key));
+      }
+    }
+  }
+
+  renames
 }
