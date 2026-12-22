@@ -620,7 +620,7 @@ const runJs = async (tests) => {
     write_file: (path, content) => writeFileSync(path, content, "utf8"),
     read_bytes: (path) => new Uint8Array(readFileSync(path)),
     write_bytes: (path, bytes) => writeFileSync(path, bytes),
-    create_dir_all: (path) => { mkdirSync(path, { recursive: true }); },
+    create_dir_all: (path) => { if (path !== "") mkdirSync(path, { recursive: true }); },
     remove_file: (path) => unlinkSync(path),
     rename: (from, to) => renameSync(from, to),
     read_dir: (path, recursive) => readdirSync(path, { recursive: recursive === true }).map((item) => join(path, item)),

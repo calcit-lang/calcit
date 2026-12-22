@@ -12795,15 +12795,15 @@
             %{} 'TestEntry (:name |fs-path-parity-contract)
               :code $ quote $ do
                 let
-                    cargo $ fs:path |Cargo.toml
+                    fixture $ fs:path |tests/fixtures/read-dir/child.txt
                     missing $ fs:path |/calcit-result-contract-does-not-exist/file
                     missing-target $ fs:path |/calcit-result-contract-does-not-exist/renamed
-                    exists-yes $ .exists? cargo
+                    exists-yes $ .exists? fixture
                     exists-no $ .exists? missing
-                    bytes-ok $ .read-bytes cargo
+                    bytes-ok $ .read-bytes fixture
                     bytes-err $ .read-bytes missing
                     write-err $ .write-bytes! missing $ &buffer 1 2 3
-                    mkdir-err $ .create-dir-all! $ fs:path |/calcit-result-contract-does-not-exist/a/b
+                    mkdir-err $ .create-dir-all! $ fs:path |tests/fixtures/read-dir/child.txt/sub
                     rm-err $ .remove-file! missing
                     rename-err $ .rename! missing missing-target
                   assert-type exists-yes Bool

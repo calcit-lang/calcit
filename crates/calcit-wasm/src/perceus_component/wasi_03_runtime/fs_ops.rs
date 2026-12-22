@@ -360,7 +360,6 @@ impl ComponentModulePlan {
     let i = b.i32();
     let status = b.i32();
     let completed = b.i32();
-    let err_code = b.i32();
     let valid = b.i32();
 
     b.extend([
@@ -463,18 +462,12 @@ impl ComponentModulePlan {
       Instruction::LocalGet(result),
       Instruction::I32Load8U(mem_u8(0)),
       Instruction::If(BlockType::Empty),
-      // Err(error-code) at offset 4
-      Instruction::LocalGet(result),
-      Instruction::I32Load8U(mem_u8(4)),
-      Instruction::LocalSet(err_code),
+      // Err(error-code) at offset 4: free any `other(some(string))` payload.
     ]);
     self.emit_free_error_code_other(&mut b, result, 4);
     b.extend([
-      Instruction::LocalGet(err_code),
-      Instruction::I32Const(6), // error-code::exist
-      Instruction::I32Eq,
-      Instruction::If(BlockType::Empty),
-      // Existing path is OK only if it is a directory (`stat_at == 2`).
+      // Accept any failure if the target already exists as a directory (`stat_at == 2`),
+      // covering both `error-code::exist` and read-only preopen permission errors.
       Instruction::LocalGet(fd),
       Instruction::LocalGet(rel_ptr),
       Instruction::LocalGet(i),
@@ -482,10 +475,6 @@ impl ComponentModulePlan {
       Instruction::I32Const(2),
       Instruction::I32Ne,
       Instruction::If(BlockType::Empty),
-      Instruction::I32Const(0),
-      Instruction::LocalSet(valid),
-      Instruction::End,
-      Instruction::Else,
       Instruction::I32Const(0),
       Instruction::LocalSet(valid),
       Instruction::End,

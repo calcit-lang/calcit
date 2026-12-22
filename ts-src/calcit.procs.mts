@@ -2139,7 +2139,9 @@ export let _$n_fs_exists_$q_ = (path: string): boolean => {
 
 export let _$n_fs_create_dir_all = (resultType: CalcitEnumDef, path: string, hostError: string): CalcitEnumValue => {
   try {
-    requireSyncFileResult(get_file_injection("create_dir_all")(path), "create_dir_all");
+    if (path !== "") {
+      requireSyncFileResult(get_file_injection("create_dir_all")(path), "create_dir_all");
+    }
     return new CalcitEnumValue(newTag("ok"), [undefined], resultType);
   } catch (cause) {
     return new CalcitEnumValue(newTag("err"), [`${hostError}: ${cause instanceof Error ? cause.message : String(cause)}`], resultType);

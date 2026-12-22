@@ -5595,7 +5595,9 @@ function $fsExists(path) {
 
 function $fsCreateDirAll(path, hostError) {
   try {
-    $requireSyncFileResult($getFileInjection("create_dir_all")(path), "create_dir_all");
+    if (path !== "") {
+      $requireSyncFileResult($getFileInjection("create_dir_all")(path), "create_dir_all");
+    }
     return $ok(undefined);
   } catch (cause) {
     return $err(`${hostError}: ${cause instanceof Error ? cause.message : String(cause)}`);
