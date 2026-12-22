@@ -219,12 +219,37 @@ fn collect_check_md_module_paths_rejects_legacy_code_entries() {
 }
 
 #[test]
-fn load_entry_snapshot_for_check_md_reads_respo_project() {
-  let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../respo/respo/calcit.cirru");
-  if !entry.exists() {
-    return;
+fn load_entry_snapshot_for_check_md_reads_project_snapshot() {
+  struct RemoveTempDirOnDrop(std::path::PathBuf);
+  impl Drop for RemoveTempDirOnDrop {
+    fn drop(&mut self) {
+      let _ = fs::remove_dir_all(&self.0);
+    }
   }
-  let snapshot = load_entry_snapshot_for_check_md(entry.to_str().expect("entry path utf-8")).expect("load respo entry");
+
+  let root = unique_temp_dir("check-md-project-snapshot");
+  let _cleanup = RemoveTempDirOnDrop(root.clone());
+  let entry = root.join("calcit.cirru");
+  let content = r#"{} (:package |respo)
+  :about |
+  :entries $ {}
+    :default $ {} (:init-fn 'respo.core/main!) (:mode :js) (:reload-fn 'respo.core/reload!) (:target :browser)
+      :modules $ []
+  :files $ {}
+    |respo.core $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry
+          :code $ quote $ defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry
+        :code $ quote $ ns respo.core
+"#;
+  write_file(&entry, content);
+
+  let snapshot = load_entry_snapshot_for_check_md(entry.to_str().expect("entry path utf-8")).expect("load project entry");
   assert!(snapshot.files.contains_key("respo.core"));
 }
 
