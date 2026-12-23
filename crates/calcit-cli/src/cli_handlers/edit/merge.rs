@@ -1316,7 +1316,7 @@ pub(super) fn handle_merge(opts: &EditMergeCommand, snapshot_file: &str) -> Resu
 
   let result = merge_snapshots_ast(&base, &ours, &theirs)?;
   if result.conflicts.is_empty() {
-    let content = render_snapshot_content(&result.merged)?;
+    let content = snapshot::preserve_existing_shebang(&ours_path, render_snapshot_content(&result.merged)?);
     stage_atomic_file(Path::new(&output_path), content.as_bytes(), "merged Snapshot")?.commit()?;
     let report = MergeReport {
       ok: true,

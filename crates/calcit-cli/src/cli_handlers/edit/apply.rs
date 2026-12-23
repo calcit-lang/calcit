@@ -1430,7 +1430,11 @@ pub(crate) fn run_apply_batch(
   }
   let scoped_revision = Some(snapshot_scope::scoped_revision(&original_units, &touched));
 
-  let rendered_content = render_snapshot_content(&staged).map_err(|err| ApplyError::generic("E_APPLY_RENDER_ERROR", err))?;
+  let shebang = calcit_core::util::string::extract_shebang(&original_content);
+  let rendered_content = calcit_core::util::string::with_preserved_shebang(
+    shebang,
+    render_snapshot_content(&staged).map_err(|err| ApplyError::generic("E_APPLY_RENDER_ERROR", err))?,
+  );
   let new_revision = snapshot_content_revision(&rendered_content);
   let changed = original_content != rendered_content;
 

@@ -838,6 +838,29 @@ wasmtime run -S p3 -W component-model-async-stackful=y -W component-model-more-a
 
 `calcit wasm` 与 `calcit wasi --emit-core` 的 core module 导出 `__perceus_live_allocs`、`__perceus_total_allocs` 与 `__perceus_reuse_hits`，便于测试内存释放和原地复用。默认打包的 WASI Component 只向宿主提供 WIT world 的公开接口。
 
+## 脚本模式与静默运行（`--script` / `-q` / `--` / `init --script`）
+
+单文件 Snapshot 可作为可执行脚本直接运行，并保持完整的 `query` / `edit` / `tree` / `test` 结构化工具链支持：
+
+```bash
+# 生成带 shebang（#!/usr/bin/env -S calcit --script）与 +x 权限的紧凑 Snapshot 脚本
+calcit init --script hello.cirru
+
+# 直接执行，或显式以 --script 运行；脚本路径后的所有参数原样透传给 get-args
+./hello.cirru --foo bar -n 3 --help
+calcit --script hello.cirru --foo bar -n 3 --help
+
+# 普通直接运行模式下，用 -q/--quiet 抑制运行时 stderr 横幅，用 -- 透传后续参数给 get-args
+calcit -q calcit.cirru -- --foo bar
+```
+
+行为要点：
+
+- `-q` / `--quiet`：抑制运行时 stderr 横幅（`registered platform APIs`、`calcit version: ...`、`project module folder: ...`、`took ...ms: ...`），但保留真实错误、类型告警与脚本自身 `eprintln` 输出。
+- `--script`：面向 `#!/usr/bin/env -S calcit --script`；自动隐含 `--quiet`，并在遇到脚本 `<input>` 路径后立即停止解析 Calcit 选项，后续所有参数（含任意 `--flag`、`-n`、`--help`）原样传入 `get-args`。
+- `--` 透传：普通直接运行 `calcit [opts] [snapshot.cirru] -- <args...>` 时，`--` 之后的参数不经 Calcit 解析，原样传入 `get-args`；不使用 `--script` 且不带 `--` 时保持原有 `get-args` 兼容行为。
+- Shebang 与权限保留：所有 Snapshot 写回命令（`edit format`、`edit def`、`edit apply`、`edit rename`、`edit transaction`、`edit merge`、`tree`、`cursor`、`fix`）在覆写目标文件时都会保留首行 `#!...` shebang 与 Unix 可执行权限位（如 `0755`）。
+
 ## Markdown 代码块检查
 
 使用 `docs check-md` 验证 Markdown 文件中的 Cirru 代码块：

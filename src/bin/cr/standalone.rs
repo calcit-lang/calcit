@@ -144,6 +144,10 @@ pub(crate) fn try_run_standalone_command(
       cli_handlers::handle_ffi_command(ffi_cmd, &cli_args.input)?;
       return Ok(Some(()));
     }
+    Some(CalcitCommand::Init(init_cmd)) => {
+      cli_handlers::handle_init_command(init_cmd)?;
+      return Ok(Some(()));
+    }
     Some(CalcitCommand::Analyze(_)) if analyze_view.is_some() => match analyze_view.as_ref().expect("checked above") {
       AnalyzeView::Coverage(options) => {
         let (mut snapshot, input_cache) = if options.incremental {

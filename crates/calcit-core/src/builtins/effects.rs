@@ -156,11 +156,28 @@ pub fn get_env(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
 }
 
+static CLI_ARGS_OVERRIDE: RwLock<Option<Vec<std::ffi::OsString>>> = RwLock::new(None);
+
+/// Override the argument list returned by `get-args` (used by `--script` and `--` passthrough).
+/// Passing `None` restores the default `std::env::args_os()` behavior.
+pub fn set_cli_args_override(args: Option<Vec<std::ffi::OsString>>) {
+  let mut guard = CLI_ARGS_OVERRIDE.write().expect("CLI_ARGS_OVERRIDE lock should not be poisoned");
+  *guard = args;
+}
+
 pub fn get_args(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   if !xs.is_empty() {
     return CalcitErr::err_str(CalcitErrKind::Arity, format!("get-args expected no arguments, got {}", xs.len()));
   }
-  let args = env::args_os()
+  let raw_args: Vec<std::ffi::OsString> = {
+    let guard = CLI_ARGS_OVERRIDE.read().expect("CLI_ARGS_OVERRIDE lock should not be poisoned");
+    match guard.as_ref() {
+      Some(overridden) => overridden.clone(),
+      None => env::args_os().collect(),
+    }
+  };
+  let args = raw_args
+    .into_iter()
     .map(|arg| {
       arg
         .into_string()

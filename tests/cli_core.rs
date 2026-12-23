@@ -37,6 +37,8 @@ mod native_async_exit_cli;
 mod native_typed_ir_cli;
 #[path = "cli_core/query_refs_transitive_cli.rs"]
 mod query_refs_transitive_cli;
+#[path = "cli_core/script_mode_cli.rs"]
+mod script_mode_cli;
 #[path = "cli_core/test_backend_cli.rs"]
 mod test_backend_cli;
 #[cfg(feature = "wasm")]

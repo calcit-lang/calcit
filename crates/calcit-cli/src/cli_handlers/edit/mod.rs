@@ -433,7 +433,10 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
   };
 
   let original_content = fs::read_to_string(snapshot_file).map_err(|e| format!("Failed to read {snapshot_file}: {e}"))?;
-  let mut original_edn = cirru_edn::parse(&original_content).map_err(|e| format!("Failed to parse EDN: {e}"))?;
+  let shebang = calcit_core::util::string::extract_shebang(&original_content).map(str::to_owned);
+  let mut parse_source = original_content.clone();
+  strip_shebang(&mut parse_source);
+  let mut original_edn = cirru_edn::parse(&parse_source).map_err(|e| format!("Failed to parse EDN: {e}"))?;
   let dropped_fields = snapshot::drop_legacy_entry_fields(&mut original_edn, &opts.drop_legacy_entry_fields)?;
   let (mut snapshot, legacy_migration) =
     snapshot::load_snapshot_data_for_format(&original_edn, snapshot_file).map_err(|e| format!("Failed to load snapshot: {e}"))?;
@@ -452,7 +455,7 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
     .unwrap_or_else(|| Path::new("."));
   let module_folder = calcit_core::project_module_folder(base_dir);
   let pruned_deps_modules = calcit_core::prune_redundant_deps_modules(&mut snapshot, base_dir, &module_folder);
-  let formatted_content = render_snapshot_content(&snapshot)?;
+  let formatted_content = calcit_core::util::string::with_preserved_shebang(shebang.as_deref(), render_snapshot_content(&snapshot)?);
 
   let snapshot_changed = formatted_content != original_content;
   let staged_snapshot = if snapshot_changed {

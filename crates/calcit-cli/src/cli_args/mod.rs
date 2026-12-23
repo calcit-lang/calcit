@@ -109,6 +109,12 @@ pub struct ToplevelCalcit {
   /// print version only
   #[argh(switch, short = 'v')]
   pub version: bool,
+  /// suppress runtime startup and timing banners on stderr
+  #[argh(switch, short = 'q')]
+  pub quiet: bool,
+  /// run a Snapshot file as a standalone script: implies --quiet and passes all arguments after <input> verbatim to `get-args`
+  #[argh(switch)]
+  pub script: bool,
   /// print progress details and timing while loading and compiling
   #[argh(switch)]
   pub verbose: bool,
@@ -167,4 +173,6 @@ pub enum CalcitCommand {
   Config(ConfigCommand),
   /// inspect and export typed FFI interface contracts
   Ffi(FfiCommand),
+  /// initialize a new standalone Calcit Snapshot script or project file
+  Init(InitCommand),
 }

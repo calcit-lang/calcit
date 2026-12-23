@@ -360,7 +360,9 @@ pub(crate) fn recall_program(
       e.msg
     })?;
     let duration = Instant::now().duration_since(started_time);
-    eprintln!("{}{}", format!("took {}ms: ", duration.as_micros() as f64 / 1000.0).dimmed(), v);
+    if !calcit::quiet_tool_output() {
+      eprintln!("{}{}", format!("took {}ms: ", duration.as_micros() as f64 / 1000.0).dimmed(), v);
+    }
     Ok(())
   };
 

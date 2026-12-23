@@ -67,3 +67,20 @@ pub fn strip_shebang(content: &mut String) {
     *content = content.lines().skip(1).collect::<Vec<&str>>().join("\n")
   }
 }
+
+/// Extract the leading `#!...` shebang line (without trailing newline) if present.
+pub fn extract_shebang(content: &str) -> Option<&str> {
+  content
+    .lines()
+    .next()
+    .map(|line| line.trim_end_matches('\r'))
+    .filter(|line| line.starts_with("#!"))
+}
+
+/// Prepend an optional shebang line to rendered Snapshot content unless it already starts with `#!`.
+pub fn with_preserved_shebang(shebang: Option<&str>, content: String) -> String {
+  match shebang {
+    Some(line) if !content.starts_with("#!") => format!("{line}\n{content}"),
+    _ => content,
+  }
+}

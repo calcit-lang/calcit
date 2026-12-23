@@ -284,3 +284,21 @@ pub struct EvalCommand {
   #[argh(option)]
   pub dep: Vec<String>,
 }
+
+/// initialize a new standalone Calcit Snapshot script or project file
+#[derive(FromArgs, PartialEq, Debug, Clone)]
+#[argh(subcommand, name = "init")]
+pub struct InitCommand {
+  /// create an executable single-file Snapshot script with a `#!/usr/bin/env -S calcit --script` shebang
+  #[argh(switch)]
+  pub script: bool,
+  /// output Snapshot file path (defaults to `script.cirru` with `--script`, or `calcit.cirru`)
+  #[argh(positional)]
+  pub output: Option<String>,
+  /// package name for the generated Snapshot (defaults to `script` for `--script`, or `app`)
+  #[argh(option)]
+  pub package: Option<String>,
+  /// overwrite the output file if it already exists
+  #[argh(switch, short = 'f')]
+  pub force: bool,
+}
