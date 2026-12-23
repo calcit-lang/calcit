@@ -4,7 +4,7 @@ use argh::FromArgs;
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "analyze")]
-/// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify, typed-ir)
+/// analyze code structure, type-debt views, and helpers (call-graph, program-diff, api-diff, weak-types, check-examples, verify, typed-ir)
 pub struct AnalyzeCommand {
   #[argh(subcommand)]
   pub subcommand: AnalyzeSubcommand,
@@ -17,6 +17,8 @@ pub enum AnalyzeSubcommand {
   CallGraph(CallGraphCommand),
   /// compare current snapshot (or one definition) against a Git ref with structured tree diff
   ProgramDiff(ProgramDiffCommand),
+  /// classify public Snapshot contract changes into SemVer compatibility levels (breaking / additive / patch / none)
+  ApiDiff(ApiDiffCommand),
   /// check examples in namespace
   CheckExamples(CheckExamplesCommand),
   /// locate weakly-typed hotspots, type coverage, dynamic method dispatch, or deprecated calls (select with --only)
@@ -285,4 +287,19 @@ pub struct ProgramDiffCommand {
   /// exit with an error after printing when any definition schema widens a slot (whole Snapshot only; rejected with --def)
   #[argh(switch)]
   pub fail_on_widening: bool,
+}
+
+/// classify public Snapshot contract changes into SemVer compatibility levels (breaking / additive / patch / none)
+#[derive(FromArgs, PartialEq, Debug, Clone)]
+#[argh(subcommand, name = "api-diff")]
+pub struct ApiDiffCommand {
+  /// base (old) Snapshot file path to compare from
+  #[argh(positional)]
+  pub base_snapshot: String,
+  /// target (new) Snapshot file path to compare to (defaults to the main Snapshot input)
+  #[argh(positional)]
+  pub target_snapshot: Option<String>,
+  /// output format: human (default), edn (primary structured data), or json (interoperability)
+  #[argh(option, default = "String::from(\"human\")")]
+  pub format: String,
 }

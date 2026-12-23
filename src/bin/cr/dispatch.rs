@@ -293,6 +293,7 @@ fn run_loaded_task(
     match &analyze_cmd.subcommand {
       AnalyzeSubcommand::CallGraph(call_graph_options) => run_call_graph(entries, call_graph_options, snapshot),
       AnalyzeSubcommand::ProgramDiff(diff_options) => cli_handlers::handle_program_diff_command(diff_options, &cli_args.input),
+      AnalyzeSubcommand::ApiDiff(api_diff_options) => cli_handlers::handle_api_diff_command(api_diff_options, &cli_args.input),
       AnalyzeSubcommand::CheckExamples(check_options) => run_check_examples(
         &check_options.ns,
         check_options.definition.as_deref(),

@@ -1,3 +1,4 @@
+pub mod api_diff;
 pub mod call_graph_diff;
 pub mod call_tree;
 pub mod cli_args;

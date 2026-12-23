@@ -306,7 +306,7 @@ JSON 中 definition 和 match 都带 `source`、`origin`，并用 `node_kind: le
 
 CLI 入口按任务收敛：entry 语义验证使用 `--check-only`，只读事实使用 `query`/`analyze`，可证明的检测与改写统一使用 `fix` preview/apply，用户指定的结构修改使用 `edit`/`tree`/`cursor`。完整边界见 `calcit docs read workflow-entrypoints.md --full`。多个 named entry 需要重复执行严格静态门禁时，可在 Snapshot `:verification` 中声明 profile 并运行 `calcit calcit.cirru analyze verify --profile <name> --format edn`（详见 `calcit docs read verification-profiles.md --full`）。
 
-同一个 Snapshot 的写命令串行执行（排他锁最多等待 5 秒），提交前再次校验读取 revision；并行请使用独立 Snapshot/worktree。升级 PR 中出现大段 `calcit.cirru` 文本变化时，先运行 `calcit calcit.cirru analyze program-diff <base-ref> --format edn`，核对 `:classification`、`:semantic-review-required` 与 `:schema-widening`。
+同一个 Snapshot 的写命令串行执行（排他锁最多等待 5 秒），提交前再次校验读取 revision；并行请使用独立 Snapshot/worktree。升级 PR 中出现大段 `calcit.cirru` 文本变化时，先运行 `calcit calcit.cirru analyze program-diff <base-ref> --format edn`，核对 `:classification`、`:semantic-review-required` 与 `:schema-widening`。发布或评估公共 API 兼容性时，运行 `calcit analyze api-diff <base-snapshot> [target-snapshot] --format edn` 获取 SemVer 级别（`breaking` / `additive` / `patch` / `none`）与 `recommended-bump` / `pre-1-0-bump`。
 
 ### 项目升级入口
 

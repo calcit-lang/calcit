@@ -596,6 +596,10 @@ fn render_analyze_explanation(cmd: &AnalyzeCommand) -> Option<String> {
       desc
     }
     AnalyzeSubcommand::ProgramDiff(opts) => format!("compares AST structure since `{}`", opts.git_ref),
+    AnalyzeSubcommand::ApiDiff(opts) => match &opts.target_snapshot {
+      Some(target) => format!("classifies public API SemVer diff from `{}` to `{target}`", opts.base_snapshot),
+      None => format!("classifies public API SemVer diff against base `{}`", opts.base_snapshot),
+    },
     AnalyzeSubcommand::CheckExamples(opts) => match &opts.definition {
       Some(definition) => format!("validates code examples for `{}/{definition}`", opts.ns),
       None => format!("validates all code examples in namespace `{}`", opts.ns),
@@ -886,6 +890,12 @@ fn push_analyze(tokens: &mut Vec<String>, cmd: &AnalyzeCommand) {
       pos "git-ref" => &opts.git_ref,
       opt "base" => opts.base.as_deref(); default "working-tree",
       opt "def" => opts.def.as_deref(); default "none",
+      value "format" => &opts.format; default "human"
+    ),
+    AnalyzeSubcommand::ApiDiff(opts) => echo_items!(
+      tokens,
+      pos "base-snapshot" => &opts.base_snapshot,
+      opt "target-snapshot" => opts.target_snapshot.as_deref(); default "default-snapshot",
       value "format" => &opts.format; default "human"
     ),
     AnalyzeSubcommand::CheckExamples(opts) => echo_items!(
@@ -1276,6 +1286,7 @@ fn analyze_name(subcommand: &AnalyzeSubcommand) -> &'static str {
   match subcommand {
     AnalyzeSubcommand::CallGraph(_) => "call-graph",
     AnalyzeSubcommand::ProgramDiff(_) => "program-diff",
+    AnalyzeSubcommand::ApiDiff(_) => "api-diff",
     AnalyzeSubcommand::CheckExamples(_) => "check-examples",
     AnalyzeSubcommand::WeakTypes(_) => "weak-types",
     AnalyzeSubcommand::Verify(_) => "verify",

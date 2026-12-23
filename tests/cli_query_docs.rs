@@ -1,3 +1,5 @@
+#[path = "cli_query_docs/api_diff_cli.rs"]
+mod api_diff_cli;
 #[path = "cli_query_docs/docs_check_md_target_cli.rs"]
 mod docs_check_md_target_cli;
 #[path = "cli_query_docs/docs_embedded_offline_cli.rs"]
