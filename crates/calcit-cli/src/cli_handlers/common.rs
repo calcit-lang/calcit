@@ -530,10 +530,16 @@ pub fn read_code_input(file: &Option<String>, code: &Option<String>) -> Result<O
     }
     Ok(Some(s.trim().to_string()))
   } else {
-    // Fallback to reading from stdin if no source is specified
+    // Fallback to reading from stdin only when stdin is piped/redirected (not an interactive TTY),
+    // so commands with optional code input (such as `edit add-ns`) never hang waiting for EOF
+    // and commands requiring code input fail fast with a clear guidance message.
+    use std::io::IsTerminal;
+    let mut stdin = std::io::stdin();
+    if stdin.is_terminal() {
+      return Ok(None);
+    }
     let mut buf = String::new();
-    let bytes_read =
-      std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).map_err(|e| format!("Failed to read from stdin: {e}"))?;
+    let bytes_read = std::io::Read::read_to_string(&mut stdin, &mut buf).map_err(|e| format!("Failed to read from stdin: {e}"))?;
     if bytes_read == 0 {
       Ok(None)
     } else {
