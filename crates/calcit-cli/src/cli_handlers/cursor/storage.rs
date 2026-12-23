@@ -419,7 +419,7 @@ pub(super) fn stage_cursor_document(snapshot_file: &str, document: &CursorDocume
 }
 
 pub(super) fn stage_snapshot(snapshot_file: &str, value: &snapshot::Snapshot) -> Result<StagedFile, String> {
-  let content = snapshot::render_snapshot_content(value)?;
+  let content = snapshot::preserve_existing_shebang(Path::new(snapshot_file), snapshot::render_snapshot_content(value)?);
   stage_atomic_file(Path::new(snapshot_file), content.as_bytes(), "snapshot")
 }
 

@@ -1634,10 +1634,29 @@ pub(super) fn normalize_pipe_prefixed_leaf(node: Cirru) -> Cirru {
   }
 }
 
+/// Preserve any existing `#!...` shebang line from `snapshot_path` when writing rendered content.
+pub fn preserve_existing_shebang<P: AsRef<Path>>(snapshot_path: P, rendered: String) -> String {
+  if rendered.starts_with("#!") {
+    return rendered;
+  }
+  let Ok(file) = std::fs::File::open(snapshot_path.as_ref()) else {
+    return rendered;
+  };
+  let mut reader = std::io::BufReader::new(file);
+  let mut first_line = String::new();
+  if std::io::BufRead::read_line(&mut reader, &mut first_line).is_ok() {
+    let trimmed = first_line.trim_end_matches(['\r', '\n']);
+    if trimmed.starts_with("#!") {
+      return format!("{trimmed}\n{rendered}");
+    }
+  }
+  rendered
+}
+
 /// Save snapshot to a runtime snapshot file such as `calcit.cirru`
 /// This is a shared utility function used by CLI edit commands
 pub fn save_snapshot_to_file<P: AsRef<Path>>(snapshot_path: P, snapshot: &Snapshot) -> Result<(), String> {
-  let content = render_snapshot_content(snapshot)?;
+  let content = preserve_existing_shebang(&snapshot_path, render_snapshot_content(snapshot)?);
 
   crate::util::atomic_write::write_snapshot(snapshot_path, content.as_bytes())
 }

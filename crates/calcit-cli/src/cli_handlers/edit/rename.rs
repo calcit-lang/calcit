@@ -1689,8 +1689,11 @@ pub(crate) fn run_semantic_rename(opts: &EditRenameCommand, snapshot_file: &str)
   let scoped_revision = Some(snapshot_scope::scoped_revision(&original_units, &touched));
   let touched_definitions: Vec<String> = touched.iter().filter_map(|u| u.strip_prefix("def:").map(str::to_owned)).collect();
 
-  let rendered_content =
-    render_snapshot_content(&staged).map_err(|err| RenameError::with_code("E_APPLY_RENDER_ERROR", Some(from_label.clone()), err))?;
+  let shebang = calcit_core::util::string::extract_shebang(&original_content);
+  let rendered_content = calcit_core::util::string::with_preserved_shebang(
+    shebang,
+    render_snapshot_content(&staged).map_err(|err| RenameError::with_code("E_APPLY_RENDER_ERROR", Some(from_label.clone()), err))?,
+  );
   let new_revision = snapshot_content_revision(&rendered_content);
   let changed = original_content != rendered_content;
 

@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::time::Instant;
 
+use argh::FromArgs;
 use calcit::calcit::LocatedWarning;
 use calcit::call_stack::CallStackList;
 use calcit::cli_args::{AnalyzeSubcommand, CalcitCommand, ToplevelCalcit};
@@ -330,10 +332,131 @@ fn run_loaded_task(
         if is_eval_mode {
           // eval explicitly queries a value; preserve its existing result output.
           println!("{}{}", timing.dimmed(), v);
-        } else {
+        } else if !calcit::quiet_tool_output() {
           eprintln!("{}{}", timing.dimmed(), v);
         }
       })
+  }
+}
+
+fn is_toplevel_value_option(arg: &str) -> bool {
+  matches!(
+    arg,
+    "--ns"
+      | "--format"
+      | "--emit-path"
+      | "--init-fn"
+      | "--reload-fn"
+      | "--entry"
+      | "--watch-dir"
+      | "--timeout"
+      | "--tips-level"
+      | "--cursor-after"
+  )
+}
+
+fn is_known_subcommand(arg: &str) -> bool {
+  matches!(
+    arg,
+    "js"
+      | "wasm"
+      | "wasi"
+      | "ir"
+      | "eval"
+      | "test"
+      | "fix"
+      | "analyze"
+      | "query"
+      | "docs"
+      | "cirru"
+      | "edit"
+      | "tree"
+      | "cursor"
+      | "config"
+      | "ffi"
+      | "init"
+  )
+}
+
+/// Split process `argv[1..]` into `(calcit_args, script_args_override)`.
+///
+/// - When `--script` appears in top-level options, scanning stops at the first
+///   positional `<input>` file path; all arguments after `<input>` are returned
+///   verbatim in `Some(script_args)` without being parsed by `argh`.
+/// - When `--` appears in top-level direct-run position before any subcommand,
+///   everything before `--` is parsed by `argh` and everything after `--` is
+///   returned verbatim in `Some(script_args)`.
+/// - Otherwise, returns `(args, None)` so `get-args` keeps its default
+///   `std::env::args_os()` behavior and subcommand `--` separators remain intact.
+pub(crate) fn split_cli_and_script_args(args: &[OsString]) -> (Vec<OsString>, Option<Vec<OsString>>) {
+  let mut script_mode = false;
+  let mut seen_input = false;
+  let mut expect_value = false;
+
+  for (idx, arg) in args.iter().enumerate() {
+    let text = arg.to_str();
+    if expect_value {
+      expect_value = false;
+      continue;
+    }
+    if text == Some("--") {
+      if script_mode && !seen_input {
+        if idx + 1 < args.len() {
+          return (args[..=idx + 1].to_vec(), Some(args[idx + 2..].to_vec()));
+        }
+        return (args[..idx].to_vec(), Some(Vec::new()));
+      }
+      return (args[..idx].to_vec(), Some(args[idx + 1..].to_vec()));
+    }
+    if text == Some("--script") {
+      script_mode = true;
+      continue;
+    }
+    if text.is_some_and(is_toplevel_value_option) {
+      expect_value = true;
+      continue;
+    }
+    if text.is_some_and(|value| value.starts_with('-')) {
+      continue;
+    }
+    if script_mode {
+      return (args[..=idx].to_vec(), Some(args[idx + 1..].to_vec()));
+    }
+    if text.is_some_and(is_known_subcommand) {
+      return (args.to_vec(), None);
+    }
+    if !seen_input {
+      seen_input = true;
+    }
+  }
+
+  if script_mode {
+    (args.to_vec(), Some(Vec::new()))
+  } else {
+    (args.to_vec(), None)
+  }
+}
+
+fn parse_toplevel_args(program_name: &str, calcit_args: &[OsString]) -> Result<ToplevelCalcit, String> {
+  let arg_strings = calcit_args
+    .iter()
+    .map(|arg| {
+      arg
+        .to_str()
+        .ok_or_else(|| format!("Invalid utf8 CLI argument: {}", arg.to_string_lossy()))
+    })
+    .collect::<Result<Vec<_>, _>>()?;
+  match ToplevelCalcit::from_args(&[program_name], &arg_strings) {
+    Ok(parsed) => Ok(parsed),
+    Err(early_exit) => {
+      if early_exit.status.is_ok() {
+        print!("{}", early_exit.output);
+        std::process::exit(0);
+      } else {
+        eprint!("{}", early_exit.output);
+        std::process::exit(1);
+      }
+    }
   }
 }
 
@@ -342,20 +465,31 @@ pub(crate) fn run_cli() -> Result<(), String> {
   calcit_cli::set_embedded_guide_docs(embedded_docs::EMBEDDED_DOCS);
   // deep non-tail recursion should surface as a Calcit error, not a native stack overflow abort
   calcit::runner::arm_stack_guard(CLI_STACK_SIZE);
-  // `args_os` never panics; a non-UTF-8 argument is still reported by argh below.
-  let raw_args = std::env::args_os()
+  // `args_os` never panics; non-UTF-8 Calcit flags are reported cleanly below,
+  // while script arguments after `--script <input>` or `--` preserve raw OsStrings for `get-args`.
+  let raw_os_args: Vec<OsString> = std::env::args_os().collect();
+  let program_name = raw_os_args
+    .first()
     .map(|arg| arg.to_string_lossy().into_owned())
-    .collect::<Vec<_>>();
+    .unwrap_or_else(|| "calcit".to_owned());
+  let (calcit_os_args, script_args) = split_cli_and_script_args(raw_os_args.get(1..).unwrap_or(&[]));
+  let mut raw_args = Vec::with_capacity(calcit_os_args.len() + 1);
+  raw_args.push(program_name.clone());
+  raw_args.extend(calcit_os_args.iter().map(|arg| arg.to_string_lossy().into_owned()));
   if let Some(error) = cli_handlers::removed_command_error(&raw_args) {
     return Err(error);
   }
-  let mut cli_args: ToplevelCalcit = argh::from_env();
+  let mut cli_args = parse_toplevel_args(&program_name, &calcit_os_args)?;
+  builtins::effects::set_cli_args_override(script_args);
   let active_input = match &cli_args.subcommand {
     Some(CalcitCommand::EmitWasm(command)) => command.input.as_deref().unwrap_or(&cli_args.input),
     Some(CalcitCommand::EmitWasi(command)) => command.input.as_deref().unwrap_or(&cli_args.input),
+    Some(CalcitCommand::Init(command)) => command.output.as_deref().unwrap_or(&cli_args.input),
     _ => &cli_args.input,
   };
-  cli_handlers::warn_on_global_temp_snapshot_path(active_input);
+  if !(cli_args.quiet || cli_args.script) {
+    cli_handlers::warn_on_global_temp_snapshot_path(active_input);
+  }
   calcit::project_state::set_active_project_directory_from_snapshot(active_input);
 
   cli_handlers::set_cursor_after_mode(&cli_args.cursor_after)?;
@@ -396,10 +530,16 @@ pub(crate) fn run_cli() -> Result<(), String> {
   // compilation; reset clears any entries from earlier in-process runs.
   runner::macro_cache::reset(true);
 
+  if cli_args.quiet || cli_args.script {
+    cli_handlers::suppress_command_guidance();
+    calcit::set_quiet_tool_output(true);
+  }
   if cli_handlers::should_echo_command(&cli_args) {
     cli_handlers::suppress_command_guidance();
     calcit::set_quiet_tool_output(true);
-    cli_handlers::print_command_echo(&cli_args);
+    if !cli_args.quiet {
+      cli_handlers::print_command_echo(&cli_args);
+    }
   }
   if cli_args.check_only && (keep_going || public_check_scope) {
     cli_handlers::suppress_command_guidance();

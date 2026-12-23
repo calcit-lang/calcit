@@ -244,7 +244,10 @@ where
   let staged_content = if unchanged_namespace_views {
     original_content.clone()
   } else {
-    let rendered_content = render_snapshot_content(&staged_snapshot)?;
+    let rendered_content = calcit_core::util::string::with_preserved_shebang(
+      calcit_core::util::string::extract_shebang(&original_content),
+      render_snapshot_content(&staged_snapshot)?,
+    );
     if preserve_untouched_schemas
       && !operations.iter().any(|operation| {
         operation.first().is_some_and(|group| group == "edit") && operation.get(1).is_some_and(|name| name == "format")

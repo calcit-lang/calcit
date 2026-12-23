@@ -208,7 +208,10 @@ fn apply_scaffold(
     file.defs.insert(definition.to_owned(), scaffold_entry(id, definition, spec)?);
   }
 
-  let staged_content = render_snapshot_content(&staged_snapshot)?;
+  let staged_content = calcit_core::util::string::with_preserved_shebang(
+    calcit_core::util::string::extract_shebang(original_content),
+    render_snapshot_content(&staged_snapshot)?,
+  );
   let changed = staged_content != original_content;
   let new_snapshot_revision = content_revision(&staged_content);
   if !changed {

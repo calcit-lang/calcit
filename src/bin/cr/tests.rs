@@ -1906,3 +1906,54 @@ fn expect_trap_tests_pass_on_matching_trap_and_fail_on_normal_return_or_mismatch
   )
   .expect_err("expect-trap should still fail on compile/preprocess errors");
 }
+
+#[test]
+fn split_cli_and_script_args_handles_script_mode_dash_dash_and_subcommands() {
+  use std::ffi::OsString;
+
+  let to_os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
+
+  assert_eq!(
+    dispatch::split_cli_and_script_args(&to_os(&["--script", "foo.cirru", "--foo", "bar", "-n", "3", "--help"])),
+    (
+      to_os(&["--script", "foo.cirru"]),
+      Some(to_os(&["--foo", "bar", "-n", "3", "--help"])),
+    )
+  );
+
+  assert_eq!(
+    dispatch::split_cli_and_script_args(&to_os(&["--script", "--entry", "cli", "foo.cirru", "--help"])),
+    (to_os(&["--script", "--entry", "cli", "foo.cirru"]), Some(to_os(&["--help"])),)
+  );
+
+  assert_eq!(
+    dispatch::split_cli_and_script_args(&to_os(&["--script", "foo.cirru"])),
+    (to_os(&["--script", "foo.cirru"]), Some(to_os(&[])))
+  );
+
+  assert_eq!(
+    dispatch::split_cli_and_script_args(&to_os(&["-q", "foo.cirru", "--", "--foo", "bar", "--help"])),
+    (to_os(&["-q", "foo.cirru"]), Some(to_os(&["--foo", "bar", "--help"])))
+  );
+
+  assert_eq!(
+    dispatch::split_cli_and_script_args(&to_os(&["--", "a", "b"])),
+    (to_os(&[]), Some(to_os(&["a", "b"])))
+  );
+
+  // Subcommand `--` must stay untouched for argh subcommand parsing.
+  assert_eq!(
+    dispatch::split_cli_and_script_args(&to_os(&["--tips-level", "none", "eval", "--", "-1"])),
+    (to_os(&["--tips-level", "none", "eval", "--", "-1"]), None)
+  );
+  assert_eq!(
+    dispatch::split_cli_and_script_args(&to_os(&["cirru", "parse-edn", "--", "-"])),
+    (to_os(&["cirru", "parse-edn", "--", "-"]), None)
+  );
+
+  // Plain direct run keeps default `get-args` behavior (`None` override).
+  assert_eq!(
+    dispatch::split_cli_and_script_args(&to_os(&["foo.cirru"])),
+    (to_os(&["foo.cirru"]), None)
+  );
+}

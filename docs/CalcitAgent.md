@@ -726,6 +726,8 @@ Option/Result、默认值或 FFI trust。`--summary-only` 仅用于看候选数�
 
 优先用 `--set-cursor` 避免手工转换语义路径与 tree path。
 
+需要创建或运行单文件可执行 Snapshot 脚本时，使用 `calcit init --script <file.cirru>`（生成带 `#!/usr/bin/env -S calcit --script` 与 `+x` 权限的紧凑 Snapshot），运行时可用 `--script` 或 `-q ... -- <args...>` 抑制运行时横幅并把参数原样透传给 `get-args`；所有 `edit`/`tree`/`fix` 写回均保留首行 `#!` 与可执行权限位。
+
 ## 7. 不知道时，通过 CLI 渐进查询
 
 不要在本页复制完整能力地图，也不要凭记忆猜低频参数。先看 live help，再从 scope → 文件 → section 逐层读取：
