@@ -32,11 +32,15 @@ const WASI = [
   /^tests\/fixtures\/def-value-schema\.cirru$/,
   /^scripts\/(run-core-tests|check-nil-predicate|check-wasi-number-text|test-published-wasi-http-business)\./,
 ];
-// Files that decide what the macOS and Ubuntu 22.04 no-WASM binaries link and how they start.
+// Files that decide what the Ubuntu 22.04 no-WASM binary links and how it starts.
 const PLATFORM = [
   ...CI, /^(crates\/[^/]+\/)?Cargo\.toml$/, /^Cargo\.lock$/, /^(crates\/calcit-core\/)?build\.rs$/, /^rust-toolchain/, /^\.cargo\//,
   /^src\/bin\/cr\.rs$/,
 ];
+// Files that configure the macOS LC_MAIN process-main stack linker flag (`-Wl,-stack_size`).
+// Scoped strictly to linker/toolchain configuration so routine version bumps and releases do
+// not block on GitHub-hosted macOS runner availability.
+const MACOS_STACK = [/^(crates\/[^/]+\/)?build\.rs$/, /^rust-toolchain/, /^\.cargo\//];
 // Path segments too generic to pick an integration test by name.
 const GENERIC_SEGMENTS = new Set(["src", "bin", "lib", "mod", "main", "cli", "cli_handlers", "common", "util", "tests", "fixtures"]);
 
@@ -53,7 +57,9 @@ const GENERIC_SEGMENTS = new Set(["src", "bin", "lib", "mod", "main", "cli", "cl
  * @param {Record<string, string>} [input.testSources] tests/<name>.rs source keyed by name
  */
 export function planRun({ event, ref, headRef = "", title = "", headMessage = "", versionBump = false, fullEvidence = false, changed, testSources = {} }) {
-  const full = (reason) => ({ mode: "full", reason, rust: true, rustTests: [], wasi: true, stream: true, platform: true });
+  const matches = (patterns) => Boolean(changed?.some((path) => patterns.some((pattern) => pattern.test(path))));
+  const macos = matches(MACOS_STACK);
+  const full = (reason) => ({ mode: "full", reason, rust: true, rustTests: [], wasi: true, stream: true, platform: true, macos });
   if (event === "workflow_dispatch") return full("manual run");
   if (event === "pull_request") {
     if (headRef.startsWith("release/")) return full(`release branch ${headRef}`);
@@ -68,9 +74,8 @@ export function planRun({ event, ref, headRef = "", title = "", headMessage = ""
   if (changed === null || changed === undefined) {
     // main push: whatever merged together must still build and pass the smoke.
     const reason = versionBump || RELEASE_TITLE.test(headMessage) ? "release commit on main, tree already passed a full run" : "main push";
-    return { mode: "light", reason, rust: true, rustTests: [], wasi: false, stream: false, platform: false };
+    return { mode: "light", reason, rust: true, rustTests: [], wasi: false, stream: false, platform: false, macos: false };
   }
-  const matches = (patterns) => changed.some((path) => patterns.some((pattern) => pattern.test(path)));
   const docsOnly = changed.length > 0 && changed.every((path) => DOCS_ONLY.some((pattern) => pattern.test(path)));
   return {
     mode: "light",
@@ -80,6 +85,7 @@ export function planRun({ event, ref, headRef = "", title = "", headMessage = ""
     wasi: matches(WASI),
     stream: matches([...CI, /^profiling\/wasi-http-stream\//, /^crates\/calcit-wasm\/src\/(?:perceus_(?:codegen|component)|wasm_cli)\.rs$/]),
     platform: matches(PLATFORM),
+    macos,
   };
 }
 
@@ -195,7 +201,7 @@ function main() {
   const out = {
     mode: plan.mode, full: String(plan.mode === "full"), rust: String(plan.rust),
     rust_integration: String(needsRustIntegration(plan)), wasi: String(plan.wasi), stream: String(plan.stream),
-    platform: String(plan.platform), rust_tests: plan.rustTests.map((name) => `--test ${name}`).join(" "), tree,
+    platform: String(plan.platform), macos: String(plan.macos), rust_tests: plan.rustTests.map((name) => `--test ${name}`).join(" "), tree,
     smoke_shard_count: String(smokeShards), smoke_shards: JSON.stringify([...Array(smokeShards).keys()]),
   };
   appendFileSync(env.GITHUB_OUTPUT, Object.entries(out).map(([key, value]) => `${key}=${value}\n`).join(""));
@@ -203,7 +209,8 @@ function main() {
     `### Test plan: ${plan.mode}\n\n${plan.reason}\n\n| job group | runs |\n|---|---|\n`
     + `| Rust tests | ${plan.rust ? (plan.mode === "full" ? "all" : `unit + ${plan.rustTests.length ? plan.rustTests.join(", ") : "no integration tests"}`) : "skipped"} |\n`
     + `| check-all | ${plan.mode === "full" ? "5 shards" : `smoke + touched steps in ${smokeShards} shard(s)`} |\n`
-    + `| WASI jobs | ${plan.wasi ? "yes" : "skipped"} |\n| macOS / no-WASM binaries | ${plan.platform ? "yes" : "skipped"} |\n`);
+    + `| WASI jobs | ${plan.wasi ? "yes" : "skipped"} |\n| no-WASM binary | ${plan.platform ? "yes" : "skipped"} |\n`
+    + `| macOS stack check | ${plan.macos ? "yes" : "skipped"} |\n`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) main();

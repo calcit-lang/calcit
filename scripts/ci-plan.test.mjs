@@ -21,8 +21,9 @@ test("release pull requests and manual runs are full", () => {
 
 test("main pushes are light unless a release commit lacks a full run for its tree", () => {
   const main = (headMessage, fullEvidence) => planRun({ event: "push", ref: "refs/heads/main", headMessage, fullEvidence, changed: null });
-  assert.deepEqual(main("fix: a (#1)", false), { mode: "light", reason: "main push", rust: true, rustTests: [], wasi: false, stream: false, platform: false });
+  assert.deepEqual(main("fix: a (#1)", false), { mode: "light", reason: "main push", rust: true, rustTests: [], wasi: false, stream: false, platform: false, macos: false });
   assert.equal(main("chore: release 0.36.0 (#2624)", false).mode, "full");
+  assert.equal(main("chore: release 0.36.0 (#2624)", false).macos, false);
   assert.equal(main("chore: release 0.36.0 (#2624)", true).mode, "light");
   const merged = (fullEvidence) => planRun({ event: "push", ref: "refs/heads/main", headMessage: "Merge pull request #9 from x/release/1.0.0", versionBump: true, fullEvidence, changed: null });
   assert.equal(merged(false).mode, "full");
@@ -34,7 +35,7 @@ test("light pull requests pick jobs by path", () => {
   assert.equal(docs.rust, false);
   assert.equal(docs.wasi, false);
   const core = pr(["crates/calcit-core/src/runner/preprocess.rs"], { testSources: sources });
-  assert.deepEqual([core.rust, core.wasi, core.platform], [true, false, false]);
+  assert.deepEqual([core.rust, core.wasi, core.platform, core.macos], [true, false, false, false]);
   assert.equal(pr(["crates/calcit-wasm/src/perceus_codegen.rs"]).wasi, true);
   assert.equal(pr(["wasm-runtime/http-outgoing/examples/verify.py"]).wasi, true);
   assert.equal(pr(["scripts/test-wasi-stdin.mjs"]).wasi, true);
@@ -42,9 +43,14 @@ test("light pull requests pick jobs by path", () => {
     assert.equal(pr([path]).wasi, true, path);
   }
   const workflow = pr([".github/workflows/test.yaml"]);
-  assert.deepEqual([workflow.wasi, workflow.platform], [true, true]);
+  assert.deepEqual([workflow.wasi, workflow.platform, workflow.macos], [true, true, false]);
   const deps = pr(["Cargo.lock"]);
-  assert.deepEqual([deps.wasi, deps.platform], [true, true]);
+  assert.deepEqual([deps.wasi, deps.platform, deps.macos], [true, true, false]);
+  for (const path of ["build.rs", "crates/calcit-core/build.rs", "rust-toolchain.toml", ".cargo/config.toml"]) {
+    assert.equal(pr([path]).macos, true, path);
+  }
+  assert.equal(pr(["Cargo.toml"], { headRef: "release/0.78.0" }).macos, false);
+  assert.equal(pr(["build.rs"], { headRef: "release/0.78.0" }).macos, true);
 });
 
 test("the streaming business replay runs for its inputs and full checks", () => {

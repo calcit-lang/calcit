@@ -44,6 +44,7 @@ jobs:
       wasi: ${{ steps.plan.outputs.wasi }}
       stream: ${{ steps.plan.outputs.stream }}
       platform: ${{ steps.plan.outputs.platform }}
+      macos: ${{ steps.plan.outputs.macos }}
       tree: ${{ steps.plan.outputs.tree }}
       smoke_shards: ${{ steps.plan.outputs.smoke_shards }}
       smoke_shard_count: ${{ steps.plan.outputs.smoke_shard_count }}
@@ -387,7 +388,7 @@ jobs:
 
   macos_main_thread:
     needs: plan
-    if: needs.plan.outputs.platform == 'true'
+    if: needs.plan.outputs.macos == 'true'
     name: macOS main-thread CLI
     runs-on: macos-15
     steps:
@@ -844,7 +845,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
-          echo "plan: full=${{ needs.plan.outputs.full }} rust=${{ needs.plan.outputs.rust }} rust_integration=${{ needs.plan.outputs.rust_integration }} wasi=${{ needs.plan.outputs.wasi }} platform=${{ needs.plan.outputs.platform }}"
+          echo "plan: full=${{ needs.plan.outputs.full }} rust=${{ needs.plan.outputs.rust }} rust_integration=${{ needs.plan.outputs.rust_integration }} wasi=${{ needs.plan.outputs.wasi }} platform=${{ needs.plan.outputs.platform }} macos=${{ needs.plan.outputs.macos }}"
           full="${{ needs.plan.outputs.full }}"
           expect() { # job, should-run
             local result
@@ -865,7 +866,7 @@ jobs:
           expect wasi_business_smoke "${{ needs.plan.outputs.wasi }}"
           expect wasi_stream_business "${{ needs.plan.outputs.stream }}"
           expect ubuntu_2204_no_wasm "${{ needs.plan.outputs.platform }}"
-          expect macos_main_thread "${{ needs.plan.outputs.platform }}"
+          expect macos_main_thread "${{ needs.plan.outputs.macos }}"
           expect lint_core_check_all "$full"
           if [[ "$full" == "true" ]]; then expect check_all_smoke false; else expect check_all_smoke true; fi
           mkdir -p target
