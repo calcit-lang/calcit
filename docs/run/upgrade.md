@@ -24,9 +24,14 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.78.0（开发中）：面向静态类型的 Schema 驱动 Cirru EDN 改造与 `format-cirru-edn-as`（#3790）
+## 0.78.0：面向静态类型的 Schema 驱动 Cirru EDN、`format-cirru-edn-as` 与 Snapshot 脚本模式
 
-面向静态类型与跨后端（Native / JS / WASM-WASI）一致的数据编解码，将 Cirru EDN 从动态时期的运行时内存转储契约升级为静态 Schema 驱动契约，并在读取侧保持最大化宽读兼容：
+升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.78.0`（npm 正式渠道 `latest`）。本版本完成面向静态类型的 Schema 驱动 Cirru EDN 编解码闭环（#3790），并补齐单文件 Snapshot 脚本运行模式与跨后端宿主原语（#3785–#3789）：
+
+- **Snapshot 脚本运行模式、模块缓存解析与跨后端宿主原语（#3785–#3789）**：
+  - 新增 `calcit --script <file.cirru> [-- args...]`、`-q` / `--quiet` 静默输出、`calcit init --script <file.cirru>` 脚手架，并在所有 Snapshot 编辑/格式化事务中保留顶层 `#!/usr/bin/env -S calcit --script` shebang。
+  - 独立 Snapshot 支持按同级或内联版本坐标直接解析 `~/.config/calcit/modules/` 全局模块缓存，同时修复传递依赖中 `./` 相对模块路径的 `base_dir` 回退。
+  - 新增 Native、JS 与 WASI 0.3 三端一致的脚本宿主原语：`cwd`、`env-map`、`stdin-tty?`、`stdout-tty?`、`read-stdin-line`。
 
 - **新增对称的编译期受检写出原语 `format-cirru-edn-as value TypeExpr`**：
   - 与 `try-parse-cirru-edn-as` 形成三端一致的单行静态 Cirru EDN 往返编解码对（无需经过 `Dynamic` 中转）：`defstruct` 写出为干净的 `{}` tag-keyed Map 并自动省略 `Option :none` 字段，`Option` 写出为 `nil` 或直写内层值，零载荷 `defenum` 写出为 `:variant`、带载荷写出为 `(:: :variant p0 ...)`，`Buffer` 写出为紧凑单叶子 `(buf cafe01)`，`EdnValue` 直接按纯 EDN 子树写出。
