@@ -57,6 +57,57 @@ pub(super) fn lambda_declared_signature(items: &crate::calcit::CalcitList) -> Op
   body_hint_signature(items.iter().skip(3))
 }
 
+/// Extract the source coordinate of a `(fn-type payload)` form in `current_ns/current_def`
+/// from its preprocessed `[HintFn, payload]` list.
+fn extract_hint_source_coord(hint: &crate::calcit::CalcitList, current_ns: &str, current_def: &str) -> Option<Vec<u16>> {
+  let payload = hint.get(1)?;
+  let payload_loc = match payload {
+    Calcit::List(inner) => super::super::derive_list_call_expr_location(inner).or_else(|| payload.get_location()),
+    _ => payload.get_location(),
+  }?;
+  if payload_loc.ns.as_ref() != current_ns || payload_loc.def.as_ref() != current_def || payload_loc.coord.is_empty() {
+    return None;
+  }
+  let mut coord = (*payload_loc.coord).clone();
+  coord.pop();
+  (!coord.is_empty()).then_some(coord)
+}
+
+/// True when `form` is a shorthand `fn-type Async` (only `:async`, no `Fn` signature fields).
+fn is_bare_async_hint(form: &Calcit) -> bool {
+  let Calcit::List(items) = form else {
+    return false;
+  };
+  let Some(payload) = items.get(1) else {
+    return false;
+  };
+  // Only map payloads (from `fn-type Async` desugaring to `({} (:async true))`) can be bare async hints.
+  matches!(payload, Calcit::List(_) | Calcit::Map(_))
+    && !CalcitTypeAnnotation::surrounding_fn_hint_declares(form, "args")
+    && !CalcitTypeAnnotation::surrounding_fn_hint_declares(form, "return")
+    && !CalcitTypeAnnotation::surrounding_fn_hint_declares(form, "rest")
+    && !CalcitTypeAnnotation::surrounding_fn_hint_declares(form, "features")
+    && CalcitTypeAnnotation::hint_form_marks_async(form)
+}
+
+/// Returns `(signature, source_hint_coord)` when `items` has an explicit source-written
+/// `fn-type` annotation (not compiler-generated and not bare `fn-type Async`).
+pub(super) fn lambda_explicit_fn_type(
+  items: &crate::calcit::CalcitList,
+  current_ns: &str,
+  current_def: &str,
+) -> Option<(Arc<CalcitFnTypeAnnotation>, Option<Vec<u16>>)> {
+  items.iter().skip(3).find_map(|item| match item {
+    Calcit::List(hint) => match hint.call_kind() {
+      CalcitCallKind::TypedFnHint(signature, false) if !is_bare_async_hint(item) => {
+        Some((signature.clone(), extract_hint_source_coord(hint, current_ns, current_def)))
+      }
+      _ => None,
+    },
+    _ => None,
+  })
+}
+
 /// Effects declared by a nested `defn`'s own `hint-fn`, if any.
 pub(super) fn lambda_declared_effects(items: &crate::calcit::CalcitList) -> HashSet<Effect> {
   lambda_declared_signature(items)

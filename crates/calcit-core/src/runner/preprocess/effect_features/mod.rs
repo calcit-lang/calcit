@@ -35,7 +35,7 @@ mod walker;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use crate::calcit::{Calcit, CalcitSyntax, LocatedWarning};
@@ -53,15 +53,26 @@ pub use policies::{
 
 use policies::declared_effects;
 
+/// Which editable (or non-editable) effect scope is currently being checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ScopeTarget {
+  /// The top-level definition's own schema scope.
+  Top,
+  /// A nested lambda with an explicit source-written `fn-type` at `coord` in `self.ns/self.def`.
+  LocalFnType(Vec<u16>),
+  /// A nested lambda with its own effect scope whose `fn-type` is not an editable source node.
+  UneditableLambda,
+}
+
 /// One function scope whose declared features are checked.
 struct Scope {
   owner: String,
   declared: HashSet<Effect>,
-  /// The definition's own scope, as opposed to a lambda with its own hint.
-  top: bool,
+  target: ScopeTarget,
 }
 
 type BoundCallbackEffects = HashMap<(Arc<str>, u16), Vec<(Effect, String)>>;
+type BoundCallbackCoords = HashMap<(Arc<str>, u16), Vec<Vec<u16>>>;
 
 /// Snapshot of lexical tracking state restored when leaving a scoped form
 /// (`CoreLet`, `Match`, or nested `Defn`).
@@ -69,7 +80,24 @@ struct LexicalSnapshot {
   local_refs: HashSet<(Arc<str>, u16)>,
   local_open_callback_slots: HashMap<(Arc<str>, u16), &'static [usize]>,
   local_callback_effects: BoundCallbackEffects,
+  local_callback_coords: BoundCallbackCoords,
   scope_types: super::ScopeTypes,
+}
+
+/// What a local `fn-type` lambda inside a definition needs, before solving
+/// to a fixpoint in `calcit fix --rule effect-features-v1`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalFnTypeEffectSummary {
+  pub state: bool,
+  pub io: bool,
+  pub declared_state: bool,
+  pub declared_io: bool,
+  pub deps: BTreeSet<(Arc<str>, Arc<str>)>,
+  pub local_deps: BTreeSet<Vec<u16>>,
+  /// When passed directly into a typed non-`:pass` callback slot (call argument or struct field),
+  /// whether that slot accepts `:state` / `:io`. `None` means no direct non-`:pass` restriction.
+  pub slot_allows_state: Option<bool>,
+  pub slot_allows_io: Option<bool>,
 }
 
 /// What a definition's own scope needs, before its schema is consulted:
@@ -81,6 +109,8 @@ pub struct EffectSummary {
   pub state: bool,
   pub io: bool,
   pub deps: BTreeSet<(Arc<str>, Arc<str>)>,
+  pub local_fn_types: BTreeMap<Vec<u16>, LocalFnTypeEffectSummary>,
+  pub local_deps: BTreeSet<Vec<u16>>,
 }
 
 /// Summaries keyed by `(namespace, definition)`.
@@ -111,6 +141,10 @@ struct Checker<'a> {
   local_open_callback_slots: HashMap<(Arc<str>, u16), &'static [usize]>,
   /// Effects carried by `let`- or `set!`-bound local callback values.
   local_callback_effects: BoundCallbackEffects,
+  /// Source `fn-type` coordinates of `let`- or `set!`-bound local callback values.
+  local_callback_coords: BoundCallbackCoords,
+  /// Non-`:pass` callback slot effect permissions `(allows_state, allows_io)` keyed by local `fn-type` coord.
+  slot_constraints: HashMap<Vec<u16>, (bool, bool)>,
   /// Static types active in the current lexical scope for method/trait lookup.
   scope_types: super::ScopeTypes,
   /// `(owner, effect)` pairs already reported, one diagnostic each.
@@ -141,6 +175,8 @@ impl<'a> Checker<'a> {
       local_refs: HashSet::new(),
       local_open_callback_slots: HashMap::new(),
       local_callback_effects: HashMap::new(),
+      local_callback_coords: HashMap::new(),
+      slot_constraints: HashMap::new(),
       scope_types,
       reported: HashSet::new(),
       dbg_reported: false,
@@ -160,6 +196,7 @@ impl<'a> Checker<'a> {
       local_refs: self.local_refs.clone(),
       local_open_callback_slots: self.local_open_callback_slots.clone(),
       local_callback_effects: self.local_callback_effects.clone(),
+      local_callback_coords: self.local_callback_coords.clone(),
       scope_types: self.scope_types.clone(),
     }
   }
@@ -168,6 +205,7 @@ impl<'a> Checker<'a> {
     self.local_refs = snapshot.local_refs;
     self.local_open_callback_slots = snapshot.local_open_callback_slots;
     self.local_callback_effects = snapshot.local_callback_effects;
+    self.local_callback_coords = snapshot.local_callback_coords;
     self.scope_types = snapshot.scope_types;
   }
 
@@ -175,6 +213,7 @@ impl<'a> Checker<'a> {
     self.local_refs.clone_from(&snapshot.local_refs);
     self.local_open_callback_slots.clone_from(&snapshot.local_open_callback_slots);
     self.local_callback_effects.clone_from(&snapshot.local_callback_effects);
+    self.local_callback_coords.clone_from(&snapshot.local_callback_coords);
     self.scope_types.clone_from(&snapshot.scope_types);
   }
 }
@@ -211,7 +250,7 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
     let scope = Scope {
       owner: format!("{ns}/{def}"),
       declared: HashSet::new(),
-      top: true,
+      target: ScopeTarget::Top,
     };
     checker.walk(resolved, &scope, None);
     return checker.advisories;
@@ -255,7 +294,7 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
   let scope = Scope {
     owner: format!("{ns}/{def}"),
     declared: signature.as_ref().map(|sig| declared_effects(&sig.features)).unwrap_or_default(),
-    top: true,
+    target: ScopeTarget::Top,
   };
   for item in items.iter().skip(3) {
     checker.walk(item, &scope, None);

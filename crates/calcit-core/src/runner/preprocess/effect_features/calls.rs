@@ -10,13 +10,111 @@ use crate::program;
 
 use super::callbacks::effective_local_type;
 use super::core_scan::{
-  body_hint_signature, core_def_effects, lambda_declared_effects, lambda_declared_signature, lookup_non_core_import_schema,
-  resolve_fn_in_ns, signature_slot_type,
+  body_hint_signature, core_def_effects, lambda_declared_effects, lambda_declared_signature, lambda_explicit_fn_type,
+  lookup_non_core_import_schema, resolve_fn_in_ns, signature_slot_type,
 };
 use super::policies::{Effect, declared_effects, is_pass_slot, proc_effect, registered_effect, schema_effects};
-use super::{Checker, Scope};
+use super::{Checker, Scope, ScopeTarget};
 
 impl Checker<'_> {
+  pub(super) fn record_local_dep(&mut self, scope: &Scope, coord: Vec<u16>) {
+    let Some(summary) = self.summary.as_mut() else {
+      return;
+    };
+    match &scope.target {
+      ScopeTarget::Top => {
+        summary.local_deps.insert(coord);
+      }
+      ScopeTarget::LocalFnType(outer_coord) => {
+        if outer_coord != &coord {
+          summary
+            .local_fn_types
+            .entry(outer_coord.clone())
+            .or_default()
+            .local_deps
+            .insert(coord);
+        }
+      }
+      ScopeTarget::UneditableLambda => {}
+    }
+  }
+
+  fn record_callback_slot_constraint(&mut self, expr: &Calcit, slot_type: &CalcitTypeAnnotation) {
+    let Calcit::List(items) = expr else {
+      return;
+    };
+    // Unwrap `(Some (fn ...))` / `(Option :some (fn ...))` passed to an `Option (Fn ...)` slot.
+    if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeNamedEnumNew)))
+      && matches!(items.get(2), Some(Calcit::Tag(tag)) if tag.ref_str() == "some")
+      && let Some(inner_expr) = items.get(3)
+    {
+      let qualified = super::super::resolve_namespace_type_refs_for_body(Arc::new(slot_type.clone()), self.ns);
+      let expanded = CalcitTypeAnnotation::expand_schema_alias(&qualified);
+      if let Some(payload_type) = expanded.option_payload() {
+        self.record_callback_slot_constraint(inner_expr, payload_type.as_ref());
+        return;
+      }
+    }
+    if !matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) {
+      return;
+    }
+    let Some((_, Some(coord))) = lambda_explicit_fn_type(items, self.ns, self.def) else {
+      return;
+    };
+    let slot_fn = resolve_fn_in_ns(self.ns, &Arc::new(slot_type.clone()));
+    let Some(slot_fn) = slot_fn else {
+      return;
+    };
+    if slot_fn.is_pass_callback() {
+      return;
+    }
+    let allows_state = slot_fn.features.iter().any(|tag| tag.ref_str() == "state");
+    let allows_io = slot_fn.features.iter().any(|tag| tag.ref_str() == "io");
+    self
+      .slot_constraints
+      .entry(coord.clone())
+      .and_modify(|(prev_state, prev_io)| {
+        *prev_state = *prev_state && allows_state;
+        *prev_io = *prev_io && allows_io;
+      })
+      .or_insert((allows_state, allows_io));
+    if let Some(summary) = self.summary.as_mut() {
+      let entry = summary.local_fn_types.entry(coord).or_default();
+      entry.slot_allows_state = Some(entry.slot_allows_state.map_or(allows_state, |prev| prev && allows_state));
+      entry.slot_allows_io = Some(entry.slot_allows_io.map_or(allows_io, |prev| prev && allows_io));
+    }
+  }
+
+  pub(super) fn record_struct_callback_slot_constraints(&mut self, items: &crate::calcit::CalcitList) {
+    if items.len() < 4 {
+      return;
+    }
+    let Some(proto_arg) = items.get(1) else {
+      return;
+    };
+    let Some(struct_value) = super::super::type_inference::resolve_struct_value(proto_arg, &self.scope_types) else {
+      return;
+    };
+    let pair_count = (items.len().saturating_sub(2)) / 2;
+    for idx in 0..pair_count {
+      let k_idx = idx * 2 + 2;
+      let v_idx = k_idx + 1;
+      let (Some(key), Some(value)) = (items.get(k_idx), items.get(v_idx)) else {
+        continue;
+      };
+      let field_name = match key {
+        Calcit::Tag(tag) => tag.ref_str(),
+        Calcit::Symbol { sym, .. } | Calcit::Str(sym) => sym.as_ref(),
+        _ => continue,
+      };
+      if let Some(pos) = struct_value.index_of(field_name)
+        && let Some(field_type) = struct_value.struct_ref.field_types.get(pos)
+      {
+        self.record_callback_slot_constraint(value, field_type.as_ref());
+      }
+    }
+  }
+
   pub(super) fn charge_primitive_effect(&mut self, scope: &Scope, effect: Effect, trigger: &str, near: Option<&NodeLocation>) {
     if effect == Effect::Io {
       self.note_ambient_io(scope, trigger, near);
@@ -39,6 +137,9 @@ impl Checker<'_> {
       // Calling an inline lambda uses the effects its own hint declares;
       // building one without calling it does not.
       Some(Calcit::List(callee)) if matches!(callee.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) => {
+        if let Some((_, Some(coord))) = lambda_explicit_fn_type(callee, self.ns, self.def) {
+          self.record_local_dep(scope, coord);
+        }
         for effect in lambda_declared_effects(callee) {
           self.require(
             scope,
@@ -61,6 +162,11 @@ impl Checker<'_> {
         self.collect_callback_effects(callee_expr, &self.local_callback_effects, &self.scope_types, &mut collected);
         for (effect, label) in collected {
           self.require(scope, effect, &format!("calls {label} that declares `:{}`", effect.feature()), near);
+        }
+        let mut coords = Vec::new();
+        self.collect_callback_coords(callee_expr, &self.local_callback_coords, &mut coords);
+        for coord in coords {
+          self.record_local_dep(scope, coord);
         }
       }
       _ => {}
@@ -170,6 +276,9 @@ impl Checker<'_> {
       }
       let slot = signature.and_then(|sig| signature_slot_type(sig, idx));
       if !slot.is_some_and(is_pass_slot) && !open_callback_slots.contains(&idx) {
+        if let Some(slot_type) = slot {
+          self.record_callback_slot_constraint(arg, slot_type);
+        }
         continue;
       }
       let mut collected = Vec::new();
@@ -184,6 +293,11 @@ impl Checker<'_> {
           ),
           near,
         );
+      }
+      let mut coords = Vec::new();
+      self.collect_callback_coords(arg, &self.local_callback_coords, &mut coords);
+      for coord in coords {
+        self.record_local_dep(scope, coord);
       }
     }
   }
@@ -318,11 +432,21 @@ impl Checker<'_> {
     let declared = if core {
       core_def_effects(def)
     } else {
-      if scope.top
-        && has_source
-        && let Some(summary) = self.summary.as_mut()
-      {
-        summary.deps.insert((ns.clone(), def.clone()));
+      if has_source && let Some(summary) = self.summary.as_mut() {
+        match &scope.target {
+          ScopeTarget::Top => {
+            summary.deps.insert((ns.clone(), def.clone()));
+          }
+          ScopeTarget::LocalFnType(coord) => {
+            summary
+              .local_fn_types
+              .entry(coord.clone())
+              .or_default()
+              .deps
+              .insert((ns.clone(), def.clone()));
+          }
+          ScopeTarget::UneditableLambda => {}
+        }
       }
       let mut effects = schema_effects(lookup_non_core_import_schema(ns, def).as_ref());
       if let Some(extra) = extra_body_effects {
