@@ -6,13 +6,15 @@ use std::sync::Arc;
 use crate::calcit::{Calcit, CalcitLocal, CalcitProc, CalcitSyntax, MethodKind, NodeLocation};
 
 use super::callbacks::{
-  collect_pattern_bound_names, extend_unique_callback_effects, merge_outer_callback_effects, resolve_local_init_type,
+  collect_pattern_bound_names, extend_unique_callback_coords, extend_unique_callback_effects, merge_outer_callback_coords,
+  merge_outer_callback_effects, resolve_local_init_type,
 };
-use super::core_scan::{lambda_declared_effects, lambda_declared_signature};
+use super::core_scan::{lambda_declared_effects, lambda_declared_signature, lambda_explicit_fn_type};
 use super::policies::{
-  DBG_PRINT_DEF, Effect, import_trap_reason, is_ref_constructor, method_trap_reason, proc_effect, proc_trap_reason, registered_effect,
+  DBG_PRINT_DEF, Effect, declared_effects, import_trap_reason, is_ref_constructor, method_trap_reason, proc_effect, proc_trap_reason,
+  registered_effect,
 };
-use super::{Checker, Scope};
+use super::{Checker, Scope, ScopeTarget};
 
 impl Checker<'_> {
   pub(super) fn walk(&mut self, form: &Calcit, scope: &Scope, near: Option<&NodeLocation>) {
@@ -82,6 +84,8 @@ impl Checker<'_> {
             is_ref_constructor(init) || matches!(init, Calcit::Local(src) if self.local_refs.contains(&(src.sym.clone(), src.idx)));
           let mut init_callback_effects = Vec::new();
           self.collect_callback_effects(init, &self.local_callback_effects, &self.scope_types, &mut init_callback_effects);
+          let mut init_callback_coords = Vec::new();
+          self.collect_callback_coords(init, &self.local_callback_coords, &mut init_callback_coords);
           self.shadow(&local.sym);
           if init_is_local_ref {
             self.local_refs.insert((local.sym.clone(), local.idx));
@@ -93,6 +97,11 @@ impl Checker<'_> {
             self
               .local_callback_effects
               .insert((local.sym.clone(), local.idx), init_callback_effects);
+          }
+          if !init_callback_coords.is_empty() {
+            self
+              .local_callback_coords
+              .insert((local.sym.clone(), local.idx), init_callback_coords);
           }
           let init_type = resolve_local_init_type(local, init, &self.scope_types);
           self.scope_types.insert(local.sym.clone(), init_type);
@@ -111,6 +120,9 @@ impl Checker<'_> {
         merge_outer_callback_effects(&mut saved.local_callback_effects, &self.local_callback_effects, |sym| {
           shadowed_sym.as_ref() == Some(sym)
         });
+        merge_outer_callback_coords(&mut saved.local_callback_coords, &self.local_callback_coords, |sym| {
+          shadowed_sym.as_ref() == Some(sym)
+        });
         self.restore_lexical_state(saved);
       }
       Some(Calcit::Syntax(CalcitSyntax::Match, _)) => {
@@ -120,6 +132,7 @@ impl Checker<'_> {
         if let Some(branches) = super::super::type_inference::preprocessed_match_branches(items) {
           let mut base = self.snapshot_lexical_state();
           let mut merged_callbacks = base.local_callback_effects.clone();
+          let mut merged_coords = base.local_callback_coords.clone();
           for (pattern, body) in branches {
             self.reset_lexical_state_from(&base);
             let mut pattern_shadowed = HashSet::new();
@@ -129,8 +142,12 @@ impl Checker<'_> {
             merge_outer_callback_effects(&mut merged_callbacks, &self.local_callback_effects, |sym| {
               pattern_shadowed.contains(sym)
             });
+            merge_outer_callback_coords(&mut merged_coords, &self.local_callback_coords, |sym| {
+              pattern_shadowed.contains(sym)
+            });
           }
           base.local_callback_effects = merged_callbacks;
+          base.local_callback_coords = merged_coords;
           self.restore_lexical_state(base);
         } else {
           for item in items.iter().skip(2) {
@@ -170,6 +187,14 @@ impl Checker<'_> {
           self.walk(item, scope, near);
         }
       }
+      Some(Calcit::Proc(CalcitProc::NativeStruct)) => {
+        self.record_struct_callback_slot_constraints(items);
+        let call_args: Vec<&Calcit> = items.iter().skip(1).collect();
+        self.charge_call_effects(items.first(), &call_args, false, scope, near);
+        for item in items.iter() {
+          self.walk(item, scope, near);
+        }
+      }
       Some(Calcit::Proc(CalcitProc::NativeTraitCall)) => {
         let trait_args: Vec<&Calcit> = items.iter().skip(1).collect();
         self.charge_trait_call_effects(&trait_args, scope, near);
@@ -193,6 +218,9 @@ impl Checker<'_> {
           let mut rhs_effects = Vec::new();
           self.collect_callback_effects(rhs, &self.local_callback_effects, &self.scope_types, &mut rhs_effects);
           extend_unique_callback_effects(&mut self.local_callback_effects, (target.sym.clone(), target.idx), rhs_effects);
+          let mut rhs_coords = Vec::new();
+          self.collect_callback_coords(rhs, &self.local_callback_coords, &mut rhs_coords);
+          extend_unique_callback_coords(&mut self.local_callback_coords, (target.sym.clone(), target.idx), rhs_coords);
         }
         for item in items.iter().skip(1) {
           self.walk(item, scope, near);
@@ -239,10 +267,12 @@ impl Checker<'_> {
     self.local_refs.retain(|(name, _)| name != sym);
     self.local_open_callback_slots.retain(|(name, _), _| name != sym);
     self.local_callback_effects.retain(|(name, _), _| name != sym);
+    self.local_callback_coords.retain(|(name, _), _| name != sym);
   }
 
-  /// A nested function keeps the enclosing scope unless its own hint declares
-  /// `:state` or `:io`; then its body is checked against that declaration.
+  /// A nested function keeps the enclosing scope unless it carries an explicit
+  /// source-written `fn-type` signature (or a hint declaring `:state` / `:io`);
+  /// then its body is checked against that declaration.
   fn walk_lambda(&mut self, items: &crate::calcit::CalcitList, scope: &Scope, near: Option<&NodeLocation>) {
     // Parameters shadow outer local Refs and types of the same name inside the body.
     let saved = self.snapshot_lexical_state();
@@ -264,10 +294,34 @@ impl Checker<'_> {
         }
       }
     }
-    let own = lambda_declared_effects(items);
     let body = items.iter().skip(3);
-    match Some(own).filter(|effects| !effects.is_empty()) {
-      Some(declared) => {
+    let own_scope = if let Some((sig, hint_coord)) = lambda_explicit_fn_type(items, self.ns, self.def) {
+      let declared = declared_effects(&sig.features);
+      let slot_expects_effect = hint_coord
+        .as_ref()
+        .and_then(|coord| self.slot_constraints.get(coord))
+        .is_some_and(|&(allows_state, allows_io)| allows_state || allows_io);
+      if !declared.is_empty() || slot_expects_effect {
+        let target = if let Some(coord) = hint_coord {
+          if let Some(summary) = self.summary.as_mut() {
+            let entry = summary.local_fn_types.entry(coord.clone()).or_default();
+            entry.declared_state = declared.contains(&Effect::State);
+            entry.declared_io = declared.contains(&Effect::Io);
+          }
+          ScopeTarget::LocalFnType(coord)
+        } else {
+          ScopeTarget::UneditableLambda
+        };
+        Some((declared, target))
+      } else {
+        None
+      }
+    } else {
+      let own = lambda_declared_effects(items);
+      (!own.is_empty()).then_some((own, ScopeTarget::UneditableLambda))
+    };
+    match own_scope {
+      Some((declared, target)) => {
         let name = match items.get(1) {
           Some(Calcit::Symbol { sym, .. }) => sym.to_string(),
           _ => String::from("fn"),
@@ -275,7 +329,7 @@ impl Checker<'_> {
         let inner = Scope {
           owner: format!("{} (lambda `{name}`)", scope.owner),
           declared,
-          top: false,
+          target,
         };
         for item in body {
           self.walk(item, &inner, near);
@@ -332,6 +386,11 @@ impl Checker<'_> {
           &format!("calls `{}` (bound to {label}, which declares `:{}`)", local.sym, effect.feature()),
           near,
         );
+      }
+    }
+    if let Some(coords) = self.local_callback_coords.get(&(local.sym.clone(), local.idx)).cloned() {
+      for coord in coords {
+        self.record_local_dep(scope, coord);
       }
     }
   }

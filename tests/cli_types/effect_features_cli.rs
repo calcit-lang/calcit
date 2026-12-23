@@ -444,3 +444,292 @@ fn hof_callback_effect_mismatch_reports_missing_effects_and_fix_hints() {
   assert!(human_combined.contains("(:features :state :io)"), "{human_combined}");
   assert!(human_combined.contains("(:features :pass)"), "{human_combined}");
 }
+
+#[test]
+fn fix_rule_effect_features_v1_fixes_local_fn_type_callbacks_to_fixpoint() {
+  let dir = TestDir::create("fix-local-fn-type");
+  let snapshot = dir.snapshot();
+  let source = r#"
+{}
+  :about "|local fn-type callback effect-features-v1 fixture"
+  :package |demo
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:mode :native) (:modules $ [])
+  :files $ {} $ 'demo.main
+    %{} 'FileEntry
+      :defs $ {}
+        '*state $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *state |
+          :schema $ quote $ Ref String
+        'ModalOpts $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct ModalOpts
+            :on-confirm $ Fn String (-> Unit) (:features :io :state)
+            :on-cancel $ Option (Fn (-> Unit) (:features :io :state))
+          :schema $ quote StructDef
+        'open-modal $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn open-modal (on-confirm)
+            , &unit
+          :schema $ quote $ Fn (Fn String (-> Unit) (:features :io :state)) (-> Unit)
+        'mutate-helper! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn mutate-helper! (s)
+            reset! *state s
+            , &unit
+          :schema $ quote $ Fn String (-> Unit)
+        'caller-partial-features $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn caller-partial-features ()
+            open-modal $ fn (text)
+              fn-type $ Fn String (-> Unit) (:features :io)
+              println text
+              reset! *state text
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'caller-missing-features $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn caller-missing-features ()
+            open-modal $ fn (text)
+              fn-type $ Fn String (-> Unit)
+              println text
+              reset! *state text
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'caller-dep-effect $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn caller-dep-effect ()
+            open-modal $ fn (text)
+              fn-type $ Fn String (-> Unit) (:features :io)
+              println text
+              mutate-helper! text
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'caller-struct-field $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn caller-struct-field ()
+            let
+                opts $ ModalOpts
+                  :on-confirm $ fn (text)
+                    fn-type $ Fn String (-> Unit) (:features :io)
+                    println text
+                    reset! *state text
+                    , &unit
+                  :on-cancel $ Option :some
+                    fn ()
+                      fn-type $ Fn (-> Unit)
+                      reset! *state |cancelled
+                      , &unit
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'caller-pass-slot $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn caller-pass-slot (xs)
+            each xs $ fn (text)
+              fn-type $ Fn String (-> Unit) (:features :io)
+              println text
+              reset! *state text
+              , &unit
+          :schema $ quote $ Fn (List String) (-> Unit)
+        'caller-local-defn $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn caller-local-defn ()
+            open-modal $ defn %on-confirm (text)
+              fn-type $ Fn String (-> Unit) (:features :io)
+              println text
+              reset! *state text
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            caller-partial-features
+            caller-missing-features
+            caller-dep-effect
+            caller-struct-field
+            caller-pass-slot $ [] |a
+            caller-local-defn
+            , &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#;
+  // Fix direct struct constructor syntax (`ModalOpts :on-confirm ... :on-cancel ...`).
+  let source = source
+    .replace(
+      "opts $ ModalOpts\n                  :on-confirm $ fn (text)",
+      "opts $ ModalOpts :on-confirm\n                  fn (text)",
+    )
+    .replace(
+      "                  :on-cancel $ Option :some",
+      "                  , :on-cancel $ Option :some",
+    );
+  fs::write(&snapshot, &source).expect("write fixture snapshot");
+  let before = fs::read_to_string(&snapshot).expect("read snapshot before preview");
+
+  let check_before = run_calcit(&snapshot, &["--check-only"]);
+  assert!(!check_before.status.success(), "expected --check-only to fail before fix");
+  let check_stderr = String::from_utf8_lossy(&check_before.stderr);
+  assert!(
+    check_stderr.contains("local `fn-type` does not declare `:state`"),
+    "local lambda diagnostic should point to local fn-type rather than outer schema:\n{check_stderr}"
+  );
+
+  let preview = run_calcit(&snapshot, &["fix", "--rule", "effect-features-v1", "--format", "json"]);
+  assert!(
+    preview.status.success(),
+    "fix preview failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&preview.stdout),
+    String::from_utf8_lossy(&preview.stderr)
+  );
+  assert_eq!(
+    fs::read_to_string(&snapshot).expect("read snapshot after preview"),
+    before,
+    "dry-run preview must not modify snapshot"
+  );
+  let report = parse_json_stdout(&preview);
+  assert_eq!(report["data"]["validation"]["status"], "passed");
+  let suggestions = report["data"]["suggestions"].as_array().expect("suggestions array");
+
+  let schema_defs: BTreeSet<String> = suggestions
+    .iter()
+    .filter(|item| item["path"] == "schema")
+    .map(|item| item["definition"].as_str().expect("definition").to_owned())
+    .collect();
+  assert_eq!(
+    schema_defs,
+    BTreeSet::from([
+      "demo.main/caller-pass-slot".to_owned(),
+      "demo.main/main!".to_owned(),
+      "demo.main/mutate-helper!".to_owned(),
+    ]),
+    "non-pass callback callers must remain pure; only pass-slot caller, main!, and mutate-helper! should update top-level schema"
+  );
+
+  let local_defs: Vec<String> = suggestions
+    .iter()
+    .filter(|item| item["path"].as_str().is_some_and(|p| p.starts_with("code@")))
+    .map(|item| item["definition"].as_str().expect("definition").to_owned())
+    .collect();
+  for expected_def in [
+    "demo.main/caller-partial-features",
+    "demo.main/caller-missing-features",
+    "demo.main/caller-dep-effect",
+    "demo.main/caller-struct-field",
+    "demo.main/caller-pass-slot",
+    "demo.main/caller-local-defn",
+  ] {
+    assert!(
+      local_defs.iter().any(|def| def == expected_def),
+      "expected local fn-type suggestion for {expected_def}, got: {local_defs:?}"
+    );
+  }
+  // `caller-struct-field` has two local fn-type fixes (:on-confirm and :on-cancel).
+  assert_eq!(
+    local_defs
+      .iter()
+      .filter(|def| def.as_str() == "demo.main/caller-struct-field")
+      .count(),
+    2,
+    "expected both :on-confirm and :on-cancel fn-type fixes in caller-struct-field: {local_defs:?}"
+  );
+
+  let revision = report["revision"].as_str().expect("revision string");
+  let apply = run_calcit(
+    &snapshot,
+    &[
+      "fix",
+      "--rule",
+      "effect-features-v1",
+      "--format",
+      "json",
+      "--apply",
+      "--allow-no-vcs",
+      "--expect-revision",
+      revision,
+    ],
+  );
+  assert!(
+    apply.status.success(),
+    "fix apply failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&apply.stdout),
+    String::from_utf8_lossy(&apply.stderr)
+  );
+
+  let recheck = run_calcit(&snapshot, &["--check-only"]);
+  assert!(
+    recheck.status.success(),
+    "expected --check-only to pass after applying effect-features-v1:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&recheck.stdout),
+    String::from_utf8_lossy(&recheck.stderr)
+  );
+}
+
+#[test]
+fn fix_rule_effect_features_v1_fails_closed_for_disallowed_slot_and_alias_fn_type() {
+  let dir = TestDir::create("fix-local-fn-type-fail-closed");
+  let snapshot = dir.snapshot();
+  let source = r#"
+{}
+  :about "|fail-closed local fn-type fixture"
+  :package |demo
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:mode :native) (:modules $ [])
+  :files $ {} $ 'demo.main
+    %{} 'FileEntry
+      :defs $ {}
+        '*state $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *state |
+          :schema $ quote $ Ref String
+        'IoOnlyCb $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ deftype IoOnlyCb $ Fn String (-> Unit) (:features :io)
+          :schema $ quote TypeDef
+        'open-modal $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn open-modal (cb) &unit
+          :schema $ quote $ Fn (Fn String (-> Unit) (:features :io :state)) (-> Unit)
+        'io-only-modal $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn io-only-modal (cb) &unit
+          :schema $ quote $ Fn (Fn String (-> Unit) (:features :io)) (-> Unit)
+        'fixable-caller $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn fixable-caller ()
+            open-modal $ fn (text)
+              fn-type $ Fn String (-> Unit) (:features :io)
+              reset! *state text
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'disallowed-slot-caller $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn disallowed-slot-caller ()
+            io-only-modal $ fn (text)
+              fn-type $ Fn String (-> Unit) (:features :io)
+              reset! *state text
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'alias-fn-type-caller $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn alias-fn-type-caller ()
+            open-modal $ fn (text)
+              fn-type IoOnlyCb
+              reset! *state text
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            fixable-caller
+            disallowed-slot-caller
+            alias-fn-type-caller
+            , &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#;
+  fs::write(&snapshot, source).expect("write fail-closed fixture");
+
+  let preview = run_calcit(&snapshot, &["fix", "--rule", "effect-features-v1", "--format", "json"]);
+  assert!(
+    preview.status.success(),
+    "fix preview failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&preview.stdout),
+    String::from_utf8_lossy(&preview.stderr)
+  );
+  let report = parse_json_stdout(&preview);
+  assert_eq!(report["data"]["validation"]["status"], "passed");
+  let suggestions = report["data"]["suggestions"].as_array().expect("suggestions array");
+  let suggested_defs: Vec<&str> = suggestions
+    .iter()
+    .map(|item| item["definition"].as_str().expect("definition"))
+    .collect();
+  assert_eq!(
+    suggested_defs,
+    vec!["demo.main/fixable-caller"],
+    "only fixable-caller should be suggested; disallowed-slot-caller and alias-fn-type-caller must remain untouched (fail-closed)"
+  );
+}

@@ -675,6 +675,8 @@ fn variadic_arg_types_union_and_dynamic_pattern_shadowing_hold() {
     local_refs: HashSet::new(),
     local_open_callback_slots: HashMap::new(),
     local_callback_effects: HashMap::new(),
+    local_callback_coords: HashMap::new(),
+    slot_constraints: HashMap::new(),
     scope_types: super::super::ScopeTypes::new(),
     reported: HashSet::new(),
     dbg_reported: false,
@@ -690,7 +692,7 @@ fn variadic_arg_types_union_and_dynamic_pattern_shadowing_hold() {
   let scope = Scope {
     owner: String::from("demo.extra/main!"),
     declared: HashSet::new(),
-    top: true,
+    target: super::ScopeTarget::Top,
   };
   let lambda_from_compiled = match crate::program::lookup_compiled_def("demo.extra", "dynamic-match-shadows-outer-scope") {
     Some(def) => {

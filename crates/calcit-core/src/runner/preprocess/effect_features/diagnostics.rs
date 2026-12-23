@@ -10,7 +10,7 @@ use super::policies::{
   AMBIENT_IO_POLICY, AMBIENT_IO_POLICY_ERROR, AMBIENT_IO_POLICY_WARNING, DBG_IN_ENTRY_ERROR, DBG_IN_ENTRY_WARNING, DBG_POLICY, Effect,
   GLOBAL_STATE_ERROR, GLOBAL_STATE_POLICY, GLOBAL_STATE_WARNING, TRAP_POLICY, TRAP_POLICY_ERROR, TRAP_POLICY_WARNING,
 };
-use super::{Checker, Scope};
+use super::{Checker, Scope, ScopeTarget};
 
 fn policy_label_and_code(policy: FeaturePolicy, warning_code: &'static str, error_code: &'static str) -> (&'static str, &'static str) {
   if policy == FeaturePolicy::Error {
@@ -66,13 +66,22 @@ impl Checker<'_> {
     if self.only_entry_policies {
       return;
     }
-    if scope.top
-      && !self.via_dependency
+    if !self.via_dependency
       && let Some(summary) = self.summary.as_mut()
     {
-      match effect {
-        Effect::State => summary.state = true,
-        Effect::Io => summary.io = true,
+      match &scope.target {
+        ScopeTarget::Top => match effect {
+          Effect::State => summary.state = true,
+          Effect::Io => summary.io = true,
+        },
+        ScopeTarget::LocalFnType(coord) => {
+          let local = summary.local_fn_types.entry(coord.clone()).or_default();
+          match effect {
+            Effect::State => local.state = true,
+            Effect::Io => local.io = true,
+          }
+        }
+        ScopeTarget::UneditableLambda => {}
       }
     }
     if scope.declared.contains(&effect) || !self.reported.insert((scope.owner.clone(), effect)) {
@@ -89,10 +98,16 @@ impl Checker<'_> {
       Effect::State => "pass the value in as an argument",
       Effect::Io => "use `dbg` for temporary debug output",
     };
-    let message = format!(
-      "{label} {} {trigger} but its Fn schema does not declare `:{feature}`; {alternative}, or add the feature: calcit edit schema '{}/{}' --add-feature {feature}",
-      scope.owner, self.ns, self.def
-    );
+    let message = match &scope.target {
+      ScopeTarget::Top => format!(
+        "{label} {} {trigger} but its Fn schema does not declare `:{feature}`; {alternative}, or add the feature: calcit edit schema '{}/{}' --add-feature {feature}",
+        scope.owner, self.ns, self.def
+      ),
+      ScopeTarget::LocalFnType(_) | ScopeTarget::UneditableLambda => format!(
+        "{label} {} {trigger} but its local `fn-type` does not declare `:{feature}`; {alternative}, or add `:{feature}` to its `fn-type` `(:features ...)`",
+        scope.owner
+      ),
+    };
     let location = near.cloned().unwrap_or_else(|| self.fallback_location());
     self.advisories.push(LocatedWarning::new_with_detail(
       message,

@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use crate::calcit::{Calcit, CalcitLocal, CalcitSyntax, CalcitTypeAnnotation};
 
-use super::core_scan::{lambda_declared_effects, resolve_fn_in_ns};
+use super::core_scan::{lambda_declared_effects, lambda_explicit_fn_type, resolve_fn_in_ns};
 use super::policies::{Effect, core_open_callback_slots, declared_effects};
-use super::{BoundCallbackEffects, Checker};
+use super::{BoundCallbackCoords, BoundCallbackEffects, Checker};
 
 pub(super) fn effective_local_type<'a>(
   local: &'a CalcitLocal,
@@ -94,6 +94,36 @@ pub(super) fn merge_outer_callback_effects(
   }
 }
 
+pub(super) fn extend_unique_callback_coords(
+  target: &mut BoundCallbackCoords,
+  key: (Arc<str>, u16),
+  coords: impl IntoIterator<Item = Vec<u16>>,
+) {
+  let mut iter = coords.into_iter().peekable();
+  if iter.peek().is_none() {
+    return;
+  }
+  let entry = target.entry(key).or_default();
+  for coord in iter {
+    if !entry.contains(&coord) {
+      entry.push(coord);
+    }
+  }
+}
+
+pub(super) fn merge_outer_callback_coords(
+  target: &mut BoundCallbackCoords,
+  inner: &BoundCallbackCoords,
+  is_shadowed: impl Fn(&Arc<str>) -> bool,
+) {
+  for ((sym, idx), coords) in inner {
+    if is_shadowed(sym) {
+      continue;
+    }
+    extend_unique_callback_coords(target, (sym.clone(), *idx), coords.iter().cloned());
+  }
+}
+
 fn shadow_pattern_in_callback_scope(
   pattern: &Calcit,
   let_effects: &mut BoundCallbackEffects,
@@ -161,6 +191,71 @@ impl Checker<'_> {
     inner.insert((local.sym.clone(), local.idx), bound);
     let init_type = resolve_local_init_type(local, init, outer_scope);
     inner_scope.insert(local.sym.clone(), init_type);
+  }
+
+  /// Collect source `fn-type` coordinates of local lambdas that `expr` may evaluate to,
+  /// so calling `expr` or passing it to a `:pass` slot adds a local dependency edge for `fix`.
+  pub(super) fn collect_callback_coords(&self, expr: &Calcit, let_coords: &BoundCallbackCoords, out: &mut Vec<Vec<u16>>) {
+    match expr {
+      Calcit::List(lambda) if matches!(lambda.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) => {
+        if let Some((_, Some(coord))) = lambda_explicit_fn_type(lambda, self.ns, self.def)
+          && !out.contains(&coord)
+        {
+          out.push(coord);
+        }
+      }
+      Calcit::Local(local) => {
+        if let Some(bound) = let_coords.get(&(local.sym.clone(), local.idx)) {
+          for coord in bound {
+            if !out.contains(coord) {
+              out.push(coord.clone());
+            }
+          }
+        }
+      }
+      Calcit::List(items) => match items.first() {
+        Some(Calcit::Syntax(CalcitSyntax::If, _)) => {
+          if let Some(then_branch) = items.get(2) {
+            self.collect_callback_coords(then_branch, let_coords, out);
+          }
+          if let Some(else_branch) = items.get(3) {
+            self.collect_callback_coords(else_branch, let_coords, out);
+          }
+        }
+        Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) if items.len() >= 3 => {
+          let mut inner = let_coords.clone();
+          if let Some(Calcit::List(binding)) = items.get(1)
+            && let (Some(Calcit::Local(local)), Some(init)) = (binding.first(), binding.get(1))
+          {
+            let mut init_coords = Vec::new();
+            self.collect_callback_coords(init, let_coords, &mut init_coords);
+            inner.retain(|(name, _), _| name != &local.sym);
+            if !init_coords.is_empty() {
+              inner.insert((local.sym.clone(), local.idx), init_coords);
+            }
+          }
+          if let Some(tail) = items.iter().last() {
+            self.collect_callback_coords(tail, &inner, out);
+          }
+        }
+        Some(Calcit::Syntax(CalcitSyntax::Match, _)) => {
+          for (pattern, body) in match_branches_for_callbacks(items) {
+            let mut arm_coords = let_coords.clone();
+            let mut pattern_shadowed = HashSet::new();
+            collect_pattern_bound_names(pattern, &mut pattern_shadowed);
+            arm_coords.retain(|(name, _), _| !pattern_shadowed.contains(name));
+            self.collect_callback_coords(body, &arm_coords, out);
+          }
+        }
+        Some(Calcit::Import(import)) if import.ns.as_ref() == crate::calcit::CORE_NS && import.def.as_ref() == "do" => {
+          if let Some(tail) = items.iter().last() {
+            self.collect_callback_coords(tail, let_coords, out);
+          }
+        }
+        _ => {}
+      },
+      _ => {}
+    }
   }
 
   pub(super) fn collect_callback_effects(
