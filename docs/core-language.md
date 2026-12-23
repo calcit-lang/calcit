@@ -147,9 +147,9 @@ let
       fn-type $ Fn String $ -> (Result UInt16 String)
       .and-then (.parse-float raw)
         fn (n) (number->uint16 n)
-    resolve-port $ fn (env-map)
+    resolve-port $ fn (env-vars)
       fn-type $ Fn (Map Tag String) (-> UInt16)
-      match (env-map .get :port)
+      match (env-vars .get :port)
         (:some text)
           .unwrap-or (parse-port text) default-port
         (:none) default-port

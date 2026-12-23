@@ -1,7 +1,9 @@
 use cirru_edn::EdnTag;
 use wasm_encoder::{BlockType, Function, Instruction, ValType};
 
-use crate::perceus_codegen::{DESC_LIST_HEAP, FN_ALLOC, FN_LIST_PREPARE_APPEND, FN_RC_DROP, mem_i32, mem_u8};
+use crate::perceus_codegen::{
+  DESC_LIST_HEAP, DESC_MAP_HH, FN_ALLOC, FN_LIST_PREPARE_APPEND, FN_MAP_PREPARE_INSERT, FN_RC_DROP, mem_i32, mem_u8,
+};
 
 use super::super::{ComponentModulePlan, RawFnBuilder, WASI_GUEST_PATH_LIMIT, WASI_PREOPEN_NAME_LIMIT};
 
@@ -456,6 +458,147 @@ impl ComponentModulePlan {
       Instruction::I32Store(mem_i32(8)),
       Instruction::End,
       Instruction::LocalGet(out_opt),
+    ]);
+    b.finish()
+  }
+
+  /// `env-map() -> Map<String, String>` (frees all CABI pairs).
+  pub(in super::super) fn build_wasi_env_map_fn(&self, import_offset: u32, env_module: &str) -> Function {
+    let get_env_idx = self.imp(env_module, "get-environment");
+    let realloc_idx = self.fn_cabi_realloc.expect("cabi_realloc");
+    let free_idx = self.fn_cabi_free.expect("cabi_free");
+    let str_copy_idx = self.fn_str_from_cabi.expect("str_from_cabi");
+
+    let mut b = RawFnBuilder::new(0);
+    let retptr = b.i32();
+    let entries = b.i32();
+    let count = b.i32();
+    let idx = b.i32();
+    let entry = b.i32();
+    let k_ptr = b.i32();
+    let k_len = b.i32();
+    let v_ptr = b.i32();
+    let v_len = b.i32();
+    let key_str = b.i32();
+    let val_str = b.i32();
+    let map_ptr = b.i32();
+    let slot = b.i32();
+
+    b.extend([
+      // Allocate empty Perceus DESC_MAP_HH (16 bytes).
+      Instruction::I32Const(16),
+      Instruction::Call(import_offset + FN_ALLOC),
+      Instruction::LocalTee(map_ptr),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(map_ptr),
+      Instruction::I32Const((16 << 16) | DESC_MAP_HH),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(map_ptr),
+      Instruction::I32Const(0),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(map_ptr),
+      Instruction::I32Const(0),
+      Instruction::I32Store(mem_i32(12)),
+      // Call wasi:cli/environment#get-environment(retptr).
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(4),
+      Instruction::I32Const(8),
+      Instruction::Call(realloc_idx),
+      Instruction::LocalSet(retptr),
+      Instruction::LocalGet(retptr),
+      Instruction::Call(get_env_idx),
+      Instruction::LocalGet(retptr),
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::LocalSet(entries),
+      Instruction::LocalGet(retptr),
+      Instruction::I32Load(mem_i32(4)),
+      Instruction::LocalSet(count),
+      Instruction::LocalGet(retptr),
+      Instruction::I32Const(8),
+      Instruction::Call(free_idx),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(idx),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(idx),
+      Instruction::LocalGet(count),
+      Instruction::I32GeU,
+      Instruction::BrIf(1),
+      Instruction::LocalGet(entries),
+      Instruction::LocalGet(idx),
+      Instruction::I32Const(16),
+      Instruction::I32Mul,
+      Instruction::I32Add,
+      Instruction::LocalSet(entry),
+      Instruction::LocalGet(entry),
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::LocalSet(k_ptr),
+      Instruction::LocalGet(entry),
+      Instruction::I32Load(mem_i32(4)),
+      Instruction::LocalSet(k_len),
+      Instruction::LocalGet(entry),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::LocalSet(v_ptr),
+      Instruction::LocalGet(entry),
+      Instruction::I32Load(mem_i32(12)),
+      Instruction::LocalSet(v_len),
+      Instruction::LocalGet(k_ptr),
+      Instruction::LocalGet(k_len),
+      Instruction::Call(str_copy_idx),
+      Instruction::LocalSet(key_str),
+      Instruction::LocalGet(v_ptr),
+      Instruction::LocalGet(v_len),
+      Instruction::Call(str_copy_idx),
+      Instruction::LocalSet(val_str),
+      Instruction::LocalGet(k_ptr),
+      Instruction::LocalGet(k_len),
+      Instruction::Call(free_idx),
+      Instruction::LocalGet(v_ptr),
+      Instruction::LocalGet(v_len),
+      Instruction::Call(free_idx),
+      // Insert (key_str, val_str) into map_ptr.
+      Instruction::LocalGet(map_ptr),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::LocalSet(slot),
+      Instruction::LocalGet(map_ptr),
+      Instruction::I32Const(DESC_MAP_HH),
+      Instruction::I32Const(0),
+      Instruction::Call(import_offset + FN_MAP_PREPARE_INSERT),
+      Instruction::LocalTee(map_ptr),
+      Instruction::LocalGet(slot),
+      Instruction::I32Const(4),
+      Instruction::I32Shl,
+      Instruction::I32Add,
+      Instruction::LocalTee(slot),
+      Instruction::LocalGet(key_str),
+      Instruction::I32Store(mem_i32(16)),
+      Instruction::LocalGet(slot),
+      Instruction::LocalGet(val_str),
+      Instruction::I32Store(mem_i32(24)),
+      Instruction::LocalGet(idx),
+      Instruction::I32Const(1),
+      Instruction::I32Add,
+      Instruction::LocalSet(idx),
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(entries),
+      Instruction::I32Const(0),
+      Instruction::I32Ne,
+      Instruction::LocalGet(count),
+      Instruction::I32Const(0),
+      Instruction::I32GtU,
+      Instruction::I32And,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(entries),
+      Instruction::LocalGet(count),
+      Instruction::I32Const(16),
+      Instruction::I32Mul,
+      Instruction::Call(free_idx),
+      Instruction::End,
+      Instruction::LocalGet(map_ptr),
     ]);
     b.finish()
   }

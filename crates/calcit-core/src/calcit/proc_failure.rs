@@ -95,7 +95,10 @@ impl CalcitProc {
       Raise | Todo | Unreachable | NativeUnreachable => Raises("always"),
       Quit => Raises("the exit code is not an integer in 0..255; otherwise the process exits"),
       GetEnv => Result("`Option :none` when the variable is unset"),
-      GetArgs | MonotonicTimeMs | NativeFsExists => Total,
+      GetArgs | NativeStdinTty | NativeStdoutTty | MonotonicTimeMs | NativeFsExists => Total,
+      NativeCwd => Raises("the current working directory is unavailable or not valid UTF-8"),
+      NativeEnvMap => Raises("an environment variable key or value is not valid UTF-8"),
+      NativeReadStdinLine => Result("`Option :none` on EOF; raises on host I/O or UTF-8 error"),
       UnixTimeMs => Raises("the system clock is before the Unix epoch"),
       NativeWaitMs
       | NativeSecureRandomBytes

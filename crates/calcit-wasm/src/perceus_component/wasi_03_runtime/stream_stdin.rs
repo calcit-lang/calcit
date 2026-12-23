@@ -759,4 +759,283 @@ impl ComponentModulePlan {
     ]);
     b.finish()
   }
+
+  /// `read-stdin-line() -> Option<String>` on WASI 0.3.1.
+  /// Reads 1 byte at a time until `\n` or EOF so subsequent calls do not lose buffered bytes.
+  pub(in super::super) fn build_wasi_03_read_stdin_line_fn(&self, env: &CompileEnv<'_>) -> Function {
+    let m = "wasi:cli/stdin@0.3.1";
+    let read_via = self.imp(m, "read-via-stream");
+    let s_read = self.imp(m, "[async-lower][stream-read-0]read-via-stream");
+    let s_drop = self.imp(m, "[stream-drop-readable-0]read-via-stream");
+    let f_drop = self.imp(m, "[future-drop-readable-1]read-via-stream");
+    let ws_new = self.imp("$root", "[waitable-set-new]");
+    let ws_wait = self.imp("$root", "[waitable-set-wait]");
+    let ws_drop = self.imp("$root", "[waitable-set-drop]");
+    let w_join = self.imp("$root", "[waitable-join]");
+    let realloc_idx = self.fn_cabi_realloc.expect("cabi_realloc");
+    let free_idx = self.fn_cabi_free.expect("cabi_free");
+    let utf8_idx = self.fn_utf8_valid.expect("utf8_valid");
+    let str_copy_idx = self.fn_str_from_cabi.expect("str_from_cabi");
+    let opt_layout = self.opt_string_layout.as_ref().expect("Option<String> layout");
+    let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(0) as i32;
+    let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(1) as i32;
+    let some_off = 16u64;
+    let opt_hdr = opt_layout.kind_and_size;
+
+    let mut b = RawFnBuilder::new(0);
+    let pair = b.i32();
+    let event = b.i32();
+    let data = b.i32();
+    let data_cap = b.i32();
+    let new_cap = b.i32();
+    let stream = b.i32();
+    let future = b.i32();
+    let ws = b.i32();
+    let count = b.i32();
+    let status = b.i32();
+    let kind = b.i32();
+    let progress = b.i32();
+    let done = b.i32();
+    let found_nl = b.i32();
+    let payload_str = b.i32();
+    let out_opt = b.i32();
+
+    b.extend([
+      Instruction::I32Const(256),
+      Instruction::LocalSet(data_cap),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(1),
+      Instruction::LocalGet(data_cap),
+      Instruction::Call(realloc_idx),
+      Instruction::LocalSet(data),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(4),
+      Instruction::I32Const(8),
+      Instruction::Call(realloc_idx),
+      Instruction::LocalSet(pair),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(8),
+      Instruction::I32Const(8),
+      Instruction::Call(realloc_idx),
+      Instruction::LocalSet(event),
+      Instruction::LocalGet(pair),
+      Instruction::Call(read_via),
+      Instruction::LocalGet(pair),
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::LocalSet(stream),
+      Instruction::LocalGet(pair),
+      Instruction::I32Load(mem_i32(4)),
+      Instruction::LocalSet(future),
+      Instruction::Call(ws_new),
+      Instruction::LocalSet(ws),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(count),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(done),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(found_nl),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(done),
+      Instruction::BrIf(1),
+      // Grow buffer if full.
+      Instruction::LocalGet(count),
+      Instruction::LocalGet(data_cap),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(data_cap),
+      Instruction::I32Const(WASI_TEXT_FILE_LIMIT),
+      Instruction::I32GeU,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::LocalGet(data_cap),
+      Instruction::I32Const(1),
+      Instruction::I32Shl,
+      Instruction::LocalTee(new_cap),
+      Instruction::I32Const(WASI_TEXT_FILE_LIMIT),
+      Instruction::I32GtU,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(WASI_TEXT_FILE_LIMIT),
+      Instruction::LocalSet(new_cap),
+      Instruction::End,
+      Instruction::LocalGet(data),
+      Instruction::LocalGet(data_cap),
+      Instruction::I32Const(1),
+      Instruction::LocalGet(new_cap),
+      Instruction::Call(realloc_idx),
+      Instruction::LocalSet(data),
+      Instruction::LocalGet(new_cap),
+      Instruction::LocalSet(data_cap),
+      Instruction::End,
+      // Read 1 byte into data[count].
+      Instruction::LocalGet(stream),
+      Instruction::LocalGet(data),
+      Instruction::LocalGet(count),
+      Instruction::I32Add,
+      Instruction::I32Const(1),
+      Instruction::Call(s_read),
+      Instruction::LocalSet(status),
+      Instruction::LocalGet(status),
+      Instruction::I32Const(-1),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(stream),
+      Instruction::LocalGet(ws),
+      Instruction::Call(w_join),
+      Instruction::LocalGet(ws),
+      Instruction::LocalGet(event),
+      Instruction::Call(ws_wait),
+      Instruction::I32Const(2),
+      Instruction::I32Ne,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::LocalGet(event),
+      Instruction::I32Load(mem_i32(0)),
+      Instruction::LocalGet(stream),
+      Instruction::I32Ne,
+      Instruction::If(BlockType::Empty),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::LocalGet(event),
+      Instruction::I32Load(mem_i32(4)),
+      Instruction::LocalSet(status),
+      Instruction::LocalGet(stream),
+      Instruction::I32Const(0),
+      Instruction::Call(w_join),
+      Instruction::End,
+      Instruction::LocalGet(status),
+      Instruction::I32Const(15),
+      Instruction::I32And,
+      Instruction::LocalSet(kind),
+      Instruction::LocalGet(status),
+      Instruction::I32Const(4),
+      Instruction::I32ShrU,
+      Instruction::LocalSet(progress),
+      Instruction::LocalGet(kind),
+      Instruction::I32Const(1),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      // Stream dropped (EOF)
+      Instruction::I32Const(1),
+      Instruction::LocalSet(done),
+      Instruction::Else,
+      Instruction::LocalGet(kind),
+      Instruction::I32Eqz,
+      Instruction::LocalGet(progress),
+      Instruction::I32Const(1),
+      Instruction::I32Eq,
+      Instruction::I32And,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(data),
+      Instruction::LocalGet(count),
+      Instruction::I32Add,
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::I32Const(0x0a),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      // Strip trailing '\r' if present before '\n'
+      Instruction::LocalGet(count),
+      Instruction::I32Const(0),
+      Instruction::I32GtU,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(data),
+      Instruction::LocalGet(count),
+      Instruction::I32Const(1),
+      Instruction::I32Sub,
+      Instruction::I32Add,
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::I32Const(0x0d),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(count),
+      Instruction::I32Const(1),
+      Instruction::I32Sub,
+      Instruction::LocalSet(count),
+      Instruction::End,
+      Instruction::End,
+      Instruction::I32Const(1),
+      Instruction::LocalSet(found_nl),
+      Instruction::I32Const(1),
+      Instruction::LocalSet(done),
+      Instruction::Else,
+      Instruction::LocalGet(count),
+      Instruction::I32Const(1),
+      Instruction::I32Add,
+      Instruction::LocalSet(count),
+      Instruction::End,
+      Instruction::End,
+      Instruction::End,
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+      // Cleanup WASI handles & scratch buffers.
+      Instruction::LocalGet(stream),
+      Instruction::Call(s_drop),
+      Instruction::LocalGet(future),
+      Instruction::Call(f_drop),
+      Instruction::LocalGet(ws),
+      Instruction::Call(ws_drop),
+      Instruction::LocalGet(pair),
+      Instruction::I32Const(8),
+      Instruction::Call(free_idx),
+      Instruction::LocalGet(event),
+      Instruction::I32Const(8),
+      Instruction::Call(free_idx),
+      // Allocate Option<String>.
+      Instruction::I32Const(opt_layout.total_bytes),
+      Instruction::Call(env.import_offset + FN_ALLOC),
+      Instruction::LocalTee(out_opt),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(out_opt),
+      Instruction::I32Const(opt_hdr),
+      Instruction::I32Store(mem_i32(4)),
+      // EOF with 0 bytes -> Option :none
+      Instruction::LocalGet(found_nl),
+      Instruction::I32Eqz,
+      Instruction::LocalGet(count),
+      Instruction::I32Eqz,
+      Instruction::I32And,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(data),
+      Instruction::LocalGet(data_cap),
+      Instruction::Call(free_idx),
+      Instruction::LocalGet(out_opt),
+      Instruction::I32Const(none_idx),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::Else,
+      // Validate UTF-8 and copy to Perceus String.
+      Instruction::LocalGet(data),
+      Instruction::LocalGet(count),
+      Instruction::Call(utf8_idx),
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(data),
+      Instruction::LocalGet(data_cap),
+      Instruction::Call(free_idx),
+      Instruction::Unreachable,
+      Instruction::End,
+      Instruction::LocalGet(data),
+      Instruction::LocalGet(count),
+      Instruction::Call(str_copy_idx),
+      Instruction::LocalSet(payload_str),
+      Instruction::LocalGet(data),
+      Instruction::LocalGet(data_cap),
+      Instruction::Call(free_idx),
+      Instruction::LocalGet(out_opt),
+      Instruction::I32Const(some_idx),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(out_opt),
+      Instruction::LocalGet(payload_str),
+      Instruction::I32Store(mem_i32(some_off)),
+      Instruction::End,
+      Instruction::LocalGet(out_opt),
+    ]);
+    b.finish()
+  }
 }

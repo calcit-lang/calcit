@@ -1798,6 +1798,93 @@ export let _$n_get_args = (): CalcitList => {
 
 export let get_args = _$n_get_args;
 
+export let _$n_cwd = (): string => {
+  if (inNodeJs && typeof process.cwd === "function") {
+    return process.cwd();
+  }
+  return "/";
+};
+
+export let cwd = _$n_cwd;
+
+export let _$n_env_map = (): CalcitSliceMap => {
+  const entries: CalcitValue[] = [];
+  if (inNodeJs && process.env) {
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) {
+        entries.push(String(k), String(v));
+      }
+    }
+  }
+  return new CalcitSliceMap(entries);
+};
+
+export let env_map = _$n_env_map;
+
+export let _$n_stdin_tty_$q_ = (): boolean => {
+  return inNodeJs ? Boolean(process.stdin?.isTTY) : false;
+};
+
+export let stdin_tty_$q_ = _$n_stdin_tty_$q_;
+
+export let _$n_stdout_tty_$q_ = (): boolean => {
+  return inNodeJs ? Boolean(process.stdout?.isTTY) : false;
+};
+
+export let stdout_tty_$q_ = _$n_stdout_tty_$q_;
+
+export let _$n_read_stdin_line = (): CalcitEnumValue => {
+  const injection = (globalThis as { __calcit_injections__?: CalcitHostInjections }).__calcit_injections__?.read_stdin_line;
+  if (typeof injection === "function") {
+    const res = injection();
+    return res == null ? option_none() : option_some(String(res));
+  }
+  if (!inNodeJs) {
+    return option_none();
+  }
+  const proc = process as typeof process & {
+    getBuiltinModule?: (id: string) => { readSync?: (fd: number, buf: Uint8Array, offset: number, length: number, pos: number | null) => number } | undefined;
+  };
+  const fsMod = typeof proc.getBuiltinModule === "function" ? proc.getBuiltinModule("node:fs") : undefined;
+  if (!fsMod || typeof fsMod.readSync !== "function") {
+    return option_none();
+  }
+  const bytes: number[] = [];
+  const buf = new Uint8Array(1);
+  while (true) {
+    let n = 0;
+    try {
+      n = fsMod.readSync(0, buf, 0, 1, null);
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === "EOF") {
+        n = 0;
+      } else if (code === "EAGAIN") {
+        continue;
+      } else {
+        throw err;
+      }
+    }
+    if (n === 0) {
+      break;
+    }
+    const b = buf[0];
+    if (b === 0x0a) {
+      if (bytes.length > 0 && bytes[bytes.length - 1] === 0x0d) {
+        bytes.pop();
+      }
+      return option_some(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new Uint8Array(bytes)));
+    }
+    bytes.push(b);
+  }
+  if (bytes.length === 0) {
+    return option_none();
+  }
+  return option_some(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new Uint8Array(bytes)));
+};
+
+export let read_stdin_line = _$n_read_stdin_line;
+
 /** Block for an integral millisecond duration and preserve host failures as Result values. */
 export let _$n_wait_ms = (resultType: CalcitEnumDef, milliseconds: number, hostError: string): CalcitEnumValue => {
   const error = (message: string) => new CalcitEnumValue(newTag("err"), [message], resultType);
@@ -2050,6 +2137,7 @@ export type CalcitFileInjections = {
   remove_file?: (path: string) => unknown;
   rename?: (from: string, to: string) => unknown;
   read_stdin?: (maximumBytes: number) => unknown;
+  read_stdin_line?: () => unknown;
   read_file?: (path: string) => unknown;
   read_dir?: (path: string, recursive: boolean) => unknown;
   write_file?: (path: string, content: string) => unknown;

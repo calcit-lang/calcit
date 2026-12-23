@@ -5421,6 +5421,81 @@ function $getEnv(name) {
   return v == null ? $none : $some(String(v));
 }
 
+function $cwd() {
+  if ($inNodeJs && typeof globalThis.process.cwd === "function") {
+    return globalThis.process.cwd();
+  }
+  return "/";
+}
+
+function $envMap() {
+  const m = new Map();
+  if ($inNodeJs && globalThis.process.env) {
+    for (const [k, v] of Object.entries(globalThis.process.env)) {
+      if (v !== undefined) {
+        m.set(String(k), String(v));
+      }
+    }
+  }
+  return m;
+}
+
+function $stdinTty() {
+  return $inNodeJs ? Boolean(globalThis.process.stdin?.isTTY) : false;
+}
+
+function $stdoutTty() {
+  return $inNodeJs ? Boolean(globalThis.process.stdout?.isTTY) : false;
+}
+
+function $readStdinLine() {
+  const injection = globalThis.__calcit_injections__?.read_stdin_line;
+  if (typeof injection === "function") {
+    const res = injection();
+    return res == null ? $none : $some(String(res));
+  }
+  if (!$inNodeJs) {
+    return $none;
+  }
+  const fsMod = typeof globalThis.process?.getBuiltinModule === "function"
+    ? globalThis.process.getBuiltinModule("node:fs")
+    : null;
+  if (!fsMod || typeof fsMod.readSync !== "function") {
+    return $none;
+  }
+  const bytes = [];
+  const buf = new Uint8Array(1);
+  while (true) {
+    let n = 0;
+    try {
+      n = fsMod.readSync(0, buf, 0, 1, null);
+    } catch (err) {
+      if (err && err.code === "EOF") {
+        n = 0;
+      } else if (err && err.code === "EAGAIN") {
+        continue;
+      } else {
+        throw err;
+      }
+    }
+    if (n === 0) {
+      break;
+    }
+    const b = buf[0];
+    if (b === 0x0a) {
+      if (bytes.length > 0 && bytes[bytes.length - 1] === 0x0d) {
+        bytes.pop();
+      }
+      return $some(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new Uint8Array(bytes)));
+    }
+    bytes.push(b);
+  }
+  if (bytes.length === 0) {
+    return $none;
+  }
+  return $some(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new Uint8Array(bytes)));
+}
+
 function $quit(code) {
   if (!Number.isInteger(code) || code < 0 || code > 255) {
     throw new TypeError(`quit! expected an integer exit code in 0..255, got: ${code}`);

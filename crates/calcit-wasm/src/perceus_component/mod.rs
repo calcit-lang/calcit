@@ -148,8 +148,10 @@ pub(crate) struct ComponentModulePlan {
   uses_stderr: bool,
   uses_args: bool,
   uses_env: bool,
+  uses_env_map: bool,
   uses_exit: bool,
   uses_stdin: bool,
+  uses_stdin_line: bool,
   uses_fs_read: bool,
   uses_fs_write: bool,
   uses_fs_read_dir: bool,
@@ -183,7 +185,9 @@ pub(crate) struct ComponentModulePlan {
   pub(crate) fn_cli_write_stderr: Option<u32>,
   pub(crate) fn_cli_get_args: Option<u32>,
   pub(crate) fn_cli_get_env: Option<u32>,
+  pub(crate) fn_cli_env_map: Option<u32>,
   pub(crate) fn_cli_read_stdin: Option<u32>,
+  pub(crate) fn_cli_read_stdin_line: Option<u32>,
   pub(crate) fn_wasi_random_bytes: Option<u32>,
   pub(crate) fn_wasi_wait: Option<u32>,
   fn_fs_route_path: Option<u32>,
@@ -428,6 +432,9 @@ impl ComponentModulePlan {
       if self.uses_env {
         self.fn_cli_get_env = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
       }
+      if self.uses_env_map {
+        self.fn_cli_env_map = Some(reg_fn(vec![], vec![ValType::I32]));
+      }
       if self.uses_random {
         self.fn_wasi_random_bytes = Some(reg_fn(vec![ValType::F64, ValType::I32], vec![ValType::I32]));
       }
@@ -436,6 +443,9 @@ impl ComponentModulePlan {
       }
       if self.uses_stdin {
         self.fn_cli_read_stdin = Some(reg_fn(vec![], vec![ValType::I32]));
+      }
+      if self.uses_stdin_line {
+        self.fn_cli_read_stdin_line = Some(reg_fn(vec![], vec![ValType::I32]));
       }
       if self.uses_any_wasi_03_fs() {
         self.fn_fs_route_path = Some(reg_fn(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]));
@@ -529,6 +539,9 @@ impl ComponentModulePlan {
       }
       if self.uses_env {
         self.fn_cli_get_env = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+      }
+      if self.uses_env_map {
+        self.fn_cli_env_map = Some(reg_fn(vec![], vec![ValType::I32]));
       }
       if self.uses_random {
         self.fn_wasi_random_bytes = Some(reg_fn(vec![ValType::F64, ValType::I32], vec![ValType::I32]));
@@ -640,6 +653,9 @@ impl ComponentModulePlan {
       if self.uses_env {
         code_sec.function(&self.build_wasi_get_env_fn(env.import_offset, "wasi:cli/environment@0.3.1"));
       }
+      if self.uses_env_map {
+        code_sec.function(&self.build_wasi_env_map_fn(env.import_offset, "wasi:cli/environment@0.3.1"));
+      }
       if self.uses_random {
         code_sec.function(&self.build_wasi_random_bytes_fn(env.import_offset, "wasi:random/random@0.3.1"));
       }
@@ -648,6 +664,9 @@ impl ComponentModulePlan {
       }
       if self.uses_stdin {
         code_sec.function(&self.build_wasi_03_read_stdin_fn(env));
+      }
+      if self.uses_stdin_line {
+        code_sec.function(&self.build_wasi_03_read_stdin_line_fn(env));
       }
       if self.uses_any_wasi_03_fs() {
         code_sec.function(&build_wasi_03_route_path_fn());
@@ -705,6 +724,10 @@ impl ComponentModulePlan {
       if self.uses_env {
         let env_iface = self.wasi_version.interface("wasi:cli/environment");
         code_sec.function(&self.build_wasi_get_env_fn(env.import_offset, &env_iface));
+      }
+      if self.uses_env_map {
+        let env_iface = self.wasi_version.interface("wasi:cli/environment");
+        code_sec.function(&self.build_wasi_env_map_fn(env.import_offset, &env_iface));
       }
       if self.uses_random {
         let random_iface = self.wasi_version.interface("wasi:random/random");

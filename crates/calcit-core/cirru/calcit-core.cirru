@@ -1453,6 +1453,11 @@
                 assert= 1 $ compare 'beta s
                 assert-traits s Debug Eq Hash Compare ToString
               :tags $ #{} :core :unit
+        '&cwd $ %{} 'CodeEntry (:doc "|读取当前工作目录路径的内部实现。")
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn (-> String) (:features :io)
+          :tags $ #{} :builtin :env :internal :io :wasi
         '&data-to-code $ %{} 'CodeEntry
           :doc "|internal function for converting data to code\nSyntax: (&data-to-code data)\nParams: data (EDN data)\nReturns: quoted code\nConverts EDN data structure back to executable code"
           :code $ quote &runtime-implementation
@@ -2148,6 +2153,13 @@
           :examples $ []
           :schema $ quote $ Fn T Tag (-> Unit) (:generics T)
           :tags $ #{} :builtin :dynamic :internal
+        '&env-map $ %{} 'CodeEntry (:doc "|读取全部环境变量为 Map<String, String> 的内部实现。")
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn
+            -> $ Map String String
+            :features :io
+          :tags $ #{} :builtin :env :internal :io :wasi
         '&exclude $ %{} 'CodeEntry
           :doc "|internal function for excluding from set\nSyntax: (&exclude set element)\nParams: set (set), element (any)\nReturns: set\nReturns new set with element excluded"
           :code $ quote &runtime-implementation
@@ -4818,6 +4830,13 @@
           :examples $ []
           :schema $ quote $ Fn String (-> String)
           :tags $ #{} :builtin :file :internal :io :wasi
+        '&read-stdin-line $ %{} 'CodeEntry (:doc "|从 stdin 同步读取单行并剥离尾部 \\n / \\r\\n 的内部实现；EOF 返回 Option :none。")
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn
+            -> $ Option String
+            :features :io
+          :tags $ #{} :builtin :internal :io :wasi
         '&read-stdin-text $ %{} 'CodeEntry (:doc "|内部有界 stdin 文本边界，显式接收 Result 与错误消息。")
           :code $ quote &runtime-implementation
           :examples $ []
@@ -5041,6 +5060,16 @@
           :examples $ []
           :schema $ quote $ Fn T Symbol (-> Bool) (:generics T)
           :tags $ #{} :internal
+        '&stdin-tty? $ %{} 'CodeEntry (:doc "|检查 stdin 是否为交互式终端 (TTY) 的内部实现。")
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn (-> Bool) (:features :io)
+          :tags $ #{} :builtin :internal :io :wasi
+        '&stdout-tty? $ %{} 'CodeEntry (:doc "|检查 stdout 是否为交互式终端 (TTY) 的内部实现。")
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn (-> Bool) (:features :io)
+          :tags $ #{} :builtin :internal :io :wasi
         '&str $ %{} 'CodeEntry (:doc "|将首个实参格式化为字符串。额外实参仍按顺序求值，但不参与格式化。")
           :code $ quote &runtime-implementation
           :examples $ []
@@ -8974,6 +9003,16 @@
                 assert= 3 $ .len "|A😀𠮷"
                 assert= 3 $ &trait-call Countable :count "|A😀𠮷"
               :tags $ #{} :core :count-contract :unit
+        'cwd $ %{} 'CodeEntry (:doc "|返回当前工作目录路径字符串。")
+          :code $ quote $ defn cwd () (&cwd)
+          :examples $ []
+          :schema $ quote $ Fn (-> String) (:features :io)
+          :tags $ #{} :env :io :wasi
+          :tests $ [] $ %{} 'TestEntry (:name |returns-non-empty-string)
+            :code $ quote $ do
+              assert= true $ string? (cwd)
+              assert= true $ > (count (cwd)) 0
+            :tags $ #{} :core :env :unit
         'data-definition-bound-form $ %{} 'CodeEntry
           :doc "|Read the `{} (T Debug) ...` bounds of defstruct or defenum: each bound starts with a type variable, which may be written bare as in the generics list."
           :code $ quote $ defmacro data-definition-bound-form (form)
@@ -11032,6 +11071,20 @@
                   [] ([] 0 |x) ([] 1 |y)
                   , res
               :tags $ #{} :core :unit
+        'env-map $ %{} 'CodeEntry (:doc "|返回包含所有环境变量的 Map<String, String>。")
+          :code $ quote $ defn env-map () (&env-map)
+          :examples $ []
+          :schema $ quote $ Fn
+            -> $ Map String String
+            :features :io
+          :tags $ #{} :env :io :wasi
+          :tests $ [] $ %{} 'TestEntry (:name |returns-string-map)
+            :code $ quote $ let
+                env $ env-map
+              assert= true $ map? env
+              assert= true $ every? (.keys env) string?
+              assert= true $ every? (.distinct-values env) string?
+            :tags $ #{} :core :env :unit
         'even? $ %{} 'CodeEntry (:doc "|check if number is even?")
           :code $ quote $ defn even? (n)
             &= 0 $ &number:rem n 2
@@ -16730,6 +16783,14 @@
                 try (read-file |/calcit-read-name-does-not-exist)
                   fn (_error) |caught
               :tags $ #{} :core :unit
+        'read-stdin-line $ %{} 'CodeEntry
+          :doc "|从 stdin 同步读取单行文本，剥离尾部 \\n 或 \\r\\n；遇到 EOF 返回 Option :none。"
+          :code $ quote $ defn read-stdin-line () (&read-stdin-line)
+          :examples $ []
+          :schema $ quote $ Fn
+            -> $ Option String
+            :features :io
+          :tags $ #{} :core :io :wasi
         'read-stdin-text $ %{} 'CodeEntry
           :doc "|同步读取 stdin 至 EOF，最多 4 MiB，严格 UTF-8；返回 Result<String,String>。失败或超限可能已消费部分输入，不保证可重试。Node 需 read_stdin 字节注入；browser 返回 unsupported；WASI 需 --boundary component。"
           :code $ quote $ defn read-stdin-text ()
@@ -17740,6 +17801,22 @@
                 assert= true $ starts-with? (unsafe-coerce :a/b String) (unsafe-coerce :a/ String)
                 assert= false $ starts-with? |01234 |12
               :tags $ #{} :core :unit
+        'stdin-tty? $ %{} 'CodeEntry (:doc "|返回 stdin 是否连接到交互式终端 (TTY)。")
+          :code $ quote $ defn stdin-tty? () (&stdin-tty?)
+          :examples $ []
+          :schema $ quote $ Fn (-> Bool) (:features :io)
+          :tags $ #{} :core :io :wasi
+          :tests $ [] $ %{} 'TestEntry (:name |returns-bool)
+            :code $ quote $ assert= true $ bool? (stdin-tty?)
+            :tags $ #{} :core :env :unit
+        'stdout-tty? $ %{} 'CodeEntry (:doc "|返回 stdout 是否连接到交互式终端 (TTY)。")
+          :code $ quote $ defn stdout-tty? () (&stdout-tty?)
+          :examples $ []
+          :schema $ quote $ Fn (-> Bool) (:features :io)
+          :tags $ #{} :core :io :wasi
+          :tests $ [] $ %{} 'TestEntry (:name |returns-bool)
+            :code $ quote $ assert= true $ bool? (stdout-tty?)
+            :tags $ #{} :core :env :unit
         'str $ %{} 'CodeEntry (:doc "|converts values to string and concatenates them")
           :code $ quote $ defn str (x0 & xs)
             if (&list:empty? xs) (&str x0)
