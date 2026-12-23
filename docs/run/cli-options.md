@@ -392,7 +392,7 @@ the same effect for every command of a run; Calcit's own CI check-all uses it fo
 its fixture programs.
 
 普通业务与库代码中残留的运行时谓词（`nil?`/`non-nil?` 及 `list?`/`map?` 等；旧 `type-of` 与 `struct?` 已在 `0.62.0` 物理移除并报 `E_REMOVED_CORE_FUNCTION`）默认以 `E_RUNTIME_TYPE_PREDICATE` 阻断；`--deny-migration-warnings`（或环境变量 `CALCIT_DENY_MIGRATION_WARNINGS=1`）会进一步将显式 `(:open :reflect)` / `(:open :decode)` 边界上降级保留的 `W_RUNTIME_TYPE_PREDICATE` 警告升格为阻断错误，覆盖 `--check-only`（含 `--ns` / `--incremental`）、直接运行与 `js` / `wasm` / `wasi`，用于核对已清零运行时谓词的仓库。
-`calcit analyze weak-types --only legacy-migration [--summary-only] [--format edn|json]` 提供只读的静态源码盘点（汇总 `legacy-nil`、`legacy-dynamic-style` 与 `runtime-type-predicate`），`calcit fix --rule legacy-comment-nil-v1` 可安全将丢弃位置或 `Unit` 尾位置的空 `(;nil)` 自动改写为 `&unit`。
+`calcit analyze weak-types --only legacy-migration [--summary-only] [--format edn|json]` 提供只读的静态源码盘点（汇总 `legacy-nil`、`legacy-dynamic-style` 与 `runtime-type-predicate`）；丢弃位置或 `Unit` 尾位置的空 `(;nil)` 应直接改写为 `&unit`（旧 `legacy-comment-nil-v1` 规则已在 0.79.0 退役，需批量迁移旧项目时可使用 `0.78.x` CLI）。
 
 ```bash
 calcit calcit.cirru --no-proof-audit --check-only

@@ -31,12 +31,8 @@ const NAMED_ENUM_CONSTRUCTOR_RULE: &str = "named-enum-constructor-v1";
 const NAMED_ENUM_CONSTRUCTOR_DIAGNOSTIC: &str = "FIX_NAMED_ENUM_CONSTRUCTOR";
 const NAMED_STRUCT_CONSTRUCTOR_RULE: &str = "named-struct-constructor-v1";
 const NAMED_STRUCT_CONSTRUCTOR_DIAGNOSTIC: &str = "FIX_NAMED_STRUCT_CONSTRUCTOR";
-const CORE_OPTION_METHOD_RULE: &str = "core-option-method-v1";
-const CORE_OPTION_METHOD_DIAGNOSTIC: &str = "FIX_CORE_OPTION_METHOD";
 const CORE_RESULT_METHOD_RULE: &str = "core-result-method-v1";
 const CORE_RESULT_METHOD_DIAGNOSTIC: &str = "FIX_CORE_RESULT_METHOD";
-const CORE_IDENTITY_CONVERSION_RULE: &str = "core-identity-conversion-v1";
-const CORE_IDENTITY_CONVERSION_DIAGNOSTIC: &str = "FIX_CORE_IDENTITY_CONVERSION";
 const RENAME_DEFINITION_RULE: &str = "rename-definition-v1";
 const RENAME_DEFINITION_DIAGNOSTIC: &str = "REFACTOR_RENAME_DEFINITION";
 const RENAME_LOCAL_RULE: &str = "rename-local-v1";
@@ -55,19 +51,19 @@ const CONCRETE_RETURN_PROOF_RULE: &str = "concrete-return-proof-v1";
 const CONCRETE_RETURN_PROOF_DIAGNOSTIC: &str = "E_FN_RETURN_UNPROVEN";
 const CALLABLE_CONTRACT_PROOF_RULE: &str = "callable-contract-proof-v1";
 const NOMINAL_WRITE_PROOF_RULE: &str = "nominal-write-proof-v1";
-const OPTIONAL_PARAMETERS_RULE: &str = "optional-parameters-v1";
 const CORE_ABSENCE_RULE: &str = "core-absence-to-public-v1";
-const LEGACY_COMMENT_NIL_RULE: &str = "legacy-comment-nil-v1";
-const LEGACY_COMMENT_NIL_DIAGNOSTIC: &str = "E_LEGACY_NIL_USAGE";
 const REDUNDANT_HINT_FN_RULE: &str = "redundant-hint-fn-v1";
 const REDUNDANT_HINT_FN_DIAGNOSTIC: &str = "W_REDUNDANT_HINT_FN";
-const JS_FFI_NAMESPACE_RULE: &str = "js-ffi-namespace-v1";
-const JS_FFI_NAMESPACE_DIAGNOSTIC: &str = "FIX_JS_FFI_NAMESPACE";
 const CORE_ABSENCE_DIAGNOSTIC: &str = "FIX_CORE_ABSENCE_TO_PUBLIC";
 const SURFACE_LATEST_V1_PRESET: &str = "surface-latest-v1";
 const SURFACE_LATEST_V2_PRESET: &str = "surface-latest-v2";
-const CORE_API_028_V1_PRESET: &str = "core-api-0.28-v1";
-const CORE_API_029_V1_PRESET: &str = "core-api-0.29-v1";
+const RETIRED_079_RULES: [&str; 4] = [
+  "core-option-method-v1",
+  "core-identity-conversion-v1",
+  "js-ffi-namespace-v1",
+  "legacy-comment-nil-v1",
+];
+const RETIRED_079_PRESETS: [&str; 2] = ["core-api-0.28-v1", "core-api-0.29-v1"];
 const AVAILABLE_RULES: [&str; 5] = [
   REMOVED_DATA_API_RULE,
   NAMED_ENUM_CONSTRUCTOR_RULE,
@@ -88,11 +84,6 @@ const SURFACE_LATEST_V2_RULES: [&str; 5] = [
   REDUNDANT_DO_RULE,
   SINGLE_EXPRESSION_DO_RULE,
 ];
-// These proven renames replace leaves only, so nested calls retain their source paths.
-const CORE_API_028_V1_RULES: [&str; 1] = [CORE_IDENTITY_CONVERSION_RULE];
-// The 0.29 preset keeps every 0.28 rule this CLI still ships; its Ref constructor
-// rename was retired with `defatom` in 0.31.0.
-const CORE_API_029_V1_RULES: [&str; 1] = [CORE_IDENTITY_CONVERSION_RULE];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FixOperation {
@@ -106,11 +97,6 @@ enum FixOperation {
   ReplaceNode {
     original: String,
     replacement: String,
-  },
-  /// Replace a list node guard-checked by exact JSON AST with a single syntax leaf.
-  ReplaceNodeWithLeaf {
-    original_json_ast: String,
-    replacement_leaf: String,
   },
   SpliceDo,
   /// Remove one list node, guarded by its exact source.
@@ -237,9 +223,8 @@ mod tests;
 pub(crate) use local_rename::{SOURCE_SCOPE_HEADS, source_reference_paths};
 
 use core_migrations::{
-  CoreNominalMethodKind, method_source_context_is_stable, plan_attached_fixes, plan_core_identity_conversion_fixes,
-  plan_core_nominal_method_fixes, plan_js_ffi_namespace_fixes, plan_removed_data_api_fixes,
-  preserves_nominal_method_call_through_macro, supports_attached_migrations,
+  CoreNominalMethodKind, method_source_context_is_stable, plan_attached_fixes, plan_core_nominal_method_fixes,
+  plan_removed_data_api_fixes, preserves_nominal_method_call_through_macro, supports_attached_migrations,
 };
 use effect_features::{EFFECT_FEATURES_DIAGNOSTIC, EFFECT_FEATURES_RULE};
 use named_constructor::{NominalKind, imported_definition_target, plan_named_constructor_fixes, plan_named_constructor_source};
@@ -257,8 +242,8 @@ use strict_workflow::{
   strict_workflow_commands, strict_workflow_entries, strict_workflow_type_findings, summarize_macro_diagnostics,
 };
 use surface_rules::{
-  plan_attached_do_rewrite, plan_legacy_comment_nil_fixes, plan_redundant_do_fixes, plan_redundant_hint_fn_fixes,
-  plan_single_expression_do_fixes, splice_redundant_do_children, unwrap_single_expression_do,
+  plan_attached_do_rewrite, plan_redundant_do_fixes, plan_redundant_hint_fn_fixes, plan_single_expression_do_fixes,
+  splice_redundant_do_children, unwrap_single_expression_do,
 };
 
 /// Plan deterministic source migrations, validate them on a staged Snapshot, and optionally commit them atomically.
@@ -300,7 +285,6 @@ pub fn handle_fix_command(
   let value_to_zero_arg_fn = selected_rules.contains(&VALUE_TO_ZERO_ARG_FN_RULE);
   let schema_synthesis = selected_rules.contains(&SYNTHESIZE_SCHEMA_RULE);
   let effect_features = selected_rules.contains(&EFFECT_FEATURES_RULE);
-  let legacy_comment_nil = selected_rules.contains(&LEGACY_COMMENT_NIL_RULE);
   let semantic_refactor = semantic_rename || value_to_zero_arg_fn || local_rename;
   let migration_rule = semantic_refactor || schema_synthesis || options.workflow.is_some();
   let validation_only = std::env::var("CALCIT_FIX_VALIDATE_ONLY").as_deref() == Ok("1");
@@ -420,7 +404,7 @@ pub fn handle_fix_command(
     // The planner proves the renamed definition itself; the original may not
     // preprocess when its old name is now read as a builtin (#2049).
     vec![]
-  } else if migration_rule || legacy_comment_nil {
+  } else if migration_rule {
     compile_selected_definitions_for_migration(&selected_definitions)?
   } else {
     compile_selected_definitions(&selected_definitions)?
@@ -504,14 +488,6 @@ pub fn handle_fix_command(
   } else if selected_rules.contains(&REMOVED_DATA_API_RULE) {
     suggestions.extend(plan_removed_data_api_fixes(options, &source_snapshot, snapshot_file, &warnings)?);
   }
-  if selected_rules.contains(&CORE_OPTION_METHOD_RULE) {
-    suggestions.extend(plan_core_nominal_method_fixes(
-      &source_snapshot,
-      snapshot_file,
-      &selected_definitions,
-      CoreNominalMethodKind::Option,
-    )?);
-  }
   if selected_rules.contains(&CORE_RESULT_METHOD_RULE) {
     suggestions.extend(plan_core_nominal_method_fixes(
       &source_snapshot,
@@ -520,22 +496,8 @@ pub fn handle_fix_command(
       CoreNominalMethodKind::Result,
     )?);
   }
-  if selected_rules.contains(&CORE_IDENTITY_CONVERSION_RULE) {
-    suggestions.extend(plan_core_identity_conversion_fixes(
-      &source_snapshot,
-      snapshot_file,
-      &selected_definitions,
-    )?);
-  }
   if selected_rules.contains(&CORE_ABSENCE_RULE) {
     suggestions.extend(absence::plan(&source_snapshot, snapshot_file, &selected_definitions)?);
-  }
-  if selected_rules.contains(&LEGACY_COMMENT_NIL_RULE) {
-    suggestions.extend(plan_legacy_comment_nil_fixes(
-      &source_snapshot,
-      snapshot_file,
-      &selected_definitions,
-    )?);
   }
   if effect_features && !validation_only {
     let summaries = runner::preprocess::take_effect_summaries();
@@ -547,9 +509,6 @@ pub fn handle_fix_command(
       snapshot_file,
       &selected_definitions,
     )?);
-  }
-  if selected_rules.contains(&JS_FFI_NAMESPACE_RULE) {
-    suggestions.extend(plan_js_ffi_namespace_fixes(&source_snapshot, snapshot_file, &selected_definitions));
   }
   let mut constructor_kinds = Vec::new();
   if selected_rules.contains(&NAMED_ENUM_CONSTRUCTOR_RULE) {
@@ -836,7 +795,6 @@ pub fn handle_fix_command(
         expanded_rules,
         source_coverage: (options.include_attached
           || options.workflow.is_some()
-          || matches!(options.preset.as_deref(), Some(CORE_API_028_V1_PRESET | CORE_API_029_V1_PRESET))
           || matches!(
             options.rule.as_deref(),
             Some(

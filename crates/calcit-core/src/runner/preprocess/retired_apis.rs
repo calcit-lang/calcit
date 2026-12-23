@@ -134,11 +134,8 @@ pub(super) fn retired_core_function_migration(name: &str) -> Option<(&'static st
 }
 
 pub(super) fn retired_js_syntax_proc_message(def: &str) -> Option<String> {
-  is_js_syntax_procs(def).then(|| {
-    format!(
-      "`{def}` is no longer available as a bare symbol or in calcit.core as of 0.62.0; use `calcit.js/{def}` (or run `calcit <snapshot> fix --rule js-ffi-namespace-v1 --apply`)"
-    )
-  })
+  is_js_syntax_procs(def)
+    .then(|| format!("`{def}` is no longer available as a bare symbol or in calcit.core as of 0.62.0; use `calcit.js/{def}`"))
 }
 
 pub(super) fn warn_on_retired_core_import(ns: &str, name: &str, source: &Calcit, warnings: &RefCell<Vec<LocatedWarning>>) -> bool {

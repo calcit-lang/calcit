@@ -34,8 +34,7 @@ impl fmt::Display for HostTarget {
 }
 
 /// Dedicated FFI namespace for JavaScript-only syntax and interop helpers.
-/// Bare names remain accepted during the transition window and are migrated via
-/// `calcit fix --rule js-ffi-namespace-v1` before removal in a future non-patch release.
+/// Bare names were retired from `calcit.core` in `0.62.0`; callers must qualify them as `calcit.js/<name>`.
 pub const JS_FFI_NS: &str = "calcit.js";
 
 /// Returns `true` for JavaScript-only syntax and interop helper names recognized

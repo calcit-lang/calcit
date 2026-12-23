@@ -409,7 +409,7 @@ pub(in crate::runner::preprocess) fn warn_on_direct_option_helper_call(
   };
   gen_check_warning_with_location_code(
     format!(
-      "[Error] `{}` is the internal helper behind the Option method `{method}`; call `opt {method} …` instead. `calcit fix --rule core-option-method-v1` rewrites calls whose receiver is a proven Option",
+      "[Error] `{}` is the internal helper behind the Option method `{method}`; call `opt {method} …` instead",
       info.name
     ),
     "E_OPTION_HELPER_CALL",

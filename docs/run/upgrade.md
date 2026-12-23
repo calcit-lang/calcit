@@ -24,6 +24,16 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.79.0（开发中）：退役 4 条下游已清零的历史 `calcit fix` 规则（#3793）
+
+- **退役 4 条零命中历史迁移规则与 2 个旧 preset**：经全生态下游扫描确认默认分支源码、附带测试/示例与宏模板均已清零，本版本从 `calcit fix` 移除以下临时迁移桥接规则与 preset，统一给出指向 `0.78.x` 与本手册的退役提示：
+  - `core-option-method-v1`：旧 `option:*` helper 迁移为 `.some?` / `.none?` / `.unwrap` / `.unwrap-or` / `.map` / `.and-then` / `.or-else` / `.fold`（编译期 `E_OPTION_HELPER_CALL` 门禁保留，直接按方法形式改写）。
+  - `core-identity-conversion-v1` 与仅包含它的 `core-api-0.28-v1`、`core-api-0.29-v1` preset：旧 `turn-symbol` → `to-symbol` 改名迁移。
+  - `js-ffi-namespace-v1`：旧裸名 `js-*` → `calcit.js/*` 命名空间迁移（编译期 `E_REMOVED_CORE_FUNCTION` 门禁保留）。
+  - `legacy-comment-nil-v1`：旧丢弃位置空 `(;nil)` → `&unit` 改写（`calcit analyze weak-types --only legacy-migration` 只读盘点保留）。
+- **清理 `optional-parameters-v1`（0.48.0 退役）旧提示桩**：显式传入 `--rule optional-parameters-v1` 现与其他早期已退役规则一致报 `Unknown fix rule`。
+- **旧项目迁移方式**：若存量项目仍需批量运行上述 4 条规则或 2 个 preset，请先固定使用最后一个包含它们的 CLI 版本（`0.78.x`）完成预览、应用与测试验证，再升级到 `0.79.0+`；也可直接使用当前受保护的结构化编辑命令（`calcit edit` / `calcit tree`）按编译器诊断逐处改写。`core-result-method-v1` 因生态仍有少量存量命中，暂保留至后续版本。
+
 ## 0.78.0：面向静态类型的 Schema 驱动 Cirru EDN、`format-cirru-edn-as` 与 Snapshot 脚本模式
 
 升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.78.0`（npm 正式渠道 `latest`）。本版本完成面向静态类型的 Schema 驱动 Cirru EDN 编解码闭环（#3790），并补齐单文件 Snapshot 脚本运行模式与跨后端宿主原语（#3785–#3789）：
@@ -792,7 +802,7 @@ calcit <entry.cirru> --check-only --all-defs
 - **删除已弃用的 `--strict-types` CLI 参数**：
   - 传入 `--strict-types` 将在参数解析前明确报错并退出（严格诊断早已默认开启，需要预检入口请改用 `--check-only`）。
 - **删除旧 fix 规则的退役提示**：
-  - `calcit fix --rule` 不再为 0.29.0、0.31.0 已退役的迁移规则（如 `core-list-fold-v1`、`core-non-nil-predicate-v1`、`case-default-to-match-v1`、`core-ref-constructor-v1`）和 0.14.x 桥接规则 `tag-match-to-match-v1`、`required-struct-field-v1` 单独给出提示，统一报 `Unknown fix rule`，报错末尾指向本手册与[历史迁移记录](upgrade-history.md)。仍需运行这些规则的项目，按原章节固定使用最后提供它的 CLI（0.14.15、0.28.x 或 0.30.x）迁移后再升级。`optional-parameters-v1`（0.48.0 退役）仍保留专门提示。
+  - `calcit fix --rule` 不再为 0.29.0、0.31.0 已退役的迁移规则（如 `core-list-fold-v1`、`core-non-nil-predicate-v1`、`case-default-to-match-v1`、`core-ref-constructor-v1`）和 0.14.x 桥接规则 `tag-match-to-match-v1`、`required-struct-field-v1` 单独给出提示，统一报 `Unknown fix rule`，报错末尾指向本手册与[历史迁移记录](upgrade-history.md)。仍需运行这些规则的项目，按原章节固定使用最后提供它的 CLI（0.14.15、0.28.x 或 0.30.x）迁移后再升级。`optional-parameters-v1`（0.48.0 退役）已于 0.79.0 起同样统一报 `Unknown fix rule`。
 
 ### 迁移与验证命令
 

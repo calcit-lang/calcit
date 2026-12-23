@@ -59,7 +59,7 @@ fn classify_core_call(symbol: &str) -> Option<(MigrationCategory, &'static str, 
     ";nil" => Some((
       MigrationCategory::LegacyNil,
       ";nil",
-      "Removed in 0.48.0. Replace with `&unit` (no-value statement; auto-fixable for empty `(;nil)` in discarded/Unit-tail positions via `calcit fix --rule legacy-comment-nil-v1`) or `Option :none` (absence).",
+      "Removed in 0.48.0. Replace with `&unit` (no-value statement) or `Option :none` (absence).",
     )),
     "either" => Some((
       MigrationCategory::LegacyNil,

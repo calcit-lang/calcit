@@ -128,28 +128,24 @@ pub(super) struct CoreNominalMethod {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CoreNominalMethodKind {
-  Option,
   Result,
 }
 
 impl CoreNominalMethodKind {
   fn rule_id(self) -> &'static str {
     match self {
-      Self::Option => CORE_OPTION_METHOD_RULE,
       Self::Result => CORE_RESULT_METHOD_RULE,
     }
   }
 
   fn diagnostic(self) -> &'static str {
     match self {
-      Self::Option => CORE_OPTION_METHOD_DIAGNOSTIC,
       Self::Result => CORE_RESULT_METHOD_DIAGNOSTIC,
     }
   }
 
   fn nominal(self) -> &'static str {
     match self {
-      Self::Option => "Option",
       Self::Result => "Result",
     }
   }
@@ -157,46 +153,6 @@ impl CoreNominalMethodKind {
 
 pub(super) fn core_nominal_method(name: &str, kind: CoreNominalMethodKind) -> Option<CoreNominalMethod> {
   match (kind, name.rsplit_once('/').map_or(name, |(_, definition)| definition)) {
-    (CoreNominalMethodKind::Option, "option:some?") => Some(CoreNominalMethod {
-      method: ".some?",
-      definition: "calcit.core/option:some?",
-      arity: 1,
-    }),
-    (CoreNominalMethodKind::Option, "option:none?") => Some(CoreNominalMethod {
-      method: ".none?",
-      definition: "calcit.core/option:none?",
-      arity: 1,
-    }),
-    (CoreNominalMethodKind::Option, "option:unwrap") => Some(CoreNominalMethod {
-      method: ".unwrap",
-      definition: "calcit.core/option:unwrap",
-      arity: 1,
-    }),
-    (CoreNominalMethodKind::Option, "option:unwrap-or") => Some(CoreNominalMethod {
-      method: ".unwrap-or",
-      definition: "calcit.core/option:unwrap-or",
-      arity: 2,
-    }),
-    (CoreNominalMethodKind::Option, "option:map") => Some(CoreNominalMethod {
-      method: ".map",
-      definition: "calcit.core/option:map",
-      arity: 2,
-    }),
-    (CoreNominalMethodKind::Option, "option:and-then") => Some(CoreNominalMethod {
-      method: ".and-then",
-      definition: "calcit.core/option:and-then",
-      arity: 2,
-    }),
-    (CoreNominalMethodKind::Option, "option:or-else") => Some(CoreNominalMethod {
-      method: ".or-else",
-      definition: "calcit.core/option:or-else",
-      arity: 2,
-    }),
-    (CoreNominalMethodKind::Option, "option:fold") => Some(CoreNominalMethod {
-      method: ".fold",
-      definition: "calcit.core/option:fold",
-      arity: 3,
-    }),
     (CoreNominalMethodKind::Result, "result:unwrap-or") => Some(CoreNominalMethod {
       method: ".unwrap-or",
       definition: "calcit.core/result:unwrap-or",
@@ -313,7 +269,6 @@ pub(super) fn plan_core_nominal_method_source(
     .filter(|usage| {
       usage.target_ns.as_ref() == "calcit.core"
         && match kind {
-          CoreNominalMethodKind::Option => usage.target_def.as_ref() == "Option",
           CoreNominalMethodKind::Result => usage.target_def.as_ref() == "Result",
         }
     })
@@ -427,7 +382,7 @@ pub(super) fn plan_core_nominal_method_source(
         && (inferred.as_ref().is_some_and(|receiver_type| {
           let receiver_type = runner::preprocess::resolve_namespace_type_refs_for_body(receiver_type.clone(), namespace);
           let expected = format!("calcit.core/{}", kind.nominal());
-          let arity = if kind == CoreNominalMethodKind::Option { 1 } else { 2 };
+          let arity = 2;
           let is_core_nominal = match receiver_type.as_ref() {
             CalcitTypeAnnotation::TypeRef(name, args) => name.as_ref() == expected && args.len() == arity,
             CalcitTypeAnnotation::Enum(def, args) => {
@@ -439,9 +394,6 @@ pub(super) fn plan_core_nominal_method_source(
           is_core_nominal && contract.status == "proven" && contract.definition.as_deref() == Some(method.definition)
         }) || (method.method == ".unwrap-or"
           && matches!(receiver, Cirru::List(parts) if match kind {
-            CoreNominalMethodKind::Option =>
-              matches!(parts.as_slice(), [Cirru::Leaf(name), Cirru::Leaf(variant)]
-                if matches!(name.as_ref(), "Option" | "calcit.core/Option") && variant.as_ref() == ":none"),
             CoreNominalMethodKind::Result =>
               matches!(parts.as_slice(), [Cirru::Leaf(name), Cirru::Leaf(variant), _]
                   if matches!(name.as_ref(), "Result" | "calcit.core/Result") && variant.as_ref() == ":err"),
@@ -474,7 +426,6 @@ pub(super) fn plan_core_nominal_method_source(
                   return false;
                 }
                 let args = match kind {
-                  CoreNominalMethodKind::Option => vec![fallback_type],
                   CoreNominalMethodKind::Result => {
                     let Some(error_type) = inferred.as_ref().and_then(|receiver_type| match receiver_type.as_ref() {
                       CalcitTypeAnnotation::TypeRef(name, args)
@@ -584,10 +535,7 @@ pub(super) fn supports_attached_migrations(rule: &str) -> bool {
   matches!(
     rule,
     REMOVED_DATA_API_RULE
-      | CORE_OPTION_METHOD_RULE
       | CORE_RESULT_METHOD_RULE
-      | CORE_IDENTITY_CONVERSION_RULE
-      | JS_FFI_NAMESPACE_RULE
       | CORE_ABSENCE_RULE
       | NAMED_ENUM_CONSTRUCTOR_RULE
       | NAMED_STRUCT_CONSTRUCTOR_RULE
@@ -689,7 +637,7 @@ pub(super) fn plan_attached_fixes(
               Err(error) => blockers.push(format!("{namespace}/{definition} {region}[{index}]: {error}")),
             }
           }
-          for kind in [CoreNominalMethodKind::Option, CoreNominalMethodKind::Result] {
+          for kind in [CoreNominalMethodKind::Result] {
             if !selected_rules.contains(&kind.rule_id()) {
               continue;
             }
@@ -697,15 +645,6 @@ pub(super) fn plan_attached_fixes(
               Ok(planned) => candidates.extend(planned),
               Err(error) => blockers.push(format!("{namespace}/{definition} {region}[{index}]: {error}")),
             }
-          }
-          if selected_rules.contains(&CORE_IDENTITY_CONVERSION_RULE) {
-            match plan_core_identity_conversion_source(snapshot, snapshot_file, namespace, &synthetic_def, &wrapper) {
-              Ok(planned) => candidates.extend(planned),
-              Err(error) => blockers.push(format!("{namespace}/{definition} {region}[{index}]: {error}")),
-            }
-          }
-          if selected_rules.contains(&JS_FFI_NAMESPACE_RULE) {
-            candidates.extend(plan_js_ffi_namespace_source(snapshot_file, namespace, &synthetic_def, &wrapper));
           }
           if selected_rules.contains(&CORE_ABSENCE_RULE) {
             match absence::plan_source(snapshot, snapshot_file, namespace, &synthetic_def, &wrapper) {
@@ -802,434 +741,6 @@ pub(super) fn plan_attached_fixes(
     }
   }
   Ok(suggestions)
-}
-
-/// Collect complete built-in conversion calls without entering quoted source.
-pub(super) fn collect_identity_conversion_calls(
-  node: &Cirru,
-  path: &mut Vec<usize>,
-  calls: &mut Vec<(Vec<usize>, Vec<usize>, Vec<usize>)>,
-) {
-  let Cirru::List(items) = node else {
-    return;
-  };
-  if matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "quote" | "quasiquote")) {
-    return;
-  }
-  if items.len() == 2 && matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "turn-symbol" | "&turn-tag")) {
-    let mut head_path = path.clone();
-    head_path.push(0);
-    let mut argument_path = path.clone();
-    argument_path.push(1);
-    calls.push((path.clone(), head_path, argument_path));
-  }
-  for (index, child) in items.iter().enumerate() {
-    path.push(index);
-    collect_identity_conversion_calls(child, path, calls);
-    path.pop();
-  }
-}
-
-/// Rename resolved core conversions only when the argument proves the same conversion.
-pub(super) fn plan_core_identity_conversion_fixes(
-  snapshot: &Snapshot,
-  snapshot_file: &str,
-  selected_definitions: &[(String, String)],
-) -> Result<Vec<FixSuggestion>, String> {
-  let mut suggestions = Vec::new();
-  for (namespace, definition) in selected_definitions {
-    select_definition_entry_context(namespace, definition);
-    let file = snapshot
-      .files
-      .get(namespace)
-      .ok_or_else(|| format!("Selected namespace `{namespace}` is missing from the source snapshot."))?;
-    let entry = file
-      .defs
-      .get(definition)
-      .ok_or_else(|| format!("Selected definition `{namespace}/{definition}` is missing from the source snapshot."))?;
-    suggestions.extend(plan_core_identity_conversion_source(
-      snapshot,
-      snapshot_file,
-      namespace,
-      definition,
-      &entry.code,
-    )?);
-  }
-  Ok(suggestions)
-}
-
-/// Share the existing source and receiver proof with attached executable expressions.
-pub(super) fn plan_core_identity_conversion_source(
-  snapshot: &Snapshot,
-  snapshot_file: &str,
-  namespace: &str,
-  definition: &str,
-  source: &Cirru,
-) -> Result<Vec<FixSuggestion>, String> {
-  let mut suggestions = Vec::new();
-  let file = snapshot
-    .files
-    .get(namespace)
-    .ok_or_else(|| format!("Selected namespace `{namespace}` is missing from the source snapshot."))?;
-  if list_head(source) == Some("defmacro") {
-    return Ok(suggestions);
-  }
-  let mut calls = Vec::new();
-  collect_identity_conversion_calls(source, &mut Vec::new(), &mut calls);
-  if calls.is_empty() {
-    return Ok(suggestions);
-  }
-  let mut local_bindings = HashSet::new();
-  collect_potential_local_bindings(source, &mut local_bindings);
-  let compiled = program::lookup_compiled_def(namespace, definition);
-  let parsed = code_to_calcit(source, namespace, definition, vec![])?;
-  let (preprocessed, expressions) =
-    runner::preprocess::trace_source_expressions(&parsed, namespace, definition, &RefCell::new(Vec::new()), &CallStackList::default())
-      .map_err(|failure| failure.msg)?;
-  let usages =
-    runner::preprocess::trace_source_usages(&parsed, namespace, definition, &RefCell::new(Vec::new()), &CallStackList::default())
-      .map_err(|failure| failure.msg)?;
-  for (call_path, head_path, argument_path) in calls {
-    let head = navigate_to_path(source, &head_path)?;
-    let Cirru::Leaf(old_name) = &head else {
-      continue;
-    };
-    if local_bindings.contains(old_name.as_ref()) || file.defs.contains_key(old_name.as_ref()) {
-      continue;
-    }
-    let expected_proc = match old_name.as_ref() {
-      "turn-symbol" => CalcitProc::TurnSymbol,
-      "&turn-tag" => CalcitProc::TurnTag,
-      _ => continue,
-    };
-    let parsed_head = code_to_calcit(
-      &head,
-      namespace,
-      definition,
-      head_path
-        .iter()
-        .map(|index| u16::try_from(*index).map_err(|_| format!("Path index {index} exceeds Snapshot coordinate range")))
-        .collect::<Result<Vec<_>, _>>()?,
-    )?;
-    if !matches!(parsed_head, Calcit::Proc(proc) if proc == expected_proc) {
-      continue;
-    }
-    let argument = navigate_to_path(source, &argument_path)?;
-    let parsed_argument = code_to_calcit(
-      &argument,
-      namespace,
-      definition,
-      argument_path
-        .iter()
-        .map(|index| u16::try_from(*index).map_err(|_| format!("Path index {index} exceeds Snapshot coordinate range")))
-        .collect::<Result<Vec<_>, _>>()?,
-    )?;
-    let direct_source_shape = !matches!(argument, Cirru::Leaf(_)) || !matches!(parsed_argument, Calcit::List(_));
-    let inferred = compiled
-      .as_ref()
-      .filter(|_| direct_source_shape)
-      .and_then(|compiled| {
-        super::super::query::find_preprocessed_node_at_path(
-          &compiled.preprocessed_code,
-          source,
-          namespace,
-          definition,
-          &argument_path,
-          matches!(argument, Cirru::List(_)),
-        )
-      })
-      .and_then(runner::preprocess::infer_static_type_from_expr)
-      .or_else(|| {
-        if !direct_source_shape {
-          return None;
-        }
-        super::super::query::find_preprocessed_node_at_path(
-          &preprocessed,
-          source,
-          namespace,
-          definition,
-          &argument_path,
-          matches!(argument, Cirru::List(_)),
-        )
-        .and_then(runner::preprocess::infer_static_type_from_expr)
-      })
-      .or_else(|| {
-        runner::preprocess::unique_source_expression_at_path(&expressions, namespace, definition, &argument_path)
-          .and_then(|item| item.inferred_type.clone())
-      })
-      .or_else(|| super::super::query::infer_type_at_target(&parsed_argument, None));
-    let resolved = inferred
-      .as_ref()
-      .map(|annotation| runner::preprocess::resolve_namespace_type_refs_for_body(annotation.clone(), namespace));
-    let proven_argument = resolved
-      .as_ref()
-      .is_some_and(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::String));
-    if resolved.as_ref().is_some_and(|annotation| {
-      !proven_argument
-        && !matches!(
-          annotation.as_ref(),
-          CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)
-        )
-    }) {
-      continue;
-    }
-    let argument_crosses_macro = usages.iter().any(|usage| {
-      let Some(location) = &usage.location else {
-        return false;
-      };
-      location.ns.as_ref() == namespace
-        && location.def.as_ref() == definition
-        && location.coord.len() > argument_path.len()
-        && location
-          .coord
-          .iter()
-          .map(|index| usize::from(*index))
-          .zip(argument_path.iter().copied())
-          .all(|(index, expected)| index == expected)
-        && (!usage.macro_origin.is_empty()
-          || matches!(
-            program::lookup_compiled_def(&usage.target_ns, &usage.target_def).map(|compiled| compiled.kind),
-            Some(program::CompiledDefKind::Macro)
-          ))
-    });
-    let machine_applicable =
-      proven_argument && !argument_crosses_macro && method_source_context_is_stable(source, &call_path, namespace, definition, &usages);
-    let new_name = match expected_proc {
-      CalcitProc::TurnTag => "to-tag",
-      CalcitProc::TurnSymbol => "to-symbol",
-      _ => unreachable!("only supported conversions are collected"),
-    };
-    let replacement = format!("calcit.core/{new_name}");
-    let replacement_node = Cirru::leaf(replacement.as_str());
-    suggestions.push(FixSuggestion {
-      rule_id: CORE_IDENTITY_CONVERSION_RULE,
-      diagnostic_code: CORE_IDENTITY_CONVERSION_DIAGNOSTIC,
-      semantic_layer: "surface",
-      source_file: snapshot_file.to_owned(),
-      definition: format!("{namespace}/{definition}"),
-      path: format!("code{}", format_path(&head_path)),
-      fingerprint: node_fingerprint(&head),
-      origin_chain: vec![serde_json::json!({
-        "kind": "resolved-core-conversion-and-argument-type",
-        "old_proc": old_name.as_ref(),
-        "argument_type": inferred.as_ref().map(|annotation| annotation.describe()),
-        "target": format!("calcit.core/{new_name}"),
-      })],
-      original: quoted_json(&head),
-      replacement: machine_applicable.then(|| quoted_json(&replacement_node)),
-      applicability: if machine_applicable {
-        "machine-applicable"
-      } else {
-        "requires-review"
-      },
-      message: if machine_applicable {
-        format!("Use `{new_name}` for a proven built-in argument; both paths call the same conversion once.")
-      } else if argument_crosses_macro {
-        format!("The argument to `{old_name}` crosses macro expansion; review this conversion manually.")
-      } else {
-        format!("Cannot prove an equivalent argument and stable source context for `{old_name}`; review this conversion manually.")
-      },
-      target_path: head_path,
-      operation: machine_applicable.then_some(FixOperation::ReplaceLeaf {
-        original: old_name.to_string(),
-        replacement,
-      }),
-    });
-  }
-  Ok(suggestions)
-}
-
-/// Rewrite bare JavaScript-only syntax procs (`aget`, `js-get`, `&js-object`, `js-await`, ...)
-/// to explicit `calcit.js/<name>` references, skipping locals, shadowed defs, and quoted forms.
-pub(super) fn plan_js_ffi_namespace_fixes(
-  snapshot: &Snapshot,
-  snapshot_file: &str,
-  selected_definitions: &[(String, String)],
-) -> Vec<FixSuggestion> {
-  let mut suggestions = Vec::new();
-  for (namespace, definition) in selected_definitions {
-    let Some(entry) = snapshot.files.get(namespace).and_then(|file| file.defs.get(definition)) else {
-      continue;
-    };
-    suggestions.extend(plan_js_ffi_namespace_source(snapshot_file, namespace, definition, &entry.code));
-  }
-  suggestions
-}
-
-pub(super) fn plan_js_ffi_namespace_source(
-  snapshot_file: &str,
-  namespace: &str,
-  definition: &str,
-  source: &Cirru,
-) -> Vec<FixSuggestion> {
-  let mut suggestions = Vec::new();
-  let mut path = Vec::new();
-  let bound = HashSet::new();
-  collect_js_ffi_namespace_rewrites(source, snapshot_file, namespace, definition, &mut path, &bound, &mut suggestions);
-  suggestions
-}
-
-pub(super) fn collect_js_ffi_param_bindings<'a>(node: &'a Cirru, bound: &mut HashSet<&'a str>) {
-  match node {
-    Cirru::Leaf(name) => {
-      let text = name.as_ref();
-      if !text.is_empty() && !matches!(text, "&" | "?" | "_") && !text.starts_with([':', '|', '"']) {
-        bound.insert(text);
-      }
-    }
-    Cirru::List(items) => {
-      for item in items {
-        collect_js_ffi_param_bindings(item, bound);
-      }
-    }
-  }
-}
-
-pub(super) fn collect_js_ffi_namespace_rewrites<'a>(
-  node: &'a Cirru,
-  snapshot_file: &str,
-  namespace: &str,
-  definition: &str,
-  path: &mut Vec<usize>,
-  bound: &HashSet<&'a str>,
-  suggestions: &mut Vec<FixSuggestion>,
-) {
-  match node {
-    Cirru::Leaf(leaf) => {
-      let text = leaf.as_ref();
-      if calcit_core::ffi_boundary::is_js_syntax_procs(text)
-        && !bound.contains(text)
-        && !program::has_def_code(namespace, text)
-        && program::lookup_def_target_in_import(namespace, text).is_none()
-        && program::lookup_default_target_in_import(namespace, text).is_none()
-      {
-        let replacement = format!("{}/{text}", calcit_core::ffi_boundary::JS_FFI_NS);
-        let replacement_node = Cirru::leaf(replacement.as_str());
-        suggestions.push(FixSuggestion {
-          rule_id: JS_FFI_NAMESPACE_RULE,
-          diagnostic_code: JS_FFI_NAMESPACE_DIAGNOSTIC,
-          semantic_layer: "surface",
-          source_file: snapshot_file.to_owned(),
-          definition: format!("{namespace}/{definition}"),
-          path: format!("code{}", format_path(path)),
-          fingerprint: node_fingerprint(node),
-          origin_chain: vec![serde_json::json!({
-            "kind": "bare-js-ffi-syntax-proc",
-            "old_symbol": text,
-            "target": replacement,
-          })],
-          original: quoted_json(node),
-          replacement: Some(quoted_json(&replacement_node)),
-          applicability: "machine-applicable",
-          message: format!(
-            "Qualify JavaScript FFI helper `{text}` as `{replacement}` so JS-only syntax stays isolated from `calcit.core`."
-          ),
-          target_path: path.clone(),
-          operation: Some(FixOperation::ReplaceLeaf {
-            original: text.to_owned(),
-            replacement,
-          }),
-        });
-      }
-    }
-    Cirru::List(items) => {
-      let head = items.first().and_then(|item| match item {
-        Cirru::Leaf(leaf) => Some(leaf.as_ref()),
-        _ => None,
-      });
-      if matches!(
-        head,
-        Some(
-          "quote"
-            | "quasiquote"
-            | "defmacro"
-            | "fn-type"
-            | "assert-type"
-            | "assert-traits"
-            | "defstruct"
-            | "defenum"
-            | "defunion"
-            | "deftrait"
-            | "deftype"
-        )
-      ) {
-        return;
-      }
-      if head == Some("defn") && items.len() >= 4 {
-        let mut inner_bound = bound.clone();
-        collect_js_ffi_param_bindings(&items[2], &mut inner_bound);
-        for (idx, item) in items.iter().enumerate().skip(3) {
-          path.push(idx);
-          collect_js_ffi_namespace_rewrites(item, snapshot_file, namespace, definition, path, &inner_bound, suggestions);
-          path.pop();
-        }
-        return;
-      }
-      if head == Some("fn") && items.len() >= 3 {
-        let mut inner_bound = bound.clone();
-        collect_js_ffi_param_bindings(&items[1], &mut inner_bound);
-        for (idx, item) in items.iter().enumerate().skip(2) {
-          path.push(idx);
-          collect_js_ffi_namespace_rewrites(item, snapshot_file, namespace, definition, path, &inner_bound, suggestions);
-          path.pop();
-        }
-        return;
-      }
-      if matches!(head, Some("let" | "let*" | "loop")) && items.len() >= 3 {
-        let mut inner_bound = bound.clone();
-        if let Cirru::List(bindings) = &items[1] {
-          path.push(1);
-          for (pair_idx, pair) in bindings.iter().enumerate() {
-            if let Cirru::List(parts) = pair
-              && parts.len() >= 2
-            {
-              path.push(pair_idx);
-              for (val_idx, val) in parts.iter().enumerate().skip(1) {
-                path.push(val_idx);
-                collect_js_ffi_namespace_rewrites(val, snapshot_file, namespace, definition, path, &inner_bound, suggestions);
-                path.pop();
-              }
-              path.pop();
-              collect_js_ffi_param_bindings(&parts[0], &mut inner_bound);
-            }
-          }
-          path.pop();
-        }
-        for (idx, item) in items.iter().enumerate().skip(2) {
-          path.push(idx);
-          collect_js_ffi_namespace_rewrites(item, snapshot_file, namespace, definition, path, &inner_bound, suggestions);
-          path.pop();
-        }
-        return;
-      }
-      if head == Some("&let") && items.len() >= 3 {
-        let mut inner_bound = bound.clone();
-        if let Cirru::List(pair) = &items[1]
-          && pair.len() >= 2
-        {
-          path.push(1);
-          for (val_idx, val) in pair.iter().enumerate().skip(1) {
-            path.push(val_idx);
-            collect_js_ffi_namespace_rewrites(val, snapshot_file, namespace, definition, path, &inner_bound, suggestions);
-            path.pop();
-          }
-          path.pop();
-          collect_js_ffi_param_bindings(&pair[0], &mut inner_bound);
-        }
-        for (idx, item) in items.iter().enumerate().skip(2) {
-          path.push(idx);
-          collect_js_ffi_namespace_rewrites(item, snapshot_file, namespace, definition, path, &inner_bound, suggestions);
-          path.pop();
-        }
-        return;
-      }
-      for (idx, item) in items.iter().enumerate() {
-        path.push(idx);
-        collect_js_ffi_namespace_rewrites(item, snapshot_file, namespace, definition, path, bound, suggestions);
-        path.pop();
-      }
-    }
-  }
 }
 
 /// Allow evaluated call arguments only when the reader or resolver proves their enclosing call is not an unknown macro.
