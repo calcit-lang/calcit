@@ -24,6 +24,14 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.77.0：Snapshot 单一事实来源收敛（省略冗余 `:mode` 与自动精简 `:modules`）
+
+`0.76.0` 已在读取侧支持从 `:target` 推导 `:mode`，并支持从同级 `deps.cirru` 自动挂载 `:dependencies`。`0.77.0` 在写入与格式化侧完成收敛，减少 `calcit.cirru` 中的重复元数据：
+
+- **可由 `:target` 推导时省略 `:mode`**：写入 Snapshot 时，若入口声明了 `:target` 且其运行模式与默认推导结果一致（`:browser` / `:node` → `:js`，`:native` / `:wasm` → `:native`），不再重复写出 `:mode`。未声明 `:target` 或显式覆盖了非默认 `:mode` 的入口继续保留 `:mode`；读取侧保持宽容兼容，仍可无损解析既有显式 `:mode` 的 Snapshot。
+- **`calcit edit format` 自动精简已被同级 `deps.cirru` 覆盖的外部 `:modules`**：当 Snapshot 同级存在可解析的 `deps.cirru` 时，`calcit edit format` 会从各入口的 `:modules` 中移除解析到与 `deps.cirru` `:dependencies` 相同模块路径的冗余外部项，同时按原顺序保留本地 `./*.cirru`、自定义子入口（如 `foo/sub.cirru`）、仅在 `:dev-dependencies` 中声明的模块以及其他非 `deps.cirru` 模块；若 `deps.cirru` 缺失或解析失败则不做删减。
+- **读取版本要求与迁移**：经 `0.77.0` 写入或执行 `calcit edit format` 收敛后的 Snapshot 需要 **Calcit >= 0.76.0** 读取。升级工具链后在项目根目录运行 `calcit edit format` 并执行 `calcit --check-only` / `calcit test` 即可完成迁移。
+
 ## 0.69.0 正式版：物理退役旧名 `hint-fn`
 
 升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.69.0`（npm 正式渠道 `latest`）。

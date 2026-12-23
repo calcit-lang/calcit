@@ -4264,12 +4264,16 @@ fn render_snapshot_omits_default_empty_metadata_and_round_trips_losslessly() {
     1,
     "only non-empty :feature-policy should be emitted:\n{rendered}"
   );
-  // Keep `:mode` emitted in 0.76.x for <= 0.75.0 reader compatibility.
+  // `:default` has no `:target`, so `:mode :native` is emitted; `:rich` has `:target :browser`
+  // whose default run mode is `:js`, so redundant `:mode :js` is omitted.
   assert!(
     rendered.contains(":mode :native"),
-    "native :mode should still be emitted:\n{rendered}"
+    "native :mode without :target should still be emitted:\n{rendered}"
   );
-  assert!(rendered.contains(":mode :js"), "js :mode should still be emitted:\n{rendered}");
+  assert!(
+    !rendered.contains(":mode :js"),
+    "redundant :mode :js derivable from :target :browser should be omitted:\n{rendered}"
+  );
   // Non-empty metadata must still be written.
   assert!(
     rendered.contains("|documented entry"),
@@ -4325,7 +4329,7 @@ fn binary_rmp_deserialization_defaults_omitted_doc_on_code_and_ns_entries() {
 }
 
 #[test]
-fn wide_read_infers_mode_from_target_and_still_emits_mode_on_write() {
+fn render_omits_redundant_mode_derivable_from_target_and_round_trips_losslessly() {
   let raw = r#"
 {} (:package |demo)
   :entries $ {}
@@ -4333,6 +4337,8 @@ fn wide_read_infers_mode_from_target_and_still_emits_mode_on_write() {
     :cli $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:target :node)
     :bin $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:target :native)
     :wasm $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:target :wasm)
+    :legacy $ {} (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!)
+    :override $ {} (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :browser)
   :files $ {}
     'demo.main $ %{} 'FileEntry
       :defs $ {}
@@ -4341,17 +4347,32 @@ fn wide_read_infers_mode_from_target_and_still_emits_mode_on_write() {
       :ns $ %{} 'NsEntry
         :code $ quote $ ns demo.main
 "#;
-  let parsed = cirru_edn::parse(raw).expect("parse snapshot without :mode");
+  let parsed = cirru_edn::parse(raw).expect("parse snapshot with targets and overrides");
   let loaded = load_snapshot_data(&parsed, "calcit.cirru").expect("wide-read :mode from :target");
   assert_eq!(loaded.entries["default"].mode, SnapshotRunMode::Js);
   assert_eq!(loaded.entries["cli"].mode, SnapshotRunMode::Js);
   assert_eq!(loaded.entries["bin"].mode, SnapshotRunMode::Native);
   assert_eq!(loaded.entries["wasm"].mode, SnapshotRunMode::Native);
+  assert_eq!(loaded.entries["legacy"].mode, SnapshotRunMode::Js);
+  assert_eq!(loaded.entries["legacy"].target, None);
+  assert_eq!(loaded.entries["override"].mode, SnapshotRunMode::Native);
+  assert_eq!(loaded.entries["override"].target, Some(SnapshotTarget::Browser));
 
-  // Writing back continues to emit `:mode` for <= 0.75.0 compatibility.
-  let rendered = render_snapshot_content(&loaded).expect("render wide-read snapshot");
-  assert!(rendered.contains(":mode :js"), "expected emitted :mode :js:\n{rendered}");
-  assert!(rendered.contains(":mode :native"), "expected emitted :mode :native:\n{rendered}");
+  // Writing back omits `:mode` whenever it matches `:target.default_run_mode()`,
+  // and keeps `:mode` when `:target` is absent or `:mode` overrides the target default.
+  let rendered = render_snapshot_content(&loaded).expect("render converged snapshot");
+  assert_eq!(
+    rendered.matches(":mode ").count(),
+    2,
+    "only :legacy (no :target) and :override (non-default :mode) should emit :mode:\n{rendered}"
+  );
+  assert!(rendered.contains(":mode :js"), "expected :legacy :mode :js:\n{rendered}");
+  assert!(rendered.contains(":mode :native"), "expected :override :mode :native:\n{rendered}");
+
+  // Round-trip reload must restore the exact same entries (`mode` + `target`).
+  let reparsed = cirru_edn::parse(&rendered).expect("reparse rendered snapshot");
+  let reloaded = load_snapshot_data(&reparsed, "calcit.cirru").expect("reload rendered snapshot");
+  assert_eq!(reloaded.entries, loaded.entries);
 
   // Omitting both `:mode` and `:target` must still be rejected in strict load.
   let missing_both = r#"

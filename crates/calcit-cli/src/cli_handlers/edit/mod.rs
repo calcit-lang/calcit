@@ -446,6 +446,12 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
   let shortened_type_names = snapshot::shorten_snapshot_type_names(&mut snapshot, dependency_namespaces.as_ref());
   let canonicalized_defimpl_renames = snapshot::canonicalize_snapshot_defimpl_keys(&mut snapshot);
   let canonicalized_defimpl_keys = canonicalized_defimpl_renames.len();
+  let base_dir = Path::new(snapshot_file)
+    .parent()
+    .filter(|parent| !parent.as_os_str().is_empty())
+    .unwrap_or_else(|| Path::new("."));
+  let module_folder = calcit_core::project_module_folder(base_dir);
+  let pruned_deps_modules = calcit_core::prune_redundant_deps_modules(&mut snapshot, base_dir, &module_folder);
   let formatted_content = render_snapshot_content(&snapshot)?;
 
   let snapshot_changed = formatted_content != original_content;
@@ -522,6 +528,12 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
   }
   if canonicalized_defimpl_keys > 0 {
     println!("{} Canonicalized {canonicalized_defimpl_keys} opaque `defimpl` key(s)", "✓".green());
+  }
+  if pruned_deps_modules > 0 {
+    println!(
+      "{} Pruned {pruned_deps_modules} redundant `:modules` entry(ies) already covered by sibling `deps.cirru`",
+      "✓".green()
+    );
   }
   for (field, value) in &dropped_fields {
     println!("{} Dropped legacy entry field `{field}`: {value}", "✓".green());

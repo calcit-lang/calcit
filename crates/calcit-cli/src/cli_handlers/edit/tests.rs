@@ -1406,6 +1406,81 @@ fn edit_format_compacts_empty_metadata_and_canonicalizes_opaque_defimpl_keys() {
 }
 
 #[test]
+fn edit_format_omits_derivable_mode_and_prunes_deps_covered_modules() {
+  use crate::cli_args::{EditCommand, EditSubcommand};
+
+  let fixture = TestSnapshot::from_fixture();
+  let project_dir = fixture.path.parent().expect("fixture parent dir");
+  let deps_path = project_dir.join("deps.cirru");
+  fs::write(
+    &deps_path,
+    "{} (:version |0.1.0)\n  :dependencies $ {} (|calcit-lang/memof |0.0.72) (|Respo/respo.calcit |0.1.0)\n  :dev-dependencies $ {} (|calcit-lang/lilac |0.5.0)\n",
+  )
+  .expect("write deps.cirru");
+
+  let source = r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!) (:target :browser)
+      :modules $ [] |./local.cirru |memof/calcit.cirru |memof/sub.cirru |respo.calcit/ |lilac/ |other-ext/
+    :override $ {} (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :browser)
+      :modules $ [] |memof/
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry
+          :code $ quote $ defn main! () 1
+      :ns $ %{} 'NsEntry
+        :code $ quote $ ns demo.main
+"#;
+  fs::write(&fixture.path, source).expect("write fixture snapshot");
+  let path = fixture.snapshot_string();
+
+  let cmd = EditCommand {
+    subcommand: EditSubcommand::Format(EditFormatCommand {
+      drop_legacy_entry_fields: vec![],
+      update_calcit_version: false,
+    }),
+  };
+  super::handle_edit_command(&cmd, &path).expect("first edit format succeeds");
+  let formatted_once = fs::read_to_string(&fixture.path).expect("read formatted snapshot");
+  assert!(
+    !formatted_once.contains(":mode :js"),
+    "default entry :mode :js derivable from :target :browser should be omitted:\n{formatted_once}"
+  );
+  assert!(
+    formatted_once.contains(":mode :native"),
+    "override entry :mode :native differing from :target :browser should be preserved:\n{formatted_once}"
+  );
+
+  let reloaded = load_snapshot(&path).expect("reload formatted snapshot");
+  assert_eq!(reloaded.entries["default"].mode, calcit_core::snapshot::SnapshotRunMode::Js);
+  assert_eq!(
+    reloaded.entries["default"].target,
+    Some(calcit_core::snapshot::SnapshotTarget::Browser)
+  );
+  assert_eq!(
+    reloaded.entries["default"].modules,
+    vec![
+      "./local.cirru".to_owned(),
+      "memof/sub.cirru".to_owned(),
+      "lilac/".to_owned(),
+      "other-ext/".to_owned(),
+    ]
+  );
+  assert_eq!(reloaded.entries["override"].mode, calcit_core::snapshot::SnapshotRunMode::Native);
+  assert!(
+    reloaded.entries["override"].modules.is_empty(),
+    "redundant memof/ should be pruned from :override too"
+  );
+
+  // Idempotent on second run.
+  super::handle_edit_command(&cmd, &path).expect("second edit format succeeds");
+  let formatted_twice = fs::read_to_string(&fixture.path).expect("read formatted snapshot again");
+  assert_eq!(formatted_once, formatted_twice, "edit format must be idempotent");
+}
+
+#[test]
 fn edit_def_canonicalizes_opaque_defimpl_keys_and_preserves_semantic_keys() {
   use crate::cli_args::{EditCommand, EditDefCommand, EditSubcommand, SyntaxInputFormat};
 

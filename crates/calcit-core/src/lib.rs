@@ -238,6 +238,44 @@ pub fn resolve_all_entries_effective_module_paths(
   resolve_effective_module_paths(&explicit, base_dir, module_folder, include_dev)
 }
 
+/// Prune redundant external `:modules` entries from every entry in `snapshot`
+/// that resolve to the same canonical module snapshot path as an auto-mounted
+/// `:dependencies` entry in a sibling `deps.cirru`.
+///
+/// Only `:dependencies` (never `:dev-dependencies`) are considered redundant,
+/// so non-test entries never lose explicitly declared dev modules.
+/// Local `./*.cirru` files, explicit absolute paths, custom sub-entries (e.g.
+/// `foo/sub.cirru`), and any module not covered by `:dependencies` are
+/// preserved in their original order.
+/// Fails closed (returns `0` without pruning) when sibling `deps.cirru` is
+/// absent or cannot be parsed.
+pub fn prune_redundant_deps_modules(snapshot: &mut snapshot::Snapshot, base_dir: &Path, module_folder: &Path) -> usize {
+  let Ok(deps_modules) = read_deps_module_paths(base_dir, false) else {
+    return 0;
+  };
+  if deps_modules.is_empty() {
+    return 0;
+  }
+  let deps_identities: HashSet<PathBuf> = deps_modules
+    .iter()
+    .map(|module_path| normalized_module_snapshot_identity(module_path, base_dir, module_folder))
+    .collect();
+
+  let mut pruned = 0usize;
+  for entry in snapshot.entries.values_mut() {
+    let before = entry.modules.len();
+    entry.modules.retain(|module_path| {
+      if module_path.starts_with("./") || Path::new(module_path).is_absolute() {
+        return true;
+      }
+      let identity = normalized_module_snapshot_identity(module_path, base_dir, module_folder);
+      !deps_identities.contains(&identity)
+    });
+    pruned += before - entry.modules.len();
+  }
+  pruned
+}
+
 #[cfg(test)]
 mod module_manifest_version_tests {
   use super::module_manifest_version;
@@ -1299,5 +1337,60 @@ mod module_resolution_tests {
     let err = load_module("missing-pkg/", root.path(), &module_folder).unwrap_err();
     assert!(err.contains("caps"), "expected caps guidance, got: {err}");
     assert!(err.contains(".calcit/modules/"), "expected .calcit/modules/ hint, got: {err}");
+  }
+
+  #[test]
+  fn prune_redundant_deps_modules_prunes_only_dependencies_and_fails_closed() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let project = root.path();
+    let module_folder = project_module_folder(project);
+    write_module(project, "memof", &[], "memof.core");
+    write_module(project, "respo.calcit", &[], "respo.core");
+    write_module(project, "lilac", &[], "lilac.core");
+    write_module(project, "custom-ext", &[], "custom-ext.core");
+    fs::write(project.join("local-helper.cirru"), "").unwrap();
+    fs::write(project.join(".calcit/modules/memof/sub-entry.cirru"), "").unwrap();
+
+    let mut snap = super::snapshot::Snapshot::default();
+    let original_modules = vec![
+      "./local-helper.cirru".to_owned(),
+      "memof/calcit.cirru".to_owned(),
+      "memof/".to_owned(),
+      "memof/sub-entry.cirru".to_owned(),
+      "respo.calcit/".to_owned(),
+      "lilac/".to_owned(),
+      "custom-ext/".to_owned(),
+    ];
+    snap.entries.get_mut("default").unwrap().modules = original_modules.clone();
+
+    // Absent deps.cirru: no pruning.
+    assert_eq!(super::prune_redundant_deps_modules(&mut snap, project, &module_folder), 0);
+    assert_eq!(snap.entries["default"].modules, original_modules);
+
+    // Malformed deps.cirru: fail-closed, no pruning.
+    fs::write(project.join("deps.cirru"), "{} (:dependencies 42)\n").unwrap();
+    assert_eq!(super::prune_redundant_deps_modules(&mut snap, project, &module_folder), 0);
+    assert_eq!(snap.entries["default"].modules, original_modules);
+
+    // Valid deps.cirru: prunes only `:dependencies` exact matches; preserves local, sub-entries,
+    // `:dev-dependencies`, and non-`deps.cirru` modules in original order.
+    fs::write(
+      project.join("deps.cirru"),
+      "{} (:version |0.1.0)\n  :dependencies $ {} (|calcit-lang/memof |0.0.72) (|Respo/respo.calcit |0.1.0)\n  :dev-dependencies $ {} (|calcit-lang/lilac |0.5.0)\n",
+    )
+    .unwrap();
+    assert_eq!(super::prune_redundant_deps_modules(&mut snap, project, &module_folder), 3);
+    assert_eq!(
+      snap.entries["default"].modules,
+      vec![
+        "./local-helper.cirru".to_owned(),
+        "memof/sub-entry.cirru".to_owned(),
+        "lilac/".to_owned(),
+        "custom-ext/".to_owned(),
+      ]
+    );
+
+    // Idempotent on second run.
+    assert_eq!(super::prune_redundant_deps_modules(&mut snap, project, &module_folder), 0);
   }
 }

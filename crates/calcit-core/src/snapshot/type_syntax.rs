@@ -1511,7 +1511,9 @@ pub fn render_snapshot_content(snapshot: &Snapshot) -> Result<String, String> {
   let mut entries_map = EdnMapView::default();
   for (k, v) in &snapshot.entries {
     let mut entry_map = EdnMapView::default();
-    entry_map.insert_key("mode", Edn::tag(v.mode.as_str()));
+    if v.target.is_none_or(|target| v.mode != target.default_run_mode()) {
+      entry_map.insert_key("mode", Edn::tag(v.mode.as_str()));
+    }
     entry_map.insert_key("init-fn", Edn::Symbol(v.init_fn.as_str().into()));
     entry_map.insert_key("reload-fn", Edn::Symbol(v.reload_fn.as_str().into()));
     if !v.description.is_empty() {
