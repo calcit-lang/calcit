@@ -2583,9 +2583,12 @@ const decode_union_node = (
       return true;
     }
     if (!byIdentity && child.kind === "enum") {
-      if (input instanceof CalcitEnumValue && input.enumPrototype == null) return true;
-      if (input instanceof CalcitTag) return true;
-      if ((input instanceof CalcitList || input instanceof CalcitSliceList) && input.len() >= 1 && input.get(0) instanceof CalcitTag) return true;
+      const isEdnValue = (child.nominal as any).definitionRef === "calcit.core/EdnValue" || child.nominal.name() === "EdnValue";
+      if (!isEdnValue) {
+        if (input instanceof CalcitEnumValue && input.enumPrototype == null && (input as any).sourceEnumName == null) return true;
+        if (input instanceof CalcitTag) return true;
+        if ((input instanceof CalcitList || input instanceof CalcitSliceList) && input.len() >= 1 && input.get(0) instanceof CalcitTag) return true;
+      }
     }
     if (child.kind === "map-option") return true;
     return false;
@@ -2595,6 +2598,7 @@ const decode_union_node = (
     try {
       return decodeMember(member);
     } catch (error) {
+      if (error instanceof Error && error.message.includes("decode nesting exceeds")) throw error;
       if (firstError == null) firstError = error;
     }
   }
@@ -2602,8 +2606,61 @@ const decode_union_node = (
   return fail(path, `expected ${union_description(graph, node)}, got ${typed_edn_kind(input)}`);
 };
 
-const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any, path: string, depth: number, fail = typed_edn_error): any => {
+type DecodeFailMemo = WeakMap<object, Map<number, string>>;
+
+const extract_fail_suffix_and_msg = (errMsg: string, path: string): string | null => {
+  const idx = errMsg.indexOf(` failed at ${path}`);
+  if (idx < 0) return null;
+  return errMsg.slice(idx + ` failed at ${path}`.length);
+};
+
+const decode_typed_edn_node = (
+  graph: DataShapeGraph,
+  nodeId: number,
+  input: any,
+  path: string,
+  depth: number,
+  fail = typed_edn_error,
+  failed: DecodeFailMemo = new WeakMap()
+): any => {
   if (depth > 1024) fail(path, "decode nesting exceeds 1024");
+  const isObj = input !== null && typeof input === "object";
+  if (isObj) {
+    const cached = failed.get(input)?.get(nodeId);
+    if (cached != null) {
+      const colonIdx = cached.indexOf(": ");
+      if (colonIdx >= 0) {
+        return fail(`${path}${cached.slice(0, colonIdx)}`, cached.slice(colonIdx + 2));
+      }
+    }
+  }
+  try {
+    return decode_typed_edn_node_uncached(graph, nodeId, input, path, depth, fail, failed);
+  } catch (err) {
+    if (isObj && err instanceof Error && !err.message.includes("decode nesting exceeds")) {
+      const tail = extract_fail_suffix_and_msg(err.message, path);
+      if (tail != null) {
+        let perObj = failed.get(input);
+        if (!perObj) {
+          perObj = new Map();
+          failed.set(input, perObj);
+        }
+        perObj.set(nodeId, tail);
+      }
+    }
+    throw err;
+  }
+};
+
+const decode_typed_edn_node_uncached = (
+  graph: DataShapeGraph,
+  nodeId: number,
+  input: any,
+  path: string,
+  depth: number,
+  fail = typed_edn_error,
+  failed: DecodeFailMemo
+): any => {
   const node = graph.nodes[nodeId];
   if (node == null) fail(path, `invalid data shape node #${nodeId}`);
 
@@ -2646,7 +2703,7 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
         return fail(path, `expected list, got ${typed_edn_kind(input)}`);
       }
       const values = Array.from(input.items()).map((value, idx) =>
-        decode_typed_edn_node(graph, node.inner, value, `${path}[${idx}]`, depth + 1, fail)
+        decode_typed_edn_node(graph, node.inner, value, `${path}[${idx}]`, depth + 1, fail, failed)
       );
       return new CalcitSliceList(values);
     }
@@ -2659,7 +2716,7 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
         return fail(path, `expected tuple of ${node.items.length} items, got ${items.length}`);
       }
       return new CalcitSliceList(node.items.map((child, idx) =>
-        decode_typed_edn_node(graph, child, items[idx], `${path}[${idx}]`, depth + 1, fail)
+        decode_typed_edn_node(graph, child, items[idx], `${path}[${idx}]`, depth + 1, fail, failed)
       ));
     }
     case "set": {
@@ -2670,7 +2727,7 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
       const inputValues = input instanceof TypedEdnSetView ? input.items : input.values();
       inputValues.forEach((value) => {
         const itemPath = `${path}.item`;
-        const decoded = decode_typed_edn_node(graph, node.inner, value, itemPath, depth + 1, fail);
+        const decoded = decode_typed_edn_node(graph, node.inner, value, itemPath, depth + 1, fail, failed);
         if (values.some((existing) => _$n__$e_(existing, decoded))) {
           fail(itemPath, "duplicate decoded set value");
         }
@@ -2686,13 +2743,13 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
       const sourceEntries = input instanceof TypedEdnMapView ? input.entries : input.pairs();
       sourceEntries.forEach(([key, value]) => {
         const keyPath = `${path}.key`;
-        const decodedKey = decode_typed_edn_node(graph, node.key, key, keyPath, depth + 1, fail);
+        const decodedKey = decode_typed_edn_node(graph, node.key, key, keyPath, depth + 1, fail, failed);
         for (let idx = 0; idx < entries.length; idx += 2) {
           if (_$n__$e_(entries[idx], decodedKey)) {
             fail(keyPath, "duplicate decoded map key");
           }
         }
-        const decodedValue = decode_typed_edn_node(graph, node.value, value, `${path}.value`, depth + 1, fail);
+        const decodedValue = decode_typed_edn_node(graph, node.value, value, `${path}.value`, depth + 1, fail, failed);
         entries.push(decodedKey, decodedValue);
       });
       return new CalcitSliceMap(entries);
@@ -2707,8 +2764,11 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
           if (n.kind === "union") return n.members.some((m) => innerHasOptVariant(m, vName));
           return false;
         };
-        const isExplicitOpt = input.enumPrototype != null
-          ? (enum_prototype_name(input.enumPrototype) === "Option" || enum_prototype_name(input.enumPrototype) === "calcit.core/Option")
+        const explicitName = input.enumPrototype != null
+          ? enum_prototype_name(input.enumPrototype)
+          : ((input as any).sourceEnumName ?? null);
+        const isExplicitOpt = explicitName != null
+          ? (explicitName === "Option" || explicitName === "calcit.core/Option")
           : (input.tag instanceof CalcitTag
             && ((input.tag.value === "none" && input.extra.length === 0) || (input.tag.value === "some" && input.extra.length === 1))
             && !innerHasOptVariant(node.inner, input.tag.value));
@@ -2718,7 +2778,7 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
             return new CalcitEnumValue(newTag("none"), [], node.nominal);
           }
           if (input.tag.value === "some" && input.extra.length === 1) {
-            const val = decode_typed_edn_node(graph, node.inner, input.extra[0], path, depth + 1, fail);
+            const val = decode_typed_edn_node(graph, node.inner, input.extra[0], path, depth + 1, fail, failed);
             return new CalcitEnumValue(newTag("some"), [val], node.nominal);
           }
           return fail(path, "invalid Option value");
@@ -2726,7 +2786,7 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
       }
       if (input === null) {
         try {
-          const val = decode_typed_edn_node(graph, node.inner, input, path, depth + 1, fail);
+          const val = decode_typed_edn_node(graph, node.inner, input, path, depth + 1, fail, failed);
           return new CalcitEnumValue(newTag("some"), [val], node.nominal);
         } catch (err) {
           if (err instanceof Error && err.message.includes("decode nesting exceeds")) throw err;
@@ -2735,13 +2795,13 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
       }
       return new CalcitEnumValue(
         newTag("some"),
-        [decode_typed_edn_node(graph, node.inner, input, path, depth + 1, fail)],
+        [decode_typed_edn_node(graph, node.inner, input, path, depth + 1, fail, failed)],
         node.nominal
       );
     }
     case "ref":
       if (!(input instanceof CalcitRef)) return fail(path, `expected atom, got ${typed_edn_kind(input)}`);
-      return ref(decode_typed_edn_node(graph, node.inner, input.value, `${path}.value`, depth + 1, fail));
+      return ref(decode_typed_edn_node(graph, node.inner, input.value, `${path}.value`, depth + 1, fail, failed));
     case "struct": {
       let entryPairs: Array<[string, any]> = [];
       if (input instanceof CalcitStructValue) {
@@ -2768,7 +2828,7 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
         .filter(([name, fNodeIdx]) => {
           if (graph.nodes[fNodeIdx]?.kind === "map-option") return false;
           const declIdx = node.nominal.fields.findIndex((f) => f.value === name);
-          return !(declIdx >= 0 && (node.nominal as any).fieldDefaults?.[declIdx] !== undefined);
+          return !(declIdx >= 0 && (node.nominal as any).fieldDefaults?.[declIdx] != null);
         })
         .map(([name]) => name);
       const actualNames = entryPairs.map(([name]) => name);
@@ -2793,14 +2853,18 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
       const decodedFields = new Map<string, CalcitValue>();
       node.fields.forEach(([name, fieldNode]) => {
         if (entryLookup.has(name)) {
-          decodedFields.set(name, decode_typed_edn_node(graph, fieldNode, entryLookup.get(name), `${path}.${name}`, depth + 1, fail));
+          decodedFields.set(name, decode_typed_edn_node(graph, fieldNode, entryLookup.get(name), `${path}.${name}`, depth + 1, fail, failed));
         } else {
           const fn = graph.nodes[fieldNode];
           if (fn?.kind === "map-option") {
             decodedFields.set(name, new CalcitEnumValue(newTag("none"), [], fn.nominal));
           } else {
             const declIdx = node.nominal.fields.findIndex((f) => f.value === name);
-            decodedFields.set(name, (node.nominal as any).fieldDefaults?.[declIdx]);
+            const defaultVal = declIdx >= 0 ? (node.nominal as any).fieldDefaults?.[declIdx] : null;
+            if (defaultVal == null) {
+              return fail(path, `struct :${node.nominal.name.value} is missing required field :${name}`);
+            }
+            decodedFields.set(name, defaultVal);
           }
         }
       });
@@ -2816,25 +2880,30 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
       return new CalcitStructValue(node.nominal.name, node.nominal.fields, values, node.nominal);
     }
     case "enum": {
+      const expectedFull = (node.nominal as any).definitionRef;
+      const isEdnValue = expectedFull === "calcit.core/EdnValue" || node.nominal.name() === "EdnValue";
       let tagValue: string | null = null;
       let rawExtra: any[] = [];
       if (input instanceof CalcitEnumValue) {
-        if (input.enumPrototype != null) {
-          const actualEnumName = enum_prototype_name(input.enumPrototype);
-          const expectedFull = (node.nominal as any).definitionRef;
+        const actualEnumName = input.enumPrototype != null
+          ? enum_prototype_name(input.enumPrototype)
+          : ((input as any).sourceEnumName ?? null);
+        if (actualEnumName != null) {
           if (actualEnumName !== node.nominal.name() && (expectedFull == null || actualEnumName !== expectedFull)) {
             return fail(path, `expected enum :${node.nominal.name()}, got enum :${actualEnumName}`);
           }
+        } else if (isEdnValue) {
+          return fail(path, "cannot decode anonymous-enum into calcit.core/EdnValue");
         }
         if (!(input.tag instanceof CalcitTag)) {
           return fail(path, `enum :${node.nominal.name()} variant must be a tag`);
         }
         tagValue = input.tag.value;
         rawExtra = input.extra;
-      } else if (input instanceof CalcitTag) {
+      } else if (!isEdnValue && input instanceof CalcitTag) {
         tagValue = input.value;
         rawExtra = [];
-      } else if ((input instanceof CalcitList || input instanceof CalcitSliceList) && input.len() >= 1 && input.get(0) instanceof CalcitTag) {
+      } else if (!isEdnValue && (input instanceof CalcitList || input instanceof CalcitSliceList) && input.len() >= 1 && input.get(0) instanceof CalcitTag) {
         const items = Array.from(input.items());
         tagValue = (items[0] as CalcitTag).value;
         rawExtra = items.slice(1);
@@ -2852,7 +2921,7 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
         );
       }
       const values = variant.payload.map((payloadNode, idx) =>
-        decode_typed_edn_node(graph, payloadNode, rawExtra[idx], `${path}.payload[${idx}]`, depth + 1, fail)
+        decode_typed_edn_node(graph, payloadNode, rawExtra[idx], `${path}.payload[${idx}]`, depth + 1, fail, failed)
       );
       return new CalcitEnumValue(newTag(variant.tag), values, node.nominal);
     }
@@ -2862,7 +2931,7 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
         node,
         input,
         path,
-        (member) => decode_typed_edn_node(graph, member, input, path, depth + 1, fail),
+        (member) => decode_typed_edn_node(graph, member, input, path, depth + 1, fail, failed),
         fail,
         false,
         true
@@ -2882,6 +2951,10 @@ export let parse_cirru_edn_as = (code: string, graph: DataShapeGraph): CalcitVal
   for (const node of graph.nodes) {
     if (node.kind === "enum" || node.kind === "map-option") {
       enumOptions.push(newTag(node.nominal.name()), node.nominal);
+      const fullRef = (node.nominal as any).definitionRef;
+      if (typeof fullRef === "string" && fullRef.length > 0 && fullRef !== node.nominal.name()) {
+        enumOptions.push(newTag(fullRef), node.nominal);
+      }
     }
   }
 
@@ -2901,8 +2974,51 @@ const map_decode_error = (path: string, message: string): never => {
   throw new Error(`decode-map-as failed at ${path}: ${message}`);
 };
 
-const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: any, path: string, depth: number): any => {
+const decode_runtime_map_node = (
+  graph: DataShapeGraph,
+  nodeId: number,
+  input: any,
+  path: string,
+  depth: number,
+  failed: DecodeFailMemo = new WeakMap()
+): any => {
   if (depth > 1024) map_decode_error(path, "decode nesting exceeds 1024");
+  const isObj = input !== null && typeof input === "object";
+  if (isObj) {
+    const cached = failed.get(input)?.get(nodeId);
+    if (cached != null) {
+      const colonIdx = cached.indexOf(": ");
+      if (colonIdx >= 0) {
+        return map_decode_error(`${path}${cached.slice(0, colonIdx)}`, cached.slice(colonIdx + 2));
+      }
+    }
+  }
+  try {
+    return decode_runtime_map_node_uncached(graph, nodeId, input, path, depth, failed);
+  } catch (err) {
+    if (isObj && err instanceof Error && !err.message.includes("decode nesting exceeds")) {
+      const tail = extract_fail_suffix_and_msg(err.message, path);
+      if (tail != null) {
+        let perObj = failed.get(input);
+        if (!perObj) {
+          perObj = new Map();
+          failed.set(input, perObj);
+        }
+        perObj.set(nodeId, tail);
+      }
+    }
+    throw err;
+  }
+};
+
+const decode_runtime_map_node_uncached = (
+  graph: DataShapeGraph,
+  nodeId: number,
+  input: any,
+  path: string,
+  depth: number,
+  failed: DecodeFailMemo
+): any => {
   const node = graph.nodes[nodeId];
   if (node == null) map_decode_error(path, `invalid data shape node #${nodeId}`);
 
@@ -2923,7 +3039,7 @@ const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: a
             return input.enumPrototype === node.nominal ? input : new CalcitEnumValue(tag as CalcitTag, [], node.nominal);
           }
           if (tag_name === "some" && input.extra.length === 1) {
-            const value = decode_runtime_map_node(graph, node.inner, input.extra[0], path, depth + 1);
+            const value = decode_runtime_map_node(graph, node.inner, input.extra[0], path, depth + 1, failed);
             return input.enumPrototype === node.nominal && Object.is(value, input.extra[0])
               ? input
               : new CalcitEnumValue(tag as CalcitTag, [value], node.nominal);
@@ -2931,7 +3047,7 @@ const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: a
           return map_decode_error(path, "invalid Option value");
         }
       }
-      return new CalcitEnumValue(newTag("some"), [decode_runtime_map_node(graph, node.inner, input, path, depth + 1)], node.nominal);
+      return new CalcitEnumValue(newTag("some"), [decode_runtime_map_node(graph, node.inner, input, path, depth + 1, failed)], node.nominal);
     }
     case "struct": {
       if (input instanceof CalcitStructValue) {
@@ -2945,7 +3061,7 @@ const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: a
           if (input.fields[idx]?.value !== field) {
             map_decode_error(path, `struct :${node.nominal.name.value} field #${idx} does not match :${field}`);
           }
-          return decode_runtime_map_node(graph, child, input.values[idx], `${path}.${field}`, depth + 1);
+          return decode_runtime_map_node(graph, child, input.values[idx], `${path}.${field}`, depth + 1, failed);
         });
         if (values.every((value, idx) => Object.is(value, input.values[idx]))) return input;
         return new CalcitStructValue(node.nominal.name, node.nominal.fields, values, node.nominal);
@@ -2966,13 +3082,19 @@ const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: a
       const decoded = new Map<string, any>();
       node.fields.forEach(([field, child]) => {
         if (entries.has(field)) {
-          decoded.set(field, decode_runtime_map_node(graph, child, entries.get(field), `${path}.${field}`, depth + 1));
+          decoded.set(field, decode_runtime_map_node(graph, child, entries.get(field), `${path}.${field}`, depth + 1, failed));
         } else {
           const fieldNode = graph.nodes[child];
           if (fieldNode?.kind === "map-option") {
             decoded.set(field, new CalcitEnumValue(newTag("none"), [], fieldNode.nominal));
           } else {
-            map_decode_error(path, `struct :${node.nominal.name.value} is missing required field :${field}`);
+            const declIdx = node.nominal.fields.findIndex((f) => f.value === field);
+            const defaultVal = declIdx >= 0 ? (node.nominal as any).fieldDefaults?.[declIdx] : null;
+            if (defaultVal != null) {
+              decoded.set(field, defaultVal);
+            } else {
+              map_decode_error(path, `struct :${node.nominal.name.value} is missing required field :${field}`);
+            }
           }
         }
       });
@@ -2985,7 +3107,7 @@ const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: a
       }
       let unchanged = true;
       const values = Array.from(input.items()).map((value, idx) => {
-        const decoded = decode_runtime_map_node(graph, node.inner, value, `${path}[${idx}]`, depth + 1);
+        const decoded = decode_runtime_map_node(graph, node.inner, value, `${path}[${idx}]`, depth + 1, failed);
         unchanged &&= Object.is(decoded, value);
         return decoded;
       });
@@ -3001,7 +3123,7 @@ const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: a
       }
       let unchanged = true;
       const values = node.items.map((child, idx) => {
-        const decoded = decode_runtime_map_node(graph, child, items[idx], `${path}[${idx}]`, depth + 1);
+        const decoded = decode_runtime_map_node(graph, child, items[idx], `${path}[${idx}]`, depth + 1, failed);
         unchanged &&= Object.is(decoded, items[idx]);
         return decoded;
       });
@@ -3015,7 +3137,7 @@ const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: a
       const values: any[] = [];
       const source = input instanceof TypedEdnSetView ? input.items : input.values();
       source.forEach((value) => {
-        const decoded = decode_runtime_map_node(graph, node.inner, value, `${path}.item`, depth + 1);
+        const decoded = decode_runtime_map_node(graph, node.inner, value, `${path}.item`, depth + 1, failed);
         if (values.some((item) => _$n__$e_(item, decoded))) map_decode_error(path, "duplicate decoded set value");
         unchanged &&= Object.is(decoded, value);
         values.push(decoded);
@@ -3029,9 +3151,9 @@ const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: a
       let unchanged = true;
       const entries: any[] = [];
       input.pairs().forEach(([key, value]) => {
-        const decodedKey = decode_runtime_map_node(graph, node.key, key, `${path}.key`, depth + 1);
+        const decodedKey = decode_runtime_map_node(graph, node.key, key, `${path}.key`, depth + 1, failed);
         if (entries.some(([existing]) => _$n__$e_(existing, decodedKey))) map_decode_error(path, "duplicate decoded map key");
-        const decodedValue = decode_runtime_map_node(graph, node.value, value, `${path}.value`, depth + 1);
+        const decodedValue = decode_runtime_map_node(graph, node.value, value, `${path}.value`, depth + 1, failed);
         unchanged &&= Object.is(decodedKey, key) && Object.is(decodedValue, value);
         entries.push([decodedKey, decodedValue]);
       });
@@ -3039,7 +3161,7 @@ const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: a
     }
     case "ref":
       if (!(input instanceof CalcitRef)) return map_decode_error(path, `expected atom, got ${typed_edn_kind(input)}`);
-      return ref(decode_runtime_map_node(graph, node.inner, input.value, `${path}.value`, depth + 1));
+      return ref(decode_runtime_map_node(graph, node.inner, input.value, `${path}.value`, depth + 1, failed));
     case "enum": {
       if (!(input instanceof CalcitEnumValue) || input.enumPrototype == null) {
         return map_decode_error(path, `expected enum :${node.nominal.name()}, got ${typed_edn_kind(input)}`);
@@ -3060,7 +3182,7 @@ const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: a
         );
       }
       const values = variant.payload.map((payloadNode, idx) =>
-        decode_runtime_map_node(graph, payloadNode, input.extra[idx], `${path}.payload[${idx}]`, depth + 1)
+        decode_runtime_map_node(graph, payloadNode, input.extra[idx], `${path}.payload[${idx}]`, depth + 1, failed)
       );
       // Reuse only the exact nominal definition and payload values that needed no decoding.
       if (input.enumPrototype === node.nominal && values.every((value, idx) => Object.is(value, input.extra[idx]))) return input;
@@ -3072,13 +3194,13 @@ const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: a
         node,
         input,
         path,
-        (member) => decode_runtime_map_node(graph, member, input, path, depth + 1),
+        (member) => decode_runtime_map_node(graph, member, input, path, depth + 1, failed),
         map_decode_error,
         true,
         true
       );
     default:
-      return decode_typed_edn_node(graph, nodeId, input, path, depth, map_decode_error);
+      return decode_typed_edn_node(graph, nodeId, input, path, depth, map_decode_error, failed);
   }
 };
 

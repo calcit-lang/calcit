@@ -48,7 +48,7 @@ impl fmt::Display for EdnDecodeError {
 }
 
 pub(crate) fn decode(shape: &DataShapeGraph, input: &Edn) -> Result<Calcit, EdnDecodeError> {
-  let value = Decoder { shape }.decode_node(shape.root, input, "$", 0)?;
+  let value = Decoder::new(shape).decode_node(shape.root, input, "$", 0)?;
   if cfg!(debug_assertions) {
     shape
       .validate_value(&value)
@@ -61,7 +61,7 @@ pub(crate) fn decode(shape: &DataShapeGraph, input: &Edn) -> Result<Calcit, EdnD
 /// is deliberately distinct from Cirru EDN: named structs accept maps and
 /// nominal `Option<T>` fields accept their raw payloads.
 pub(crate) fn decode_map(shape: &DataShapeGraph, input: &Calcit) -> Result<Calcit, EdnDecodeError> {
-  let value = MapDecoder { shape }.decode_node(shape.root, input, "$", 0)?;
+  let value = MapDecoder::new(shape).decode_node(shape.root, input, "$", 0)?;
   if cfg!(debug_assertions) {
     shape.validate_value(&value).map_err(|error| {
       EdnDecodeError::at(
@@ -76,7 +76,7 @@ pub(crate) fn decode_map(shape: &DataShapeGraph, input: &Calcit) -> Result<Calci
 /// Decode `input` against one node of `shape`, as a union member is tried.
 /// `depth` is where the member sits, so the nesting limit matches a full decode.
 pub(crate) fn decode_map_node(shape: &DataShapeGraph, node_id: usize, input: &Calcit, depth: usize) -> Result<Calcit, EdnDecodeError> {
-  MapDecoder { shape }.decode_node(node_id, input, "$", depth)
+  MapDecoder::new(shape).decode_node(node_id, input, "$", depth)
 }
 
 pub(super) fn is_core_edn_value_enum(nominal: &CalcitEnumDef, nominal_path: &Option<(Arc<str>, Arc<str>)>) -> bool {

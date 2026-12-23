@@ -373,30 +373,10 @@ pub(super) fn emit_decode_nominal(f: &mut Function, ctx: &EdnDecodeNodeCtx<'_>, 
         .lookup_enum_spec(None, node_ty.as_ref(), None)
         .ok_or_else(|| PerceusCodegenError::new("$edn_dec", format!("missing enum layout for `{name}`")))?;
 
-      // Leaf form: accept `nil` for `Option`, or `:variant` tag for 0-payload enum variants.
+      // Leaf form: accept `:variant` tag for 0-payload enum variants.
       f.instruction(&Instruction::LocalGet(4));
       f.instruction(&Instruction::If(BlockType::Empty));
       {
-        if node_ty.is_option_type()
-          && let Some(none_idx) = e_layout.resolve_variant_index(&EdnTag::new("none"), None)
-        {
-          emit_bytes_eq_const(f, 5, 6, b"nil");
-          f.instruction(&Instruction::If(BlockType::Empty));
-          f.instruction(&Instruction::I32Const(e_layout.total_bytes));
-          f.instruction(&Instruction::Call(io + FN_ALLOC));
-          f.instruction(&Instruction::LocalTee(11));
-          f.instruction(&Instruction::I32Const(e_layout.kind_and_size));
-          f.instruction(&Instruction::I32Store(mem_i32(4)));
-          f.instruction(&Instruction::LocalGet(11));
-          f.instruction(&Instruction::I32Const(none_idx as i32));
-          f.instruction(&Instruction::I32Store(mem_i32(8)));
-          f.instruction(&Instruction::LocalGet(2));
-          f.instruction(&Instruction::LocalGet(11));
-          f.instruction(&Instruction::I32Store(mem_i32(8)));
-          f.instruction(&Instruction::I32Const(1));
-          f.instruction(&Instruction::Return);
-          f.instruction(&Instruction::End);
-        }
         for (vname, payloads) in variants {
           if !payloads.is_empty() {
             continue;

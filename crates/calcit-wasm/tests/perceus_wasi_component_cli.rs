@@ -3755,6 +3755,14 @@ fn perceus_wasm_schema_directed_format_cirru_edn_as_and_compact_buf_zero_leaks()
           :code $ quote $ defunion ItemUnion Number Status
           :examples $ []
           :schema $ quote UnionDef
+        'StatusOrTag $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion StatusOrTag Status Tag
+          :examples $ []
+          :schema $ quote UnionDef
+        'EvOrStr $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion EvOrStr EdnValue String
+          :examples $ []
+          :schema $ quote UnionDef
         'run-test $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export run-test ()
             let
@@ -3777,7 +3785,19 @@ fn perceus_wasm_schema_directed_format_cirru_edn_as_and_compact_buf_zero_leaks()
                   (:ok doc) (if (= (Result :ok (Status :running 5)) (try-decode-map-as doc Status)) 512 0)
                   (:err _) 0
                 c11 $ if (result:err? (try-parse-cirru-edn-as "|{} (:id |x) (:id |y) (:payload (buf)) (:status :idle)" Packet)) 1024 0
-              &+ c1 (&+ c2 (&+ c3 (&+ c4 (&+ c5 (&+ c6 (&+ c7 (&+ c8 (&+ c9 (&+ c10 c11)))))))))
+                c12 $ if (= (Result :ok :idle) (try-parse-cirru-edn-as "|do :idle" StatusOrTag)) 2048 0
+                c13 $ if (= (Result :ok (Status :idle)) (try-parse-cirru-edn-as "|%:: 'Status 'idle" StatusOrTag)) 4096 0
+                c14 $ if (= (Result :ok (Some (EdnValue :nil))) (try-parse-cirru-edn-as "|do nil" (Option EvOrStr))) 8192 0
+                c15 $ if (= (Result :ok (Some None)) (try-parse-cirru-edn-as "|%:: 'Option 'some (%:: 'Option 'none)" (Option (Option Number)))) 16384 0
+              &+ c1 (&+ c2 (&+ c3 (&+ c4 (&+ c5 (&+ c6 (&+ c7 (&+ c8 (&+ c9 (&+ c10 (&+ c11 (&+ c12 (&+ c13 (&+ c14 c15)))))))))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'trap-inf! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export trap-inf! ()
+            let
+                bad $ EdnValue :list $ [] $ EdnValue :number (&/ 1 0)
+                _ $ format-cirru-edn-as bad EdnValue
+              , 0
           :examples $ []
           :schema $ quote $ Fn (-> Number)
         'main! $ %{} 'CodeEntry (:doc |)
@@ -3810,7 +3830,16 @@ fn perceus_wasm_schema_directed_format_cirru_edn_as_and_compact_buf_zero_leaks()
   )
   .expect("bootstrap core impls");
   let warnings = RefCell::new(vec![]);
-  for def in ["Status", "Packet", "ItemUnion", "run-test", "main!"] {
+  for def in [
+    "Status",
+    "Packet",
+    "ItemUnion",
+    "StatusOrTag",
+    "EvOrStr",
+    "run-test",
+    "trap-inf!",
+    "main!",
+  ] {
     preprocess::ensure_ns_def_compiled("app.static-edn", def, &warnings, &CallStackList::default())
       .unwrap_or_else(|e| panic!("preprocess app.static-edn/{def} failed: {e}"));
   }
@@ -3841,11 +3870,18 @@ fn perceus_wasm_schema_directed_format_cirru_edn_as_and_compact_buf_zero_leaks()
     .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
     .expect("get __perceus_live_allocs export");
 
-  // 1 + 2 + 4 + 8 + 16 + 32 + 64 + 128 + 256 + 512 + 1024 = 2047
-  assert_eq!(run_test.call(&mut store, ()).expect("call run-test"), 2047.0);
+  // 1 + 2 + ... + 16384 = 32767
+  assert_eq!(run_test.call(&mut store, ()).expect("call run-test"), 32767.0);
   assert_eq!(
     live_allocs.call(&mut store, ()).expect("call __perceus_live_allocs"),
     0,
     "zero heap leaks after format-cirru-edn-as and wide-read decoding in WASM"
+  );
+  let trap_inf = instance
+    .get_typed_func::<(), f64>(&mut store, "trap-inf!")
+    .expect("get trap-inf! export");
+  assert!(
+    trap_inf.call(&mut store, ()).is_err(),
+    "schema-directed format-cirru-edn-as on nested EdnValue Infinity must trap in WASM"
   );
 }

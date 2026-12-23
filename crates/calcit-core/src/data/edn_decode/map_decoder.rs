@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cirru_edn::EdnTag;
@@ -10,15 +11,60 @@ use crate::calcit::{Calcit, CalcitEnumDef, CalcitEnumValue, CalcitList, CalcitSt
 use super::wire::{unwrap_wire_deep, unwrap_wire_shallow};
 use super::{EdnDecodeError, MAX_DECODE_DEPTH, is_core_edn_value_enum, make_edn_value, tuple_length_error};
 
+type MapFailCache = HashMap<(usize, u8, usize), (Calcit, String, String)>;
+
 pub(super) struct MapDecoder<'a> {
   pub(super) shape: &'a DataShapeGraph,
+  /// Operation-local memo of `(node_id, kind_tag, heap_ptr) -> (pinned_input, rel_suffix, message)`.
+  /// Keeping `pinned_input` alive ensures the cached `Arc` / collection allocation cannot be
+  /// freed or have its address reused before `MapDecoder` finishes.
+  failed: RefCell<MapFailCache>,
 }
 
-impl MapDecoder<'_> {
+fn calcit_composite_identity(value: &Calcit) -> Option<(u8, usize)> {
+  match value {
+    Calcit::List(items) if !items.is_empty() => Some((1, Arc::as_ptr(items) as usize)),
+    Calcit::Enum(ev) if !ev.extra.is_empty() => Some((2, ev.extra.as_ptr() as usize)),
+    Calcit::Struct(sv) if !sv.values.is_empty() => Some((3, sv.values.as_ptr() as usize)),
+    Calcit::Ref(_, cell) => Some((4, Arc::as_ptr(cell) as usize)),
+    Calcit::Map(m) if !m.is_empty() => Some((5, std::ptr::from_ref(value) as usize)),
+    Calcit::Set(s) if !s.is_empty() => Some((6, std::ptr::from_ref(value) as usize)),
+    _ => None,
+  }
+}
+
+impl<'a> MapDecoder<'a> {
+  pub(super) fn new(shape: &'a DataShapeGraph) -> Self {
+    Self {
+      shape,
+      failed: RefCell::new(HashMap::new()),
+    }
+  }
+
   pub(super) fn decode_node(&self, node_id: usize, input: &Calcit, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
     if depth > MAX_DECODE_DEPTH {
       return Err(EdnDecodeError::depth_limit(path));
     }
+    let cache_key = calcit_composite_identity(input).map(|(kind, ptr)| (node_id, kind, ptr));
+    if let Some(key) = cache_key
+      && let Some((_, rel_suffix, message)) = self.failed.borrow().get(&key)
+    {
+      return Err(EdnDecodeError::at(&format!("{path}{rel_suffix}"), message.clone()));
+    }
+    let result = self.decode_node_uncached(node_id, input, path, depth);
+    if let (Some(key), Err(err)) = (cache_key, &result)
+      && !err.depth_exceeded
+    {
+      let rel_suffix = err.path.strip_prefix(path).unwrap_or("").to_owned();
+      self
+        .failed
+        .borrow_mut()
+        .insert(key, (input.clone(), rel_suffix, err.message.clone()));
+    }
+    result
+  }
+
+  fn decode_node_uncached(&self, node_id: usize, input: &Calcit, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
     let node = self
       .shape
       .nodes
@@ -27,30 +73,26 @@ impl MapDecoder<'_> {
     // Exact nominal targets and union/Option dispatch inspect the original
     // value first; all other shapes decode one wire layer at a time.
     let exact_enum = matches!(node, DataShapeNode::Enum { .. }) && node.accepts_runtime_kind(input);
-    let mut converted = if exact_enum || matches!(node, DataShapeNode::Union { .. } | DataShapeNode::MapOption { .. }) {
+    let converted = if exact_enum || matches!(node, DataShapeNode::Union { .. } | DataShapeNode::MapOption { .. }) {
       None
     } else if matches!(node, DataShapeNode::Dynamic) && unwrap_wire_shallow(input, path)?.is_some() {
       Some(unwrap_wire_deep(input, path, depth)?)
     } else {
       unwrap_wire_shallow(input, path)?
     };
-    // Only struct field lookup needs Tag/String keys before child decoding.
-    // A Map target must retain wire keys for nominal or recursive key types.
-    if matches!(node, DataShapeNode::Struct { .. })
-      && let Some(Calcit::Map(entries)) = converted.as_ref()
-    {
-      let mut fields = rpds::HashTrieMap::new_sync();
-      for (key, value) in entries {
-        let key = unwrap_wire_shallow(key, path)?.unwrap_or_else(|| key.clone());
-        if fields.contains_key(&key) {
-          return Err(EdnDecodeError::at(path, "duplicate decoded map key"));
-        }
-        fields.insert_mut(key, value.clone());
-      }
-      converted = Some(Calcit::Map(fields));
-    }
     let wire_input = converted.is_some();
-    let input = converted.as_ref().unwrap_or(input);
+    let effective_input = if matches!(node, DataShapeNode::Struct { .. })
+      && let Calcit::Enum(wire) = input
+      && wire_input
+      && let Some(Calcit::Map(_)) = wire.extra.first()
+    {
+      // Borrow the original `Calcit::Map` straight out of `wire.extra[0]` so child
+      // `&Calcit` references remain stable borrows into `input`.
+      &wire.extra[0]
+    } else {
+      converted.as_ref().unwrap_or(input)
+    };
+    let input = effective_input;
     match node {
       DataShapeNode::Dynamic => Ok(input.to_owned()),
       DataShapeNode::Nil => {
@@ -350,7 +392,18 @@ impl MapDecoder<'_> {
     // Closed wire maps (`EdnValue :map` / `JsonValue :object`) project known fields
     // forward-compatibly, while ordinary runtime maps enforce strict field checking
     // across both Native and JS.
-    if !wire_input {
+    let mut wire_lookup: Option<rpds::HashTrieMapSync<Calcit, &Calcit>> = None;
+    if wire_input {
+      let mut normalized = rpds::HashTrieMap::new_sync();
+      for (key, value) in items {
+        let unwrapped_key = unwrap_wire_shallow(key, path)?.unwrap_or_else(|| key.clone());
+        if normalized.contains_key(&unwrapped_key) {
+          return Err(EdnDecodeError::at(path, "duplicate decoded map key"));
+        }
+        normalized.insert_mut(unwrapped_key, value);
+      }
+      wire_lookup = Some(normalized);
+    } else {
       let mut seen_fields = HashSet::new();
       for key in items.keys() {
         let name = match key {
@@ -374,9 +427,13 @@ impl MapDecoder<'_> {
     }
     let mut values = Vec::with_capacity(fields.len());
     for (idx, (field, child)) in fields.iter().enumerate() {
-      let raw = items
-        .get(&Calcit::Tag(field.clone()))
-        .or_else(|| items.get(&Calcit::Str(Arc::from(field.ref_str()))));
+      let tag_key = Calcit::Tag(field.clone());
+      let str_key = Calcit::Str(Arc::from(field.ref_str()));
+      let raw = if let Some(lookup) = wire_lookup.as_ref() {
+        lookup.get(&tag_key).copied().or_else(|| lookup.get(&str_key).copied())
+      } else {
+        items.get(&tag_key).or_else(|| items.get(&str_key))
+      };
       match (raw, self.shape.nodes.get(*child)) {
         (Some(value), _) => values.push(self.decode_node(*child, value, &format!("{path}.{}", field.ref_str()), depth + 1)?),
         (None, Some(DataShapeNode::MapOption { nominal, .. })) => values.push(Calcit::Enum(CalcitEnumValue {
@@ -416,7 +473,7 @@ impl MapDecoder<'_> {
       return self.decode_plain_calcit_to_edn_value(node_id, nominal, input, path, depth);
     }
     if wire_input && !is_edn_value && !matches!(input, Calcit::Enum(_)) {
-      let decode_wire_variant = |actual_tag: &str, raw_payloads: &[Calcit]| -> Result<Calcit, EdnDecodeError> {
+      let decode_wire_variant = |actual_tag: &str, raw_payloads: &[&Calcit]| -> Result<Calcit, EdnDecodeError> {
         let Some((variant_tag, payload_nodes)) = variants.iter().find(|(candidate, _)| candidate.ref_str() == actual_tag) else {
           return Err(EdnDecodeError::at(
             path,
@@ -433,7 +490,7 @@ impl MapDecoder<'_> {
               raw_payloads.len()
             ),
           ));
-        }
+        };
         let mut values = Vec::with_capacity(payload_nodes.len());
         for (idx, (payload_node, item)) in payload_nodes.iter().zip(raw_payloads.iter()).enumerate() {
           values.push(self.decode_node(*payload_node, item, &format!("{path}.payload[{idx}]"), depth + 1)?);
@@ -460,7 +517,7 @@ impl MapDecoder<'_> {
               ));
             }
           };
-          let rest: Vec<Calcit> = items.iter().skip(1).cloned().collect();
+          let rest: Vec<&Calcit> = items.iter().skip(1).collect();
           return decode_wire_variant(&tag_name, &rest);
         }
         _ => {}
@@ -570,6 +627,7 @@ impl MapDecoder<'_> {
     for member in candidates {
       match self.decode_node(member, input, path, depth + 1) {
         Ok(value) => return Ok(value),
+        Err(error) if error.depth_exceeded => return Err(error),
         Err(error) => {
           first_error.get_or_insert(error);
         }

@@ -562,7 +562,7 @@ const extract_cirru_edn_inner = (x: CirruEdnFormat, options: CalcitValue, preser
         throw new Error(`Expected string for enum name, got: ${enumName}`);
       }
       let enumPrototype = resolveEnumPrototype(enumName, options);
-      return new CalcitEnumValue(
+      const enumVal = new CalcitEnumValue(
         extractEnumTag(x[2], options, preserveSourceEntries),
         x
           .slice(3)
@@ -570,6 +570,14 @@ const extract_cirru_edn_inner = (x: CirruEdnFormat, options: CalcitValue, preser
           .map((x) => extract_cirru_edn_inner(x, options, preserveSourceEntries)),
         enumPrototype
       );
+      if (preserveSourceEntries && enumPrototype == null) {
+        Object.defineProperty(enumVal, "sourceEnumName", {
+          value: extractFieldTag(enumName).value,
+          enumerable: false,
+          configurable: true,
+        });
+      }
+      return enumVal;
     }
     if (x[0] === "atom") {
       if (x.length !== 2) {

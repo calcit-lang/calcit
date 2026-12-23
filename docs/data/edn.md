@@ -103,9 +103,9 @@ let
 
 - **结构体（`defstruct`）**：`format-cirru-edn-as` 输出干净的 tag-keyed Map `{} (:field value) ...`，`Option :none` 字段自动省略、`Option :some x` 字段直接写出 `x`。`try-parse-cirru-edn-as` 同时接受 `{}` 与历史 `%{} 'StructName ...`（显式写出 `%{}` 时继续校验结构体名匹配），严格拒绝未知或重复字段，自动回填 `defstruct` 默认值并将省略的 `Option` 字段还原为 `None`。
 - **`Option T`**：`Option :none` 写出为 `nil`（结构体字段中直接省略），`Option :some x` 直接写出为 `x`；读取端同时兼容 `nil`、直写值 `x`、`(:: :none)` / `(:: :some x)` 与历史 `(%:: 'Option 'none)` / `(%:: 'Option 'some x)`。
-- **枚举（`defenum` / `Result`）**：零载荷变体写出为 `:variant`，带载荷变体写出为 `(:: :variant p0 ...)`；读取端（含 `edn:parse` 后的 `try-decode-map-as`）同时接受 `:variant`、`(:: :variant p0 ...)`、`([] :variant p0 ...)` 以及历史 `(%:: 'EnumName 'variant p0 ...)`。
+- **枚举（`defenum` / `Result`）**：零载荷变体写出为 `:variant`，带载荷变体写出为 `(:: :variant p0 ...)`。`try-parse-cirru-edn-as` 同时接受 `:variant`、`(:: :variant p0 ...)`、`([] :variant p0 ...)` 以及历史 `(%:: 'EnumName 'variant p0 ...)`；经纯闭合 `edn:parse`（`EdnValue`，不接受 `::` / `%::`）再进入 `try-decode-map-as` 的路径接受 `:variant` 与 `([] :variant p0 ...)`。
 - **二进制缓冲（`Buffer`）**：三端统一默认写出紧凑单叶子十六进制 `(buf cafe01)`（空缓冲为 `(buf)`），读取端同时兼容 `(buf cafe01)`、`(buf |cafe01)` 与旧多叶子 `(buf ca fe 01)`。
-- **编译期边界拒绝**：`Dynamic`、`FfiResource`、可变引用 `Ref`（`atom`）在 `try-parse-cirru-edn-as` 与 `format-cirru-edn-as` 中均在编译期以 `E_CODEC_DERIVE` 拒绝；`format-cirru-edn-as` 同时拒绝 `Unit`、`Option Nil` 与同形状歧义 `Union`。
+- **编译期边界拒绝**：`Dynamic`、`FfiResource`、可变引用 `Ref`（`atom`）在 `try-parse-cirru-edn-as` 与 `format-cirru-edn-as` 中均在编译期以 `E_CODEC_DERIVE` 拒绝；`format-cirru-edn-as` 同时拒绝 `Unit`、`Option (Option T)`、内层类型可接受 `nil` 的 `Option T`（如 `Option Nil`、`Option EdnValue`）以及同形状歧义 `Union`。
 
 ```cirru
 defenum LogLevel (:info) (:custom String)

@@ -61,8 +61,9 @@ pub(super) fn build_fn_edn_fmt_ev(plan: &CodecModulePlan, env: &CompileEnv<'_>) 
   let v_list = layout.resolve_variant_index(&EdnTag::new("list"), None).unwrap_or(6) as i32;
   let v_set = layout.resolve_variant_index(&EdnTag::new("set"), None).unwrap_or(7) as i32;
 
-  // Params: 0=sb, 1=ev, 2=nested; Locals: 3=tag, 4=p, 5=len, 6=i
-  let mut f = Function::new([(4, ValType::I32)]);
+  // Params: 0=sb, 1=ev, 2=flags (`bit 0` = nested, `bit 2` = schema-directed finite check)
+  // Locals: 3=tag, 4=p, 5=len, 6=i, 7=num_f64
+  let mut f = Function::new([(4, ValType::I32), (1, ValType::F64)]);
 
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Load(mem_i32(8)));
@@ -95,9 +96,26 @@ pub(super) fn build_fn_edn_fmt_ev(plan: &CodecModulePlan, env: &CompileEnv<'_>) 
   f.instruction(&Instruction::I32Eq);
   f.instruction(&Instruction::If(BlockType::Empty));
   {
-    f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::F64Load(mem_f64(16)));
+    f.instruction(&Instruction::LocalSet(7));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(4));
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::LocalGet(7));
+      f.instruction(&Instruction::F64Abs);
+      f.instruction(&Instruction::F64Const(Ieee64::from(f64::INFINITY)));
+      f.instruction(&Instruction::F64Lt);
+      f.instruction(&Instruction::I32Eqz);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::Unreachable);
+      f.instruction(&Instruction::End);
+    }
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(7));
     f.instruction(&Instruction::Call(plan.fn_sb_push_edn_f64));
     f.instruction(&Instruction::Return);
   }
@@ -132,6 +150,8 @@ pub(super) fn build_fn_edn_fmt_ev(plan: &CodecModulePlan, env: &CompileEnv<'_>) 
     f.instruction(&Instruction::If(BlockType::Empty));
     {
       f.instruction(&Instruction::LocalGet(2));
+      f.instruction(&Instruction::I32Const(1));
+      f.instruction(&Instruction::I32And);
       f.instruction(&Instruction::If(BlockType::Empty));
       f.instruction(&Instruction::LocalGet(0));
       f.instruction(&Instruction::I32Const(b'(' as i32));
@@ -166,7 +186,9 @@ pub(super) fn build_fn_edn_fmt_ev(plan: &CodecModulePlan, env: &CompileEnv<'_>) 
         f.instruction(&Instruction::I32Shl);
         f.instruction(&Instruction::I32Add);
         f.instruction(&Instruction::I32Load(mem_i32(16)));
+        f.instruction(&Instruction::LocalGet(2));
         f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Or);
         f.instruction(&Instruction::Call(plan.fn_edn_fmt_ev));
 
         f.instruction(&Instruction::LocalGet(6));
@@ -179,6 +201,8 @@ pub(super) fn build_fn_edn_fmt_ev(plan: &CodecModulePlan, env: &CompileEnv<'_>) 
       f.instruction(&Instruction::End);
 
       f.instruction(&Instruction::LocalGet(2));
+      f.instruction(&Instruction::I32Const(1));
+      f.instruction(&Instruction::I32And);
       f.instruction(&Instruction::If(BlockType::Empty));
       f.instruction(&Instruction::LocalGet(0));
       f.instruction(&Instruction::I32Const(b')' as i32));
@@ -191,6 +215,8 @@ pub(super) fn build_fn_edn_fmt_ev(plan: &CodecModulePlan, env: &CompileEnv<'_>) 
 
   // :map
   f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32And);
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Const(b'(' as i32));
@@ -228,7 +254,9 @@ pub(super) fn build_fn_edn_fmt_ev(plan: &CodecModulePlan, env: &CompileEnv<'_>) 
     f.instruction(&Instruction::I32Shl);
     f.instruction(&Instruction::I32Add);
     f.instruction(&Instruction::I32Load(mem_i32(16)));
+    f.instruction(&Instruction::LocalGet(2));
     f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Or);
     f.instruction(&Instruction::Call(plan.fn_edn_fmt_ev));
 
     f.instruction(&Instruction::LocalGet(0));
@@ -242,7 +270,9 @@ pub(super) fn build_fn_edn_fmt_ev(plan: &CodecModulePlan, env: &CompileEnv<'_>) 
     f.instruction(&Instruction::I32Shl);
     f.instruction(&Instruction::I32Add);
     f.instruction(&Instruction::I32Load(mem_i32(24)));
+    f.instruction(&Instruction::LocalGet(2));
     f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Or);
     f.instruction(&Instruction::Call(plan.fn_edn_fmt_ev));
 
     f.instruction(&Instruction::LocalGet(0));
@@ -259,6 +289,8 @@ pub(super) fn build_fn_edn_fmt_ev(plan: &CodecModulePlan, env: &CompileEnv<'_>) 
   f.instruction(&Instruction::End);
 
   f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32And);
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Const(b')' as i32));
@@ -319,6 +351,10 @@ pub(super) fn build_fn_edn_formatter(
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::LocalGet(2));
+    if sd {
+      f.instruction(&Instruction::I32Const(4));
+      f.instruction(&Instruction::I32Or);
+    }
     f.instruction(&Instruction::Call(plan.fn_edn_fmt_ev));
     f.instruction(&Instruction::End);
     return Ok(f);

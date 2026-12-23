@@ -612,6 +612,16 @@ fn build_open_rejects_nested_option_hidden_behind_deftype_alias() {
       .contains("nested Option<Option<T>> is not supported by decode-map-as"),
     "unexpected error: {err}"
   );
+  assert!(
+    DataShapeGraph::build_for_edn_encode(&nested_via_alias, "app.opt-alias").is_err(),
+    "format-cirru-edn-as must also reject nested Option<Option<T>>"
+  );
+  let legacy_decode_shape = DataShapeGraph::build_for_edn_decode(&nested_via_alias, "app.opt-alias")
+    .expect("try-parse-cirru-edn-as must preserve legacy explicit nested Option<Option<T>> decoding");
+  assert!(
+    matches!(legacy_decode_shape.nodes[legacy_decode_shape.root], DataShapeNode::Enum { .. }),
+    "outer Option of legacy nested Option<Option<T>> must use explicit Enum shape"
+  );
 
   crate::program::PROGRAM_CODE_DATA
     .write()
@@ -620,4 +630,168 @@ fn build_open_rejects_nested_option_hidden_behind_deftype_alias() {
   if let Some(prev) = prev_core_opt {
     let _ = program::write_runtime_ready("calcit.core", "Option", prev);
   }
+}
+
+#[test]
+fn build_for_edn_encode_rejects_nil_admitting_option_and_ambiguous_union_arms() {
+  let option_prototype = CalcitStructValue::from_values(
+    Arc::new(CalcitStructDef::from_fields(
+      EdnTag::new("Option"),
+      vec![EdnTag::new("none"), EdnTag::new("some")],
+    )),
+    vec![
+      Calcit::List(Arc::new(CalcitList::default())),
+      Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::Number(0.0)]))),
+    ],
+  );
+  let option_def = Arc::new(
+    CalcitEnumDef::from_struct(option_prototype)
+      .expect("option enum")
+      .with_definition_ref("calcit.core", "Option"),
+  );
+  let edn_prototype = CalcitStructValue::from_values(
+    Arc::new(CalcitStructDef::from_fields(EdnTag::new("EdnValue"), vec![EdnTag::new("nil")])),
+    vec![Calcit::List(Arc::new(CalcitList::default()))],
+  );
+  let edn_def = Arc::new(
+    CalcitEnumDef::from_struct(edn_prototype)
+      .expect("EdnValue enum")
+      .with_definition_ref("calcit.core", "EdnValue"),
+  );
+  let flag_prototype = CalcitStructValue::from_values(
+    Arc::new(CalcitStructDef::from_fields(EdnTag::new("Flag"), vec![EdnTag::new("ready")])),
+    vec![Calcit::List(Arc::new(CalcitList::default()))],
+  );
+  let flag_def = Arc::new(CalcitEnumDef::from_struct(flag_prototype).expect("Flag enum"));
+  let empty_struct = Arc::new(CalcitStructDef::from_fields(EdnTag::new("Empty"), vec![]));
+  let non_empty_struct = Arc::new(CalcitStructDef::from_fields(EdnTag::new("Item"), vec![EdnTag::new("id")]));
+
+  // 1. Option<EdnValue> is rejected for format-cirru-edn-as.
+  let opt_ev = DataShapeGraph::from_nodes(
+    0,
+    vec![
+      DataShapeNode::MapOption {
+        nominal: option_def.clone(),
+        nominal_path: Some((Arc::from("calcit.core"), Arc::from("Option"))),
+        inner: 1,
+      },
+      DataShapeNode::Enum {
+        nominal: edn_def,
+        nominal_path: Some((Arc::from("calcit.core"), Arc::from("EdnValue"))),
+        type_args: vec![].into(),
+        variants: vec![(EdnTag::new("nil"), vec![])],
+      },
+    ],
+  )
+  .expect("build Option<EdnValue> graph");
+  assert!(
+    opt_ev.validate_edn_encode_representable().is_err(),
+    "Option<EdnValue> must be rejected by validate_edn_encode_representable"
+  );
+
+  // 2. Union(Map Number Number, Empty) is rejected because both emit `{}`.
+  let map_vs_empty = DataShapeGraph::from_nodes(
+    0,
+    vec![
+      DataShapeNode::Union {
+        name: Arc::from("MapOrEmpty"),
+        nominal_path: None,
+        members: vec![1, 3],
+      },
+      DataShapeNode::Map { key: 2, value: 2 },
+      DataShapeNode::Number,
+      DataShapeNode::Struct {
+        nominal: empty_struct,
+        nominal_path: None,
+        type_args: vec![].into(),
+        fields: vec![],
+      },
+    ],
+  )
+  .expect("MapOrEmpty graph");
+  assert!(
+    map_vs_empty.validate_edn_encode_representable().is_err(),
+    "Map Number Number + zero-field Struct must be rejected"
+  );
+
+  // 3. Union(Map Number Number, Item(:id String)) remains valid.
+  let map_vs_item = DataShapeGraph::from_nodes(
+    0,
+    vec![
+      DataShapeNode::Union {
+        name: Arc::from("MapOrItem"),
+        nominal_path: None,
+        members: vec![1, 3],
+      },
+      DataShapeNode::Map { key: 2, value: 2 },
+      DataShapeNode::Number,
+      DataShapeNode::Struct {
+        nominal: non_empty_struct,
+        nominal_path: None,
+        type_args: vec![].into(),
+        fields: vec![(EdnTag::new("id"), 4)],
+      },
+      DataShapeNode::String,
+    ],
+  )
+  .expect("MapOrItem graph");
+  map_vs_item
+    .validate_edn_encode_representable()
+    .expect("Map Number Number + required-field Struct must remain allowed");
+
+  // 4. Union(Option Tag, Flag(:ready)) is rejected, while Union(Option Number, Flag(:ready)) is valid.
+  let opt_tag_vs_flag = DataShapeGraph::from_nodes(
+    0,
+    vec![
+      DataShapeNode::Union {
+        name: Arc::from("OptTagOrFlag"),
+        nominal_path: None,
+        members: vec![1, 3],
+      },
+      DataShapeNode::MapOption {
+        nominal: option_def.clone(),
+        nominal_path: Some((Arc::from("calcit.core"), Arc::from("Option"))),
+        inner: 2,
+      },
+      DataShapeNode::Tag,
+      DataShapeNode::Enum {
+        nominal: flag_def.clone(),
+        nominal_path: None,
+        type_args: vec![].into(),
+        variants: vec![(EdnTag::new("ready"), vec![])],
+      },
+    ],
+  )
+  .expect("OptTagOrFlag graph");
+  assert!(
+    opt_tag_vs_flag.validate_edn_encode_representable().is_err(),
+    "Option Tag + zero-payload Enum must be rejected"
+  );
+
+  let opt_num_vs_flag = DataShapeGraph::from_nodes(
+    0,
+    vec![
+      DataShapeNode::Union {
+        name: Arc::from("OptNumOrFlag"),
+        nominal_path: None,
+        members: vec![1, 3],
+      },
+      DataShapeNode::MapOption {
+        nominal: option_def,
+        nominal_path: Some((Arc::from("calcit.core"), Arc::from("Option"))),
+        inner: 2,
+      },
+      DataShapeNode::Number,
+      DataShapeNode::Enum {
+        nominal: flag_def,
+        nominal_path: None,
+        type_args: vec![].into(),
+        variants: vec![(EdnTag::new("ready"), vec![])],
+      },
+    ],
+  )
+  .expect("OptNumOrFlag graph");
+  opt_num_vs_flag
+    .validate_edn_encode_representable()
+    .expect("Option Number + zero-payload Enum must remain allowed");
 }

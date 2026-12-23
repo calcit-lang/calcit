@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cirru_edn::{Edn, EdnEnumView, EdnStructView, EdnTag};
@@ -11,13 +12,38 @@ use super::{EdnDecodeError, MAX_DECODE_DEPTH, is_core_edn_value_enum, make_edn_v
 
 pub(super) struct Decoder<'a> {
   pub(super) shape: &'a DataShapeGraph,
+  /// Operation-local memo of `(node_id, input_ptr) -> (relative_path_suffix, message)`
+  /// so recursive union/enum fallback retries cannot re-traverse a failing subtree exponentially.
+  failed: RefCell<HashMap<(usize, usize), (String, String)>>,
 }
 
-impl Decoder<'_> {
+impl<'a> Decoder<'a> {
+  pub(super) fn new(shape: &'a DataShapeGraph) -> Self {
+    Self {
+      shape,
+      failed: RefCell::new(HashMap::new()),
+    }
+  }
+
   pub(super) fn decode_node(&self, node_id: usize, input: &Edn, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
     if depth > MAX_DECODE_DEPTH {
       return Err(EdnDecodeError::depth_limit(path));
     }
+    let cache_key = (node_id, std::ptr::from_ref(input) as usize);
+    if let Some((rel_suffix, message)) = self.failed.borrow().get(&cache_key) {
+      return Err(EdnDecodeError::at(&format!("{path}{rel_suffix}"), message.clone()));
+    }
+    let result = self.decode_node_uncached(node_id, input, path, depth);
+    if let Err(err) = &result
+      && !err.depth_exceeded
+    {
+      let rel_suffix = err.path.strip_prefix(path).unwrap_or("").to_owned();
+      self.failed.borrow_mut().insert(cache_key, (rel_suffix, err.message.clone()));
+    }
+    result
+  }
+
+  fn decode_node_uncached(&self, node_id: usize, input: &Edn, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
     let Some(node) = self.shape.nodes.get(node_id) else {
       return Err(EdnDecodeError::at(path, format!("invalid data shape node #{node_id}")));
     };

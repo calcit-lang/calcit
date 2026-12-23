@@ -37,7 +37,7 @@ related:
 - **三端紧凑 `Buffer`（`buf`）默认写出与宽读对齐**：
   - Native、JS 与 WASM 的 `format-cirru-edn` / `format-cirru-edn-as` 默认输出紧凑单叶子 `(buf cafe01)`（空缓冲为 `(buf)`），读取侧三端均同时宽读 `(buf cafe01)`、`(buf |cafe01)` 与旧多叶子 `(buf ca fe 01)`。
 - **破坏性清理与迁移提示**：
-  - **从静态 typed EDN 编解码中移除可变引用 `Ref`（`(atom ...)`）**：`try-parse-cirru-edn-as` / `parse-cirru-edn-as` / `format-cirru-edn-as` 的目标类型包含 `Ref T` 时，Native 与 JS 现与 WASM 一致在编译期报 `E_CODEC_DERIVE`。请改为序列化解引用后的纯值类型 `T`，在加载边界重新用 `atom` 包装。
+  - **从静态 typed EDN 编解码中移除可变引用 `Ref`（`(atom ...)`）**：`try-parse-cirru-edn-as` / `parse-cirru-edn-as` / `format-cirru-edn-as` 的目标类型包含 `Ref T` 时，Native 与 JS 现与 WASM 一致在编译期报 `E_CODEC_DERIVE`。新代码请序列化解引用后的纯值类型 `T`，并在加载边界重新用 `atom` 包装；若存量磁盘归档中含有旧 `(atom <value>)` 节点（含嵌套 `Ref` 字段），升级前请先在 `< 0.78` 下读取解引用后重新以纯值 `T` 落盘（或通过一次性迁移脚本剥离归档中的外层 `atom` 包装），再在 `>= 0.78` 中按纯值 `T` 解码。
   - **纯 `{}` Map 现可按声明字段解码为目标 `defstruct`**：依赖 `try-parse-cirru-edn-as` 拒绝合法字段的纯 `{}` Map 的旧断言需改为校验未知字段、缺失必填字段或错误名义标签 `%{} 'WrongStruct`。
 
 ## 0.77.0：Snapshot 单一事实来源收敛（省略冗余 `:mode` 与自动精简 `:modules`）

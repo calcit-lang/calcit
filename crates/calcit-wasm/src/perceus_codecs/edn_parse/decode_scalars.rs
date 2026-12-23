@@ -612,8 +612,28 @@ pub(super) fn emit_decode_scalar_or_option(
       let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(0) as i32;
       let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(1) as i32;
       let inner_vt = wasm_val_type(spec.node_types[*inner].as_ref());
-      let inner_admits_nil = matches!(spec.graph.nodes[*inner], ShapeNode::Nil)
-        || super::super::is_nominal_named(spec.node_types[*inner].as_ref(), "EdnValue");
+      let inner_admits_nil = {
+        fn check_nil(
+          nodes: &[ShapeNode],
+          node_types: &[std::sync::Arc<calcit_core::calcit::CalcitTypeAnnotation>],
+          idx: usize,
+          seen: &mut std::collections::HashSet<usize>,
+        ) -> bool {
+          if !seen.insert(idx) {
+            return false;
+          }
+          match nodes.get(idx) {
+            Some(ShapeNode::Nil | ShapeNode::MapOption { .. }) => true,
+            Some(ShapeNode::Ref(i)) => check_nil(nodes, node_types, *i, seen),
+            Some(ShapeNode::Enum { .. }) => node_types
+              .get(idx)
+              .is_some_and(|ty| super::super::is_nominal_named(ty.as_ref(), "EdnValue")),
+            Some(ShapeNode::Union { members, .. }) => members.iter().any(|&m| check_nil(nodes, node_types, m, seen)),
+            _ => false,
+          }
+        }
+        check_nil(&spec.graph.nodes, &spec.node_types, *inner, &mut std::collections::HashSet::new())
+      };
 
       // `nil` leaf -> Option::None (unless inner itself admits `nil`, such as `Option Nil` / `Option EdnValue`)
       if !inner_admits_nil {
@@ -872,13 +892,38 @@ pub(super) fn emit_decode_scalar_or_option(
       }
       f.instruction(&Instruction::End);
 
-      // Else decode as `inner` and wrap in `Option::Some`!
+      // Else decode as `inner` and wrap in `Option::Some` (or fall back to `None` if `inner_admits_nil` was true
+      // and the input was a `nil` leaf that `inner` rejected).
       f.instruction(&Instruction::LocalGet(0));
       f.instruction(&Instruction::LocalGet(1));
       f.instruction(&Instruction::LocalGet(2));
       f.instruction(&Instruction::Call(spec.node_fn_indices[*inner]));
       f.instruction(&Instruction::I32Eqz);
       f.instruction(&Instruction::If(BlockType::Empty));
+      if inner_admits_nil {
+        emit_cirru_load_leaf_ptr_len(f, 0, 1, 3, 4, 5, 6);
+        f.instruction(&Instruction::LocalGet(4));
+        f.instruction(&Instruction::If(BlockType::Empty));
+        {
+          emit_bytes_eq_const(f, 5, 6, b"nil");
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::I32Const(opt_layout.total_bytes));
+          f.instruction(&Instruction::Call(io + FN_ALLOC));
+          f.instruction(&Instruction::LocalTee(11));
+          f.instruction(&Instruction::I32Const(opt_layout.kind_and_size));
+          f.instruction(&Instruction::I32Store(mem_i32(4)));
+          f.instruction(&Instruction::LocalGet(11));
+          f.instruction(&Instruction::I32Const(none_idx));
+          f.instruction(&Instruction::I32Store(mem_i32(8)));
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::LocalGet(11));
+          f.instruction(&Instruction::I32Store(mem_i32(8)));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::Return);
+          f.instruction(&Instruction::End);
+        }
+        f.instruction(&Instruction::End);
+      }
       f.instruction(&Instruction::I32Const(0));
       f.instruction(&Instruction::Return);
       f.instruction(&Instruction::End);
