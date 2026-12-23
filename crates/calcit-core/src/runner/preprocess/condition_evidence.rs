@@ -489,6 +489,7 @@ fn visit<const EFFECTS_ONLY: bool, const PORTABLE: bool>(
     Some(Calcit::Syntax(
       CalcitSyntax::DecodeMapAs
       | CalcitSyntax::EncodeMapAs
+      | CalcitSyntax::FormatCirruEdnAs
       | CalcitSyntax::FormatJsonAs
       | CalcitSyntax::AnyBox
       | CalcitSyntax::AnyDowncast,

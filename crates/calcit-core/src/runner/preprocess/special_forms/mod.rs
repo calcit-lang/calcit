@@ -12,8 +12,8 @@ pub use self::any_forms::{preprocess_any_box, preprocess_any_downcast};
 
 pub(in crate::runner) use self::codec_forms::desugar_decoder_type_form;
 pub use self::codec_forms::{
-  preprocess_decode_map_as, preprocess_encode_map_as, preprocess_format_json_as, preprocess_parse_cirru_edn_as,
-  preprocess_try_parse_json_as,
+  preprocess_decode_map_as, preprocess_encode_map_as, preprocess_format_cirru_edn_as, preprocess_format_json_as,
+  preprocess_parse_cirru_edn_as, preprocess_try_parse_json_as,
 };
 
 pub use self::let_form::preprocess_core_let;

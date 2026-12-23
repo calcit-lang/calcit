@@ -17,6 +17,20 @@ struct GraphBuilder {
   allow_dynamic: bool,
   allow_ffi_resource: bool,
   use_map_option: bool,
+  allow_legacy_nested_option: bool,
+}
+
+fn is_option_shape_node(node: &DataShapeNode) -> bool {
+  match node {
+    DataShapeNode::MapOption { .. } => true,
+    DataShapeNode::Enum { nominal, nominal_path, .. } => {
+      nominal_path
+        .as_ref()
+        .is_some_and(|(ns, def)| ns.as_ref() == CORE_NS && def.as_ref() == "Option")
+        || nominal.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/Option")
+    }
+    _ => false,
+  }
 }
 
 impl DataShapeGraph {
@@ -26,6 +40,7 @@ impl DataShapeGraph {
     allow_dynamic: bool,
     allow_ffi_resource: bool,
     use_map_option: bool,
+    allow_legacy_nested_option: bool,
   ) -> Result<Self, DataShapeError> {
     let mut builder = GraphBuilder {
       nodes: vec![],
@@ -36,6 +51,7 @@ impl DataShapeGraph {
       allow_dynamic,
       allow_ffi_resource,
       use_map_option,
+      allow_legacy_nested_option,
     };
     let root = builder.build_type(target, default_ns)?;
     let nodes = builder
@@ -117,20 +133,29 @@ impl GraphBuilder {
         self.build_struct(nominal.clone(), args, path, default_ns)
       }
       CalcitTypeAnnotation::Enum(nominal, args) if self.use_map_option && target.is_option_type() => {
-        let Some(inner) = args.first() else {
+        if args.len() != 1 {
           return Err(DataShapeError::new("Option requires one type argument"));
-        };
-        if inner.is_option_type() {
+        }
+        let inner = &args[0];
+        if inner.is_option_type() && !self.allow_legacy_nested_option {
           return Err(DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as"));
         }
-        let inner = self.build_type(inner, default_ns)?;
-        if matches!(self.nodes.get(inner), Some(Some(DataShapeNode::MapOption { .. }))) {
+        let inner_id = self.build_type(inner, default_ns)?;
+        if matches!(self.nodes.get(inner_id), Some(Some(node)) if is_option_shape_node(node)) {
+          if self.allow_legacy_nested_option {
+            return Ok(self.push(DataShapeNode::Enum {
+              nominal: nominal.clone(),
+              nominal_path: Some((Arc::from(CORE_NS), Arc::from("Option"))),
+              type_args: Arc::from(args.as_slice()),
+              variants: vec![(EdnTag::new("none"), vec![]), (EdnTag::new("some"), vec![inner_id])],
+            }));
+          }
           return Err(DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as"));
         }
         Ok(self.push(DataShapeNode::MapOption {
           nominal: nominal.clone(),
           nominal_path: Some((Arc::from(CORE_NS), Arc::from("Option"))),
-          inner,
+          inner: inner_id,
         }))
       }
       CalcitTypeAnnotation::Enum(nominal, args) => {
@@ -145,28 +170,37 @@ impl GraphBuilder {
         "type-definition values are not closed application data; use the corresponding Struct or Enum instance type",
       )),
       CalcitTypeAnnotation::TypeRef(name, args) if self.use_map_option && target.is_option_type() => {
-        let Some(inner) = args.first() else {
+        if args.len() != 1 {
           return Err(DataShapeError::new("Option requires one type argument"));
-        };
+        }
+        let inner = &args[0];
         let (ns, def) = qualify_type_ref(name, default_ns);
         if ns.as_ref() != CORE_NS || def.as_ref() != "Option" {
           return Err(DataShapeError::new("Option must resolve to calcit.core/Option"));
-        }
-        if inner.is_option_type() {
-          return Err(DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as"));
         }
         let qualified = CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{def}")), args.clone());
         let Some(nominal) = qualified.resolve_to_enum() else {
           return Err(DataShapeError::new("Option must resolve to calcit.core/Option"));
         };
-        let inner = self.build_type(inner, default_ns)?;
-        if matches!(self.nodes.get(inner), Some(Some(DataShapeNode::MapOption { .. }))) {
+        if inner.is_option_type() && !self.allow_legacy_nested_option {
+          return Err(DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as"));
+        }
+        let inner_id = self.build_type(inner, default_ns)?;
+        if matches!(self.nodes.get(inner_id), Some(Some(node)) if is_option_shape_node(node)) {
+          if self.allow_legacy_nested_option {
+            return Ok(self.push(DataShapeNode::Enum {
+              nominal: Arc::new(nominal),
+              nominal_path: Some((ns, def)),
+              type_args: Arc::from(args.as_slice()),
+              variants: vec![(EdnTag::new("none"), vec![]), (EdnTag::new("some"), vec![inner_id])],
+            }));
+          }
           return Err(DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as"));
         }
         Ok(self.push(DataShapeNode::MapOption {
           nominal: Arc::new(nominal),
           nominal_path: Some((ns, def)),
-          inner,
+          inner: inner_id,
         }))
       }
       CalcitTypeAnnotation::TypeRef(name, args) => self.build_named(name, args, default_ns),

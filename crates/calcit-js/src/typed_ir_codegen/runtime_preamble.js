@@ -4275,6 +4275,36 @@ function $evalEdnNode(node, strictRecords = false) {
     const unq = (n) => (Array.isArray(n) ? n.map(unq) : $unquoteCirruLeaf(n));
     return $cirruQuote(unq(node[1]));
   }
+  if (head === "buf") {
+    const items = node.slice(1).filter((c) => !(Array.isArray(c) && c[0] === ";"));
+    if (items.length === 0) return new Uint8Array(0);
+    if (items.length === 1) {
+      if (Array.isArray(items[0])) throw new Error("expected hex string in buffer, got list");
+      const rawHex = $unquoteCirruLeaf(items[0]);
+      const hexStr = rawHex.startsWith("|") ? rawHex.slice(1) : rawHex;
+      if (!rawHex.startsWith("|") && hexStr.length === 0) {
+        throw new Error("expected non-empty even-length hex string in buffer, got empty leaf");
+      }
+      if (hexStr.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hexStr)) {
+        throw new Error(`invalid hex string in buffer, got: ${rawHex}`);
+      }
+      const out = new Uint8Array(hexStr.length >> 1);
+      for (let i = 0; i < out.length; i++) {
+        out[i] = parseInt(hexStr.slice(i * 2, i * 2 + 2), 16);
+      }
+      return out;
+    }
+    const out = new Uint8Array(items.length);
+    for (let i = 0; i < items.length; i++) {
+      if (Array.isArray(items[i])) throw new Error("expected length 2 hex string in buffer, got list");
+      const leaf = $unquoteCirruLeaf(items[i]);
+      if (!/^[0-9a-fA-F]{2}$/.test(leaf)) {
+        throw new Error(`expected length 2 hex string in buffer, got: ${leaf}`);
+      }
+      out[i] = parseInt(leaf, 16);
+    }
+    return out;
+  }
   if (head === "do" && node.length === 2) return evalChild(node[1]);
   return node.map(evalChild);
 }
@@ -4431,7 +4461,7 @@ function $unionCandidates(members, nodes, val, mapToStruct) {
   return exact.concat(fallback);
 }
 
-function $decodePlainToEdnValue(val, nodeIdx, nodes, path, fromWire, depth) {
+function $decodePlainToEdnValue(val, nodeIdx, nodes, path, fromWire, depth, failed) {
   const mk = (tag, ...fields) => Object.freeze({ __enum: "calcit.core/EdnValue", tag, fields });
   if (val === null) return mk("nil");
   if (typeof val === "boolean") return mk("bool", val);
@@ -4451,12 +4481,12 @@ function $decodePlainToEdnValue(val, nodeIdx, nodes, path, fromWire, depth) {
     return mk("symbol", val.value);
   }
   if (Array.isArray(val) && !val.__bufList) {
-    return mk("list", val.map((el, i) => $decodeWithNode(el, nodeIdx, nodes, `${path}[${i}]`, fromWire, depth + 1)));
+    return mk("list", val.map((el, i) => $decodeWithNode(el, nodeIdx, nodes, `${path}[${i}]`, fromWire, depth + 1, failed)));
   }
   if (val instanceof Set) {
     const out = new Set();
     for (const el of val) {
-      const d = $decodeWithNode(el, nodeIdx, nodes, `${path}.item`, fromWire, depth + 1);
+      const d = $decodeWithNode(el, nodeIdx, nodes, `${path}.item`, fromWire, depth + 1, failed);
       if ($setHas(out, d)) throw new Error(`${path}: duplicate decoded set value`);
       out.add(d);
     }
@@ -4465,9 +4495,9 @@ function $decodePlainToEdnValue(val, nodeIdx, nodes, path, fromWire, depth) {
   if (val instanceof Map) {
     const out = new Map();
     for (const [k, v] of val) {
-      const dk = $decodeWithNode(k, nodeIdx, nodes, `${path}.key`, fromWire, depth + 1);
+      const dk = $decodeWithNode(k, nodeIdx, nodes, `${path}.key`, fromWire, depth + 1, failed);
       if ($mapFindKey(out, dk).found) throw new Error(`${path}: duplicate decoded map key`);
-      const dv = $decodeWithNode(v, nodeIdx, nodes, `${path}.value`, fromWire, depth + 1);
+      const dv = $decodeWithNode(v, nodeIdx, nodes, `${path}.value`, fromWire, depth + 1, failed);
       out.set(dk, dv);
     }
     return mk("map", out);
@@ -4493,8 +4523,29 @@ function $materializeShapeDefault(def) {
   }
 }
 
-function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 0) {
+function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 0, failed = new WeakMap()) {
   if (depth > $MAX_DECODE_DEPTH) throw new $DecodeDepthError(path);
+  const isObj = rawVal !== null && typeof rawVal === "object";
+  if (isObj) {
+    const cached = failed.get(rawVal)?.get(nodeIdx);
+    if (cached !== undefined) throw new Error(`${path}${cached}`);
+  }
+  try {
+    return $decodeWithNodeUncached(rawVal, nodeIdx, nodes, path, fromWire, depth, failed);
+  } catch (err) {
+    if (isObj && err instanceof Error && !(err instanceof $DecodeDepthError) && err.message.startsWith(path)) {
+      let perObj = failed.get(rawVal);
+      if (!perObj) {
+        perObj = new Map();
+        failed.set(rawVal, perObj);
+      }
+      perObj.set(nodeIdx, err.message.slice(path.length));
+    }
+    throw err;
+  }
+}
+
+function $decodeWithNodeUncached(rawVal, nodeIdx, nodes, path, fromWire, depth, failed) {
   const node = nodes[nodeIdx];
   const shortEnumExpected = node?.k === "enum"
     ? (node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id))
@@ -4545,35 +4596,52 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
       if (val !== null && typeof val === "object" && val.__ffiResource === true) return val;
       throw new Error(`encode-map-as: expected FfiResource, got ${$toStr(val)}`);
     case "ref":
-      if ($isRef(val)) return new $Ref($decodeWithNode(val.value, node.inner, nodes, `${path}.value`, fromWire, depth + 1));
+      if ($isRef(val)) return new $Ref($decodeWithNode(val.value, node.inner, nodes, `${path}.value`, fromWire, depth + 1, failed));
       if (!fromWire) throw new Error(`${path}: expected ref, got ${$typeLabel(val)}`);
-      return new $Ref($decodeWithNode(val, node.inner, nodes, path, fromWire, depth + 1));
+      return new $Ref($decodeWithNode(val, node.inner, nodes, path, fromWire, depth + 1, failed));
     case "map_option": {
       if (val === undefined) return $none;
       const wireNil = !fromWire && $isClosedWireEnum(val) && $unwrapClosedWireShallow(val, false, path) === null;
       if (val === null || wireNil) {
         try {
-          return $some($decodeWithNode(val, node.inner, nodes, path, fromWire, depth + 1));
+          return $some($decodeWithNode(val, node.inner, nodes, path, fromWire, depth + 1, failed));
         } catch (error) {
           if (error instanceof $DecodeDepthError) throw error;
           return $none;
         }
       }
-      if ($isEnum(val) && val.__enum === "calcit.core/Option") {
-        if (val.tag === "none" && Array.isArray(val.fields) && val.fields.length === 0) return val;
-        if (val.tag === "some" && Array.isArray(val.fields) && val.fields.length === 1) {
-          const inner = $decodeWithNode(val.fields[0], node.inner, nodes, path, fromWire, depth + 1);
-          return Object.is(inner, val.fields[0]) ? val : $some(inner);
+      if ($isEnum(val)) {
+        const innerHasVariant = (idx, vName) => {
+          const n = nodes[idx];
+          if (!n) return false;
+          if (n.k === "ref") return innerHasVariant(n.inner, vName);
+          if (n.k === "enum") return Array.isArray(n.variants) && n.variants.some((vr) => vr[0] === vName);
+          if (n.k === "union") return Array.isArray(n.members) && n.members.some((m) => innerHasVariant(m, vName));
+          return false;
+        };
+        const isExplicitOpt = val.__enum === "calcit.core/Option"
+          || val.__enum === "Option"
+          || (fromWire && val.__enum === "AnonymousEnum"
+            && ((val.tag === "none" && val.fields.length === 0) || (val.tag === "some" && val.fields.length === 1))
+            && !innerHasVariant(node.inner, val.tag));
+        if (isExplicitOpt) {
+          if (val.tag === "none" && Array.isArray(val.fields) && val.fields.length === 0) {
+            return val.__enum === "calcit.core/Option" ? val : $none;
+          }
+          if (val.tag === "some" && Array.isArray(val.fields) && val.fields.length === 1) {
+            const inner = $decodeWithNode(val.fields[0], node.inner, nodes, path, fromWire, depth + 1, failed);
+            return (val.__enum === "calcit.core/Option" && Object.is(inner, val.fields[0])) ? val : $some(inner);
+          }
+          throw new Error(`${path}: invalid Option value`);
         }
-        throw new Error(`${path}: invalid Option value`);
       }
-      return $some($decodeWithNode(val, node.inner, nodes, path, fromWire, depth + 1));
+      return $some($decodeWithNode(val, node.inner, nodes, path, fromWire, depth + 1, failed));
     }
     case "list": {
       if (!Array.isArray(val)) throw new Error(`${path}: expected list, got ${$typeLabel(val)}`);
       let changed = false;
       const out = val.map((el, i) => {
-        const d = $decodeWithNode(el, node.inner, nodes, `${path}[${i}]`, fromWire, depth + 1);
+        const d = $decodeWithNode(el, node.inner, nodes, `${path}[${i}]`, fromWire, depth + 1, failed);
         if (!Object.is(d, el)) changed = true;
         return d;
       });
@@ -4585,7 +4653,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
       let changed = !(val instanceof Set);
       const out = new Set();
       for (let i = 0; i < items.length; i++) {
-        const d = $decodeWithNode(items[i], node.inner, nodes, `${path}.item`, fromWire, depth + 1);
+        const d = $decodeWithNode(items[i], node.inner, nodes, `${path}.item`, fromWire, depth + 1, failed);
         if (!Object.is(d, items[i])) changed = true;
         if ($setHas(out, d)) {
           if (!fromWire) throw new Error(`${path}: duplicate decoded set value`);
@@ -4601,7 +4669,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
       }
       let changed = false;
       const out = node.slots.map((elemIdx, i) => {
-        const d = $decodeWithNode(val[i], elemIdx, nodes, `${path}[${i}]`, fromWire, depth + 1);
+        const d = $decodeWithNode(val[i], elemIdx, nodes, `${path}[${i}]`, fromWire, depth + 1, failed);
         if (!Object.is(d, val[i])) changed = true;
         return d;
       });
@@ -4612,8 +4680,8 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
       const out = new Map();
       let changed = false;
       for (const [k, v] of val) {
-        const dk = $decodeWithNode(k, node.key, nodes, `${path}.key`, fromWire, depth + 1);
-        const dv = $decodeWithNode(v, node.value, nodes, `${path}.value`, fromWire, depth + 1);
+        const dk = $decodeWithNode(k, node.key, nodes, `${path}.key`, fromWire, depth + 1, failed);
+        const dv = $decodeWithNode(v, node.value, nodes, `${path}.value`, fromWire, depth + 1, failed);
         if (!Object.is(dk, k) || !Object.is(dv, v)) changed = true;
         const hit = $mapFindKey(out, dk);
         if (hit.found && !fromWire) throw new Error(`${path}: duplicate decoded map key`);
@@ -4623,18 +4691,15 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
     }
     case "struct": {
       const shortExpected = node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id);
-      if (fromWire && !$isStruct(val)) {
-        throw new Error(`${path}: expected struct :${shortExpected}, got ${$typeLabel(val)}`);
-      }
       if ($isStruct(val)) {
-        if (val.__struct !== shortExpected && (fromWire || val.__struct !== node.id)) {
+        if (val.__struct !== shortExpected && val.__struct !== node.id) {
           throw new Error(`${path}: expected struct ${node.id}, got ${val.__struct}`);
         }
         if (fromWire) {
           const expected = new Set(node.fields.map(([name]) => name));
           const required = new Set(
             node.fields
-              .map(([name], i) => (node.defaults && node.defaults[i] ? null : name))
+              .map(([name, fTy], i) => ((node.defaults && node.defaults[i]) || nodes[fTy]?.k === "map_option" ? null : name))
               .filter((name) => name !== null)
           );
           const actual = new Set(Object.keys(val).filter((name) => name !== "__struct"));
@@ -4661,7 +4726,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
             }
             throw new Error(`${path}: missing required field :${fName} for ${node.id}`);
           }
-          const d = $decodeWithNode(val[fName], fTy, nodes, `${path}.${fName}`, fromWire, depth + 1);
+          const d = $decodeWithNode(val[fName], fTy, nodes, `${path}.${fName}`, fromWire, depth + 1, failed);
           if (!Object.is(d, val[fName])) changed = true;
           Object.defineProperty(out, fName, { value: d, enumerable: true, configurable: true, writable: true });
         }
@@ -4727,7 +4792,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
           throw new Error(`${path}: missing required field :${fName} for ${node.id}`);
         }
         Object.defineProperty(out, fName, {
-          value: $decodeWithNode(rawFieldVal, fTy, nodes, `${path}.${fName}`, fromWire, depth + 1),
+          value: $decodeWithNode(rawFieldVal, fTy, nodes, `${path}.${fName}`, fromWire, depth + 1, failed),
           enumerable: true,
           configurable: true,
           writable: true,
@@ -4739,9 +4804,9 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
       const shortExpected = node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id);
       const isCoreEdnValue = node.id === "calcit.core/EdnValue";
       if (isCoreEdnValue && !$isEnum(val)) {
-        return $decodePlainToEdnValue(val, nodeIdx, nodes, path, fromWire, depth);
+        return $decodePlainToEdnValue(val, nodeIdx, nodes, path, fromWire, depth, failed);
       }
-      if (!fromWire) {
+      if (!fromWire && !unwrappedClosedWire) {
         if (!$isEnum(val) || val.__enum === "AnonymousEnum") {
           throw new Error(`${path}: expected enum ${node.id}, got ${$typeLabel(val)}`);
         }
@@ -4762,24 +4827,22 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
         rawPayloads = val.fields;
       } else if (typeof val === "symbol") {
         vTag = (Symbol.keyFor(val) ?? "").replace(/^:/, "");
-      } else if (typeof val === "string") {
+      } else if (unwrappedClosedWire && typeof val === "string") {
         vTag = val.replace(/^:/, "");
       } else if (Array.isArray(val) && val.length >= 1) {
-        const h = val[0];
-        vTag = typeof h === "symbol" ? (Symbol.keyFor(h) ?? "").replace(/^:/, "") : String(h).replace(/^:/, "");
-        rawPayloads = val.slice(1);
-      } else if (val instanceof Map) {
-        const tagEntry = val.get(Symbol.for(":tag")) ?? val.get("tag");
-        if (tagEntry !== undefined) {
-          vTag = typeof tagEntry === "symbol" ? (Symbol.keyFor(tagEntry) ?? "").replace(/^:/, "") : String(tagEntry).replace(/^:/, "");
-          const argsEntry = val.get(Symbol.for(":args")) ?? val.get("args") ?? val.get(Symbol.for(":payload")) ?? val.get("payload");
-          if (Array.isArray(argsEntry)) rawPayloads = argsEntry;
-          else if (argsEntry !== undefined) rawPayloads = [argsEntry];
-        } else if (val.size === 1) {
-          const [[k, v]] = Array.from(val.entries());
-          vTag = typeof k === "symbol" ? (Symbol.keyFor(k) ?? "").replace(/^:/, "") : String(k).replace(/^:/, "");
-          rawPayloads = Array.isArray(v) ? v : (v === null || v === undefined ? [] : [v]);
+        const h = unwrappedClosedWire && $isClosedWireEnum(val[0])
+          ? $unwrapClosedWireShallow(val[0], false, path)
+          : val[0];
+        if (typeof h === "symbol") {
+          vTag = (Symbol.keyFor(h) ?? "").replace(/^:/, "");
+        } else if (unwrappedClosedWire && typeof h === "string") {
+          vTag = h.replace(/^:/, "");
+        } else {
+          throw new Error(`${path}: enum ${node.id} list must start with a variant tag`);
         }
+        rawPayloads = val.slice(1);
+      } else {
+        throw new Error(`${path}: expected enum ${node.id}, got ${$typeLabel(val)}`);
       }
       const spec = node.variants.find((vr) => vr[0] === vTag);
       if (!spec) throw new Error(`${path}: unknown variant :${vTag} for ${node.id}`);
@@ -4787,7 +4850,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
       if (rawPayloads.length !== specPayloads.length) {
         throw new Error(`${path}: variant :${vTag} expected ${specPayloads.length} payload(s), got ${rawPayloads.length}`);
       }
-      const decodedPayloads = specPayloads.map((pIdx, i) => $decodeWithNode(rawPayloads[i], pIdx, nodes, `${path}:${vTag}[${i}]`, fromWire, depth + 1));
+      const decodedPayloads = specPayloads.map((pIdx, i) => $decodeWithNode(rawPayloads[i], pIdx, nodes, `${path}:${vTag}[${i}]`, fromWire, depth + 1, failed));
       if (isCoreEdnValue && spec[0] === "number" && !Number.isFinite(decodedPayloads[0])) {
         throw new Error(`${path}: EdnValue number must be finite, got ${decodedPayloads[0]}`);
       }
@@ -4800,28 +4863,71 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
     case "union": {
       let candidates;
       if (fromWire) {
-        candidates = $unionCandidates(node.members, nodes, val, false);
+        const exact = $unionCandidates(node.members, nodes, val, false);
+        const exactSet = new Set(exact);
+        const fallback = [];
+        for (const mIdx of node.members) {
+          if (exactSet.has(mIdx)) continue;
+          const mNode = nodes[mIdx];
+          if (!mNode) continue;
+          if (mNode.k === "enum" && mNode.id === "calcit.core/EdnValue") {
+            if (val === null || typeof val === "boolean" || typeof val === "number" || typeof val === "string"
+                || typeof val === "symbol" || (val && val.__kind === "symbol")
+                || Array.isArray(val) || val instanceof Set || val instanceof Map) {
+              exact.push(mIdx);
+              exactSet.add(mIdx);
+            }
+          } else if (mNode.k === "struct" && val instanceof Map) {
+            fallback.push(mIdx);
+          } else if (mNode.k === "enum" && mNode.id !== "calcit.core/EdnValue"
+              && (($isEnum(val) && val.__enum === "AnonymousEnum")
+                || typeof val === "symbol"
+                || (Array.isArray(val) && val.length >= 1 && typeof val[0] === "symbol"))) {
+            fallback.push(mIdx);
+          } else if (mNode.k === "map_option") {
+            fallback.push(mIdx);
+          }
+        }
+        candidates = exact.concat(fallback);
       } else {
-        const wireArms = $isClosedWireEnum(val)
+        const isWire = $isClosedWireEnum(val);
+        const wireArms = isWire
           ? node.members.filter((mIdx) => nodes[mIdx]?.k === "enum" && $nodeAcceptsRuntimeKind(nodes[mIdx], val))
           : [];
         if (wireArms.length > 0) {
           candidates = wireArms;
         } else {
-          const probe = $isClosedWireEnum(val) ? $unwrapClosedWireShallow(val, false, path) : val;
+          const probe = isWire ? $unwrapClosedWireShallow(val, false, path) : val;
           if (probe === null && node.members.some((mIdx) => nodes[mIdx]?.k === "map_option")) {
             const baseSet = new Set($unionCandidates(node.members, nodes, probe, true));
             candidates = node.members.filter((mIdx) => baseSet.has(mIdx) || nodes[mIdx]?.k === "map_option");
           } else {
             candidates = $unionCandidates(node.members, nodes, probe, true);
           }
+          if (isWire) {
+            if (typeof probe === "symbol" || typeof probe === "string" || Array.isArray(probe)) {
+              for (const mIdx of node.members) {
+                if (!candidates.includes(mIdx) && nodes[mIdx]?.k === "enum" && nodes[mIdx]?.id !== "calcit.core/EdnValue") {
+                  candidates.push(mIdx);
+                }
+              }
+            }
+            if (probe !== null) {
+              for (const mIdx of node.members) {
+                if (!candidates.includes(mIdx) && nodes[mIdx]?.k === "map_option") {
+                  candidates.push(mIdx);
+                }
+              }
+            }
+          }
         }
       }
       let firstErr = null;
       for (const memberIdx of candidates) {
         try {
-          return $decodeWithNode(val, memberIdx, nodes, path, fromWire, depth + 1);
+          return $decodeWithNode(val, memberIdx, nodes, path, fromWire, depth + 1, failed);
         } catch (err) {
+          if (err instanceof $DecodeDepthError) throw err;
           if (!firstErr) firstErr = err;
         }
       }
@@ -5239,6 +5345,235 @@ function $tryParseJsonAs(raw, shapeJson) {
   } catch (err) {
     return $err(`try-parse-json-as failed at ${err instanceof Error ? err.message : String(err)}`);
   }
+}
+
+function $formatCirruEdnToken(prefix, text) {
+  if (text === "") {
+    return prefix === "|" ? "|" : `"${prefix}"`;
+  }
+  const bytes = new TextEncoder().encode(text);
+  let needsQuote = false;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b <= 0x20 || b >= 0x7f || b === 34 || b === 92 || b === 40 || b === 41 || b === 59 || b === 44 || b === 36) {
+      needsQuote = true;
+      break;
+    }
+  }
+  if (!needsQuote) return prefix + text;
+  let out = `"` + prefix;
+  for (const ch of text) {
+    if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\"") out += "\\\"";
+    else if (ch === "\\") out += "\\\\";
+    else out += ch;
+  }
+  return out + `"`;
+}
+
+function $formatCirruQuoteInline(node) {
+  if (Array.isArray(node)) {
+    return `(${node.map($formatCirruQuoteInline).join(" ")})`;
+  }
+  const text = String(node);
+  const bytes = new TextEncoder().encode(text);
+  let needsQuote = text === "";
+  for (let i = 0; !needsQuote && i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b <= 0x20 || b >= 0x7f || b === 34 || b === 92 || b === 40 || b === 41 || b === 59 || b === 44 || b === 36) {
+      needsQuote = true;
+    }
+  }
+  if (!needsQuote) return text;
+  let out = `"`;
+  for (const ch of text) {
+    if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\"") out += "\\\"";
+    else if (ch === "\\") out += "\\\\";
+    else out += ch;
+  }
+  return out + `"`;
+}
+
+function $formatEdnListForm(head, items, nested) {
+  const body = items.length === 0 ? head : `${head} ${items.join(" ")}`;
+  return nested ? `(${body})` : body;
+}
+
+function $encodeEdnValueCanonical(val, path, nested, depth) {
+  if (depth > 1024) throw new Error(`${path}: Cirru EDN encode nesting exceeds 1024`);
+  if (!$isEnum(val) || val.__enum !== "calcit.core/EdnValue") {
+    throw new Error(`${path}: expected EdnValue, got ${$typeLabel(val)}`);
+  }
+  const leaf = (tok) => (nested ? tok : `do ${tok}`);
+  switch (val.tag) {
+    case "nil": return leaf("nil");
+    case "bool": return leaf(val.fields[0] ? "true" : "false");
+    case "number": {
+      const n = val.fields[0];
+      if (typeof n !== "number" || !Number.isFinite(n)) {
+        throw new Error(`${path}: format-cirru-edn-as cannot encode non-finite number: ${n}`);
+      }
+      return leaf(Object.is(n, -0) ? "0" : String(n));
+    }
+    case "string": return leaf($formatCirruEdnToken("|", val.fields[0]));
+    case "tag": return leaf($formatCirruEdnToken(":", val.fields[0]));
+    case "symbol": return leaf($formatCirruEdnToken("'", val.fields[0]));
+    case "list":
+      return $formatEdnListForm("[]", val.fields[0].map((el, i) => $encodeEdnValueCanonical(el, `${path}[${i}]`, true, depth + 1)), nested);
+    case "set": {
+      const items = Array.from(val.fields[0], (el) => $encodeEdnValueCanonical(el, `${path}.item`, true, depth + 1)).sort();
+      return $formatEdnListForm('#{}', items, nested);
+    }
+    case "map": {
+      const pairs = Array.from(val.fields[0].entries(), ([k, v]) => [
+        $encodeEdnValueCanonical(k, `${path}.key`, true, depth + 1),
+        $encodeEdnValueCanonical(v, `${path}.value`, true, depth + 1),
+      ]).sort(([ak], [bk]) => (ak < bk ? -1 : ak > bk ? 1 : 0));
+      return $formatEdnListForm("{}", pairs.map(([fk, fv]) => `(${fk} ${fv})`), nested);
+    }
+    default:
+      throw new Error(`${path}: invalid EdnValue :${val.tag}`);
+  }
+}
+
+function $encodeEdnWithNode(val, nodeIdx, nodes, path, nested = false, depth = 0) {
+  if (depth > 1024) throw new Error(`${path}: Cirru EDN encode nesting exceeds 1024`);
+  const node = nodes[nodeIdx];
+  const leaf = (tok) => (nested ? tok : `do ${tok}`);
+  switch (node.k) {
+    case "nil":
+      if (val !== null) throw new Error(`${path}: expected nil, got ${$typeLabel(val)}`);
+      return leaf("nil");
+    case "bool":
+      if (typeof val !== "boolean") throw new Error(`${path}: expected bool, got ${$typeLabel(val)}`);
+      return leaf(val ? "true" : "false");
+    case "number":
+      if (typeof val !== "number" || !Number.isFinite(val)) {
+        throw new Error(`${path}: format-cirru-edn-as cannot encode non-finite number: ${val}`);
+      }
+      return leaf(Object.is(val, -0) ? "0" : String(val));
+    case "numeric":
+      if (typeof val !== "number" || !Number.isFinite(val) || !$numberFits(val, node.kind)) {
+        throw new Error(`${path}: expected ${node.kind}, got ${$typeLabel(val)}`);
+      }
+      return leaf(Object.is(val, -0) ? "0" : String(val));
+    case "string":
+      if (typeof val !== "string") throw new Error(`${path}: expected string, got ${$typeLabel(val)}`);
+      return leaf($formatCirruEdnToken("|", val));
+    case "tag":
+      if (typeof val !== "symbol") throw new Error(`${path}: expected tag, got ${$typeLabel(val)}`);
+      return leaf($formatCirruEdnToken(":", (Symbol.keyFor(val) ?? String(val)).replace(/^:/, "")));
+    case "symbol":
+      if (!val || val.__kind !== "symbol") throw new Error(`${path}: expected symbol, got ${$typeLabel(val)}`);
+      return leaf($formatCirruEdnToken("'", val.value));
+    case "buffer": {
+      if (!$isUint8ArrayView(val)) throw new Error(`${path}: expected buffer, got ${$typeLabel(val)}`);
+      if (val.byteLength === 0) return $formatEdnListForm("buf", [], nested);
+      let hex = "";
+      for (let i = 0; i < val.byteLength; i++) {
+        hex += val[i].toString(16).padStart(2, "0");
+      }
+      return $formatEdnListForm("buf", [hex], nested);
+    }
+    case "quote":
+      if (!$isCirruQuote(val)) throw new Error(`${path}: expected cirru-quote, got ${$typeLabel(val)}`);
+      return $formatEdnListForm("quote", [$formatCirruQuoteInline(val.node)], nested);
+    case "map_option": {
+      if ($isEnum(val) && val.__enum === "calcit.core/Option") {
+        if (val.tag === "none") return leaf("nil");
+        if (val.tag === "some") return $encodeEdnWithNode(val.fields[0], node.inner, nodes, path, nested, depth + 1);
+      }
+      throw new Error(`${path}: expected Option, got ${$typeLabel(val)}`);
+    }
+    case "list":
+      if (!Array.isArray(val)) throw new Error(`${path}: expected list, got ${$typeLabel(val)}`);
+      return $formatEdnListForm("[]", val.map((el, i) => $encodeEdnWithNode(el, node.inner, nodes, `${path}[${i}]`, true, depth + 1)), nested);
+    case "tuple":
+      if (!Array.isArray(val) || val.length !== node.slots.length) {
+        throw new Error(`${path}: expected tuple of ${node.slots.length} items`);
+      }
+      return $formatEdnListForm("[]", node.slots.map((sIdx, i) => $encodeEdnWithNode(val[i], sIdx, nodes, `${path}[${i}]`, true, depth + 1)), nested);
+    case "set": {
+      if (!(val instanceof Set)) throw new Error(`${path}: expected set, got ${$typeLabel(val)}`);
+      const items = Array.from(val, (el) => $encodeEdnWithNode(el, node.inner, nodes, `${path}.item`, true, depth + 1)).sort();
+      return $formatEdnListForm('#{}', items, nested);
+    }
+    case "map": {
+      if (!(val instanceof Map)) throw new Error(`${path}: expected map, got ${$typeLabel(val)}`);
+      const pairs = Array.from(val.entries(), ([k, v]) => [
+        $encodeEdnWithNode(k, node.key, nodes, `${path}.key`, true, depth + 1),
+        $encodeEdnWithNode(v, node.value, nodes, `${path}.value`, true, depth + 1),
+      ]).sort(([ak], [bk]) => (ak < bk ? -1 : ak > bk ? 1 : 0));
+      return $formatEdnListForm("{}", pairs.map(([fk, fv]) => `(${fk} ${fv})`), nested);
+    }
+    case "struct": {
+      const shortExpected = node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id);
+      if (!$isStruct(val) || (val.__struct !== node.id && val.__struct !== shortExpected)) {
+        throw new Error(`${path}: expected struct ${node.id}, got ${$typeLabel(val)}`);
+      }
+      const rendered = [];
+      for (const [fName, fTy] of node.fields) {
+        const fVal = val[fName];
+        const fNode = nodes[fTy];
+        if (fNode?.k === "map_option") {
+          if (!$isEnum(fVal) || fVal.__enum !== "calcit.core/Option") {
+            throw new Error(`${path}.${fName}: expected Option, got ${$typeLabel(fVal)}`);
+          }
+          if (fVal.tag === "none") continue;
+          const fk = $formatCirruEdnToken(":", fName);
+          const fv = $encodeEdnWithNode(fVal.fields[0], fNode.inner, nodes, `${path}.${fName}`, true, depth + 1);
+          rendered.push(`(${fk} ${fv})`);
+          continue;
+        }
+        const fk = $formatCirruEdnToken(":", fName);
+        const fv = $encodeEdnWithNode(fVal, fTy, nodes, `${path}.${fName}`, true, depth + 1);
+        rendered.push(`(${fk} ${fv})`);
+      }
+      return $formatEdnListForm("{}", rendered, nested);
+    }
+    case "enum": {
+      if (node.id === "calcit.core/EdnValue") {
+        return $encodeEdnValueCanonical(val, path, nested, depth);
+      }
+      const shortExpected = node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id);
+      if (!$isEnum(val) || (val.__enum !== node.id && val.__enum !== shortExpected)) {
+        throw new Error(`${path}: expected enum ${node.id}, got ${$typeLabel(val)}`);
+      }
+      const spec = node.variants.find((vr) => vr[0] === val.tag);
+      if (!spec) throw new Error(`${path}: unknown enum variant :${val.tag}`);
+      if (val.fields.length !== spec[1].length) {
+        throw new Error(`${path}: enum ${node.id} variant :${val.tag} expects ${spec[1].length} payload(s), got ${val.fields.length}`);
+      }
+      const vTok = $formatCirruEdnToken(":", val.tag);
+      if (spec[1].length === 0) return leaf(vTok);
+      const items = [
+        vTok,
+        ...spec[1].map((pIdx, i) => $encodeEdnWithNode(val.fields[i], pIdx, nodes, `${path}.payload[${i}]`, true, depth + 1)),
+      ];
+      return $formatEdnListForm("::", items, nested);
+    }
+    case "union": {
+      const candidates = $unionCandidates(node.members, nodes, val, false);
+      for (const mIdx of candidates) {
+        try {
+          return $encodeEdnWithNode(val, mIdx, nodes, path, nested, depth + 1);
+        } catch (_) {}
+      }
+      throw new Error(`${path}: value matches no union member of ${node.name}`);
+    }
+    default:
+      throw new Error(`${path}: unsupported Cirru EDN DataShape node kind: ${node?.k}`);
+  }
+}
+
+function $formatCirruEdnAs(val, shapeJson) {
+  const g = $loadShapeGraph(shapeJson);
+  return $encodeEdnWithNode(val, g.root, g.nodes, "$", false, 0);
 }
 
 function $formatJsonAs(val, shapeJson) {
@@ -6067,6 +6402,14 @@ function $toCirruEdnTree(v) {
   }
   if (v && v.__kind === "symbol") return "'" + v.value;
   if ($isCirruQuote(v)) return ["quote", v.node];
+  if (v instanceof Uint8Array) {
+    if (v.length === 0) return ["buf"];
+    let hex = "";
+    for (let i = 0; i < v.length; i++) {
+      hex += v[i].toString(16).padStart(2, "0");
+    }
+    return ["buf", hex];
+  }
   if ($isRef(v)) return ["atom", $toCirruEdnTree(v.value)];
   if (Array.isArray(v)) return ["[]", ...v.map($toCirruEdnTree)];
   if (v instanceof Set) {

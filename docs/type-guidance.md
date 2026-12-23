@@ -48,7 +48,7 @@ assert-type map-fn $ Fn C
   :where $ C Mappable
 ```
 
-可用位置：`assert-type`、`unsafe-coerce`、`js-cast`、`parse-cirru-edn-as`、`decode-map-as` 的类型参数，`defstruct`
+可用位置：`assert-type`、`unsafe-coerce`、`js-cast`、`parse-cirru-edn-as`、`format-cirru-edn-as`、`decode-map-as` 的类型参数，`defstruct`
 字段类型、`defenum` 载荷类型、`defunion` 成员、`deftrait` 方法类型，`fn-type` 的整个签名（`fn-type $ Fn Number (-> String) (:async)`；
 只标记异步时写 `fn-type Async`，或 `fn-type $ Async (:features :js-ffi)`；旧名 `hint-fn` 已于 `0.69.0` 退役并报 `E_REMOVED_SYNTAX`，运行 `calcit edit format` 可自动改写为 `fn-type`），
 以及 `calcit edit schema --code 'quote $ Fn String $ -> Number'`。Snapshot 的 `:schema` 也以这种写法保存，例如
@@ -74,7 +74,7 @@ quote $ Macro (Expr T)
 `calcit <snapshot> edit format` 再升级。`edit schema`、`edit def` 等编辑命令仍接受旧写法的输入，但一律以精简写法写入；
 `edit schema` 会给出 `W_LEGACY_SYNTAX` 提示：
 
-解码与转换的目标类型（`decode-map-as`、`encode-map-as`、`try-decode-map-as`、`parse-cirru-edn-as`、`try-parse-cirru-edn-as`、`js-cast`
+解码与转换的目标类型（`decode-map-as`、`encode-map-as`、`try-decode-map-as`、`parse-cirru-edn-as`、`try-parse-cirru-edn-as`、`format-cirru-edn-as`、`js-cast`
 的第二个参数）里的旧写法，在 0.52.0 起检查时报告阻断错误 `E_LEGACY_SYNTAX`，并给出精简写法；
 `edit format` 与其他位置一样把它们改写，例如 `decode-map-as raw $ :: 'List 'Dynamic` 改为
 `decode-map-as raw $ List Dynamic`，`parse-cirru-edn-as text :number` 改为 `parse-cirru-edn-as text 'Number`。
@@ -479,7 +479,7 @@ let
 旧开放解析入口 `json-parse`、`try-parse-json`（`.parse-json`）、`parse-cirru-edn`、`try-parse-cirru-edn`（`.parse-cirru-edn`）已于 `0.62.0` 物理移除（报 `E_REMOVED_CORE_FUNCTION`）。现代文本解析按是否已知目标形状分为两条受检路径：
 
 - **未知结构的纯 EDN / JSON 数据**：使用 `edn:parse`（返回封闭 `Result EdnValue String`，仅接受 `nil`、`bool`、有限 `number`、`string`、`tag`、`symbol`、`list`、`set`、`map` 这 9 种纯 EDN 值，拒绝 `%{}`、`%::`、`::`、`quote`）或 `json:parse`（返回封闭 `Result JsonValue String`），再通过穷尽 `match` 读取字段，或直接将得到的 `EdnValue` / `JsonValue` 传给 `try-decode-map-as`。
-- **已知目标形状与名义存档**：`format-cirru-edn` 会将名义 `defstruct` / `defenum` 输出为 `%{} 'Struct ...` 与 `%:: 'Enum 'variant ...`，读取这类名义存档必须在边界使用 `try-parse-cirru-edn-as`（而非 `edn:parse`），由编译期派生的 `DataShapeGraph` 校验每层结构。若名义结构体中包含 `EdnValue` 字段（例如 `:states (Map CoordKey EdnValue)`），`try-parse-cirru-edn-as` 与 `try-decode-map-as` 都会直接将纯 EDN 子树解码进该字段。若数据已经作为开放值或封闭 wire 值传递，再使用 `try-decode-map-as`；它不只接受 Map，也能验证声明的 List、Struct、Enum 与 Tuple 等闭合形状。
+- **已知目标形状与静态编解码**：优先在边界使用对称的 `format-cirru-edn-as val T` 与 `try-parse-cirru-edn-as text T`（结构体写成 `{}` 并省略 `None` 字段，枚举写成 `:variant` / `(:: :variant ...)`，同时宽读兼容 `format-cirru-edn` 输出的 `%{} 'Struct ...` 与 `%:: 'Enum 'variant ...` 名义存档），由编译期派生的 `DataShapeGraph` 校验每层结构。若名义结构体中包含 `EdnValue` 字段（例如 `:states (Map CoordKey EdnValue)`），`try-parse-cirru-edn-as` 与 `try-decode-map-as` 都会直接将纯 EDN 子树解码进该字段。若数据已经作为开放值或封闭 wire 值（`EdnValue` / `JsonValue`）传递，再使用 `try-decode-map-as`；它能验证声明的 List、Struct、Enum（含 `:variant` / `[] :variant ...`）与 Tuple 等闭合形状。
 
 两个入口都返回 `Result<T,String>`，`:ok` 只在完整满足对应契约时成立；业务必须显式处理 `:err` 分支，而不是自动插入 unwrap、默认值或 `unsafe-coerce`（包含启动存档安全恢复模式在内的完整示例见 [Cirru EDN](./data/edn.md)）。查询显示 `open` 时，也不应凭调用名字或浅层 `assert-type` 把 payload 当成已验证的具体值。
 
@@ -723,7 +723,7 @@ defenum EdnValue
 ```
 
 使用 `edn:parse` 解析纯 Cirru EDN 文本，返回 `Result EdnValue String`；仅接受上述 9 种纯封闭 EDN 数据，遇到语法错误、非有限数值或 `%{}`、`%::`、`::`、`quote` 等名义/语法扩展时返回 `Result :err String`。
-使用 `.to-edn`（或函数形式 `edn:format`）将 `EdnValue` 格式化为单行纯 Cirru EDN 文本；若需要持久化并恢复名义 `defstruct` / `defenum`，请使用 `format-cirru-edn` 搭配 `try-parse-cirru-edn-as`（当名义结构体包含 `EdnValue` 字段时，`try-parse-cirru-edn-as` 与 `try-decode-map-as` 均可将纯 EDN 子树直接解码进该字段）：
+使用 `.to-edn`（或函数形式 `edn:format`）将 `EdnValue` 格式化为单行纯 Cirru EDN 文本；若需要持久化并恢复静态 `defstruct` / `defenum`，请优先使用 `format-cirru-edn-as` 搭配 `try-parse-cirru-edn-as`（`try-parse-cirru-edn-as` 也宽读兼容 `format-cirru-edn` 的名义输出；当名义结构体包含 `EdnValue` 字段时，两者均可将纯 EDN 子树直接解码进该字段）：
 
 ```cirru
 let

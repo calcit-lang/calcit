@@ -146,6 +146,7 @@ impl Linter<'_, '_> {
         "&method-spread" | "&apply-proc" => return self.verify_spread_intrinsic_direct_call(callee_def, call_args, hint, label),
         "parse-cirru-edn-as"
         | "try-parse-cirru-edn-as"
+        | "format-cirru-edn-as"
         | "try-parse-json-as"
         | "format-json-as"
         | "decode-map-as"

@@ -682,6 +682,7 @@ pub fn handle_syntax(
     ToJsDict => CalcitErr::err_str(CalcitErrKind::Syntax, "to-js-dict is unavailable in the native runtime"),
     ParseCirruEdnAs => syntax::parse_cirru_edn_as(nodes, scope, file_ns, call_stack),
     TryParseCirruEdnAs => syntax::try_parse_cirru_edn_as(nodes, scope, file_ns, call_stack),
+    FormatCirruEdnAs => syntax::format_cirru_edn_as(nodes, scope, file_ns, call_stack),
     TryParseJsonAs => syntax::try_parse_json_as(nodes, scope, file_ns, call_stack),
     FormatJsonAs => syntax::format_json_as(nodes, scope, file_ns, call_stack),
     DecodeMapAs => syntax::decode_map_as(nodes, scope, file_ns, call_stack),

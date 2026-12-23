@@ -581,6 +581,7 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
           | CalcitSyntax::AssertTraits
           | CalcitSyntax::ParseCirruEdnAs
           | CalcitSyntax::TryParseCirruEdnAs
+          | CalcitSyntax::FormatCirruEdnAs
           | CalcitSyntax::TryParseJsonAs
           | CalcitSyntax::FormatJsonAs
           | CalcitSyntax::DecodeMapAs

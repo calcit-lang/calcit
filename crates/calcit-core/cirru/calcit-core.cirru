@@ -3,17 +3,14 @@
   :about "|Machine-generated snapshot. Do not edit directly — changes will be overwritten. Use `calcit query` to inspect and `calcit edit`/`calcit tree` to modify. Run `calcit docs agents --contract` before mutations; use `--full` for first orientation or changed contract digest. Manual edits must follow format and schema conventions, then run `calcit edit format`."
   :package |calcit
   :entries $ {} $ :default
-    {} (:description |) (:init-fn 'calcit.core/println!) (:mode :native) (:reload-fn 'calcit.core/println!)
-      :feature-policy $ {}
+    {} (:init-fn 'calcit.core/println!) (:mode :native) (:reload-fn 'calcit.core/println!)
       :modules $ []
-      :type-slots $ {}
   :files $ {}
     'calcit.core $ %{} 'FileEntry
       :defs $ {}
         '#{} $ %{} 'CodeEntry
           :doc "|internal function for creating sets\nSyntax: (#{} & elements)\nParams: elements (any, variadic)\nReturns: set\nCreates new set from provided elements"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (& T)
             -> $ Set T
             :generics T
@@ -40,25 +37,21 @@
         '& $ %{} 'CodeEntry
           :doc "|internal syntax for spreading in function definition and call\nSyntax: (& rest-args) in params or (f & args) in calls\nParams: varies based on context\nReturns: varies based on context\nMarks rest parameters or argument spreading"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :macro :syntax
         '&%{} $ %{} 'CodeEntry
           :doc "|Internal native constructor for a struct value from a StructDef and field/value pairs."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn StructDef (& Dynamic) (-> Struct) (:open :intrinsic)
           :tags $ #{} :builtin :dynamic :internal
         '&* $ %{} 'CodeEntry
           :doc "|internal function for multiplication\nSyntax: (&* a b)\nParams: a (number), b (number)\nReturns: number\nMultiplies two numbers together, supports integers and floats"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :builtin :internal
         '&+ $ %{} 'CodeEntry
           :doc "|internal function for addition\nSyntax: (&+ a b)\nParams: a (number), b (number)\nReturns: number\nAdds two numbers together, supports integers and floats"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -78,13 +71,11 @@
         '&- $ %{} 'CodeEntry
           :doc "|internal function for subtraction\nSyntax: (&- a b)\nParams: a (number), b (number)\nReturns: number\nSubtracts second number from first, supports integers and floats"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :builtin :internal
         '&/ $ %{} 'CodeEntry
           :doc "|internal function for division\nSyntax: (&/ a b)\nParams: a (number), b (number)\nReturns: number\nDivides first number by second, returns float result"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |divides-by-zero-to-nonfinite)
@@ -97,7 +88,6 @@
         '&< $ %{} 'CodeEntry
           :doc "|internal function for less than comparison\nSyntax: (&< a b & values)\nParams: a (number), b (number), values (number, variadic)\nReturns: boolean\nReturns true if values are in ascending order"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Bool)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |compares-nan-as-unordered)
@@ -187,7 +177,6 @@
         '&> $ %{} 'CodeEntry
           :doc "|internal function for greater than comparison\nSyntax: (&> a b & values)\nParams: a (number), b (number), values (number, variadic)\nReturns: boolean\nReturns true if values are in descending order"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Bool)
           :tags $ #{} :builtin :internal
         '&>= $ %{} 'CodeEntry (:doc "|Greater than or equal comparison for two values")
@@ -210,20 +199,17 @@
               if ~xs ~success $ &let ()
                 eprintln "|Failed assertion:" $ format-to-lisp $ quote ~xs
                 raise $ ~ $ &str:concat (&str:concat message "| ") (format-to-lisp xs)
-          :examples $ []
           :schema $ quote $ Macro (Expr M) (Expr Bool) (Expr T)
             -> $ Expr T
             :generics M T
           :tags $ #{} :internal :macro
         '&assert-traits $ %{} 'CodeEntry (:doc "|运行时检查值是否具有所需的名义 trait 实现，成功时返回原值。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T Trait (-> T) (:generics T)
           :tags $ #{} :builtin :control :internal
         '&atom:deref $ %{} 'CodeEntry
           :doc "|internal function for dereferencing a Ref\nSyntax: (&atom:deref r)\nParams: r (Ref)\nReturns: current value held by the Ref"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Ref T) (-> T) (:generics T)
           :tags $ #{} :builtin :internal :state
         '&buf-list:concat $ %{} 'CodeEntry
@@ -312,7 +298,6 @@
         '&buffer $ %{} 'CodeEntry
           :doc "|internal function for buffer operations\nSyntax: (&buffer & bytes)\nParams: bytes (zero or more BufferByte values: byte numbers 0..=255 or two-digit hex strings)\nReturns: buffer object\nCreates an immutable binary buffer (0 arguments produces an empty buffer)"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (& BufferByte) (-> Buffer)
           :tags $ #{} :builtin :internal :state
           :tests $ []
@@ -345,29 +330,25 @@
         '&buffer:count $ %{} 'CodeEntry
           :doc "|internal primitive for getting the byte length of a Buffer; public code should use .len or count.\nSyntax: (&buffer:count buf)\nParams: buf (Buffer)\nReturns: Number"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Buffer (-> Number)
           :tags $ #{} :builtin :internal
         '&buffer:from-utf8 $ %{} 'CodeEntry
           :doc "|internal primitive for encoding a String as UTF-8 bytes into an immutable Buffer; public code should use the String .to-utf8-bytes method.\nSyntax: (&buffer:from-utf8 s)\nParams: s (String)\nReturns: Buffer"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> Buffer)
           :tags $ #{} :builtin :internal
         '&buffer:to-utf8 $ %{} 'CodeEntry
           :doc "|internal primitive for decoding a Buffer as strict UTF-8 text; public code should use the Buffer .to-utf8 method.\nSyntax: (&buffer:to-utf8 Result buf)\nParams: Result (EnumDef), buf (Buffer)\nReturns: Result<String, String>"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef Buffer
             -> $ Result String String
           :tags $ #{} :builtin :internal
         '&call-spread $ %{} 'CodeEntry
           :doc "|internal syntax for handling & spreading in function calls\nSyntax: (&call-spread fn args)\nParams: fn (function), args (list with spread)\nReturns: function call result\nHandles argument spreading in function calls"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Fn (& Syntax) (-> T) (:generics T)
           :tags $ #{} :builtin :internal :macro :syntax
-        '&case $ %{} 'CodeEntry (:doc |)
+        '&case $ %{} 'CodeEntry
           :code $ quote $ defmacro &case (item default pattern & others)
             if
               not $ and (list? pattern)
@@ -378,7 +359,6 @@
                 branch $ &list:nth pattern 1
               quasiquote $ if (&= ~item ~x) ~branch $ ~
                 if (&list:empty? others) default $ quasiquote $ &case ~item ~default ~@others
-          :examples $ []
           :schema $ quote $ Macro (Expr A) (Expr B) SyntaxList (& SyntaxList)
             -> $ Expr T
             :generics A B T
@@ -386,32 +366,27 @@
         '&cirru-nth $ %{} 'CodeEntry
           :doc "|internal function for Cirru nth operation\nSyntax: (&cirru-nth cirru-list index)\nParams: cirru-list (cirru quote list), index (number)\nReturns: cirru node\nGets nth element from Cirru list node, errors if index is out of bounds"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn CirruQuote Number (-> CirruQuote)
           :tags $ #{} :builtin :internal :macro :non-static-core
         '&cirru-quote:leaf-text $ %{} 'CodeEntry
           :doc "|internal function for reading the token of a leaf Cirru quote; not a public entry, use the CirruQuote .leaf-text method (Option<String>) instead.\nSyntax: (&cirru-quote:leaf-text quote)\nParams: quote (cirru-quote)\nReturns: the original token text of a leaf root, without interpreting a leading colon or bar\nRaises a type error for a list root"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn CirruQuote (-> String)
           :tags $ #{} :builtin :internal :macro :non-static-core
         '&cirru-quote:to-list $ %{} 'CodeEntry
           :doc "|internal function for converting Cirru quote to list; not a public entry, use the CirruQuote .to-list method (Option<List>) or .leaf-text (Option<String>) instead.\nSyntax: (&cirru-quote:to-list quote)\nParams: quote (cirru-quote)\nReturns: list for list roots, converting the tree recursively and keeping leaves as token strings\nRaises a type error for a leaf root since 0.33.0; earlier versions returned the token String although the schema says List"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn CirruQuote
             -> $ List CirruNode
           :tags $ #{} :builtin :internal :macro :non-static-core
         '&cirru-type $ %{} 'CodeEntry
           :doc "|internal function for getting Cirru type\nSyntax: (&cirru-type cirru-node)\nParams: cirru-node (cirru quote)\nReturns: keyword (:leaf or :list)\nReturns type of Cirru node, either :leaf for atoms or :list for expressions"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn CirruQuote (-> Tag)
           :tags $ #{} :builtin :internal :macro :non-static-core
         '&compare $ %{} 'CodeEntry
           :doc "|internal function for native comparison\nSyntax: (&compare a b)\nParams: a (any), b (any)\nReturns: number (-1, 0, or 1)\nPerforms three-way comparison returning -1 (less), 0 (equal), or 1 (greater)"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn A B (-> Number) (:generics A B)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -517,7 +492,6 @@
           :doc "|Built-in implementation list for closed Any boxes: Debug only."
           :code $ quote $ def &core-any-box-impls
             [] $ &impl::new Debug internal/&core-debug-impl
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
           :tests $ []
@@ -740,7 +714,6 @@
           :doc "|Built-in implementation list for BufList: Debug."
           :code $ quote $ def &core-buf-list-impls
             [] $ &impl::new Debug internal/&core-debug-impl
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |implements-debug-for-buf-list)
@@ -754,7 +727,6 @@
           :doc "|Built-in implementation list for Buffer: public methods plus Debug, Eq, Hash, Len and Countable."
           :code $ quote $ def &core-buffer-impls
             [] &core-buffer-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Len internal/&core-len-buffer-impl) (&impl::new Countable internal/&core-countable-buffer-impl)
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |implements-debug-eq-and-hash-for-buffer)
@@ -786,7 +758,6 @@
           :doc "|Buffer 公开方法：.to-utf8 严格按 UTF-8 解码并返回 Result<String, String>。"
           :code $ quote $ def &core-buffer-methods
             &impl::new :&core-buffer-methods $ :: :to-utf8 buffer:to-utf8
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |exposes-buffer-methods)
@@ -799,14 +770,12 @@
           :doc "|Built-in implementation list for CirruQuote: public methods plus Debug/Eq/Hash."
           :code $ quote $ def &core-cirru-quote-impls
             [] &core-cirru-quote-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl)
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-cirru-quote-methods $ %{} 'CodeEntry
           :doc "|CirruQuote 公开方法：.list?、.leaf?、.to-list、.leaf-text；形状不匹配时返回 :none，不抛错。"
           :code $ quote $ def &core-cirru-quote-methods
             &impl::new :&core-cirru-quote-methods (:: :list? cirru-quote:list?) (:: :leaf? cirru-quote:leaf?) (:: :to-list cirru-quote:to-list) (:: :leaf-text cirru-quote:leaf-text)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
           :tests $ []
@@ -853,7 +822,6 @@
           :doc "|Built-in implementation list for first-class definition/trait/impl metadata values: Debug, Eq and Hash."
           :code $ quote $ def &core-def-impls
             [] (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl)
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
           :tests $ []
@@ -1011,7 +979,6 @@
               &impl::new EmptyCheck $ :: :empty? $ fn (x)
                 fn-type $ Fn T (-> Bool) (:generics T)
                 &= 0 $ &enum:count x
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
           :tests $ []
@@ -1066,7 +1033,7 @@
                 assert= false $ has-index? present 2
                 assert= false $ has-index? present $ / 0 0
               :tags $ #{} :enum-contains :unit
-        '&core-enum-methods $ %{} 'CodeEntry (:doc |)
+        '&core-enum-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-enum-methods
             &impl::new :&core-enum-methods (:: :assoc &enum:assoc)
               :: :empty? $ defn &enum:empty?-impl (x)
@@ -1079,7 +1046,6 @@
                     &< k $ &enum:count x
                     , false
                   raise "|Enum .contains? expected a Number index"
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
           :tests $ []
@@ -1104,10 +1070,9 @@
         '&core-fn-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for fn")
           :code $ quote $ def &core-fn-impls
             [] &core-fn-methods $ &impl::new Debug internal/&core-debug-impl
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
-        '&core-fn-methods $ %{} 'CodeEntry (:doc |)
+        '&core-fn-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-fn-methods
             &impl::new :&core-fn-methods
               :: :call $ defn &fn:call (f & args)
@@ -1120,7 +1085,6 @@
               :: :bind &fn:bind
               :: :mappend &fn:mappend
               :: :apply &fn:apply
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
           :tests $ []
@@ -1200,13 +1164,11 @@
                 :: :&associated-types $ [] $ [] :Key 'Number
                 :: :contains? &list:contains?
               &impl::new EmptyCheck $ :: :empty? &list:empty?
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
-        '&core-list-methods $ %{} 'CodeEntry (:doc |)
+        '&core-list-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-list-methods
             &impl::new :&core-list-methods (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :drop drop) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten) (:: :chunks chunks) (:: :zip zip) (:: :enumerate enumerate) (:: :find-map find-map) (:: :partition partition) (:: :frequencies frequencies) (:: :distinct distinct) (:: :take-while take-while) (:: :drop-while drop-while) (:: :unzip unzip) (:: :min-by list:min-by) (:: :max-by list:max-by) (:: :split-at list:split-at) (:: :windows list:windows) (:: :dedup list:dedup)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-map-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for map")
@@ -1250,13 +1212,11 @@
                 :: :&associated-types $ [] $ [] :Key 'K
                 :: :contains? &map:contains?
               &impl::new EmptyCheck $ :: :empty? &map:empty?
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
-        '&core-map-methods $ %{} 'CodeEntry (:doc |)
+        '&core-map-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-map-methods
             &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values) (:: :map-values map-values) (:: :filter-values filter-values) (:: :merge-with merge-with) (:: :filter-keys filter-keys) (:: :map-keys map-keys) (:: :pick map:pick) (:: :omit map:omit) (:: :get-or map:get-or) (:: :invert map:invert)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-number-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for number")
@@ -1264,20 +1224,17 @@
             [] &core-number-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Add internal/&core-add-number-impl) (&impl::new Multiply internal/&core-multiply-number-impl) (&impl::new Compare internal/&core-compare-number-impl)
               &impl::new ToString $ :: :to-string &turn-string
               &impl::new Emptyable $ :: :empty &number:empty
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
-        '&core-number-methods $ %{} 'CodeEntry (:doc |)
+        '&core-number-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-number-methods
             &impl::new :&core-number-methods (:: :ceil ceil) (:: :empty &number:empty) (:: :floor floor) (:: :format &number:format) (:: :display-by &number:display-by) (:: :inc inc) (:: :pow pow) (:: :round round) (:: :integer? integer?) (:: :fract &number:fract) (:: :sqrt sqrt) (:: :negate negate) (:: :rem &number:rem) (:: :compare &compare)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-ref-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for Ref: public methods plus Debug."
           :code $ quote $ def &core-ref-impls
             [] &core-ref-methods $ &impl::new Debug internal/&core-debug-impl
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |implements-debug-for-ref)
@@ -1290,17 +1247,15 @@
               assert= true $ .starts-with? (r-unit .debug) "|(&ref "
               assert-traits r-num Debug
             :tags $ #{} :core :unit
-        '&core-ref-methods $ %{} 'CodeEntry (:doc |)
+        '&core-ref-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-ref-methods
             &impl::new :&core-ref-methods $ :: :deref &atom:deref
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-scalar-impls $ %{} 'CodeEntry
           :doc "|Built-in nominal Debug/Eq/Hash/Compare implementation list for Unit and Nil"
           :code $ quote $ def &core-scalar-impls
             [] (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Compare internal/&core-compare-impl)
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
           :tests $ []
@@ -1341,13 +1296,11 @@
                 :: :&associated-types $ [] $ [] :Key 'T
                 :: :contains? &set:includes?
               &impl::new EmptyCheck $ :: :empty? &set:empty?
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
-        '&core-set-methods $ %{} 'CodeEntry (:doc |)
+        '&core-set-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-set-methods
             &impl::new :&core-set-methods (:: :destruct destruct-set) (:: :difference difference) (:: :empty &set:empty) (:: :empty? &set:empty?) (:: :exclude exclude) (:: :include include) (:: :intersection intersection) (:: :map &set:map) (:: :max &set:max) (:: :min &set:min) (:: :to-list &set:to-list) (:: :to-set identity) (:: :union union) (:: :subset? subset?) (:: :superset? superset?) (:: :disjoint? disjoint?) (:: :symmetric-difference symmetric-difference)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-string-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for string")
@@ -1371,13 +1324,11 @@
                 :: :&associated-types $ [] $ [] :Key 'Number
                 :: :contains? &str:contains?
               &impl::new EmptyCheck $ :: :empty? &str:empty?
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
-        '&core-string-methods $ %{} 'CodeEntry (:doc |)
+        '&core-string-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-string-methods
             &impl::new :&core-string-methods (:: :blank? blank?) (:: :utf8-byte-count &str:utf8-byte-count) (:: :empty &str:empty) (:: :ends-with? ends-with?) (:: :parse-float parse-float) (:: :replace &str:replace) (:: :split split) (:: :split-lines split-lines) (:: :starts-with? starts-with?) (:: :strip-prefix strip-prefix) (:: :strip-suffix strip-suffix) (:: :slice internal/&slice-string) (:: :trim trim) (:: :empty? &str:empty?) (:: :contains-index? &str:contains?) (:: :rest &str:rest) (:: :pad-left &str:pad-left) (:: :pad-right &str:pad-right) (:: :find-index str-find-index) (:: :get-char-code get-char-code) (:: :escape &str:escape) (:: :mappend &str:concat) (:: :compare &str:compare) (:: :parse-cirru try-parse-cirru) (:: :parse-cirru-list try-parse-cirru-list) (:: :to-utf8-bytes str:to-utf8-bytes) (:: :repeat str-repeat) (:: :split-once split-once) (:: :chars str:chars) (:: :rsplit-once rsplit-once)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-struct-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for struct values.")
@@ -1389,10 +1340,9 @@
               &impl::new EmptyCheck $ :: :empty? $ fn (x)
                 fn-type $ Fn Struct $ -> Bool
                 &= 0 $ &struct:count x
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
-        '&core-struct-methods $ %{} 'CodeEntry (:doc |)
+        '&core-struct-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-struct-methods
             &impl::new :&core-struct-methods (:: :count &struct:count) (:: :contains? &struct:contains?) (:: :assoc &struct:assoc) (:: :to-map &struct:to-map)
               :: :empty? $ defn &struct:empty?-impl (x)
@@ -1406,7 +1356,6 @@
                 if (&struct:contains? x k)
                   &struct:assoc x k $ f $ &struct:get x k
                   , x
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-text-scalar-impls $ %{} 'CodeEntry
@@ -1414,7 +1363,6 @@
           :code $ quote $ def &core-text-scalar-impls
             [] (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Compare internal/&core-compare-impl)
               &impl::new ToString $ :: :to-string &turn-string
-          :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
           :tests $ []
@@ -1455,32 +1403,27 @@
               :tags $ #{} :core :unit
         '&cwd $ %{} 'CodeEntry (:doc "|读取当前工作目录路径的内部实现。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (-> String) (:features :io)
           :tags $ #{} :builtin :env :internal :io :wasi
         '&data-to-code $ %{} 'CodeEntry
           :doc "|internal function for converting data to code\nSyntax: (&data-to-code data)\nParams: data (EDN data)\nReturns: quoted code\nConverts EDN data structure back to executable code"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> Dynamic) (:open :decode)
           :tags $ #{} :builtin :internal :macro :meta :non-static-core
         '&dbg-print $ %{} 'CodeEntry
           :doc "|Internal output of the `dbg` macro. Prints one line; it is not an `:io` effect, the entry `:feature-policy` key `:dbg` controls it instead."
           :code $ quote $ defn &dbg-print (text) (println text)
-          :examples $ []
           :schema $ quote $ Fn String (-> Unit)
           :tags $ #{} :internal :log
         '&difference $ %{} 'CodeEntry
           :doc "|internal function for set difference\nSyntax: (&difference set1 set2)\nParams: set1 (set), set2 (set)\nReturns: set\nReturns elements in set1 but not in set2"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Set T) (Set U)
             -> $ Set T
             :generics T U
           :tags $ #{} :builtin :internal
         '&display-stack $ %{} 'CodeEntry (:doc "|打印当前调用栈并返回 Unit。可以省略参数。历史调用的参数按从左到右求值，值不进入栈输出。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (& T) (-> Unit) (:generics T)
           :tags $ #{} :builtin :internal :io :log
           :tests $ [] $ %{} 'TestEntry (:name |returns-unit-and-evaluates-legacy-arguments)
@@ -1556,7 +1499,6 @@
                             &list:assoc nodes last-idx $ &edn:cirru-node :list updated
                         (:leaf _) (&list:concat nodes children)
                 &list:concat nodes children
-          :examples $ []
           :schema $ quote $ Fn (List calcit.core/&edn:cirru-node) Number (List calcit.core/&edn:cirru-node)
             -> $ List calcit.core/&edn:cirru-node
           :tags $ #{} :internal
@@ -1565,7 +1507,6 @@
           :code $ quote $ def &edn:cirru-node
             defenum &edn:cirru-node (:leaf String)
               :list $ List calcit.core/&edn:cirru-node
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :internal
         '&edn:cirru-to-value $ %{} 'CodeEntry
@@ -1619,7 +1560,6 @@
                                 if (= head |{})
                                   &edn:decode-map xs 1 n ({}) (&+ depth 1)
                                   Result :err $ str "|E_WASM_EDN_SYNTAX: unsupported EDN form: " head
-          :examples $ []
           :schema $ quote $ Fn calcit.core/&edn:cirru-node Number
             -> $ Result EdnValue String
           :tags $ #{} :internal
@@ -1634,7 +1574,6 @@
                   , false $ match (&list:nth xs 0)
                     (:leaf head) (= head |;)
                     (:list _) false
-          :examples $ []
           :schema $ quote $ Fn calcit.core/&edn:cirru-node (-> Bool)
           :tags $ #{} :internal
         '&edn:decode-list $ %{} 'CodeEntry
@@ -1650,7 +1589,6 @@
                     (:ok val)
                       recur xs (&+ idx 1) total (&list:append acc val) depth
                     (:err msg) (Result :err msg)
-          :examples $ []
           :schema $ quote $ Fn (List calcit.core/&edn:cirru-node) Number Number (List EdnValue) Number
             -> $ Result EdnValue String
           :tags $ #{} :internal
@@ -1679,7 +1617,6 @@
                               (:err msg) (Result :err msg)
                               (:ok v)
                                 recur xs (&+ idx 1) total (&map:assoc acc k v) depth
-          :examples $ []
           :schema $ quote $ Fn (List calcit.core/&edn:cirru-node) Number Number (Map EdnValue EdnValue) Number
             -> $ Result EdnValue String
           :tags $ #{} :internal
@@ -1696,7 +1633,6 @@
                     (:ok val)
                       recur xs (&+ idx 1) total (&include acc val) depth
                     (:err msg) (Result :err msg)
-          :examples $ []
           :schema $ quote $ Fn (List calcit.core/&edn:cirru-node) Number Number (Set EdnValue) Number
             -> $ Result EdnValue String
           :tags $ #{} :internal
@@ -1708,7 +1644,6 @@
                 escaped $ if (= ch |\) |\\ $ if (= ch "|\"") "|\\\""
                   if (= ch "|\n") |\n $ if (= ch "|\t") |\t $ if (= ch "|") |\r ch
               recur text (&+ idx 1) total $ &str:concat acc escaped
-          :examples $ []
           :schema $ quote $ Fn String Number Number String (-> String)
           :tags $ #{} :internal
         '&edn:fold-lines $ %{} 'CodeEntry
@@ -1734,7 +1669,6 @@
                               next-acc $ if (:is-comma entry) (&list:concat acc merged)
                                 &list:append acc $ &edn:cirru-node :list merged
                             recur lines (:idx child-res) total min-indent next-acc depth
-          :examples $ []
           :schema $ quote $ Fn (List calcit.core/&edn:line-entry) Number Number Number (List calcit.core/&edn:cirru-node) Number
             -> $ Result calcit.core/&edn:fold-result String
           :tags $ #{} :internal
@@ -1744,7 +1678,6 @@
             defstruct &edn:fold-result
               :nodes $ List calcit.core/&edn:cirru-node
               :idx Number
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :internal
         '&edn:format-expr $ %{} 'CodeEntry
@@ -1787,7 +1720,6 @@
                       str "|(" (&edn:format-expr k) "| " (&edn:format-expr v) "|)"
                     , "| "
                   , "|)"
-          :examples $ []
           :schema $ quote $ Fn EdnValue (-> String)
           :tags $ #{} :internal
         '&edn:format-leaf $ %{} 'CodeEntry
@@ -1800,7 +1732,6 @@
                 if needs-quote
                   &str:concat "|\"" $ &str:concat (&edn:escape-cirru-str text 0 n |) "|\""
                   , text
-          :examples $ []
           :schema $ quote $ Fn String (-> String)
           :tags $ #{} :internal
         '&edn:leaf-needs-quote? $ %{} 'CodeEntry
@@ -1812,7 +1743,6 @@
               if
                 or (&<= code 32) (&= code 127) (= ch "|\"") (= ch "|(") (= ch "|)") (= ch |\)
                 , true $ recur text (&+ idx 1) total
-          :examples $ []
           :schema $ quote $ Fn String Number Number (-> Bool)
           :tags $ #{} :internal
         '&edn:line-entry $ %{} 'CodeEntry
@@ -1820,7 +1750,6 @@
           :code $ quote $ def &edn:line-entry
             defstruct &edn:line-entry (:indent Number) (:is-comma Bool) (:dollar-depth Number)
               :nodes $ List calcit.core/&edn:cirru-node
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :internal
         '&edn:parse-lines $ %{} 'CodeEntry
@@ -1861,7 +1790,6 @@
                               final-nodes $ if first-is-comma (&list:rest parsed-nodes) parsed-nodes
                               entry $ &edn:line-entry :indent indent :is-comma first-is-comma :dollar-depth (:dollar-depth seq-res) :nodes final-nodes
                             recur raw-lines (&+ idx 1) total $ &list:append acc entry
-          :examples $ []
           :schema $ quote $ Fn (List String) Number Number (List calcit.core/&edn:line-entry)
             -> $ Result (List calcit.core/&edn:line-entry) String
           :tags $ #{} :internal
@@ -1890,7 +1818,6 @@
                                 not $ &= 1 $ &list:count top-nodes
                                 Result :err "|E_WASM_EDN_SYNTAX: expected a single top-level Cirru EDN expression"
                                 &edn:cirru-to-value (&list:nth top-nodes 0) 0
-          :examples $ []
           :schema $ quote $ Fn String
             -> $ Result EdnValue String
           :tags $ #{} :internal
@@ -1912,7 +1839,6 @@
                             if (= esc |r) "|" $ if (= esc "|\"") "|\"" $ if (= esc |\) |\ esc
                         recur line len (&+ pos 2) (&str:concat acc decoded)
                     recur line len (&+ pos 1) (&str:concat acc ch)
-          :examples $ []
           :schema $ quote $ Fn String Number Number String
             -> $ Result calcit.core/&edn:parse-quoted-result String
           :tags $ #{} :internal
@@ -1920,7 +1846,6 @@
           :doc "|Internal struct carrying parsed quoted string text and next index."
           :code $ quote $ def &edn:parse-quoted-result
             defstruct &edn:parse-quoted-result (:text String) (:pos Number)
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :internal
         '&edn:parse-seq $ %{} 'CodeEntry
@@ -1974,7 +1899,6 @@
                                   recur line len end-p in-paren
                                     &list:append acc $ &edn:cirru-node :leaf tok
                                     , depth
-          :examples $ []
           :schema $ quote $ Fn String Number Number Bool (List calcit.core/&edn:cirru-node) Number
             -> $ Result calcit.core/&edn:parse-seq-result String
           :tags $ #{} :internal
@@ -1985,7 +1909,6 @@
               :nodes $ List calcit.core/&edn:cirru-node
               :pos Number
               :dollar-depth Number
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :internal
         '&edn:scan-token-end $ %{} 'CodeEntry
@@ -1996,7 +1919,6 @@
               if
                 or (= ch "| ") (= ch "|\t") (= ch "|(") (= ch "|)") (= ch "|\"")
                 , pos $ recur line (&+ pos 1) len
-          :examples $ []
           :schema $ quote $ Fn String Number Number (-> Number)
           :tags $ #{} :internal
         '&edn:skip-spaces $ %{} 'CodeEntry
@@ -2007,12 +1929,10 @@
               if (= ch "| ")
                 recur line (&+ pos 1) len
                 , pos
-          :examples $ []
           :schema $ quote $ Fn String Number Number (-> Number)
           :tags $ #{} :internal
         '&enum-def:has-variant? $ %{} 'CodeEntry (:doc "|Test whether an EnumDef declares a variant.")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef Tag (-> Bool)
           :tags $ #{} :builtin :internal
         '&enum-def:new $ %{} 'CodeEntry
@@ -2035,12 +1955,10 @@
             :tags $ #{} :core :enum-definition-equality :unit
         '&enum-def:variant-arity $ %{} 'CodeEntry (:doc "|Read the payload arity of an EnumDef variant.")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef Tag (-> Number)
           :tags $ #{} :builtin :internal
         '&enum:assoc $ %{} 'CodeEntry (:doc "|Associate a payload position on an enum value.")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T Number Dynamic (-> T) (:generics T) (:open :reflect)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -2110,13 +2028,11 @@
         '&enum:count $ %{} 'CodeEntry
           :doc "|Count tag and payload positions in an enum value."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T (-> Number) (:generics T)
           :tags $ #{} :builtin :internal
         '&enum:definition $ %{} 'CodeEntry
           :doc "|Return `Option :some EnumDef` for a nominal enum value and `Option :none` for an anonymous enum."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T
             -> $ Option EnumDef
             :generics T
@@ -2131,7 +2047,6 @@
         '&enum:impls $ %{} 'CodeEntry
           :doc "|Return implementations attached to an enum value."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T
             -> $ List Impl
             :generics T
@@ -2139,23 +2054,19 @@
         '&enum:nth $ %{} 'CodeEntry
           :doc "|Read a tag or payload position from an enum value."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Dynamic Number (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&enum:params $ %{} 'CodeEntry (:doc "|Return enum payload parameters as a list.")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> List) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&enum:validate $ %{} 'CodeEntry
           :doc "|Validate an enum value against its definition.\nReturns &unit when validation succeeds; raises an error otherwise."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T Tag (-> Unit) (:generics T)
           :tags $ #{} :builtin :dynamic :internal
         '&env-map $ %{} 'CodeEntry (:doc "|读取全部环境变量为 Map<String, String> 的内部实现。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn
             -> $ Map String String
             :features :io
@@ -2163,7 +2074,6 @@
         '&exclude $ %{} 'CodeEntry
           :doc "|internal function for excluding from set\nSyntax: (&exclude set element)\nParams: set (set), element (any)\nReturns: set\nReturns new set with element excluded"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Set T) U
             -> $ Set T
             :generics T U
@@ -2184,7 +2094,6 @@
         '&extract-code-into-edn $ %{} 'CodeEntry
           :doc "|internal function for extracting code into EDN\nSyntax: (&extract-code-into-edn code)\nParams: code (quoted code)\nReturns: EDN data structure\nExtracts code structure into EDN format for serialization"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal :macro :meta :non-static-core
           :tests $ [] $ %{} 'TestEntry (:name |rejects-runtime-only-values)
@@ -2200,7 +2109,6 @@
             fn (x)
               fn-type $ Fn A $ -> C
               g x $ f x
-          :examples $ []
           :schema $ quote $ Fn
             Fn A $ -> B
             Fn A B $ -> C
@@ -2314,7 +2222,6 @@
             fn (x)
               fn-type $ Fn A $ -> C
               f (m x) x
-          :examples $ []
           :schema $ quote $ Fn
             Fn A $ -> B
             Fn B A $ -> C
@@ -2428,7 +2335,6 @@
             fn (x)
               fn-type $ Fn A $ -> C
               f $ g x
-          :examples $ []
           :schema $ quote $ Fn
             Fn B $ -> C
             Fn A $ -> B
@@ -2592,7 +2498,6 @@
                         and (set? v1) (set? v2)
                         union v1 v2
                         if (string? v1) (&str:concat v1 v2) (.mappend v1 v2)
-          :examples $ []
           :schema $ quote $ Fn
             Fn A $ -> B
             Fn A $ -> B
@@ -2685,13 +2590,11 @@
           :doc "|Internal tagged step result for &list:foldl-shortcut: :continue carries the next accumulator (A), :stop carries the early return result (R)."
           :code $ quote $ def &fold-step
             &enum-def:new :&fold-step ([] 'A 'R) ([] :continue 'A) ([] :stop 'R)
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :internal
         '&fs-create-dir-all $ %{} 'CodeEntry
           :doc "|内部递归目录创建边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef String String
             -> $ Result Unit String
             :features :io
@@ -2699,20 +2602,17 @@
         '&fs-exists? $ %{} 'CodeEntry
           :doc "|内部路径存在检查边界；供 FsPath .exists? 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> Bool) (:features :io)
           :tags $ #{} :builtin :file :internal :io :wasi
         '&fs-read-bytes $ %{} 'CodeEntry
           :doc "|内部 二进制 文件读取边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef String String
             -> $ Result Buffer String
           :tags $ #{} :builtin :file :internal :io :wasi
         '&fs-read-dir $ %{} 'CodeEntry
           :doc "|内部目录枚举原语。根据传入的 enum 定义包装结果，用传入的 struct 定义构造每个子路径，可选第 5 个 Bool 参数控制是否递归（默认 false）。已知构造器时，检查器从定义推断返回类型；否则结果保持开放。公开的 FsPath .read-dir / .walk-dir 返回 Result<List<FsPath>, String>。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef StructDef String String Bool (-> Dynamic) (:open :intrinsic)
           :tags $ #{} :builtin :file :internal :io :wasi
           :tests $ [] $ %{} 'TestEntry (:name |missing-path-returns-typed-result-err)
@@ -2727,14 +2627,12 @@
         '&fs-read-text $ %{} 'CodeEntry
           :doc "|内部 UTF-8 文件读取边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef String String
             -> $ Result String String
           :tags $ #{} :builtin :file :internal :io :wasi
         '&fs-remove-file $ %{} 'CodeEntry
           :doc "|内部文件删除边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef String String
             -> $ Result Unit String
             :features :io
@@ -2742,7 +2640,6 @@
         '&fs-rename $ %{} 'CodeEntry
           :doc "|内部文件重命名边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef String String String
             -> $ Result Unit String
             :features :io
@@ -2750,20 +2647,17 @@
         '&fs-write-bytes $ %{} 'CodeEntry
           :doc "|内部 二进制 文件写入边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef String Buffer String
             -> $ Result Unit String
           :tags $ #{} :builtin :file :internal :io :wasi
         '&fs-write-text $ %{} 'CodeEntry
           :doc "|内部 UTF-8 文件写入边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef String String String
             -> $ Result Unit String
           :tags $ #{} :builtin :file :internal :io :wasi
         '&get-args $ %{} 'CodeEntry (:doc "|读取宿主进程参数的内部实现。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn
             -> $ List String
             :features :env :io
@@ -2771,13 +2665,11 @@
         '&get-calcit-backend $ %{} 'CodeEntry
           :doc "|internal function for getting Calcit backend\nSyntax: (&get-calcit-backend)\nParams: none\nReturns: keyword indicating backend\nReturns current backend like :cr (Calcit Runner) or :js (JavaScript)"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (-> Tag)
           :tags $ #{} :builtin :internal :io :non-static-core
         '&get-calcit-running-mode $ %{} 'CodeEntry
           :doc "|internal function for getting Calcit running mode\nSyntax: (&get-calcit-running-mode)\nParams: none\nReturns: keyword indicating mode\nReturns current running mode like :dev, :release, or :test"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (-> Tag)
           :tags $ #{} :builtin :internal :io
         '&get-def-doc $ %{} 'CodeEntry
@@ -2797,7 +2689,6 @@
         '&get-env $ %{} 'CodeEntry
           :doc "|internal function for getting environment variables\nSyntax: (&get-env var-name)\nParams: var-name (string)\nReturns: Option<String>\nReturns `Option :some value` when the variable is set and `Option :none` when it is not"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String
             -> $ Option String
           :tags $ #{} :builtin :env :internal :io :wasi
@@ -2829,7 +2720,6 @@
                       (:none) None
                     &get-raw base y0
                 true $ recur (&get-raw base y0) ys
-          :examples $ []
           :schema $ quote $ Fn Dynamic (List K)
             -> $ Option Dynamic
             :generics K
@@ -2875,7 +2765,6 @@
         '&get-os $ %{} 'CodeEntry
           :doc "|internal function for getting OS information\nSyntax: (&get-os)\nParams: none\nReturns: keyword indicating OS\nReturns current operating system like :linux, :macos, :windows"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (-> Tag)
           :tags $ #{} :builtin :internal :io :non-static-core
         '&get-raw $ %{} 'CodeEntry
@@ -2899,13 +2788,11 @@
               (&struct? base)
                 if (tag? k) (&struct:get base k) (raise "|&get-raw expected a Tag field for struct")
               true $ raise "|&get-raw expected a collection or struct"
-          :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic (-> Dynamic) (:open :reflect)
           :tags $ #{} :internal
         '&hash $ %{} 'CodeEntry
           :doc "|internal function for hashing\nSyntax: (&hash value)\nParams: value (any)\nReturns: number (hash code)\nComputes hash code for any Calcit value for use in hash tables"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T (-> Number) (:generics T)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |ignores-insertion-order)
@@ -2929,20 +2816,17 @@
         '&impl:nth $ %{} 'CodeEntry
           :doc "|internal function for getting impl entry by index\nSyntax: (&impl:nth impl index)\nParams: impl (impl), index (number)\nReturns: any\nReturns impl entry value by index"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Impl Number (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&impl:origin $ %{} 'CodeEntry
           :doc "|Internal primitive for reading the trait origin stored on an impl: `Option :some Trait`, or `Option :none` for an inherent impl."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Impl
             -> $ Option Trait
           :tags $ #{} :builtin :internal
         '&include $ %{} 'CodeEntry
           :doc "|向集合加入一个元素，返回同类型的新集合。元素类型与集合一致；空集合从新元素推断类型。需要混合元素时，使用显式开放的 Set Dynamic。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Set T) T
             -> $ Set T
             :generics T
@@ -2962,7 +2846,7 @@
                     , |x
                   Set Dynamic
               :tags $ #{} :core :unit
-        '&init-builtin-impls! $ %{} 'CodeEntry (:doc |)
+        '&init-builtin-impls! $ %{} 'CodeEntry
           :code $ quote $ defn &init-builtin-impls! ()
             ; "this function to make sure builtin impls are loaded"
             identity &core-number-impls
@@ -2996,43 +2880,36 @@
               &= (&get-calcit-backend) :js
               register-calcit-builtin-impls $ calcit.js/&js-object :number &core-number-impls :string &core-string-impls :set &core-set-impls :list &core-list-impls :map &core-map-impls :fn &core-fn-impls :enum &core-enum-impls :struct &core-struct-impls :scalar &core-scalar-impls :cirru-quote &core-cirru-quote-impls :ref &core-ref-impls :text-scalar &core-text-scalar-impls :anyBox &core-any-box-impls :buffer &core-buffer-impls :buf-list &core-buf-list-impls :def &core-def-impls
             , &unit
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tags $ #{} :effect :internal
         '&inspect-type $ %{} 'CodeEntry (:doc "|预处理阶段打印表达式的推断类型。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T Tag (-> Unit) (:generics T)
           :tags $ #{} :builtin :dynamic :internal
         '&js-callable:check $ %{} 'CodeEntry
           :doc "|internal JavaScript primitive for checking a JavaScript function (`typeof value === \"function\"`) at the js-callable boundary.\nSyntax: (&js-callable:check f)\nParams: f (js-object)\nReturns: js-callable"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn JsObject (-> JsCallable)
           :tags $ #{} :builtin :internal :js-ffi
         '&js-str:char-code-at $ %{} 'CodeEntry
           :doc "|internal JavaScript primitive for reading a UTF-16 code unit via String.prototype.charCodeAt(index).\nSyntax: (&js-str:char-code-at s idx)\nParams: s (string), idx (number)\nReturns: Option Number"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String Number
             -> $ Option Number
           :tags $ #{} :builtin :internal :js-ffi
         '&js-str:check $ %{} 'CodeEntry
           :doc "|internal JavaScript primitive for checking a String value at the js-string boundary.\nSyntax: (&js-str:check s)\nParams: s (string)\nReturns: string"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> String)
           :tags $ #{} :builtin :internal :js-ffi
         '&js-str:replace $ %{} 'CodeEntry
           :doc "|internal JavaScript primitive for calling String.prototype.replace(pattern, replacement) with single-match string semantics.\nSyntax: (&js-str:replace s pattern replacement)\nParams: s (string), pattern (string), replacement (string)\nReturns: string"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String String String (-> String)
           :tags $ #{} :builtin :internal :js-ffi
         '&js-str:replace-regex $ %{} 'CodeEntry
           :doc "|internal JavaScript primitive for calling String.prototype.replace(regex, callback) with a RegExp and 1-argument string callback.\nSyntax: (&js-str:replace-regex s regex callback)\nParams: s (string), regex (JsObject RegExp), callback (Fn String (-> String))\nReturns: string"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String JsObject
             Fn String $ -> String
             -> String
@@ -3040,13 +2917,11 @@
         '&js-str:to-lower-case $ %{} 'CodeEntry
           :doc "|internal JavaScript primitive for calling String.prototype.toLowerCase() on a validated string.\nSyntax: (&js-str:to-lower-case s)\nParams: s (string)\nReturns: string"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> String)
           :tags $ #{} :builtin :internal :js-ffi
         '&js-str:to-upper-case $ %{} 'CodeEntry
           :doc "|internal JavaScript primitive for calling String.prototype.toUpperCase() on a validated string.\nSyntax: (&js-str:to-upper-case s)\nParams: s (string)\nReturns: string"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> String)
           :tags $ #{} :builtin :internal :js-ffi
         '&json:pretty-at $ %{} 'CodeEntry
@@ -3075,7 +2950,6 @@
                       fn-type $ Fn String JsonValue $ -> String
                       str pad (json-stringify k) "|: " $ &json:pretty-at v next-depth
                   str "|{\n" (join-string items "|,\n") "|\n" close-pad |}
-          :examples $ []
           :schema $ quote $ Fn JsonValue Number (-> String)
           :tags $ #{} :internal
         '&let $ %{} 'CodeEntry
@@ -3098,7 +2972,6 @@
                   ~ $ &list:nth pair 1
                   &list:slice ~v 1
                 &let () ~@branch2
-          :examples $ []
           :schema $ quote $ Macro (Expr A) (Expr B) SyntaxList (& Syntax)
             -> $ Expr T
             :generics A B T
@@ -3113,9 +2986,8 @@
                 assert= ([] 6) tail
                 &+ head $ &list:nth tail 0
             :tags $ #{} :core :unit
-        '&list:append $ %{} 'CodeEntry (:doc |)
+        '&list:append $ %{} 'CodeEntry
           :code $ quote $ &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) T
             -> $ List T
             :generics T
@@ -3125,7 +2997,6 @@
           :code $ quote $ defn &list:apply (xs fs)
             &list:concat & $ map fs $ fn (f)
               map xs $ fn (x) (f x)
-          :examples $ []
           :schema $ quote $ Fn (List T)
             List $ Fn T $ -> U
             -> $ List U
@@ -3144,7 +3015,6 @@
         '&list:assoc $ %{} 'CodeEntry
           :doc "|internal function for list association\nSyntax: (&list:assoc list index element)\nParams: list (list), index (number), element (any)\nReturns: list\nReturns new list with element at specified index"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) Number T
             -> $ List T
             :generics T
@@ -3160,7 +3030,6 @@
         '&list:assoc-after $ %{} 'CodeEntry
           :doc "|internal function for associating after element\nSyntax: (&list:assoc-after list target element)\nParams: list (list), target (any), element (any)\nReturns: list\nInserts element after first occurrence of target"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) Number T
             -> $ List T
             :generics T
@@ -3168,14 +3037,12 @@
         '&list:assoc-before $ %{} 'CodeEntry
           :doc "|internal function for associating before element\nSyntax: (&list:assoc-before list target element)\nParams: list (list), target (any), element (any)\nReturns: list\nInserts element before first occurrence of target"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) Number T
             -> $ List T
             :generics T
           :tags $ #{} :builtin :internal
-        '&list:butlast $ %{} 'CodeEntry (:doc |)
+        '&list:butlast $ %{} 'CodeEntry
           :code $ quote $ &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T)
             -> $ List T
             :generics T
@@ -3187,7 +3054,6 @@
         '&list:concat $ %{} 'CodeEntry
           :doc "|internal function for concatenating lists\nSyntax: (&list:concat list1 list2)\nParams: list1 (list), list2 (list)\nReturns: list\nReturns new list with elements from both lists"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn
             & $ List T
             -> $ List T
@@ -3216,7 +3082,6 @@
         '&list:contains? $ %{} 'CodeEntry
           :doc "|内部原语：按索引检查 List 是否包含该位置。参数为 List<T> 和 Number 索引，返回 Bool；只有范围内的整数索引有效。应用代码首选 .contains-index?；检查元素是否存在请用 .includes?。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) Number (-> Bool) (:generics T)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |checks-list-index-bounds)
@@ -3231,13 +3096,11 @@
         '&list:count $ %{} 'CodeEntry
           :doc "|internal function for counting list elements\nSyntax: (&list:count list)\nParams: list (list)\nReturns: number\nReturns number of elements in list"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) (-> Number) (:generics T)
           :tags $ #{} :builtin :internal
         '&list:dissoc $ %{} 'CodeEntry
           :doc "|internal function for list dissociation\nSyntax: (&list:dissoc list index)\nParams: list (list), index (number)\nReturns: list\nReturns new list without element at specified index"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) Number
             -> $ List T
             :generics T
@@ -3254,7 +3117,6 @@
         '&list:distinct $ %{} 'CodeEntry
           :doc "|internal function for getting distinct list elements\nSyntax: (&list:distinct list)\nParams: list (list)\nReturns: list\nReturns new list with duplicate elements removed"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T)
             -> $ List T
             :generics T
@@ -3262,7 +3124,6 @@
           :tags $ #{} :builtin :internal
         '&list:empty $ %{} 'CodeEntry (:doc "|internal helper for list :empty method entry")
           :code $ quote $ defn &list:empty (_xs) ([])
-          :examples $ []
           :schema $ quote $ Fn (List T)
             -> $ List T
             :generics T
@@ -3270,16 +3131,14 @@
         '&list:empty? $ %{} 'CodeEntry
           :doc "|internal function for checking if list is empty\nSyntax: (&list:empty? list)\nParams: list (list)\nReturns: boolean\nReturns true if list has no elements"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) (-> Bool) (:generics T)
           :tags $ #{} :builtin :internal
-        '&list:filter $ %{} 'CodeEntry (:doc |)
+        '&list:filter $ %{} 'CodeEntry
           :code $ quote $ defn &list:filter (xs f)
             reduce xs ([])
               defn %&list:filter (acc x)
                 fn-type $ Fn (List T) T $ -> (List T)
                 if (f x) (append acc x) acc
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T (-> Bool) (:features :pass)
             -> $ List T
@@ -3290,7 +3149,7 @@
               &list:filter ([] 1 2 3 4)
                 fn (x) (> x 2)
             :tags $ #{} :core :unit
-        '&list:filter-pair $ %{} 'CodeEntry (:doc |)
+        '&list:filter-pair $ %{} 'CodeEntry
           :code $ quote $ defn &list:filter-pair (xs f)
             &list:filter xs $ defn %filter-pair (pair)
               fn-type $ Fn P (-> Bool) (:generics P)
@@ -3302,7 +3161,6 @@
                     if (bool? kept) kept $ raise "|filter-pair expected a Bool from the callback"
                   raise "|filter-pair expected a 2-element list pair"
                 raise "|filter-pair expected a 2-element list pair"
-          :examples $ []
           :schema $ quote $ Fn
             List $ Tuple K V
             Fn K V (-> Bool) (:features :pass)
@@ -3387,7 +3245,7 @@
                     , :returned
                   fn (error) :rejected
               :tags $ #{} :core :unit
-        '&list:find-index-from $ %{} 'CodeEntry (:doc |)
+        '&list:find-index-from $ %{} 'CodeEntry
           :code $ quote $ defn &list:find-index-from (xs f i)
             if
               &>= i $ &list:count xs
@@ -3395,19 +3253,17 @@
                 f $ &list:nth xs i
                 Some i
                 recur xs f $ &+ i 1
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T (-> Bool) (:features :pass)
             , Number
               -> $ Option Number
               :generics T
-        '&list:find-last $ %{} 'CodeEntry (:doc |)
+        '&list:find-last $ %{} 'CodeEntry
           :code $ quote $ defn &list:find-last (xs f)
             foldr-shortcut xs None None $ fn (_acc x)
               if (f x)
                 ControlFlow :break $ Some x
                 ControlFlow :continue None
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T (-> Bool) (:features :pass)
             -> $ Option T
@@ -3424,7 +3280,7 @@
                 &list:find-last ([] 1 3 5)
                   fn (x) (> x 8)
               :tags $ #{} :core :unit
-        '&list:find-last-index $ %{} 'CodeEntry (:doc |)
+        '&list:find-last-index $ %{} 'CodeEntry
           :code $ quote $ defn &list:find-last-index (xs f)
             let
                 index $ foldr-shortcut xs
@@ -3433,7 +3289,6 @@
                     if (f x) (ControlFlow :break idx)
                       ControlFlow :continue $ &- idx 1
               if (< index 0) None $ Some index
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T (-> Bool) (:features :pass)
             -> $ Option Number
@@ -3481,7 +3336,6 @@
         '&list:first $ %{} 'CodeEntry
           :doc "|internal function for getting first list element\nSyntax: (&list:first list)\nParams: list (list)\nReturns: Option<T>\nReturns `Option :some first-element`, or `Option :none` for an empty list"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T)
             -> $ Option T
             :generics T
@@ -3502,12 +3356,11 @@
                 assert= (Some false)
                   &list:first $ [] false
               :tags $ #{} :core :unit
-        '&list:flatten $ %{} 'CodeEntry (:doc |)
+        '&list:flatten $ %{} 'CodeEntry
           :code $ quote $ defn &list:flatten (xs)
             if (list? xs)
               &list:concat & $ map xs &list:flatten
               [] xs
-          :examples $ []
           :schema $ quote $ Fn Dynamic
             -> $ List Dynamic
             :open :reflect
@@ -3519,9 +3372,8 @@
                 [] 3 4 $ [] 5 6
                 , 7 8
             :tags $ #{} :core :unit
-        '&list:foldl $ %{} 'CodeEntry (:doc |)
+        '&list:foldl $ %{} 'CodeEntry
           :code $ quote $ &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) U
             Fn U T (-> U) (:features :pass)
             -> U
@@ -3537,7 +3389,6 @@
         '&list:foldl-shortcut $ %{} 'CodeEntry
           :doc "|Short-circuit left fold over a List, Set, or Map. Map reducers receive a two-item List. The reducer returns &fold-step (:continue A or :stop R), or legacy :: Bool payload (false continues with A, true stops and returns R). Exhaustion returns the supplied default (R). Accumulator A and result R are distinct."
           :code $ quote $ &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Dynamic Dynamic Dynamic Fn (-> Dynamic) (:open :intrinsic)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -3698,7 +3549,6 @@
         '&list:includes? $ %{} 'CodeEntry
           :doc "|内部原语：检查 List 中是否包含指定元素，参数为 List<T> 和 T，返回 Bool。它与按 Number 索引检查范围的 &list:contains? 不同；业务代码优先使用接收者方法 .includes?。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) T (-> Bool) (:generics T)
             :where $ T Eq
           :tags $ #{} :builtin :internal
@@ -3714,7 +3564,7 @@
                 assert= true $ &list:includes? ([] 1 not-a-number) not-a-number
                 assert= false $ &list:includes? ([] 1 2) not-a-number
               :tags $ #{} :core :unit
-        '&list:index-of-from $ %{} 'CodeEntry (:doc |)
+        '&list:index-of-from $ %{} 'CodeEntry
           :code $ quote $ defn &list:index-of-from (xs item i)
             if
               &>= i $ &list:count xs
@@ -3722,7 +3572,6 @@
                 &= item $ &list:nth xs i
                 Some i
                 recur xs item $ &+ i 1
-          :examples $ []
           :schema $ quote $ Fn (List T) T Number
             -> $ Option Number
             :generics T
@@ -3730,7 +3579,6 @@
         '&list:last $ %{} 'CodeEntry
           :doc "|Internal last-element reader: `Option :some last-element`, or `Option :none` for an empty list."
           :code $ quote $ &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T)
             -> $ Option T
             :generics T
@@ -3748,24 +3596,22 @@
               :code $ quote $ assert= (Some nil)
                 &list:last $ [] 1 nil
               :tags $ #{} :core :unit
-        '&list:last-index-of $ %{} 'CodeEntry (:doc |)
+        '&list:last-index-of $ %{} 'CodeEntry
           :code $ quote $ defn &list:last-index-of (xs item)
             &list:find-last-index xs $ defn %last-index-of (x)
               fn-type $ Fn T $ -> Bool
               &= item x
-          :examples $ []
           :schema $ quote $ Fn (List T) T
             -> $ Option Number
             :generics T
             :where $ T Eq
           :tags $ #{} :internal
-        '&list:map $ %{} 'CodeEntry (:doc |)
+        '&list:map $ %{} 'CodeEntry
           :code $ quote $ defn &list:map (xs f)
             foldl xs ([])
               defn %&list:map (acc x)
                 fn-type $ Fn (List U) T $ -> (List U)
                 append acc $ f x
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T (-> U) (:features :pass)
             -> $ List U
@@ -3787,7 +3633,7 @@
                   &list:map ([] 1 2) &str
                   List String
               :tags $ #{} :generic-fold-proof :unit
-        '&list:map-pair $ %{} 'CodeEntry (:doc |)
+        '&list:map-pair $ %{} 'CodeEntry
           :code $ quote $ defn &list:map-pair (xs f)
             &list:map xs $ defn %map-pair (pair)
               fn-type $ Fn P (-> R) (:generics P)
@@ -3797,7 +3643,6 @@
                   f (&list:nth pair 0) (&list:nth pair 1)
                   raise "|map-pair expected a 2-element list pair"
                 raise "|map-pair expected a 2-element list pair"
-          :examples $ []
           :schema $ quote $ Fn
             List $ Tuple K V
             Fn K V (-> R) (:features :pass)
@@ -3928,47 +3773,41 @@
               :tags $ #{} :core :unit
         '&list:mappend $ %{} 'CodeEntry (:doc "|internal helper for list :mappend method entry")
           :code $ quote $ defn &list:mappend (x y) (&list:concat x y)
-          :examples $ []
           :schema $ quote $ Fn (List T) (List T)
             -> $ List T
             :generics T
           :tags $ #{} :internal
-        '&list:max $ %{} 'CodeEntry (:doc |)
+        '&list:max $ %{} 'CodeEntry
           :code $ quote $ defn &list:max (xs)
             if (&list:empty? xs) None $ Some $ &list:max-loop (&list:rest xs) (&list:nth xs 0)
-          :examples $ []
           :schema $ quote $ Fn (List Number)
             -> $ Option Number
           :tags $ #{} :internal
-        '&list:max-loop $ %{} 'CodeEntry (:doc |)
+        '&list:max-loop $ %{} 'CodeEntry
           :code $ quote $ defn &list:max-loop (xs acc)
             if (&list:empty? xs) acc $ &let
               x $ &list:nth xs 0
               recur (&list:rest xs)
                 if (&> x acc) x acc
-          :examples $ []
           :schema $ quote $ Fn (List Number) Number (-> Number)
           :tags $ #{} :internal
-        '&list:min $ %{} 'CodeEntry (:doc |)
+        '&list:min $ %{} 'CodeEntry
           :code $ quote $ defn &list:min (xs)
             if (&list:empty? xs) None $ Some $ &list:min-loop (&list:rest xs) (&list:nth xs 0)
-          :examples $ []
           :schema $ quote $ Fn (List Number)
             -> $ Option Number
           :tags $ #{} :internal
-        '&list:min-loop $ %{} 'CodeEntry (:doc |)
+        '&list:min-loop $ %{} 'CodeEntry
           :code $ quote $ defn &list:min-loop (xs acc)
             if (&list:empty? xs) acc $ &let
               x $ &list:nth xs 0
               recur (&list:rest xs)
                 if (&< x acc) x acc
-          :examples $ []
           :schema $ quote $ Fn (List Number) Number (-> Number)
           :tags $ #{} :internal
         '&list:nth $ %{} 'CodeEntry
           :doc "|Internal List<T> index primitive. A valid index returns T; invalid indexes fail instead of returning nil. User code should use nth for Option<T>."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) Number (-> T) (:generics T)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -3982,23 +3821,20 @@
             %{} 'TestEntry (:expect-trap true) (:name |rejects-negative-index)
               :code $ quote $ &list:nth ([] 1 2 3) -1
               :tags $ #{} :core :unit
-        '&list:prepend $ %{} 'CodeEntry (:doc |)
+        '&list:prepend $ %{} 'CodeEntry
           :code $ quote $ &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) T
             -> $ List T
             :generics T
           :tags $ #{} :builtin :internal
-        '&list:range $ %{} 'CodeEntry (:doc |)
+        '&list:range $ %{} 'CodeEntry
           :code $ quote $ &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number Number
             -> $ List Number
           :tags $ #{} :builtin :internal
         '&list:rest $ %{} 'CodeEntry
           :doc "|internal function for getting rest of list\nSyntax: (&list:rest list)\nParams: list (list)\nReturns: list\nReturns list without first element"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T)
             -> $ List T
             :generics T
@@ -4010,7 +3846,6 @@
         '&list:reverse $ %{} 'CodeEntry
           :doc "|internal function for reversing lists\nSyntax: (&list:reverse list)\nParams: list (list)\nReturns: list\nReturns new list with elements in reverse order"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T)
             -> $ List T
             :generics T
@@ -4034,7 +3869,6 @@
         '&list:slice $ %{} 'CodeEntry
           :doc "|internal function for slicing lists\nSyntax: (&list:slice list start end)\nParams: list (list), start (number), end (number)\nReturns: list\nReturns sublist from start to end index"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) Number Number
             -> $ List T
             :generics T
@@ -4047,9 +3881,8 @@
             %{} 'TestEntry (:expect-trap true) (:name |rejects-fractional-bounds)
               :code $ quote $ &list:slice ([] 1 2 3 4) 0.5 2
               :tags $ #{} :core :unit
-        '&list:sort $ %{} 'CodeEntry (:doc |)
+        '&list:sort $ %{} 'CodeEntry
           :code $ quote $ &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T T (-> Number) (:features :pass)
             -> $ List T
@@ -4060,14 +3893,13 @@
               &list:sort ([] 4 1 3 2)
                 fn (a b) (- a b)
             :tags $ #{} :core :unit
-        '&list:sort-by $ %{} 'CodeEntry (:doc |)
+        '&list:sort-by $ %{} 'CodeEntry
           :code $ quote $ defn &list:sort-by (xs f)
             if (tag? f)
               sort xs $ defn %&list:sort-by (a b)
                 &compare (&get-raw a f) (&get-raw b f)
               sort xs $ defn %&list:sort-by (a b)
                 &compare (f a) (f b)
-          :examples $ []
           :schema $ quote $ Fn (List T) Dynamic
             -> $ List T
             :generics T
@@ -4124,7 +3956,6 @@
         '&list:to-set $ %{} 'CodeEntry
           :doc "|internal function for converting list to set\nSyntax: (&list:to-set list)\nParams: list (list)\nReturns: set\nConverts list to set, removing duplicates"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T)
             -> $ Set T
             :generics T
@@ -4136,7 +3967,6 @@
             :tags $ #{} :core :unit
         '&list? $ %{} 'CodeEntry (:doc "|检查值是否为 List，其他值返回 false。")
           :code $ quote $ def &list? &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T)
           :tags $ #{} :builtin :dynamic :internal
           :tests $ []
@@ -4160,7 +3990,6 @@
         '&map:assoc $ %{} 'CodeEntry
           :doc "|internal function for map association\nSyntax: (&map:assoc map key value & key-values)\nParams: map (map), key (any), value (any), key-values (any, variadic)\nReturns: map\nReturns new map with key-value associations"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V) K V (& Dynamic)
             -> $ Map K V
             :generics K V
@@ -4187,7 +4016,6 @@
         '&map:common-keys $ %{} 'CodeEntry
           :doc "|internal function for map common keys\nSyntax: (&map:common-keys map1 map2)\nParams: map1 (map), map2 (map)\nReturns: set\nReturns keys common to both maps"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V) (Map K W)
             -> $ Set K
             :generics K V W
@@ -4208,13 +4036,11 @@
         '&map:count $ %{} 'CodeEntry
           :doc "|internal function for counting map entries\nSyntax: (&map:count map)\nParams: map (map)\nReturns: number\nReturns number of key-value pairs in map"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V) (-> Number) (:generics K V)
           :tags $ #{} :builtin :internal
         '&map:destruct $ %{} 'CodeEntry
           :doc "|内部 Map 解构。返回 MapDestruct<K,V>：非空时为 MapDestruct :some key value rest-map，空时为 MapDestruct :none。选择顺序未指定，输入不变。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             -> $ MapDestruct K V
             :generics K V
@@ -4257,7 +4083,6 @@
         '&map:diff-keys $ %{} 'CodeEntry
           :doc "|internal function for map diff keys\nSyntax: (&map:diff-keys map1 map2)\nParams: map1 (map), map2 (map)\nReturns: set\nReturns keys that differ between maps"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V) (Map K W)
             -> $ Set K
             :generics K V W
@@ -4269,7 +4094,6 @@
         '&map:diff-new $ %{} 'CodeEntry
           :doc "|internal function for map diff new\nSyntax: (&map:diff-new map1 map2)\nParams: map1 (map), map2 (map)\nReturns: map\nReturns entries of map1 whose keys are absent from map2"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V) (Map K W)
             -> $ Map K W
             :generics K V W
@@ -4371,7 +4195,6 @@
         '&map:dissoc $ %{} 'CodeEntry
           :doc "|internal function for map dissociation\nSyntax: (&map:dissoc map key & keys)\nParams: map (Map<K,V>), key (K), keys (K, variadic)\nReturns: Map<K,V>\nReturns new map without specified keys"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V) K (& K)
             -> $ Map K V
             :generics K V
@@ -4383,7 +4206,6 @@
         '&map:empty $ %{} 'CodeEntry
           :doc "|internal helper for producing an empty map value while preserving method signature shape"
           :code $ quote $ defn &map:empty (_xs) (&{})
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             -> $ Map K V
             :generics K V
@@ -4391,7 +4213,6 @@
         '&map:empty? $ %{} 'CodeEntry
           :doc "|internal function for checking if map is empty\nSyntax: (&map:empty? map)\nParams: map (map)\nReturns: boolean\nReturns true if map has no entries"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V) (-> Bool) (:generics K V)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |checks-empty-map-directly)
@@ -4399,7 +4220,7 @@
               assert= true $ &map:empty? $ &{}
               assert= false $ &map:empty? $ &{} :a 1
             :tags $ #{} :core :unit
-        '&map:filter $ %{} 'CodeEntry (:doc |)
+        '&map:filter $ %{} 'CodeEntry
           :code $ quote $ defn &map:filter (xs f)
             &map:fold-kv xs (&map:empty xs)
               defn %&map:filter (acc key value)
@@ -4408,7 +4229,6 @@
                   f $ [] key value
                   &map:assoc acc key value
                   , acc
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             Fn (Tuple K V) (-> Bool) (:features :pass)
             -> $ Map K V
@@ -4450,13 +4270,12 @@
                 assert-type kept $ Map Tag Number
                 assert= (&{} :b 2) kept
               :tags $ #{} :core :lexical-binder :unit
-        '&map:filter-kv $ %{} 'CodeEntry (:doc |)
+        '&map:filter-kv $ %{} 'CodeEntry
           :code $ quote $ defn &map:filter-kv (xs f)
             &map:fold-kv xs (&map:empty xs)
               fn (acc key value)
                 fn-type $ Fn (Map K V) K V $ -> (Map K V)
                 if (f key value) (&map:assoc acc key value) acc
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             Fn K V (-> Bool) (:features :pass)
             -> $ Map K V
@@ -4492,7 +4311,6 @@
         '&map:fold-kv $ %{} 'CodeEntry
           :doc "|内部 Map 键值 fold，直接传递 accumulator、key、value，保留类型关系；应用代码使用已有 map-list-kv、filter-map-kv 或 Map .filter-kv。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V) A
             Fn A K V (-> A) (:features :pass)
             -> A
@@ -4501,7 +4319,6 @@
         '&map:get $ %{} 'CodeEntry
           :doc "|internal function for getting map value\nSyntax: (&map:get map key)\nParams: map (map), key (any)\nReturns: Option<V>\nReturns `Option :some value` for a present key (including a nil value) and `Option :none` for a missing key"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V) K
             -> $ Option V
             :generics K V
@@ -4529,18 +4346,16 @@
         '&map:includes? $ %{} 'CodeEntry
           :doc "|Internal function for checking whether a map includes a value. Syntax: (&map:includes? map value). Returns true when any map value equals the supplied value."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V) V (-> Bool) (:generics K V)
           :tags $ #{} :alias :builtin :internal
         '&map:keys $ %{} 'CodeEntry
           :doc "|Internal typed Map<K,V> key projection. Returns Set<K>; user code should call `.keys`."
           :code $ quote $ &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             -> $ Set K
             :generics K V
           :tags $ #{} :builtin :internal
-        '&map:map $ %{} 'CodeEntry (:doc |)
+        '&map:map $ %{} 'CodeEntry
           :code $ quote $ defn &map:map (xs f)
             &map:fold-kv xs
               assert-type ({}) (Map K2 V2)
@@ -4551,7 +4366,6 @@
                   assert "|expected pair returned when mapping hashmap" $ and (list? result)
                     &= 2 $ &list:count result
                   &map:assoc acc (&list:nth result 0) (&list:nth result 1)
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             Fn (Tuple K V)
               -> $ Tuple K2 V2
@@ -4587,12 +4401,11 @@
                 assert-type renamed $ Map Number Tag
                 assert= (&{} 1 :a 2 :b) renamed
               :tags $ #{} :core :lexical-binder :unit
-        '&map:map-list $ %{} 'CodeEntry (:doc |)
+        '&map:map-list $ %{} 'CodeEntry
           :code $ quote $ defn &map:map-list (xs f)
             map-list-kv xs $ fn (key value)
               fn-type $ Fn K V $ -> U
               f $ [] key value
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             Fn (Tuple K V) (-> U) (:features :pass)
             -> $ List U
@@ -4611,7 +4424,6 @@
         '&map:to-list $ %{} 'CodeEntry
           :doc "|internal function for converting map to list\nSyntax: (&map:to-list map)\nParams: map (map)\nReturns: list\nConverts map to list of [key value] pairs"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             -> $ List $ Tuple K V
             :generics K V
@@ -4630,9 +4442,8 @@
                   assert= 2 $ &+ v 1
                   assert= |a $ to-string k
               :tags $ #{} :core :unit
-        '&map:vals $ %{} 'CodeEntry (:doc |)
+        '&map:vals $ %{} 'CodeEntry
           :code $ quote $ &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             -> $ List V
             :generics K V
@@ -4641,17 +4452,15 @@
             :code $ quote $ assert= ([] 1)
               &map:vals $ &{} :a 1
             :tags $ #{} :core :unit
-        '&max $ %{} 'CodeEntry (:doc |)
+        '&max $ %{} 'CodeEntry
           :code $ quote $ defn &max (a b)
             assert "|expects numbers for &max" $ and (number? a) (number? b)
             if (&> a b) a b
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :internal
         '&merge $ %{} 'CodeEntry
           :doc "|internal function for merging maps\nSyntax: (&merge map1 map2 & maps)\nParams: map1 (map), map2 (map), maps (map, variadic)\nReturns: map\nMerges multiple maps, later values override earlier ones"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V) (Map K V)
             & $ Map K V
             -> $ Map K V
@@ -4673,17 +4482,15 @@
                   , :ok
                 fn (_err) :failed
             :tags $ #{} :core :unit
-        '&min $ %{} 'CodeEntry (:doc |)
+        '&min $ %{} 'CodeEntry
           :code $ quote $ defn &min (a b)
             assert "|expects numbers for &min" $ and (number? a) (number? b)
             if (&< a b) a b
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :internal
         '&number:display-by $ %{} 'CodeEntry
           :doc "|internal function for number display by base\nSyntax: (&number:display-by n base)\nParams: n (non-negative safe integer), base (2, 8 or 16)\nReturns: string\nDisplays n exactly with a 0b, 0o or 0x prefix; other inputs raise an error"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> String)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -4714,7 +4521,6 @@
               :tags $ #{} :core :unit
         '&number:empty $ %{} 'CodeEntry (:doc "|internal helper for number :empty method entry")
           :code $ quote $ defn &number:empty (_x) 0
-          :examples $ []
           :schema $ quote $ Fn Number (-> Number)
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |returns-zero)
@@ -4722,13 +4528,11 @@
             :tags $ #{} :core :unit
         '&number:fits? $ %{} 'CodeEntry (:doc "|内部数值 refinement 边界检查；仅供公开受检转换函数使用。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Tag (-> Bool)
           :tags $ #{} :builtin :internal :numeric
         '&number:format $ %{} 'CodeEntry
           :doc "|internal function for number formatting\nSyntax: (&number:format n decimals)\nParams: n (number), decimals (number)\nReturns: string\nFormats number with the requested decimal places"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> String)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -4754,7 +4558,6 @@
         '&number:fract $ %{} 'CodeEntry
           :doc "|internal function for number fractional part\nSyntax: (&number:fract n)\nParams: n (number)\nReturns: number\nReturns fractional part of number (n - floor(n))"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |returns-fractional-part)
@@ -4763,7 +4566,6 @@
         '&number:rem $ %{} 'CodeEntry
           :doc "|internal function for number remainder\nSyntax: (&number:rem a b)\nParams: a (safe integer), b (non-zero safe integer)\nReturns: number\nReturns the truncated remainder of a divided by b, taking the sign of a. Fractions, values beyond +/-9007199254740991 and a zero divisor raise an error on every backend."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -4796,7 +4598,6 @@
         '&parse-float $ %{} 'CodeEntry
           :doc "|internal function for parsing float\nSyntax: (parse-float s)\nParams: s (string)\nReturns: Option<Number>\nParses string as floating point number: `Option :some number`, or `Option :none` if invalid"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String
             -> $ Option Number
           :tags $ #{} :builtin :internal
@@ -4814,7 +4615,6 @@
         '&read-dir $ %{} 'CodeEntry
           :doc "|返回排序后的目录条目路径。第二个 Bool 参数控制是否递归，省略时只读取直接子条目。支持 native 和配置了目录注入的 Node 宿主。"
           :code $ quote $ def &read-dir &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String Bool
             -> $ List String
           :tags $ #{} :builtin :file :internal :io :wasi
@@ -4827,29 +4627,26 @@
         '&read-file $ %{} 'CodeEntry
           :doc "|读取 UTF-8 文本，宿主读取失败时抛出错误。Native 读取文件系统，Node 使用文件宿主注入，浏览器读取 localStorage。"
           :code $ quote $ def &read-file &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> String)
           :tags $ #{} :builtin :file :internal :io :wasi
-        '&read-stdin-line $ %{} 'CodeEntry (:doc "|从 stdin 同步读取单行并剥离尾部 \\n / \\r\\n 的内部实现；EOF 返回 Option :none。")
+        '&read-stdin-line $ %{} 'CodeEntry
+          :doc "|从 stdin 同步读取单行并剥离尾部 \\n / \\r\\n 的内部实现；EOF 返回 Option :none。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn
             -> $ Option String
             :features :io
           :tags $ #{} :builtin :internal :io :wasi
         '&read-stdin-text $ %{} 'CodeEntry (:doc "|内部有界 stdin 文本边界，显式接收 Result 与错误消息。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef String
             -> $ Result String String
           :tags $ #{} :builtin :internal :io :wasi
         '&reset-gensym-index! $ %{} 'CodeEntry
           :doc "|internal function for resetting gensym index\nSyntax: (&reset-gensym-index!)\nParams: none\nReturns: nil\nResets the global gensym counter to 0 for deterministic symbol generation"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tags $ #{} :builtin :effect :internal :macro :non-static-core
-        '&section-by-loop $ %{} 'CodeEntry (:doc |)
+        '&section-by-loop $ %{} 'CodeEntry
           :code $ quote $ defn &section-by-loop (xs acc n)
             if
               &<= (&list:count xs) n
@@ -4857,7 +4654,6 @@
               recur (drop xs n)
                 append acc $ take xs n
                 , n
-          :examples $ []
           :schema $ quote $ Fn (List T)
             List $ List T
             , Number
@@ -4867,14 +4663,12 @@
         '&secure-random-bytes $ %{} 'CodeEntry
           :doc "|内部安全随机字节入口；显式接收 Result 类型原型，仅供 public wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef Number String
             -> $ Result Buffer String
           :tags $ #{} :builtin :crypto :internal :wasi
         '&set:count $ %{} 'CodeEntry
           :doc "|internal function for counting set elements\nSyntax: (&set:count set)\nParams: set (set)\nReturns: number\nReturns number of elements in set"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Set T) (-> Number) (:generics T)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |counts-set-members)
@@ -4884,7 +4678,6 @@
         '&set:destruct $ %{} 'CodeEntry
           :doc "|内部 Set 解构。返回 SetDestruct<T>：非空时为 SetDestruct :some item rest-set，空时为 SetDestruct :none。选择顺序未指定，输入不变。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Set T)
             -> $ SetDestruct T
             :generics T
@@ -4940,7 +4733,6 @@
               :tags $ #{} :core :unit
         '&set:empty $ %{} 'CodeEntry (:doc "|internal helper for set :empty method entry")
           :code $ quote $ defn &set:empty (_xs) (#{})
-          :examples $ []
           :schema $ quote $ Fn (Set T)
             -> $ Set T
             :generics T
@@ -4952,7 +4744,6 @@
         '&set:empty? $ %{} 'CodeEntry
           :doc "|internal function for checking if set is empty\nSyntax: (&set:empty? set)\nParams: set (set)\nReturns: boolean\nReturns true if set has no elements"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Set T) (-> Bool) (:generics T)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |checks-empty-sets)
@@ -4960,13 +4751,12 @@
               assert= true $ &set:empty? $ #{}
               assert= false $ &set:empty? $ #{} 1
             :tags $ #{} :core :unit
-        '&set:filter $ %{} 'CodeEntry (:doc |)
+        '&set:filter $ %{} 'CodeEntry
           :code $ quote $ defn &set:filter (xs f)
             reduce (&set:to-list xs) (#{})
               defn %&set:filter (acc x)
                 fn-type $ Fn (Set T) T $ -> (Set T)
                 if (f x) (&include acc x) acc
-          :examples $ []
           :schema $ quote $ Fn (Set T)
             Fn T (-> Bool) (:features :pass)
             -> $ Set T
@@ -4975,7 +4765,6 @@
         '&set:includes? $ %{} 'CodeEntry
           :doc "|internal function for checking if set includes element\nSyntax: (&set:includes? set element)\nParams: set (set), element (any)\nReturns: boolean\nReturns true if set includes element"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Set T) T (-> Bool) (:generics T)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |checks-set-membership)
@@ -4986,7 +4775,6 @@
         '&set:intersection $ %{} 'CodeEntry
           :doc "|internal function for set intersection\nSyntax: (&set:intersection set1 set2)\nParams: set1 (set), set2 (set)\nReturns: set\nReturns elements common to both sets"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Set T) (Set U)
             -> $ Set T
             :generics T U
@@ -4995,22 +4783,20 @@
             :code $ quote $ assert= (#{} 2)
               &set:intersection (#{} 1 2) (#{} 2 3)
             :tags $ #{} :core :unit
-        '&set:map $ %{} 'CodeEntry (:doc |)
+        '&set:map $ %{} 'CodeEntry
           :code $ quote $ defn &set:map (xs f)
             reduce (&set:to-list xs) (#{})
               defn %&set:map (acc x)
                 fn-type $ Fn (Set U) T $ -> (Set U)
                 &include acc $ f x
-          :examples $ []
           :schema $ quote $ Fn (Set T)
             Fn T (-> U) (:features :pass)
             -> $ Set U
             :generics T U
           :tags $ #{} :internal
-        '&set:max $ %{} 'CodeEntry (:doc |)
+        '&set:max $ %{} 'CodeEntry
           :code $ quote $ defn &set:max (xs)
             &list:max $ &set:to-list xs
-          :examples $ []
           :schema $ quote $ Fn (Set Number)
             -> $ Option Number
           :tags $ #{} :internal
@@ -5020,10 +4806,9 @@
                 &set:max $ #{} 1 2 3 4
               assert= None $ &set:max $ #{}
             :tags $ #{} :core :unit
-        '&set:min $ %{} 'CodeEntry (:doc |)
+        '&set:min $ %{} 'CodeEntry
           :code $ quote $ defn &set:min (xs)
             &list:min $ &set:to-list xs
-          :examples $ []
           :schema $ quote $ Fn (Set Number)
             -> $ Option Number
           :tags $ #{} :internal
@@ -5036,7 +4821,6 @@
         '&set:to-list $ %{} 'CodeEntry
           :doc "|internal function for converting set to list\nSyntax: (&set:to-list set)\nParams: set (set)\nReturns: list\nConverts set to list of elements"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Set T)
             -> $ List T
             :generics T
@@ -5057,22 +4841,18 @@
                     &list-match-internal body false (b0 bs)
                       if (&short-fn-has-placeholder? b0 target) true $ recur bs
               &= node target
-          :examples $ []
           :schema $ quote $ Fn T Symbol (-> Bool) (:generics T)
           :tags $ #{} :internal
         '&stdin-tty? $ %{} 'CodeEntry (:doc "|检查 stdin 是否为交互式终端 (TTY) 的内部实现。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (-> Bool) (:features :io)
           :tags $ #{} :builtin :internal :io :wasi
         '&stdout-tty? $ %{} 'CodeEntry (:doc "|检查 stdout 是否为交互式终端 (TTY) 的内部实现。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (-> Bool) (:features :io)
           :tags $ #{} :builtin :internal :io :wasi
         '&str $ %{} 'CodeEntry (:doc "|将首个实参格式化为字符串。额外实参仍按顺序求值，但不参与格式化。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T (& Dynamic) (-> String) (:generics T) (:open :reflect)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -5107,7 +4887,6 @@
             let
                 prefix $ if head? x0 $ &str:concat "| " x0
               if (&list:empty? xs) prefix $ &str:concat prefix $ &str-spaced false (&list:nth xs 0) & (&list:rest xs)
-          :examples $ []
           :schema $ quote $ Fn Bool String (& String) (-> String)
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |nonempty-rest-contract)
@@ -5121,7 +4900,6 @@
         '&str:compare $ %{} 'CodeEntry
           :doc "|internal function for string comparison\nSyntax: (&str:compare a b)\nParams: a (string), b (string)\nReturns: number\nCompares strings lexicographically, returns -1, 0, or 1"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String String (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |orders-and-compares-equal-strings)
@@ -5133,7 +4911,6 @@
         '&str:concat $ %{} 'CodeEntry
           :doc "|internal function for string concatenation\nSyntax: (&str:concat a b)\nParams: a (any value), b (any value)\nReturns: string\nConcatenates two strings together"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn A B (-> String) (:generics A B)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -5169,7 +4946,6 @@
         '&str:contains? $ %{} 'CodeEntry
           :doc "|String 索引谓词的内部实现，检查 Unicode 标量索引是否有效；应用代码首选 text .contains-index? index。检查子串请用 text .includes? fragment。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String Number (-> Bool)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |checks-character-index)
@@ -5180,7 +4956,6 @@
         '&str:count $ %{} 'CodeEntry
           :doc "|internal function for string character count\nSyntax: (&str:count s)\nParams: s (string)\nReturns: number\nReturns number of characters in string"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |counts-characters)
@@ -5191,7 +4966,6 @@
             :tags $ #{} :core :unit
         '&str:empty $ %{} 'CodeEntry (:doc "|internal helper for string :empty method entry")
           :code $ quote $ defn &str:empty (_) |
-          :examples $ []
           :schema $ quote $ Fn String (-> String)
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |returns-empty-string)
@@ -5200,7 +4974,6 @@
         '&str:empty? $ %{} 'CodeEntry
           :doc "|internal function for checking if string is empty\nSyntax: (&str:empty? s)\nParams: s (string)\nReturns: boolean\nReturns true if string has zero length"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> Bool)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |checks-empty-strings)
@@ -5211,7 +4984,6 @@
         '&str:escape $ %{} 'CodeEntry
           :doc "|internal function for string escaping\nSyntax: (&str:escape s)\nParams: s (string)\nReturns: string\nEscapes special characters in string for safe output"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> String)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |escapes-quoted-strings)
@@ -5220,7 +4992,6 @@
         '&str:find-index $ %{} 'CodeEntry
           :doc "|内部字符串搜索 primitive：返回首次匹配的 Unicode 标量索引，未找到返回 -1，空 pattern 返回 0。公开调用优先使用返回 Option<Number> 的 str-find-index 或 .find-index。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String String (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |finds-substring-index)
@@ -5231,7 +5002,6 @@
         '&str:first $ %{} 'CodeEntry
           :doc "|internal function for getting first character\nSyntax: (&str:first s)\nParams: s (string)\nReturns: Option<String>\nReturns `Option :some first-character`, or `Option :none` for an empty string"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String
             -> $ Option String
           :tags $ #{} :builtin :internal
@@ -5257,7 +5027,6 @@
         '&str:nth $ %{} 'CodeEntry
           :doc "|internal function for getting nth character\nSyntax: (&str:nth s index)\nParams: s (string), index (number)\nReturns: Option<String>\nReturns `Option :some character` at the index, or `Option :none` if the index is out of bounds"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String Number
             -> $ Option String
           :tags $ #{} :builtin :internal
@@ -5275,7 +5044,6 @@
         '&str:pad-left $ %{} 'CodeEntry
           :doc "|internal function for left padding string\nSyntax: (&str:pad-left s length pad-char)\nParams: s (string), length (number), pad-char (string)\nReturns: string\nPads string on left to the given length in Unicode scalars (like count) by repeating the pad string; NaN, negative lengths and an empty pad string return s unchanged"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String Number String (-> String)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -5308,7 +5076,6 @@
         '&str:pad-right $ %{} 'CodeEntry
           :doc "|internal function for right padding string\nSyntax: (&str:pad-right s length pad-char)\nParams: s (string), length (number), pad-char (string)\nReturns: string\nPads string on right to the given length in Unicode scalars (like count) by repeating the pad string; NaN, negative lengths and an empty pad string return s unchanged"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String Number String (-> String)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -5338,7 +5105,6 @@
         '&str:replace $ %{} 'CodeEntry
           :doc "|internal function for string replacement\nSyntax: (&str:replace s pattern replacement)\nParams: s (string), pattern (string), replacement (string)\nReturns: string\nReplaces all occurrences of pattern with replacement"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String String String (-> String)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |replaces-all-matches)
@@ -5349,7 +5115,6 @@
         '&str:rest $ %{} 'CodeEntry
           :doc "|internal function for getting rest of string\nSyntax: (&str:rest s)\nParams: s (string)\nReturns: string\nReturns string without first character"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> String)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |drops-first-character)
@@ -5360,7 +5125,6 @@
         '&str:slice $ %{} 'CodeEntry
           :doc "|internal function for string slicing\nSyntax: (&str:slice s start end)\nParams: s (string), start (number), end (number)\nReturns: string\nExtracts substring from start to end index"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String Number Number (-> String)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -5398,7 +5162,6 @@
         '&str:utf8-byte-count $ %{} 'CodeEntry
           :doc "|Return the UTF-8 wire byte length of a String in O(1) on native/WASM and one linear pass on JavaScript. Prefer receiver method .utf8-byte-count in application code."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -5419,7 +5182,7 @@
             &struct-def:new :Person ([] :name :string) ([] :age :number)
           :schema $ quote $ Fn Tag (& Dynamic) (-> StructDef) (:open :reflect)
           :tags $ #{} :builtin :internal
-        '&struct-match-internal $ %{} 'CodeEntry (:doc |)
+        '&struct-match-internal $ %{} 'CodeEntry
           :code $ quote $ defmacro &struct-match-internal (value & body)
             if (&list:empty? body)
               quasiquote $ eprintln "|[Warn] struct-match found no matched case, missing `_` case?" ~value
@@ -5447,29 +5210,24 @@
                           , ~value
                         ~@ $ &list:slice pair 2
                       &struct-match-internal ~value $ ~@ $ &list:rest body
-          :examples $ []
           :schema $ quote $ Macro (Expr A) (& SyntaxList)
             -> $ Expr T
             :generics A T
           :tags $ #{} :internal :macro
         '&struct:assoc $ %{} 'CodeEntry (:doc "|Associate a declared field on a struct value.")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct Dynamic Dynamic (-> Struct) (:open :decode)
           :tags $ #{} :builtin :internal
         '&struct:assoc-at $ %{} 'CodeEntry (:doc "|更新指定索引的结构体字段。字段标签必须与索引匹配，字段值仍按已声明的字段类型检查。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct Number Tag Dynamic (-> Struct) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&struct:contains? $ %{} 'CodeEntry (:doc "|Test whether a struct value declares a field.")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct Dynamic (-> Bool) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&struct:count $ %{} 'CodeEntry (:doc "|Count fields in a struct value.")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct (-> Number)
           :tags $ #{} :builtin :internal
         '&struct:definition $ %{} 'CodeEntry
@@ -5485,52 +5243,43 @@
           :tags $ #{} :builtin :internal
         '&struct:extend-as $ %{} 'CodeEntry (:doc "|Extend a struct value with a declared field.")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct Tag Tag Dynamic (-> Struct) (:open :decode)
           :tags $ #{} :builtin :dynamic :internal
         '&struct:field-tag $ %{} 'CodeEntry (:doc "|读取指定索引的结构体字段标签。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct Number (-> Tag)
           :tags $ #{} :builtin :internal
         '&struct:from-map $ %{} 'CodeEntry
           :doc "|Construct a struct value from a StructDef and map."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn StructDef Map (-> Struct) (:open :decode)
           :tags $ #{} :builtin :dynamic :internal
         '&struct:get $ %{} 'CodeEntry
           :doc "|Read a required declared field from a struct value."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct Tag (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&struct:get-name $ %{} 'CodeEntry (:doc "|Return the name tag of a struct value.")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct (-> Tag)
           :tags $ #{} :builtin :internal
         '&struct:impls $ %{} 'CodeEntry
           :doc "|Return implementations attached to a struct value."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct
             -> $ List Impl
           :tags $ #{} :builtin :internal
         '&struct:matches? $ %{} 'CodeEntry
           :doc "|Test whether a struct value matches a struct pattern."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct Dynamic (-> Bool) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&struct:nth $ %{} 'CodeEntry (:doc "|读取指定索引的结构体字段。可选标签用于验证索引仍指向编译时选定的字段。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct Number Tag (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&struct:to-map $ %{} 'CodeEntry (:doc "|Convert a struct value to a map.")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct
             -> $ Map Tag Dynamic
             :open :reflect
@@ -5538,7 +5287,6 @@
         '&struct:try-to-map $ %{} 'CodeEntry
           :doc "|Checked non-throwing wire-struct map extractor returning Option<Map<Tag, Dynamic>> (`Some` for structs, `None` otherwise)."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Dynamic
             -> $ Option $ Map Tag Dynamic
             :open :decode
@@ -5546,7 +5294,6 @@
         '&struct:try-with $ %{} 'CodeEntry
           :doc "|Checked non-throwing struct field update returning `Result S String`. Validates receiver, field key(s), and declared field types without raising."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn S K V (& Dynamic)
             -> $ Result S String
             :generics S K V
@@ -5554,12 +5301,10 @@
           :tags $ #{} :builtin :internal
         '&struct:with $ %{} 'CodeEntry (:doc "|Return a struct value with updated fields.")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct Dynamic Dynamic (& Dynamic) (-> Struct) (:open :decode)
           :tags $ #{} :builtin :internal
         '&struct:with-at $ %{} 'CodeEntry (:doc "|按索引批量更新结构体。接收零组或多组索引、字段标签和值，空更新返回等值结构体。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Struct (& Dynamic) (-> Struct) (:open :decode)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |zero-and-multiple-updates)
@@ -5573,52 +5318,44 @@
         '&struct? $ %{} 'CodeEntry
           :doc "|Internal runtime predicate checking whether a value is a struct; used by calcit.core collection operations and struct-match. Application code should use nominal match or try-struct->map."
           :code $ quote $ def &struct? &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Struct)
           :tags $ #{} :builtin :dynamic :internal
         '&trait-call $ %{} 'CodeEntry (:doc "|按指定 trait 和方法名分派调用。已知的名义实现和方法由编译器独立检查。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Trait Dynamic Dynamic (& Dynamic) (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&trait::new $ %{} 'CodeEntry
           :doc "|internal function for creating trait values\nSyntax: (&trait::new name methods [requires] [associated-types])\nParams: name (tag/symbol), methods (list of specs), optional requires list, optional associated type names\nReturns: trait\nCreates a trait definition value"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Dynamic List (List Trait) List (-> Trait) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&try-parse-cirru $ %{} 'CodeEntry
           :doc "|内部 Cirru 解析边界；显式接收 Result 原型，将语法失败收敛为 Result :err，供 try-parse-cirru 使用。"
           :code $ quote $ def &try-parse-cirru &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef String
             -> $ Result CirruQuote String
           :tags $ #{} :builtin :dynamic :internal
         '&try-parse-cirru-list $ %{} 'CodeEntry
           :doc "|内部 Cirru 列表解析边界；显式接收 Result 原型，将语法失败收敛为 Result :err，供 try-parse-cirru-list 使用。"
           :code $ quote $ def &try-parse-cirru-list &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef String
             -> $ Result (List CirruNode) String
           :tags $ #{} :builtin :dynamic :internal
         '&try-parse-edn-value $ %{} 'CodeEntry
           :doc "|内部封闭 Cirru EDN 解析边界；显式接收 Result 与 EdnValue 原型，将语法失败收敛为 Result :err，供 edn:parse 与 backend lowering 使用。"
           :code $ quote $ def &try-parse-edn-value &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef EnumDef String
             -> $ Result EdnValue String
           :tags $ #{} :builtin :internal
         '&try-parse-json-value $ %{} 'CodeEntry
           :doc "|内部封闭 JSON 解析边界；显式接收 Result 与 JsonValue 原型，将语法失败收敛为 Result :err，供 json:parse 与 backend lowering 使用。"
           :code $ quote $ def &try-parse-json-value &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef EnumDef String
             -> $ Result JsonValue String
           :tags $ #{} :builtin :internal
         '&turn-string $ %{} 'CodeEntry
           :doc "|内部标量转换 primitive，仅供内建 ToString 实现使用；支持 Bool、Number、String、Tag、Symbol（0.47.0 起不再接受 nil）。应用代码使用 to-string。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> String)
             :cases
               Fn Bool $ -> String
@@ -5639,19 +5376,16 @@
         '&turn-tag $ %{} 'CodeEntry
           :doc "|Internal runtime primitive converting string/symbol/tag to a Tag; used by to-tag and calcit.core macros. Application code should use static tag literals or to-tag."
           :code $ quote $ def &turn-tag &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T (-> Tag) (:generics T)
           :tags $ #{} :builtin :dynamic :internal
         '&type-of $ %{} 'CodeEntry
           :doc "|Internal runtime primitive for inspecting a value's runtime tag; used by calcit.core predicates and macros. Application code should use nominal match, any:downcast, or js-value:as-*."
           :code $ quote $ def &type-of &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T (-> Tag) (:generics T)
           :tags $ #{} :builtin :dynamic :internal
         '&union $ %{} 'CodeEntry
           :doc "|合并两个集合，返回去重后的新集合。两侧使用同一元素类型；空集合可从另一侧推断类型。需要合并多个集合时使用 union，需要混合元素时使用显式开放的 Set Dynamic。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Set T) (Set T)
             -> $ Set T
             :generics T
@@ -5685,25 +5419,21 @@
           :tags $ #{} :builtin :internal
         '&unreachable! $ %{} 'CodeEntry (:doc "|编译器内部的不可到达分支入口，接收包含调用位置的错误消息。")
           :code $ quote $ def &unreachable! &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> Never)
           :tags $ #{} :builtin :control :internal
         '&wait-ms $ %{} 'CodeEntry
           :doc "|内部同步等待边界；显式接收 Result 原型和宿主错误前缀，供 public wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn EnumDef Number String
             -> $ Result Unit String
           :tags $ #{} :builtin :internal :io :time :wasi
         '&{} $ %{} 'CodeEntry
           :doc "|internal function for creating maps\nSyntax: (&{} & key-value-pairs)\nParams: key-value-pairs (any, variadic)\nReturns: map\nCreates new map from key-value pairs"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (& Dynamic) (-> Map) (:open :intrinsic)
           :tags $ #{} :builtin :internal
         '' $ %{} 'CodeEntry (:doc "|alias for []")
           :code $ quote $ def ' []
-          :examples $ []
           :schema $ quote $ Fn (& T)
             -> $ List T
             :generics T
@@ -5734,7 +5464,7 @@
           :tests $ [] $ %{} 'TestEntry (:name |adds-variadic-numbers)
             :code $ quote $ assert= 10 (+ 1 2 3 4)
             :tags $ #{} :core :unit
-        '- $ %{} 'CodeEntry (:doc |)
+        '- $ %{} 'CodeEntry
           :code $ quote $ defn - (x & ys)
             if (&list:empty? ys) (&- 0 x) (reduce ys x &-)
           :examples $ []
@@ -5783,7 +5513,6 @@
                   map (butlast xs)
                     defn %->% (x) ([] '% x)
               quasiquote $ let ~pairs ~tail
-          :examples $ []
           :schema $ quote $ Macro (Expr A) (& Syntax)
             -> $ Expr T
             :generics A T
@@ -5805,7 +5534,6 @@
                 if (list? x0)
                   &call-spread recur (append x0 base) & $ &list:rest xs
                   &call-spread recur ([] x0 base) & $ &list:rest xs
-          :examples $ []
           :schema $ quote $ Macro (Expr A) (& Syntax)
             -> $ Expr T
             :generics A T
@@ -5853,16 +5581,14 @@
         ':: $ %{} 'CodeEntry
           :doc "|Low-level internal enum constructor used by `calcit.core` and nominal coercion when the target parameter is a named `defenum`. User code should construct nominal `defenum` values directly (e.g. `Result :ok value`)."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Dynamic (& Dynamic) (-> Dynamic) (:open :intrinsic)
           :tags $ #{} :builtin :dynamic :internal
-        '< $ %{} 'CodeEntry (:doc |)
+        '< $ %{} 'CodeEntry
           :code $ quote $ defn < (x & ys)
             if
               &= 1 $ &list:count ys
               &< x $ &list:nth ys 0
               foldl-compare ys x &<
-          :examples $ []
           :schema $ quote $ Fn Number (& Number) (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |compares-ascending-chain)
             :code $ quote $ do
@@ -6043,26 +5769,22 @@
           :schema $ quote $ Fn Number (& Number) (-> Bool)
         '?{} $ %{} 'CodeEntry (:doc "|内部匿名 Struct 构造器。交替接收字段标签和值，并检查重复字段。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (& Dynamic) (-> Struct) (:open :intrinsic)
           :tags $ #{} :builtin :dynamic :internal
         'Add $ %{} 'CodeEntry (:doc "|Core trait: Add")
           :code $ quote $ deftrait Add
             .add $ Fn Self Self $ -> Self
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'Associable $ %{} 'CodeEntry
           :doc "|按键或索引写入新值并返回新集合的能力（关联类型 Key 与 Value，不修改原值）。.assoc 接收 Self::Key 与 Self::Value 并返回 Self。内建实现覆盖 Map、List、同质 Tuple 与 Enum。"
           :code $ quote $ deftrait Associable (:types Key Value)
             .assoc $ Fn Self Self::Key Self::Value $ -> Self
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'BufferByte $ %{} 'CodeEntry
           :doc "|A single byte operand accepted by &buffer: either a byte Number (0..=255) or a two-digit hex String (such as |0a or |ff)."
           :code $ quote $ defunion BufferByte Number String
-          :examples $ []
           :schema $ quote UnionDef
           :tags $ #{} :core :type
           :tests $ [] $ %{} 'TestEntry (:name |accepts-number-and-string-members)
@@ -6078,7 +5800,6 @@
         'CirruNode $ %{} 'CodeEntry
           :doc "|A Cirru tree as plain data: a leaf is its token String, a list is a List of nodes. Since 0.35.0 it is the element type of CirruQuote .to-list and .parse-cirru-list results (#2556)."
           :code $ quote $ defunion CirruNode String (List CirruNode)
-          :examples $ []
           :schema $ quote UnionDef
           :tests $ [] $ %{} 'TestEntry (:name |decodes-parsed-cirru-rows)
             :code $ quote $ do
@@ -6091,33 +5812,28 @@
           :doc "|Core trait for three-way comparison returning -1, 0, or 1. Number, String, Tag, Bool, Symbol, Nil, and Unit implement it."
           :code $ quote $ deftrait Compare
             .compare $ Fn Self Self $ -> Number
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'Contains $ %{} 'CodeEntry
           :doc "|Struct 与 Enum 的旧存在性 trait（Struct 查字段、Enum 查位置）。Map 与 Set 已在 0.29.0 移出：Map 键用 .contains-key?，Map 值用 .contains-value?，Set 成员用 .includes?；前缀函数 contains? 仍接受 Map 与 Set。"
           :code $ quote $ deftrait Contains
             .contains? $ Fn Self K (-> Bool) (:generics K)
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'ContainsField $ %{} 'CodeEntry
           :doc "|Struct 字段存在性 trait：仅接受 Tag 字段名，返回 Bool；与旧 Contains 的跨类型命题区分。"
           :code $ quote $ deftrait ContainsField
             .contains-field? $ Fn Struct Tag $ -> Bool
-          :examples $ []
           :schema $ quote Trait
         'ContainsIndex $ %{} 'CodeEntry
           :doc "|Enum 位置存在性 trait：索引必须是非负有限整数；与旧 Contains 的宽松范围判断不同。"
           :code $ quote $ deftrait ContainsIndex
             .contains-index? $ Fn Self Number $ -> Bool
-          :examples $ []
           :schema $ quote Trait
         'ContainsKey $ %{} 'CodeEntry
           :doc "|按关联键/索引类型检查存在性的能力（关联类型 Key）。用于前缀函数 contains?：List、String、Tuple 与 Enum 的 Key 为 Number（索引位置），Map 的 Key 为 K，Set 的 Key 为 T（元素），Struct 的 Key 为 Tag（字段名）。与按值/子串搜索的 Searchable 及旧 Contains trait 区分。"
           :code $ quote $ deftrait ContainsKey (:types Key)
             .contains? $ Fn Self Self::Key $ -> Bool
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'ControlFlow $ %{} 'CodeEntry
@@ -6133,7 +5849,6 @@
         'Countable $ %{} 'CodeEntry (:doc "|Core trait: Countable")
           :code $ quote $ deftrait Countable
             .count $ Fn Self $ -> Number
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
           :tests $ [] $ %{} 'TestEntry (:name |dyn-countable-dispatches-ten-concrete-types)
@@ -6167,20 +5882,17 @@
           :doc "|Core trait: Debug. All built-in Calcit values implement this diagnostic representation."
           :code $ quote $ deftrait Debug
             .debug $ Fn Self $ -> String
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'Deserialize $ %{} 'CodeEntry (:doc "|Core trait: Deserialize")
           :code $ quote $ deftrait Deserialize
             .deserialize $ Fn String (-> T) (:generics T)
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'Dissociable $ %{} 'CodeEntry
           :doc "|按键或索引移除条目并返回新集合的能力（关联类型 Key，不修改原值）。.dissoc 接收 Self::Key 并返回 Self。内建实现覆盖 Map、List 与同质 Tuple。"
           :code $ quote $ deftrait Dissociable (:types Key)
             .dissoc $ Fn Self Self::Key $ -> Self
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'EdnValue $ %{} 'CodeEntry
@@ -6329,39 +6041,33 @@
           :doc "|Internal method contract for closed EdnValue formatting."
           :code $ quote $ deftrait EdnValueOps
             .to-edn $ Fn EdnValue $ -> String
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'EdnValueOpsImpl $ %{} 'CodeEntry (:doc "|Internal EdnValue method implementation.")
           :code $ quote $ defimpl EdnValue EdnValueOps (.to-edn edn:format)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
         'EmptyCheck $ %{} 'CodeEntry
           :doc "|判断接收者是否为空的能力，.empty? 返回 Bool。用于前缀函数 empty?；内建实现覆盖 List、Map、Set、String、Tuple、Struct 与 Enum。与创建同类型空值的 Emptyable（.empty）区分，Number 不实现 EmptyCheck。"
           :code $ quote $ deftrait EmptyCheck
             .empty? $ Fn Self $ -> Bool
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'Emptyable $ %{} 'CodeEntry
           :doc "|产生与接收者保持同一类型的空值。Self 是方法自身声明的接收者泛型，不是新语法；泛型函数通过 Emptyable 约束调用 .empty。内建实现覆盖 Number、String、List、Map、Set。"
           :code $ quote $ deftrait Emptyable
             .empty $ Fn Self $ -> Self
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'Eq $ %{} 'CodeEntry (:doc "|Core trait: Eq")
           :code $ quote $ deftrait Eq
             .eq? $ Fn Self Self $ -> Bool
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'FfiResponse $ %{} 'CodeEntry
           :doc "|Nominal wrapper for an exactly-once native async response capability."
           :code $ quote $ def FfiResponse
             defstruct FfiResponse (:raw NativeAsyncCapability) (:impls FfiResponseOps)
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data :ffi :native-ffi
         'FfiResponseOps $ %{} 'CodeEntry
@@ -6369,20 +6075,17 @@
           :code $ quote $ deftrait FfiResponseOps
             .resolve! $ Fn FfiResponse T (-> Unit) (:generics T)
             .reject! $ Fn FfiResponse T (-> Unit) (:generics T)
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :internal :native-ffi :trait
         'FfiResponseOpsImpl $ %{} 'CodeEntry
           :doc "|Internal implementation of native async response methods."
           :code $ quote $ defimpl FfiResponse FfiResponseOps (.resolve! ffi-response:resolve) (.reject! ffi-response:reject)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :native-ffi :trait-impl
         'FfiTask $ %{} 'CodeEntry
           :doc "|Nominal wrapper for a cancellable native async task capability."
           :code $ quote $ def FfiTask
             defstruct FfiTask (:raw NativeAsyncCapability) (:impls FfiTaskOps)
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data :ffi :native-ffi
         'FfiTaskOps $ %{} 'CodeEntry
@@ -6390,13 +6093,11 @@
           :code $ quote $ deftrait FfiTaskOps
             .cancel! $ Fn FfiTask $ -> Unit
             .cancel-with! $ Fn FfiTask T (-> Unit) (:generics T)
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :internal :native-ffi :trait
         'FfiTaskOpsImpl $ %{} 'CodeEntry
           :doc "|Internal implementation of native async task methods."
           :code $ quote $ defimpl FfiTask FfiTaskOps (.cancel! ffi-task:cancel) (.cancel-with! ffi-task:cancel-with)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :native-ffi :trait-impl
         'Filterable $ %{} 'CodeEntry
@@ -6405,7 +6106,6 @@
             .filter $ Fn Self
               Fn Self::Item (-> Bool) (:features :pass)
               -> Self::Output
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
           :tests $ [] $ %{} 'TestEntry (:name |generic-filterable-bounds-list-set-map)
@@ -6434,7 +6134,6 @@
           :doc "|Nominal UTF-8 host filesystem path. Construct with fs:path; file effects are exposed on FsPath rather than String."
           :code $ quote $ def FsPath
             defstruct FsPath (:value String) (:impls FsPathOps)
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data :wasi
         'FsPathOps $ %{} 'CodeEntry (:doc "|Internal method contract for FsPath values.")
@@ -6462,19 +6161,16 @@
             .walk-dir $ Fn FsPath $ ->
               Result (List FsPath) String
             .to-string $ Fn FsPath $ -> String
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :internal :trait :wasi
         'FsPathOpsImpl $ %{} 'CodeEntry (:doc "|Internal FsPath method implementation.")
           :code $ quote $ defimpl FsPath FsPathOps (.exists? fs-path:exists?) (.read-bytes fs-path:read-bytes) (.write-bytes! fs-path:write-bytes) (.read-text fs-path:read-text) (.write-text! fs-path:write-text) (.create-dir-all! fs-path:create-dir-all) (.remove-file! fs-path:remove-file) (.rename! fs-path:rename) (.read-dir fs-path:read-dir) (.walk-dir fs-path:walk-dir) (.to-string fs-path:to-string)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl :wasi
         'Hash $ %{} 'CodeEntry
           :doc "|Core trait: Hash. Value-equality types implement .hash returning Number consistent with Eq."
           :code $ quote $ deftrait Hash
             .hash $ Fn Self $ -> Number
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
           :tests $ []
@@ -6543,7 +6239,6 @@
         'HttpBody $ %{} 'CodeEntry
           :doc "|Nominal HTTP message body: :empty, :text String, or :bytes Buffer."
           :code $ quote $ defenum HttpBody (:empty) (:text String) (:bytes Buffer)
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :core :data
           :tests $ []
@@ -6578,7 +6273,6 @@
         'HttpHeader $ %{} 'CodeEntry
           :doc "|Nominal HTTP header entry with UTF-8 field name and value."
           :code $ quote $ defstruct HttpHeader (:name String) (:value String)
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data
           :tests $ [] $ %{} 'TestEntry (:name |constructs-and-reads-fields)
@@ -6590,7 +6284,6 @@
         'HttpMethod $ %{} 'CodeEntry
           :doc "|Nominal HTTP request method corresponding to wasi:http/types.method."
           :code $ quote $ defenum HttpMethod (:get) (:head) (:post) (:put) (:delete) (:connect) (:options) (:trace) (:patch) (:other String)
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :core :data
           :tests $ [] $ %{} 'TestEntry (:name |matches-standard-and-custom-methods)
@@ -6607,7 +6300,6 @@
           :code $ quote $ defstruct HttpRequest (:method HttpMethod) (:path String)
             :headers $ List HttpHeader
             :body HttpBody
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data
           :tests $ [] $ %{} 'TestEntry (:name |constructs-request-with-nominal-fields)
@@ -6625,7 +6317,6 @@
           :code $ quote $ defstruct HttpResponse (:status Number)
             :headers $ List HttpHeader
             :body HttpBody
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data
           :tests $ [] $ %{} 'TestEntry (:name |constructs-response-with-nominal-fields)
@@ -6650,7 +6341,6 @@
               Fn Self::Item (-> R) (:features :pass)
               -> Unit
               :generics R
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
           :tests $ [] $ %{} 'TestEntry (:name |generic-iterable-bounds-list-set-map)
@@ -6693,27 +6383,23 @@
         'JsCallable $ %{} 'CodeEntry
           :doc "|Typed opaque JavaScript callable handle. Construct from a JavaScript host value via `js-callable` inside a `:js-ffi` adapter; validates `typeof value === \"function\"` at runtime without weakening `js-cast`."
           :code $ quote $ def JsCallable (defstruct JsCallable)
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data :interop :js-ffi
         'JsDictScalar $ %{} 'CodeEntry
           :doc "|Trait for nominal `defstruct` / `defenum` values (such as bitflags or wire enums) that encode directly to a JavaScript primitive (`Number`, `String`, or `Bool`) inside `(to-js-dict value)`. Implement `.to-js-scalar` returning `JsDictScalarValue` (`Number`, `String`, or `Bool`)."
           :code $ quote $ deftrait JsDictScalar
             .to-js-scalar $ Fn Self $ -> calcit.core/JsDictScalarValue
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :core :trait
         'JsDictScalarValue $ %{} 'CodeEntry
           :doc "|Closed untagged union of JavaScript primitive scalar values (`Number`, `String`, `Bool`) returned by `JsDictScalar/.to-js-scalar`."
           :code $ quote $ defunion JsDictScalarValue Number String Bool
-          :examples $ []
           :schema $ quote UnionDef
           :tags $ #{} :core :data
         'JsString $ %{} 'CodeEntry
           :doc "|Typed JavaScript string interop boundary view. Construct from a statically known String via `js-string` inside a `:js-ffi` adapter; exposes JS `String.prototype` methods without weakening `js-cast`."
           :code $ quote $ def JsString
             defstruct JsString (:value String) (:impls JsStringOps)
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data :interop :js-ffi
         'JsStringOps $ %{} 'CodeEntry
@@ -6726,18 +6412,15 @@
               Fn String $ -> String
               -> String
             .char-code-at $ Fn JsString Number $ -> (Option Number)
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :internal :js-ffi :trait
         'JsStringOpsImpl $ %{} 'CodeEntry (:doc "|Internal JsString method implementation.")
           :code $ quote $ defimpl JsString JsStringOps (.to-upper-case js-string:to-upper-case) (.to-lower-case js-string:to-lower-case) (.replace js-string:replace) (.replace-regex js-string:replace-regex) (.char-code-at js-string:char-code-at)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :js-ffi :trait-impl
         'JsValue $ %{} 'CodeEntry
           :doc "|Opaque JavaScript host value boundary (`:js-ffi`). Wrap an untyped host boundary value via `js-value:from` or an `:ffi :js` / `defexternal` binding, then narrow without throwing via `js-value:as-string`, `js-value:as-number`, `js-value:as-bool`, `js-value:as-object`, `js-value:as-array`, `js-value:as-buffer`, `js-value:as-callable`, or `js-value:nullish?`."
           :code $ quote $ def JsValue (defstruct JsValue)
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data :interop :js-ffi
         'JsonValue $ %{} 'CodeEntry
@@ -6869,18 +6552,15 @@
           :code $ quote $ deftrait JsonValueOps
             .to-json $ Fn JsonValue $ -> String
             .to-json-pretty $ Fn JsonValue $ -> String
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'JsonValueOpsImpl $ %{} 'CodeEntry (:doc "|Internal JsonValue method implementation.")
           :code $ quote $ defimpl JsonValue JsonValueOps (.to-json json:stringify) (.to-json-pretty json:pretty)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
         'Len $ %{} 'CodeEntry (:doc "|Core trait: Len")
           :code $ quote $ deftrait Len
             .len $ Fn Self $ -> Number
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'ListDestruct $ %{} 'CodeEntry
@@ -6888,14 +6568,12 @@
           :code $ quote $ defenum ListDestruct (:generics T)
             :some T $ List T
             :none
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :data
         'Lookup $ %{} 'CodeEntry
           :doc "|按键或索引查询值的能力（关联类型 Key 与 Value）。.get 接收 Self::Key 并返回 Option<Self::Value>。内建实现覆盖 Map、List、String 与 Enum。"
           :code $ quote $ deftrait Lookup (:types Key Value)
             .get $ Fn Self Self::Key $ -> (calcit.core/Option Self::Value)
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
           :tests $ [] $ %{} 'TestEntry (:name |generic-lookup-bounds-map-list-string)
@@ -6926,20 +6604,17 @@
           :code $ quote $ defenum MapDestruct (:generics K V)
             :some K V $ Map K V
             :none
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :data
         'MapEntry $ %{} 'CodeEntry
           :doc "|保留键和值各自类型的具名 Map 条目，可用于排序和索引映射；不改变旧的 &map:to-list 返回值。"
           :code $ quote $ defstruct MapEntry (:generics K V) (:key K) (:value V)
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :data
         'MapEntryDecision $ %{} 'CodeEntry
           :doc "|Typed decision returned by filter-map-kv: :keep supplies the output key/value and :drop omits the input entry."
           :code $ quote $ def MapEntryDecision
             defenum MapEntryDecision (:generics K V) (:keep K V) (:drop)
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :data
         'Mappable $ %{} 'CodeEntry (:doc "|Core trait: Mappable")
@@ -6949,19 +6624,16 @@
               Fn Self::Item (-> B) (:features :pass)
               -> $ Self::Mapped B
               :generics B
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'Multiply $ %{} 'CodeEntry (:doc "|Core trait: Multiply")
           :code $ quote $ deftrait Multiply
             .multiply $ Fn Self Self $ -> Self
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'NativeAsyncCapability $ %{} 'CodeEntry
           :doc "|Opaque host-issued native async capability handle (`:native-ffi`). Issued by the native async FFI host runtime (e.g. `&call-dylib-edn-fn` task handles and response callbacks) and sealed into `FfiTask` / `FfiResponse` via `ffi:task` / `ffi:response`; cannot be constructed directly in Calcit code."
           :code $ quote $ def NativeAsyncCapability (defstruct NativeAsyncCapability)
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :core :data :ffi :native-ffi
         'None $ %{} 'CodeEntry
@@ -6985,7 +6657,6 @@
           :doc "|Calcit 泛型 Option<T> 的 nominal Enum 定义：用作公开 schema，也可直接调用 Option :some value 或 Option :none 构造值；已知接收者上优先使用 .method。"
           :code $ quote $ def Option
             defenum Option (:generics T) (:some T) (:none) (:impls Mappable OptionOps)
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :data
           :tests $ []
@@ -7029,7 +6700,6 @@
             :types (Item T)
               (Mapped B) (Option B)
             .map option:map
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :trait-impl
         'OptionOps $ %{} 'CodeEntry (:doc "|Internal method contract for Option values.")
@@ -7076,19 +6746,16 @@
               Option $ Option T
               -> $ Option T
               :generics T
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'OptionOpsImpl $ %{} 'CodeEntry (:doc "|Internal Option method implementation.")
           :code $ quote $ defimpl Option OptionOps (.some? option:some?) (.none? option:none?) (.unwrap option:unwrap) (.unwrap-or option:unwrap-or) (.unwrap-or-else option:unwrap-or-else) (.and-then option:and-then) (.or option:or) (.or-else option:or-else) (.filter option:filter) (.zip option:zip) (.ok-or option:ok-or) (.ok-or-else option:ok-or-else) (.fold option:fold) (.flatten option:flatten)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
         'PathError $ %{} 'CodeEntry
           :doc "|get-in 的失败值：:missing 表示路径不存在或遍历中遇到 nil；:shape 携带说明，表示中间值不是可遍历的集合。"
           :code $ quote $ def PathError
             defenum PathError (:missing) (:shape String)
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :data
           :tests $ [] $ %{} 'TestEntry (:name |distinguishes-missing-from-shape)
@@ -7099,14 +6766,12 @@
         'ReadableByteStream $ %{} 'CodeEntry
           :doc "|Component Model 只读字节流标记类型。仅允许作为 async defwasm-export 的唯一直接参数；值由主机拥有，Calcit 代码不能构造、复制或访问原始句柄。"
           :code $ quote $ def ReadableByteStream (defstruct ReadableByteStream)
-          :examples $ []
           :schema $ quote StructDef
           :tags $ #{} :data :internal :wasi
         'Result $ %{} 'CodeEntry
           :doc "|Calcit 泛型 Result<T,E> 的 nominal Enum 定义：用作公开 schema，也可直接调用 Result :ok value 或 Result :err error 构造值；已知接收者上优先使用 .method。"
           :code $ quote $ def Result
             defenum Result (:generics T E) (:ok T) (:err E) (:impls Mappable ResultOps)
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :data
           :tests $ []
@@ -7163,7 +6828,6 @@
             :types (Item T)
               (Mapped B) (Result B E)
             .map result:map
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :trait-impl
         'ResultOps $ %{} 'CodeEntry (:doc "|Internal method contract for Result values.")
@@ -7207,17 +6871,14 @@
               Result (Result T E) E
               -> $ Result T E
               :generics T E
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'ResultOpsImpl $ %{} 'CodeEntry (:doc "|Internal Result method implementation.")
           :code $ quote $ defimpl Result ResultOps (.ok? result:ok?) (.err? result:err?) (.ok result:ok) (.err result:err) (.unwrap result:unwrap) (.unwrap-err result:unwrap-err) (.unwrap-or result:unwrap-or) (.unwrap-or-else result:unwrap-or-else) (.and-then result:and-then) (.map-err result:map-err) (.or result:or) (.or-else result:or-else) (.fold result:fold) (.flatten result:flatten)
-          :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
-        'RuntimeMapMeta $ %{} 'CodeEntry (:doc |)
+        'RuntimeMapMeta $ %{} 'CodeEntry
           :code $ quote $ defstruct RuntimeMapMeta (:kind Tag)
-          :examples $ []
           :schema $ quote Struct
         'RuntimeMapResponse $ %{} 'CodeEntry
           :doc "|Internal codec fixture struct for encode-map-as/decode-map-as tests. Payload type T is parameterized so typed responses preserve their wire map shape without a Dynamic field."
@@ -7225,14 +6886,12 @@
             :message $ Option String
             :body T
             :meta $ Option RuntimeMapMeta
-          :examples $ []
           :schema $ quote Struct
           :tags $ #{} :data :internal
         'Searchable $ %{} 'CodeEntry
           :doc "|可按值/子串检索包含关系的能力（关联类型 Member）。支持 .includes?；内建实现覆盖 List<T>（Member = T）、Set<T>（Member = T）、Map<K, V>（Member = V）与 String（Member = String）。"
           :code $ quote $ deftrait Searchable (:types Member)
             .includes? $ Fn Self Self::Member $ -> Bool
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
           :tests $ [] $ %{} 'TestEntry (:name |generic-searchable-bounds-list-set-map-string)
@@ -7259,7 +6918,6 @@
             .first $ Fn Self $ -> (calcit.core/Option Self::Item)
             .last $ Fn Self $ -> (calcit.core/Option Self::Item)
             .nth $ Fn Self Number $ -> (calcit.core/Option Self::Item)
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
           :tests $ [] $ %{} 'TestEntry (:name |generic-sequence-bounds-list-and-string)
@@ -7308,7 +6966,6 @@
         'Serialize $ %{} 'CodeEntry (:doc "|Core trait: Serialize")
           :code $ quote $ deftrait Serialize
             .serialize $ Fn Self $ -> String
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'SetDestruct $ %{} 'CodeEntry
@@ -7316,21 +6973,18 @@
           :code $ quote $ defenum SetDestruct (:generics T)
             :some T $ Set T
             :none
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :data
         'Show $ %{} 'CodeEntry
           :doc "|Core trait: Show. User-facing presentation is opt-in; implement it explicitly with defimpl."
           :code $ quote $ deftrait Show
             .show $ Fn Self $ -> String
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'Sliceable $ %{} 'CodeEntry
           :doc "|切片保持 receiver 类型的能力。slice 方法接收 receiver、Number 起点、Option<Number> 终点并返回原 receiver 类型；省略末尾 Option 自动补 none。List/String 使用内部适配器，自定义实现显式匹配 some/none，不需要 Countable。"
           :code $ quote $ deftrait Sliceable
             .slice $ Fn Self Number (Option Number) (-> Self)
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
         'Some $ %{} 'CodeEntry
@@ -7345,20 +6999,17 @@
         'StreamConsumeError $ %{} 'CodeEntry (:doc "|有界字节流消费失败。:total-limit 表示输入超过调用方声明的总字节上限。")
           :code $ quote $ def StreamConsumeError
             defenum StreamConsumeError $ :total-limit
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :data
         'StringDestruct $ %{} 'CodeEntry
           :doc "|Nominal result of destruct-str: none, or the first character with the remaining string."
           :code $ quote $ defenum StringDestruct (:some String String) (:none)
-          :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :data
         'ToString $ %{} 'CodeEntry
           :doc "|标量转文本的类型契约；与 Show 的用户展示、Debug 的诊断表示不同。仅有明确实现的值支持 .to-string。"
           :code $ quote $ deftrait ToString
             .to-string $ Fn Self $ -> String
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
           :tests $ [] $ %{} 'TestEntry
@@ -7383,7 +7034,6 @@
             .update $ Fn Self Self::Key
               Fn Self::Value (-> Self::Value) (:features :pass)
               -> Self
-          :examples $ []
           :schema $ quote Trait
           :tags $ #{} :trait
           :tests $ [] $ %{} 'TestEntry (:name |generic-updatable-bounds-map-and-list)
@@ -7411,7 +7061,6 @@
         '[] $ %{} 'CodeEntry
           :doc "|internal function for creating lists\nSyntax: ([] & elements)\nParams: elements (any, variadic)\nReturns: list\nCreates new list from provided elements"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (& T)
             -> $ List T
             :generics T
@@ -7451,10 +7100,9 @@
                   [] $ [] 2 1
                   \ sort % $ \ - % %2
             :tags $ #{} :core :unit
-        'abs $ %{} 'CodeEntry (:doc |)
+        'abs $ %{} 'CodeEntry
           :code $ quote $ defn abs (x)
             if (&< x 0) (&- 0 x) x
-          :examples $ []
           :schema $ quote $ Fn Number (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |normalizes-negative-magnitude)
             :code $ quote $ assert= 4 (abs -4)
@@ -7581,7 +7229,6 @@
         'append $ %{} 'CodeEntry
           :doc "|internal function for appending to list\nSyntax: (append list element)\nParams: list (list), element (any)\nReturns: list\nReturns new list with element added at end"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) T
             -> $ List T
             :generics T
@@ -7676,7 +7323,6 @@
         'assert-type $ %{} 'CodeEntry
           :doc "|internal syntax for type assertion at preprocessing stage\nSyntax: (assert-type expr type-expr)\nParams: expr (any), type-expr (type annotation)\nReturns: evaluated result of expr\nAsserts that expr matches the given type annotation during static analysis"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T Syntax (-> T) (:generics T)
           :tags $ #{} :builtin :internal :macro :meta :syntax
           :tests $ []
@@ -7855,7 +7501,6 @@
         'bit-and $ %{} 'CodeEntry
           :doc "|internal function for bitwise AND\nSyntax: (bit-and a b)\nParams: a (integer), b (integer)\nReturns: integer\nPerforms bitwise AND operation on two integers"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -7883,7 +7528,6 @@
         'bit-not $ %{} 'CodeEntry
           :doc "|internal function for bitwise NOT\nSyntax: (bit-not n)\nParams: n (integer)\nReturns: integer\nPerforms bitwise NOT operation (complement) on integer"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |complements-bits)
@@ -7894,7 +7538,6 @@
         'bit-or $ %{} 'CodeEntry
           :doc "|internal function for bitwise OR\nSyntax: (bit-or a b)\nParams: a (integer), b (integer)\nReturns: integer\nPerforms bitwise OR operation on two integers"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |merges-bits)
@@ -7905,7 +7548,6 @@
         'bit-shl $ %{} 'CodeEntry
           :doc "|internal function for bit shift left\nSyntax: (bit-shl n shift)\nParams: n (integer), shift (integer)\nReturns: integer\nShifts bits of n left by shift positions"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -7924,7 +7566,6 @@
         'bit-shr $ %{} 'CodeEntry
           :doc "|internal function for bit shift right\nSyntax: (bit-shr n shift)\nParams: n (integer), shift (integer)\nReturns: integer\nShifts bits of n right by shift positions"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |shifts-right)
@@ -7935,7 +7576,6 @@
         'bit-xor $ %{} 'CodeEntry
           :doc "|internal function for bitwise XOR\nSyntax: (bit-xor a b)\nParams: a (integer), b (integer)\nReturns: integer\nPerforms bitwise XOR operation on two integers"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |toggles-different-bits)
@@ -7946,7 +7586,6 @@
         'blank? $ %{} 'CodeEntry
           :doc "|internal function for checking if string is blank\nSyntax: (blank? s)\nParams: s (string)\nReturns: boolean\nReturns true if string is empty or contains only whitespace"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> Bool)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |detects-empty-and-space)
@@ -7960,9 +7599,8 @@
               assert= false $ blank? "| 1"
               assert= false $ blank? "|1 "
             :tags $ #{} :core :unit
-        'bool? $ %{} 'CodeEntry (:doc |)
+        'bool? $ %{} 'CodeEntry
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Bool)
           :tags $ #{} :builtin :dynamic :internal
         'buffer:to-utf8 $ %{} 'CodeEntry
@@ -7990,7 +7628,6 @@
         'buffer? $ %{} 'CodeEntry (:doc "|checks if value is a Buffer")
           :code $ quote $ defn buffer? (x)
             &= (&type-of x) :buffer
-          :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Buffer)
           :tags $ #{} :dynamic
           :tests $ [] $ %{} 'TestEntry (:name |narrows-checked-buffer)
@@ -8060,7 +7697,6 @@
                   &case ~v
                     raise $ str-spaced |case |found |no |matching |pattern |for: ~v
                     , ~@patterns
-          :examples $ []
           :schema $ quote $ Macro (Expr A) (& SyntaxList)
             -> $ Expr T
             :generics A T
@@ -8104,7 +7740,6 @@
         'ceil $ %{} 'CodeEntry
           :doc "|公开的向上舍入函数。ceil n 接收 Number，返回不小于 n 的最小整数值，返回类型仍为 Number；不执行整数 refinement 转换。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number (-> Number)
           :tags $ #{} :builtin
           :tests $ []
@@ -8117,7 +7752,6 @@
         'char-from-code $ %{} 'CodeEntry
           :doc "|internal function for creating character from code\nSyntax: (char-from-code code)\nParams: code (number)\nReturns: string\nCreates character from Unicode code point"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number (-> String)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -8154,7 +7788,6 @@
             if (>= n 1)
               &section-by-loop xs0 ([]) n
               raise $ str-spaced "|expected positive number, got:" n
-          :examples $ []
           :schema $ quote $ Fn (List T) Number
             -> $ List $ List T
             :generics T
@@ -8189,7 +7822,6 @@
               &= :leaf $ &cirru-type x
               Some $ &cirru-quote:leaf-text x
               , None
-          :examples $ []
           :schema $ quote $ Fn CirruQuote
             -> $ Option String
           :tags $ #{} :internal
@@ -8236,14 +7868,12 @@
           :doc "|CirruQuote 的内部方法实现；公开代码使用 .leaf?。根节点为 leaf 时返回 true。"
           :code $ quote $ defn cirru-quote:leaf? (x)
             &= :leaf $ &cirru-type x
-          :examples $ []
           :schema $ quote $ Fn CirruQuote (-> Bool)
           :tags $ #{} :internal
         'cirru-quote:list? $ %{} 'CodeEntry
           :doc "|CirruQuote 的内部方法实现；公开代码使用 .list?。根节点为 list 时返回 true。"
           :code $ quote $ defn cirru-quote:list? (x)
             &= :list $ &cirru-type x
-          :examples $ []
           :schema $ quote $ Fn CirruQuote (-> Bool)
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |reports-root-shape)
@@ -8262,7 +7892,6 @@
               &= :list $ &cirru-type x
               Some $ &cirru-quote:to-list x
               , None
-          :examples $ []
           :schema $ quote $ Fn CirruQuote
             -> $ Option $ List CirruNode
           :tags $ #{} :internal
@@ -8341,10 +7970,9 @@
                   fn (error) true
                 assert= 5 @*calls
               :tags $ #{} :cirru-quote-contract :core :unit
-        'cirru-quote? $ %{} 'CodeEntry (:doc |)
+        'cirru-quote? $ %{} 'CodeEntry
           :code $ quote $ defn cirru-quote? (x)
             &= (&type-of x) :cirru-quote
-          :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard CirruQuote)
           :tags $ #{} :dynamic
           :tests $ [] $ %{} 'TestEntry (:name |narrows-checked-quote-constructor)
@@ -8389,7 +8017,7 @@
               assert= 0 $ cmp-pair nil nil
               assert= 0 $ cmp-pair &unit &unit
             :tags $ #{} :core :unit
-        'concat $ %{} 'CodeEntry (:doc |)
+        'concat $ %{} 'CodeEntry
           :code $ quote $ defn concat (& args)
             &list-match-internal args ([]) (a0 as) (&list:concat a0 & as)
           :examples $ [] $ quote
@@ -8489,7 +8117,6 @@
           :doc "|在 Component async export 中有界消费只读字节流。max-total-bytes 与 max-chunk-bytes 必须是正整数字面量；on-chunk 必须是顶层同步 (Buffer) -> Bool，返回 false 表示成功提前停止。该调用必须是导出函数唯一的主体表达式。"
           :code $ quote $ defn consume-readable-byte-stream (stream max-total-bytes max-chunk-bytes on-chunk)
             raise "|consume-readable-byte-stream is only available inside a scoped async Component export"
-          :examples $ []
           :schema $ quote $ Fn ReadableByteStream Number Number
             Fn Buffer (-> Bool) (:features :pass)
             -> $ Result Unit StreamConsumeError
@@ -8499,7 +8126,6 @@
           :code $ quote $ defn contains-field? (value field)
             fn-type $ Fn Struct Tag $ -> Bool
             &struct:contains? value field
-          :examples $ []
           :schema $ quote $ Fn Struct Tag (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |checks-tag-field-and-missing-field)
             :code $ quote $ let
@@ -8518,7 +8144,6 @@
             fn-type $ Fn T Number (-> Bool) (:generics T)
               :where $ T ContainsIndex
             .contains-index? value index
-          :examples $ []
           :schema $ quote $ Fn T Number (-> Bool) (:generics T)
             :where $ T ContainsIndex
           :tests $ [] $ %{} 'TestEntry
@@ -8556,7 +8181,7 @@
               assert= true $ .contains-index? None 0
               assert= false $ .contains-index? None 1
             :tags $ #{} :core :naming-contract :unit
-        'contains-symbol? $ %{} 'CodeEntry (:doc |)
+        'contains-symbol? $ %{} 'CodeEntry
           :code $ quote $ defn contains-symbol? (xs y)
             if (list? xs)
               loop
@@ -8564,7 +8189,6 @@
                 &list-match-internal body false (b0 bs)
                   if (contains-symbol? b0 y) true $ recur bs
               &= xs y
-          :examples $ []
           :schema $ quote $ Fn T Symbol (-> Bool) (:generics T)
           :tests $ [] $ %{} 'TestEntry (:name |finds-nested-symbol-and-handles-empty-list)
             :code $ quote $ do
@@ -8948,7 +8572,6 @@
         'cos $ %{} 'CodeEntry
           :doc "|公开的余弦函数。cos n 接收以弧度表示的 Number，返回 Number；保留原有非有限数语义。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number (-> Number)
           :tags $ #{} :builtin
           :tests $ []
@@ -9005,13 +8628,14 @@
               :tags $ #{} :core :count-contract :unit
         'cwd $ %{} 'CodeEntry (:doc "|返回当前工作目录路径字符串。")
           :code $ quote $ defn cwd () (&cwd)
-          :examples $ []
           :schema $ quote $ Fn (-> String) (:features :io)
           :tags $ #{} :env :io :wasi
           :tests $ [] $ %{} 'TestEntry (:name |returns-non-empty-string)
             :code $ quote $ do
-              assert= true $ string? (cwd)
-              assert= true $ > (count (cwd)) 0
+              assert= true $ string? $ cwd
+              assert= true $ >
+                count $ cwd
+                , 0
             :tags $ #{} :core :env :unit
         'data-definition-bound-form $ %{} 'CodeEntry
           :doc "|Read the `{} (T Debug) ...` bounds of defstruct or defenum: each bound starts with a type variable, which may be written bare as in the generics list."
@@ -9025,7 +8649,6 @@
                     &list:assoc %entry 0 $ data-definition-type-form $ &list:nth %entry 0
                     , %entry
                 , %bound-form
-          :examples $ []
           :schema $ quote $ Macro Syntax
             -> $ Expr T
             :generics T
@@ -9038,7 +8661,6 @@
               and (list? entry)
                 not $ empty? entry
                 &= tag $ &list:nth entry 0
-          :examples $ []
           :schema $ quote $ Fn
             List $ List Syntax
             , Tag (-> Bool)
@@ -9070,7 +8692,6 @@
               if (data-definition-clause? entries :where)
                 raise "|`(:where …)` follows a `(:generics …)` clause, e.g. `(:generics T) (:where (T Debug))`"
                 , entries
-          :examples $ []
           :schema $ quote $ Fn
             List $ List Syntax
             -> $ List $ List Syntax
@@ -9089,7 +8710,6 @@
                   list? $ &list:nth entry 0
                 raise "|data definition forms already receive a list from indentation; remove the extra outer parentheses"
                 , entry
-          :examples $ []
           :schema $ quote $ Fn Syntax (-> Syntax)
             :cases
               Fn (List Syntax)
@@ -9118,7 +8738,6 @@
                             and (list? items)
                               &= 2 $ count items
               , false
-          :examples $ []
           :schema $ quote $ Fn Syntax (-> Bool)
           :tags $ #{} :non-static-core
         'data-definition-type-form $ %{} 'CodeEntry
@@ -9126,7 +8745,6 @@
           :code $ quote $ defmacro data-definition-type-form (form)
             quasiquote $ &let (%type-form ~form)
               if (symbol? %type-form) ([] 'quote %type-form) %type-form
-          :examples $ []
           :schema $ quote $ Macro Syntax
             -> $ Expr T
             :generics T
@@ -9138,7 +8756,6 @@
               if (list? %type-forms)
                 &list:map %type-forms $ fn (%form) (data-definition-type-form %form)
                 , %type-forms
-          :examples $ []
           :schema $ quote $ Macro Syntax
             -> $ Expr T
             :generics T
@@ -9157,7 +8774,6 @@
                       items $ data-definition-form bound
                       and (list? items)
                         &= 2 $ count items
-          :examples $ []
           :schema $ quote $ Fn (List Syntax) (-> Bool)
           :tags $ #{} :non-static-core
         'dbg $ %{} 'CodeEntry
@@ -9436,7 +9052,6 @@
               :tags $ #{} :core :unit
         'def $ %{} 'CodeEntry (:doc "|special macro to expose value to definition")
           :code $ quote $ defmacro def (_name x) x
-          :examples $ []
           :schema $ quote $ Macro SyntaxSymbol (Expr T)
             -> $ Expr T
             :generics T
@@ -9967,7 +9582,6 @@
         'deftype-slot $ %{} 'CodeEntry
           :doc "|Declare a named compile-time type slot supplied by a library. Syntax: (deftype-slot :slot-name). Applications should bind the slot for each entry with calcit config set-type-slot; an unbound slot falls back to :dynamic."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Tag (-> Unit)
           :tags $ #{} :builtin :internal :meta :state :syntax
         'defunion $ %{} 'CodeEntry
@@ -10243,13 +9857,12 @@
               assert= false $ .disjoint? b c
               assert= false $ .disjoint? a a
             :tags $ #{} :core :unit
-        'dissoc $ %{} 'CodeEntry (:doc |)
+        'dissoc $ %{} 'CodeEntry
           :code $ quote $ defn dissoc (x k & rest-keys)
             if (&list:empty? rest-keys) (.dissoc x k)
               if (list? x) (raise "|dissoc on a list expected exactly one index")
                 foldl rest-keys (.dissoc x k)
                   fn (acc next-k) (.dissoc acc next-k)
-          :examples $ []
           :schema $ quote $ Fn T T::Key (& T::Key) (-> T) (:generics T)
             :where $ T Dissociable
           :tests $ []
@@ -10432,9 +10045,8 @@
                   assert= ([] 10 30) list-result
                   assert= 2 @list-calls
               :tags $ #{} :core :unit
-        'distinct $ %{} 'CodeEntry (:doc |)
+        'distinct $ %{} 'CodeEntry
           :code $ quote $ defn distinct (x) (&list:distinct x)
-          :examples $ []
           :schema $ quote $ Fn (List T)
             -> $ List T
             :generics T
@@ -10505,10 +10117,9 @@
                   reset! state x
                   assert-type (deref state) Number
               :tags $ #{} :core :unit
-        'drop $ %{} 'CodeEntry (:doc |)
+        'drop $ %{} 'CodeEntry
           :code $ quote $ defn drop (xs n)
             slice xs n $ Some $ &list:count xs
-          :examples $ []
           :schema $ quote $ Fn (List T) Number
             -> $ List T
             :generics T
@@ -10631,7 +10242,7 @@
           :schema $ quote $ Fn String
             -> $ Result EdnValue String
           :tags $ #{} :core :data
-        'empty $ %{} 'CodeEntry (:doc |)
+        'empty $ %{} 'CodeEntry
           :code $ quote $ defn empty (x) (.empty x)
           :examples $ []
             quote $ assert= ([])
@@ -10906,7 +10517,6 @@
         'ends-with? $ %{} 'CodeEntry
           :doc "|internal function for checking string suffix\nSyntax: (ends-with? s suffix)\nParams: s (string), suffix (string)\nReturns: boolean\nReturns true if string ends with suffix"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String String (-> Bool)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |checks-suffix)
@@ -11073,7 +10683,6 @@
               :tags $ #{} :core :unit
         'env-map $ %{} 'CodeEntry (:doc "|返回包含所有环境变量的 Map<String, String>。")
           :code $ quote $ defn env-map () (&env-map)
-          :examples $ []
           :schema $ quote $ Fn
             -> $ Map String String
             :features :io
@@ -11088,7 +10697,6 @@
         'even? $ %{} 'CodeEntry (:doc "|check if number is even?")
           :code $ quote $ defn even? (n)
             &= 0 $ &number:rem n 2
-          :examples $ []
           :schema $ quote $ Fn Number (-> Bool)
         'every? $ %{} 'CodeEntry
           :doc "|Checks whether every element of a collection satisfies a predicate, short-circuiting on the first failure."
@@ -11141,7 +10749,6 @@
           :doc "|Removes values from a collection by repeatedly calling `&exclude` for each provided item."
           :code $ quote $ defn exclude (base & xs)
             reduce xs base $ fn (acc item) (&exclude acc item)
-          :examples $ []
           :schema $ quote $ Fn (Set T) (& T)
             -> $ Set T
             :generics T
@@ -11169,7 +10776,6 @@
           :doc "|Reject a wrapped native async response exactly once."
           :code $ quote $ defn ffi-response:reject (self value)
             &ffi-response-reject (:raw self) value
-          :examples $ []
           :schema $ quote $ Fn FfiResponse T (-> Unit) (:generics T)
           :tags $ #{} :effect :ffi :internal :native-ffi
           :tests $ [] $ %{} 'TestEntry (:name |method-preserves-capability-error)
@@ -11193,7 +10799,6 @@
           :doc "|Resolve a wrapped native async response exactly once."
           :code $ quote $ defn ffi-response:resolve (self value)
             &ffi-response-resolve (:raw self) value
-          :examples $ []
           :schema $ quote $ Fn FfiResponse T (-> Unit) (:generics T)
           :tags $ #{} :effect :ffi :internal :native-ffi
           :tests $ [] $ %{} 'TestEntry (:name |method-preserves-capability-error)
@@ -11219,7 +10824,6 @@
             decode-map-as
               &ffi-task-cancel $ :raw self
               , 'Unit
-          :examples $ []
           :schema $ quote $ Fn FfiTask (-> Unit)
           :tags $ #{} :effect :ffi :internal :native-ffi
           :tests $ []
@@ -11266,7 +10870,6 @@
             decode-map-as
               &ffi-task-cancel (:raw self) reason
               , 'Unit
-          :examples $ []
           :schema $ quote $ Fn FfiTask T (-> Unit) (:generics T)
           :tags $ #{} :effect :ffi :internal :native-ffi
           :tests $ []
@@ -11543,7 +11146,6 @@
                 match (f key value)
                   (:keep next-key next-value) (&map:assoc acc next-key next-value)
                   (:drop) acc
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             Fn K V
               -> $ MapEntryDecision R S
@@ -11616,11 +11218,10 @@
                 filter-map-kv (&{})
                   fn (_k _v) (raise |empty-map-callback-must-not-run)
               :tags $ #{} :core :unit
-        'filter-not $ %{} 'CodeEntry (:doc |)
+        'filter-not $ %{} 'CodeEntry
           :code $ quote $ defn filter-not (xs f)
             filter xs $ defn %filter-not (x)
               not $ f x
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T (-> Bool) (:features :pass)
             -> $ List T
@@ -11842,7 +11443,6 @@
         'floor $ %{} 'CodeEntry
           :doc "|公开的向下舍入函数。floor n 接收 Number，返回不大于 n 的最大整数值，返回类型仍为 Number；不执行整数 refinement 转换。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number (-> Number)
           :tags $ #{} :builtin
           :tests $ []
@@ -12337,7 +11937,6 @@
         'foldl $ %{} 'CodeEntry
           :doc "|internal function for left fold\nSyntax: (foldl list initial reducer)\nParams: list (list), initial (any), reducer (function)\nReturns: any\nFolds list from left with reducer function and initial value"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) U
             Fn U T (-> U) (:features :pass)
             -> U
@@ -12472,7 +12071,6 @@
         'format-cirru $ %{} 'CodeEntry
           :doc "|将由字符串与嵌套 List 组成的 Cirru 程序树格式化为文本。语法：format-cirru data [inline?]，返回 String；可选 Bool 默认 false，true 使用 inline 布局。省略与 false 保持相同输出，和 format-cirru-edn 的默认 true 不同。无效树或非 Bool 参数被拒绝；native 与 JS 支持，WASM/WASI 明确 unsupported。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List CirruNode) Bool (-> String)
           :tags $ #{} :builtin :internal :non-static-core
           :tests $ [] $ %{} 'TestEntry (:name |formats-nested-lines)
@@ -12502,7 +12100,6 @@
         'format-cirru-edn $ %{} 'CodeEntry
           :doc "|Serialize supported Calcit data into Cirru EDN text. Syntax: format-cirru-edn data [inline?]. The optional Bool defaults to true; native and JS honor false for expanded container layout. Scalar roots use do regardless of layout. WASM rejects unsupported container modes explicitly."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T Bool (-> String) (:generics T)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -12522,10 +12119,46 @@
                 assert= "|do |hello" $ trim $ format-cirru-edn |hello false
                 assert= "|do 42" $ trim $ format-cirru-edn 42 false
               :tags $ #{} :parse-boundary :unit :wasm
+        'format-cirru-edn-as $ %{} 'CodeEntry
+          :doc "|把满足目标闭合类型的 Calcit 值一步序列化为无 % 转储前缀的静态标准单行 Cirru EDN String，与 try-parse-cirru-edn-as 形成可往返（round-trip）的强类型 EDN 编解码对。结构体编码为 {} tag-keyed Map（Option :none 字段自动省略，Option :some x 字段直写 x），Option :none 编码为 nil、Option :some x 编码为 x，零载荷枚举编码为 :variant、带载荷枚举编码为 (:: :variant p0 ...)，Buffer 编码为紧凑单叶子 (buf cafe01)，EdnValue 按纯 EDN 子树直接写出。编译期检查值类型匹配与可无歧义编码的闭合 shape，拒绝 Dynamic、Unit、FfiResource、Ref、Option Nil 及同形状碰撞的 Union。语法：format-cirru-edn-as value TypeExpr。"
+          :code $ quote $ def format-cirru-edn-as &runtime-implementation
+          :examples $ []
+            quote $ format-cirru-edn-as ([] 1 2) (List Number)
+            quote $ format-cirru-edn-as (Result :ok 42) (Result Number String)
+          :schema $ quote $ Fn T Syntax (-> String) (:generics T)
+          :tags $ #{} :builtin :data :syntax
+          :tests $ [] $ %{} 'TestEntry (:name |format-and-roundtrip-contract)
+            :code $ quote $ do
+              assert-type
+                format-cirru-edn-as ([] 1 2) (List Number)
+                , String
+              assert= "|[] 1 2" $ format-cirru-edn-as ([] 1 2) (List Number)
+              assert= "|do :wire" $ format-cirru-edn-as :wire Tag
+              assert= "|{} (:kind :wire)" $ format-cirru-edn-as (RuntimeMapMeta :kind :wire) RuntimeMapMeta
+              assert= "|:: :ok |done" $ format-cirru-edn-as (Result :ok |done) (Result String Number)
+              assert= "|do nil" $ format-cirru-edn-as None $ Option String
+              assert= "|do |ok" $ format-cirru-edn-as (Some |ok) (Option String)
+              assert= "|buf cafe01" $ format-cirru-edn-as (&buffer 0xca 0xfe 0x01) Buffer
+              let
+                  sparse $ RuntimeMapResponse :code 204 :message None :body
+                    {} $ :kind :edn
+                    , :meta None
+                  full $ RuntimeMapResponse :code 200 :message (Some |ok) :body
+                    {} $ :kind :edn
+                    , :meta $ Some (RuntimeMapMeta :kind :wire)
+                  w-sparse $ format-cirru-edn-as sparse $ RuntimeMapResponse (Map Tag Tag)
+                  w-full $ format-cirru-edn-as full $ RuntimeMapResponse (Map Tag Tag)
+                assert= false $ .includes? w-sparse |%{}
+                assert= false $ .includes? w-sparse |%::
+                assert= false $ .includes? w-sparse |:message
+                assert= (Result :ok sparse)
+                  try-parse-cirru-edn-as w-sparse $ RuntimeMapResponse $ Map Tag Tag
+                assert= (Result :ok full)
+                  try-parse-cirru-edn-as w-full $ RuntimeMapResponse $ Map Tag Tag
+            :tags $ #{} :core :unit
         'format-cirru-one-liner $ %{} 'CodeEntry
           :doc "|internal function for formatting Cirru as one-liner\nSyntax: (format-cirru-one-liner data)\nParams: data (list)\nReturns: string\nFormats nested list structure into Cirru one-liner syntax text"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List CirruNode) (-> String)
           :tags $ #{} :builtin :internal :non-static-core
           :tests $ []
@@ -12571,13 +12204,11 @@
         'format-to-cirru $ %{} 'CodeEntry
           :doc "|internal function for formatting to Cirru syntax\nSyntax: (format-to-cirru value)\nParams: value (any)\nReturns: string in Cirru format\nConverts Calcit data structures to Cirru-style string representation"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T (-> String) (:generics T)
           :tags $ #{} :builtin :internal :non-static-core
         'format-to-lisp $ %{} 'CodeEntry
           :doc "|把代码/CirruQuote 值格式化为 Lisp 表达式文本；列表输出括号表达式，例如 ([] 1 |a) 格式化为 (1 |a)。用于源码或错误展示，不保证是可反解的数据序列化；与保留 Calcit 值构造形态的 to-lispy-string 不等价。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T (-> String) (:generics T)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -12665,7 +12296,7 @@
                 assert= "|({} (:value \"|中文/\\u{1f600}\"))" $ str $ {} (:value "|中文/😀")
                 println $ {} $ |keep |owner/repo
               :tags $ #{} :core :format-boundary :unit
-        'frequencies $ %{} 'CodeEntry (:doc |)
+        'frequencies $ %{} 'CodeEntry
           :code $ quote $ defn frequencies (xs0)
             assert "|expects a list for frequencies" $ list? xs0
             loop
@@ -12677,7 +12308,6 @@
                     update acc x0 $ fn (n) (&+ n 1)
                     &map:assoc acc x0 1
                   , xss
-          :examples $ []
           :schema $ quote $ Fn (List T)
             -> $ Map T Number
             :generics T
@@ -12703,7 +12333,6 @@
           :doc "|递归创建 FsPath 指向的目录并返回 Result<Unit,String>；WASI 只访问 host 显式授予的 preopen。"
           :code $ quote $ defn fs-path:create-dir-all (self)
             &fs-create-dir-all Result (:value self) "|fs-path:create-dir-all failed"
-          :examples $ []
           :schema $ quote $ Fn FsPath
             -> $ Result Unit String
             :features :io
@@ -12712,14 +12341,12 @@
           :doc "|检查 FsPath 指向的路径是否存在；WASI 只访问 host 显式授予的 preopen。"
           :code $ quote $ defn fs-path:exists? (self)
             &fs-exists? $ :value self
-          :examples $ []
           :schema $ quote $ Fn FsPath (-> Bool) (:features :io)
           :tags $ #{} :file :internal :io :wasi
         'fs-path:read-bytes $ %{} 'CodeEntry
           :doc "|读取 FsPath 指向的原始字节并返回 Result<Buffer,String>；WASI 只访问 host 显式授予的 preopen。"
           :code $ quote $ defn fs-path:read-bytes (self)
             &fs-read-bytes Result (:value self) "|fs-path:read-bytes failed"
-          :examples $ []
           :schema $ quote $ Fn FsPath
             -> $ Result Buffer String
             :features :io
@@ -12728,7 +12355,6 @@
           :doc "|枚举 FsPath 的即时子项，并以确定顺序返回 Result<List<FsPath>,String>。"
           :code $ quote $ defn fs-path:read-dir (self)
             &fs-read-dir Result FsPath (:value self) "|fs-path:read-dir failed"
-          :examples $ []
           :schema $ quote $ Fn FsPath
             -> $ Result (List FsPath) String
           :tags $ #{} :file :internal :io :wasi
@@ -12736,7 +12362,6 @@
           :doc "|读取 FsPath 指向的 UTF-8 文本并返回 Result<String,String>；WASI 只访问 host 显式授予的 preopen。"
           :code $ quote $ defn fs-path:read-text (self)
             &fs-read-text Result (:value self) "|fs-path:read-text failed"
-          :examples $ []
           :schema $ quote $ Fn FsPath
             -> $ Result String String
           :tags $ #{} :file :internal :io :wasi
@@ -12744,7 +12369,6 @@
           :doc "|删除 FsPath 指向的文件并返回 Result<Unit,String>；WASI 只访问 host 显式授予的 preopen。"
           :code $ quote $ defn fs-path:remove-file (self)
             &fs-remove-file Result (:value self) "|fs-path:remove-file failed"
-          :examples $ []
           :schema $ quote $ Fn FsPath
             -> $ Result Unit String
             :features :io
@@ -12753,21 +12377,18 @@
           :doc "|把 FsPath 重命名为目标 FsPath 并返回 Result<Unit,String>；WASI 只访问 host 显式授予的 preopen。"
           :code $ quote $ defn fs-path:rename (self target)
             &fs-rename Result (:value self) (:value target) "|fs-path:rename failed"
-          :examples $ []
           :schema $ quote $ Fn FsPath FsPath
             -> $ Result Unit String
             :features :io
           :tags $ #{} :file :internal :io :wasi
         'fs-path:to-string $ %{} 'CodeEntry (:doc "|Return the stored UTF-8 path string.")
           :code $ quote $ defn fs-path:to-string (self) (:value self)
-          :examples $ []
           :schema $ quote $ Fn FsPath (-> String)
           :tags $ #{} :internal :wasi
         'fs-path:walk-dir $ %{} 'CodeEntry
           :doc "|Recursively list descendants as Result<List<FsPath>,String>."
           :code $ quote $ defn fs-path:walk-dir (self)
             &fs-read-dir Result FsPath (:value self) "|fs-path:walk-dir failed" true
-          :examples $ []
           :schema $ quote $ Fn FsPath
             -> $ Result (List FsPath) String
           :tags $ #{} :file :internal :io :wasi
@@ -12879,13 +12500,11 @@
         'generate-id! $ %{} 'CodeEntry
           :doc "|Generate a unique identifier string.\nSyntax: (generate-id!), (generate-id! size), or (generate-id! size charset)\nParams: size (optional non-negative integer), charset (optional non-empty string)\nReturns: unique string ID"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number String (-> String)
           :tags $ #{} :builtin :internal :io
         'gensym $ %{} 'CodeEntry
           :doc "|internal syntax for generating unique symbols\nSyntax: (gensym) or (gensym prefix)\nParams: prefix (string, optional)\nReturns: unique symbol\nGenerates a unique symbol for macro hygiene"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (& String) (-> Symbol)
           :tags $ #{} :builtin :internal :macro :syntax
         'get $ %{} 'CodeEntry
@@ -12987,7 +12606,6 @@
               :tags $ #{} :core :unit
         'get-args $ %{} 'CodeEntry (:doc "|读取宿主进程传入的完整参数列表，包含第 0 项。")
           :code $ quote $ defn get-args () (&get-args)
-          :examples $ []
           :schema $ quote $ Fn
             -> $ List String
             :features :env :io
@@ -12999,7 +12617,6 @@
         'get-char-code $ %{} 'CodeEntry
           :doc "|internal function for getting character code\nSyntax: (get-char-code char)\nParams: char (string, single character)\nReturns: number\nReturns Unicode code point of character"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> Number)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -13061,7 +12678,6 @@
                       option:unwrap-or (get acc key) ([])
                       , x0
                     , xss
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T (-> K) (:features :pass)
             -> $ Map K $ List T
@@ -13113,7 +12729,6 @@
         'identical? $ %{} 'CodeEntry
           :doc "|internal function for identity comparison\nSyntax: (identical? a b)\nParams: a (any), b (any)\nReturns: boolean\nReturns true if two values are identical (same reference), not just equal. Nil, booleans, numbers, strings and tags compare by value (NaN is not identical to itself); lists, maps, sets, structs, enum values (including Option) and refs compare by reference, so separately constructed equal values are not identical"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T U (-> Bool) (:generics T U)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -13188,9 +12803,8 @@
                     assert= false $ identical? value nil
                   (:none) (raise |missing-key)
               :tags $ #{} :core :unit
-        'identity $ %{} 'CodeEntry (:doc |)
+        'identity $ %{} 'CodeEntry
           :code $ quote $ defn identity (x) x
-          :examples $ []
           :schema $ quote $ Fn T (-> T) (:generics T)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-generic-schema-for-local-binding)
             :code $ quote $ let
@@ -13466,7 +13080,7 @@
           :examples $ [] $ quote (; include-text |assets/greeting.txt)
           :schema $ quote $ Fn String (-> String)
           :tags $ #{} :builtin :syntax
-        'includes? $ %{} 'CodeEntry (:doc |)
+        'includes? $ %{} 'CodeEntry
           :code $ quote $ defn includes? (x k)
             if (list? x)
               loop
@@ -13479,7 +13093,6 @@
                 &let
                   result $ .includes? x k
                   if (bool? result) result $ raise "|includes? expected a Bool from the receiver .includes? method"
-          :examples $ []
           :schema $ quote $ Fn T T::Member (-> Bool) (:generics T)
             :where $ T Searchable
           :tests $ []
@@ -13649,7 +13262,6 @@
                     append $ &list:nth ys 0
                   rest xs
                   rest ys
-          :examples $ []
           :schema $ quote $ Fn (List T) (List T)
             -> $ List T
             :generics T
@@ -13666,10 +13278,9 @@
               assert= ([] nil 1 2 nil)
                 interleave ([] nil 2) ([] 1 nil)
             :tags $ #{} :core :unit
-        'intersection $ %{} 'CodeEntry (:doc |)
+        'intersection $ %{} 'CodeEntry
           :code $ quote $ defn intersection (base & xs)
             reduce xs base $ fn (acc item) (&set:intersection acc item)
-          :examples $ []
           :schema $ quote $ Fn (Set T)
             & $ Set T
             -> $ Set T
@@ -13703,7 +13314,6 @@
                     if beginning? acc $ append acc separator
                     , x0
                   , xss false
-          :examples $ []
           :schema $ quote $ Fn (List T) T
             -> $ List T
             :generics T
@@ -13726,7 +13336,6 @@
         'is-spreading-mark? $ %{} 'CodeEntry
           :doc "|internal function for detecting syntax &\nSyntax: (is-spreading-mark? value)\nParams: value (any)\nReturns: boolean\nReturns true if value is the spreading mark symbol &"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T)
           :tags $ #{} :builtin :internal :macro
         'join-string $ %{} 'CodeEntry
@@ -13765,7 +13374,6 @@
         'js-callable $ %{} 'CodeEntry
           :doc "|Checked JavaScript callable boundary from a JsObject host value to a JsCallable handle inside a `:js-ffi` adapter. Validates `typeof f === \"function\"` at runtime without weakening `js-cast`, preserving the underlying JS function reference for typed external-object trait methods."
           :code $ quote $ defn js-callable (f) (&js-callable:check f)
-          :examples $ []
           :schema $ quote $ Fn JsObject (-> JsCallable) (:features :js-ffi)
           :tags $ #{} :interop :js-ffi
         'js-nullish->option $ %{} 'CodeEntry
@@ -13790,7 +13398,7 @@
             quote $ assert= true $ js-nullish? &unit
           :schema $ quote $ Fn (JsNullish T) (-> Bool) (:generics T) (:features :js-ffi)
           :tags $ #{} :interop :js-ffi
-        'js-object $ %{} 'CodeEntry (:doc |)
+        'js-object $ %{} 'CodeEntry
           :code $ quote $ defmacro js-object (& xs)
             if
               not $ and (list? xs) (internal/&iter-list-every? xs list?)
@@ -13802,7 +13410,6 @@
             &let
               ys $ &list:concat & xs
               quasiquote $ calcit.js/&js-object ~@ys
-          :examples $ []
           :schema $ quote $ Macro (& SyntaxList)
             -> $ Expr JsObject
             :features :js-ffi
@@ -13820,14 +13427,12 @@
           :doc "|Checked JavaScript string boundary from a statically known String to a JsString view inside a `:js-ffi` adapter. Validates a JS string primitive at runtime without relaxing `js-cast`."
           :code $ quote $ defn js-string (s)
             JsString :value $ &js-str:check s
-          :examples $ []
           :schema $ quote $ Fn String (-> JsString) (:features :js-ffi)
           :tags $ #{} :interop :js-ffi
         'js-string:char-code-at $ %{} 'CodeEntry
           :doc "|Internal JsString method implementation for JS String.prototype.charCodeAt(index), returning Option :some with a UTF-16 code unit (0..=65535) for a valid non-negative integer index within UTF-16 length, or Option :none when the string is empty or the index is out of bounds, negative, or non-integer. Public callers should use `.char-code-at` on `(js-string s)`."
           :code $ quote $ defn js-string:char-code-at (self idx)
             &js-str:char-code-at (:value self) idx
-          :examples $ []
           :schema $ quote $ Fn JsString Number
             -> $ Option Number
             :features :js-ffi
@@ -13836,14 +13441,12 @@
           :doc "|Internal JsString method implementation for JS String.prototype.replace(pattern, replacement) preserving single-match string semantics. Public callers should use `.replace` on `(js-string s)`."
           :code $ quote $ defn js-string:replace (self pattern replacement)
             &js-str:replace (:value self) pattern replacement
-          :examples $ []
           :schema $ quote $ Fn JsString String String (-> String) (:features :js-ffi)
           :tags $ #{} :internal :interop :js-ffi
         'js-string:replace-regex $ %{} 'CodeEntry
           :doc "|Internal JsString method implementation for JS String.prototype.replace(regex, callback). Public callers should use `.replace-regex` on `(js-string s)`."
           :code $ quote $ defn js-string:replace-regex (self regex callback)
             &js-str:replace-regex (:value self) regex callback
-          :examples $ []
           :schema $ quote $ Fn JsString JsObject
             Fn String $ -> String
             -> String
@@ -13853,21 +13456,18 @@
           :doc "|Internal JsString method implementation for JS String.prototype.toLowerCase(). Public callers should use `.to-lower-case` on `(js-string s)`."
           :code $ quote $ defn js-string:to-lower-case (self)
             &js-str:to-lower-case $ :value self
-          :examples $ []
           :schema $ quote $ Fn JsString (-> String) (:features :js-ffi)
           :tags $ #{} :internal :interop :js-ffi
         'js-string:to-upper-case $ %{} 'CodeEntry
           :doc "|Internal JsString method implementation for JS String.prototype.toUpperCase(). Public callers should use `.to-upper-case` on `(js-string s)`."
           :code $ quote $ defn js-string:to-upper-case (self)
             &js-str:to-upper-case $ :value self
-          :examples $ []
           :schema $ quote $ Fn JsString (-> String) (:features :js-ffi)
           :tags $ #{} :internal :interop :js-ffi
         'js-value:as-array $ %{} 'CodeEntry
           :doc "|Non-throwing JavaScript array narrower on `JsValue`: returns `Some` (as `JsObject`) when `Array.isArray(v)`, or `None` otherwise."
           :code $ quote $ defn js-value:as-array (v)
             raise "|js-value:as-array is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
-          :examples $ []
           :schema $ quote $ Fn JsValue
             -> $ Option JsObject
             :features :js-ffi
@@ -13876,7 +13476,6 @@
           :doc "|Non-throwing JavaScript boolean narrower on `JsValue`: returns `Some` when `typeof v === \"boolean\"`, or `None` otherwise."
           :code $ quote $ defn js-value:as-bool (v)
             raise "|js-value:as-bool is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
-          :examples $ []
           :schema $ quote $ Fn JsValue
             -> $ Option Bool
             :features :js-ffi
@@ -13885,7 +13484,6 @@
           :doc "|Non-throwing JavaScript byte view narrower on `JsValue`: returns `Some` (as `Buffer`) for `Uint8Array` and Node `Buffer` instances, or `None` otherwise."
           :code $ quote $ defn js-value:as-buffer (v)
             raise "|js-value:as-buffer is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
-          :examples $ []
           :schema $ quote $ Fn JsValue
             -> $ Option Buffer
             :features :js-ffi
@@ -13894,7 +13492,6 @@
           :doc "|Non-throwing JavaScript function narrower on `JsValue`: returns `Some` (as `JsCallable`) when `typeof v === \"function\"`, or `None` otherwise."
           :code $ quote $ defn js-value:as-callable (v)
             raise "|js-value:as-callable is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
-          :examples $ []
           :schema $ quote $ Fn JsValue
             -> $ Option JsCallable
             :features :js-ffi
@@ -13903,7 +13500,6 @@
           :doc "|Non-throwing JavaScript finite number narrower on `JsValue`: returns `Some` when `typeof v === \"number\" && Number.isFinite(v)`, or `None` for `NaN`, `Infinity`, `-Infinity`, and non-numbers."
           :code $ quote $ defn js-value:as-number (v)
             raise "|js-value:as-number is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
-          :examples $ []
           :schema $ quote $ Fn JsValue
             -> $ Option Number
             :features :js-ffi
@@ -13912,7 +13508,6 @@
           :doc "|Non-throwing JavaScript host object narrower on `JsValue`: returns `Some` for non-null JavaScript host objects while rejecting primitives, arrays, `Map`/`Set`, `Uint8Array`/`Buffer`, and Calcit runtime structures so it composes directly with `try-js-cast`."
           :code $ quote $ defn js-value:as-object (v)
             raise "|js-value:as-object is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
-          :examples $ []
           :schema $ quote $ Fn JsValue
             -> $ Option JsObject
             :features :js-ffi
@@ -13921,7 +13516,6 @@
           :doc "|Non-throwing JavaScript string narrower on `JsValue`: returns `Some` when `typeof v === \"string\"`, or `None` otherwise."
           :code $ quote $ defn js-value:as-string (v)
             raise "|js-value:as-string is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
-          :examples $ []
           :schema $ quote $ Fn JsValue
             -> $ Option String
             :features :js-ffi
@@ -13930,14 +13524,12 @@
           :doc "|Wrap a boundary value as an opaque `JsValue` inside a `:js-ffi` adapter without introducing `Dynamic` or runtime reflection predicates."
           :code $ quote $ defn js-value:from (x)
             raise "|js-value:from is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
-          :examples $ []
           :schema $ quote $ Fn T (-> JsValue) (:generics T) (:features :js-ffi)
           :tags $ #{} :interop :js-ffi
         'js-value:nullish? $ %{} 'CodeEntry
           :doc "|Return `true` when an opaque `JsValue` is JavaScript `null` or `undefined`, and `false` otherwise."
           :code $ quote $ defn js-value:nullish? (v)
             raise "|js-value:nullish? is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
-          :examples $ []
           :schema $ quote $ Fn JsValue (-> Bool) (:features :js-ffi)
           :tags $ #{} :interop :js-ffi
         'json-pretty $ %{} 'CodeEntry
@@ -14004,7 +13596,6 @@
         'keys $ %{} 'CodeEntry
           :doc "|Returns Set<K> for Map<K,V>. User code should prefer `.keys`; a statically known Map receiver lowers directly to internal `&map:keys`."
           :code $ quote $ defn keys (x) (&map:keys x)
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             -> $ Set K
             :generics K V
@@ -14718,27 +14309,23 @@
                     recur $ dec x
               assert= 6 $ deref state
             :tags $ #{} :core :count-contract :unit
-        'macro? $ %{} 'CodeEntry (:doc |)
+        'macro? $ %{} 'CodeEntry
           :code $ quote $ defn macro? (x)
             &= (&type-of x) :macro
-          :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T)
         'macroexpand $ %{} 'CodeEntry
           :doc "|internal syntax for expanding macros until recursive calls are resolved\nSyntax: (macroexpand expr)\nParams: expr (macro call)\nReturns: fully expanded code\nExpands macros recursively until no more macro calls remain"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :macro :meta :syntax
         'macroexpand-1 $ %{} 'CodeEntry
           :doc "|internal syntax for expanding macro just once for debugging\nSyntax: (macroexpand-1 expr)\nParams: expr (macro call)\nReturns: one-level expanded code\nExpands macro only one level for debugging purposes"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :macro :meta :syntax
         'macroexpand-all $ %{} 'CodeEntry
           :doc "|internal syntax for expanding macro until macros inside are resolved\nSyntax: (macroexpand-all expr)\nParams: expr (code with macros)\nReturns: fully expanded code\nExpands all macros including nested ones"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :macro :meta :syntax
         'map $ %{} 'CodeEntry
@@ -14793,7 +14380,6 @@
           :doc "|将 Map<K,V> 转为 List<MapEntry<K,V>>，保留 key/value 类型；需要类型化排序时使用它，旧 &map:to-list 保持原语义。"
           :code $ quote $ defn map-entries (xs)
             map-list-kv xs $ fn (key value) (MapEntry :key key :value value)
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             -> $ List $ MapEntry K V
             :generics K V
@@ -14925,7 +14511,6 @@
               fn (acc key value)
                 fn-type $ Fn (List U) K V $ -> (List U)
                 append acc $ f key value
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             Fn K V (-> U) (:features :pass)
             -> $ List U
@@ -15167,7 +14752,6 @@
           :doc "|对 List 的每个元素调用回调，并按原顺序把回调返回的 List 展平一层。公开方法优先使用 `.flat-map`；前缀 `mapcat` 暂保留兼容，旧 List 方法 `.bind` 已在 0.29.0 删除。"
           :code $ quote $ defn mapcat (xs f)
             &list:concat & $ map xs f
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T
               -> $ List U
@@ -15197,7 +14781,7 @@
                 assert= ([])
                   ([]) .flat-map $ fn (x) ([] x)
               :tags $ #{} :core :unit
-        'max $ %{} 'CodeEntry (:doc |)
+        'max $ %{} 'CodeEntry
           :code $ quote $ defn max (xs)
             &let
               items $ if (list? xs) xs $ if (set? xs) (&set:to-list xs) (raise "|max expected a list or set")
@@ -15211,7 +14795,6 @@
                     (:some current)
                       Some $ if (&> x current) x current
                   raise "|expected a Number item"
-          :examples $ []
           :schema $ quote $ Fn T
             -> $ Option Number
             :generics T
@@ -15333,7 +14916,7 @@
                 {} (:b 3) (:c 4)
                 , m2
             :tags $ #{} :core :unit
-        'min $ %{} 'CodeEntry (:doc |)
+        'min $ %{} 'CodeEntry
           :code $ quote $ defn min (xs)
             &let
               items $ if (list? xs) xs $ if (set? xs) (&set:to-list xs) (raise "|min expected a list or set")
@@ -15347,7 +14930,6 @@
                     (:some current)
                       Some $ if (&< x current) x current
                   raise "|expected a Number item"
-          :examples $ []
           :schema $ quote $ Fn T
             -> $ Option Number
             :generics T
@@ -15358,7 +14940,6 @@
         'monotonic-time-ms $ %{} 'CodeEntry
           :doc "|返回单调时钟的毫秒读数；仅同一次运行中的读数差可用于计算经过时间。JS、native 与 WASI Preview 1 可用；WASI 0.3 command 尚不支持时钟。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (-> Number)
           :tags $ #{} :builtin :internal :io :time :wasi
           :tests $ [] $ %{} 'TestEntry (:name |keeps-monotonic-milliseconds)
@@ -15438,7 +15019,6 @@
         'not $ %{} 'CodeEntry
           :doc "|Logical negation of a Bool value.\nSyntax: (not value)\nParams: value (Bool)\nReturns: Bool\nRaises a type error for non-Bool inputs; use `nil?` to test nil."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Bool (-> Bool)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -15484,9 +15064,8 @@
               assert= true $ not= |a |b
               assert= false $ not= :same :same
             :tags $ #{} :core :unit
-        'noted $ %{} 'CodeEntry (:doc |)
+        'noted $ %{} 'CodeEntry
           :code $ quote $ defmacro noted (_doc v) v
-          :examples $ []
           :schema $ quote $ Macro Syntax (Expr T)
             -> $ Expr T
             :generics T
@@ -15529,7 +15108,6 @@
             if (&number:fits? value :float32)
               Result :ok $ assert-type value Float32
               Result :err $ str "|number->float32 cannot represent " value
-          :examples $ []
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result Float32 String
           :tags $ #{} :conversion :numeric
@@ -15570,7 +15148,6 @@
             if (&number:fits? value :float64)
               Result :ok $ assert-type value Float64
               Result :err $ str "|number->float64 cannot represent " value
-          :examples $ []
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result Float64 String
           :tags $ #{} :conversion :numeric
@@ -15585,7 +15162,6 @@
             if (&number:fits? value :int16)
               Result :ok $ assert-type value Int16
               Result :err $ str "|number->int16 cannot represent " value
-          :examples $ []
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result Int16 String
           :tags $ #{} :conversion :numeric
@@ -15601,7 +15177,6 @@
             if (&number:fits? value :int32)
               Result :ok $ assert-type value Int32
               Result :err $ str "|number->int32 cannot represent " value
-          :examples $ []
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result Int32 String
           :tags $ #{} :conversion :numeric
@@ -15648,7 +15223,6 @@
             if (&number:fits? value :int64)
               Result :ok $ assert-type value Int64
               Result :err $ str "|number->int64 cannot represent " value
-          :examples $ []
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result Int64 String
           :tags $ #{} :conversion :numeric
@@ -15687,7 +15261,6 @@
             if (&number:fits? value :int8)
               Result :ok $ assert-type value Int8
               Result :err $ str "|number->int8 cannot represent " value
-          :examples $ []
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result Int8 String
           :tags $ #{} :conversion :numeric
@@ -15708,7 +15281,6 @@
             if (&number:fits? value :uint16)
               Result :ok $ assert-type value UInt16
               Result :err $ str "|number->uint16 cannot represent " value
-          :examples $ []
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result UInt16 String
           :tags $ #{} :conversion :numeric
@@ -15724,7 +15296,6 @@
             if (&number:fits? value :uint32)
               Result :ok $ assert-type value UInt32
               Result :err $ str "|number->uint32 cannot represent " value
-          :examples $ []
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result UInt32 String
           :tags $ #{} :conversion :numeric
@@ -15764,7 +15335,6 @@
             if (&number:fits? value :uint64)
               Result :ok $ assert-type value UInt64
               Result :err $ str "|number->uint64 cannot represent " value
-          :examples $ []
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result UInt64 String
           :tags $ #{} :conversion :numeric
@@ -15800,7 +15370,6 @@
             if (&number:fits? value :uint8)
               Result :ok $ assert-type value UInt8
               Result :err $ str "|number->uint8 cannot represent " value
-          :examples $ []
           :schema $ quote $ Fn Number
             -> $ calcit.core/Result UInt8 String
           :tags $ #{} :conversion :numeric
@@ -16085,7 +15654,6 @@
               (:some value)
                 Some $ f value
               (:none) None
-          :examples $ []
           :schema $ quote $ Fn (Option T)
             Fn T (-> U) (:features :pass)
             -> $ Option U
@@ -16443,7 +16011,6 @@
         'parse-cirru $ %{} 'CodeEntry
           :doc "|internal function for parsing Cirru\nSyntax: (parse-cirru text)\nParams: text (string)\nReturns: list\nParses Cirru syntax text into nested list structure"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> CirruQuote)
           :tags $ #{} :builtin :dynamic :internal
           :tests $ [] $ %{} 'TestEntry (:name |returns-cirru-quote-tree)
@@ -16454,7 +16021,6 @@
         'parse-cirru-list $ %{} 'CodeEntry
           :doc "|internal function for parsing Cirru list\nSyntax: (parse-cirru-list text)\nParams: text (string)\nReturns: list\nParses Cirru text as a list of expressions"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String
             -> $ List CirruNode
           :tags $ #{} :builtin :dynamic :internal
@@ -16575,7 +16141,6 @@
         'pow $ %{} 'CodeEntry
           :doc "|公开的指数函数。pow base exponent 接收两个 Number，返回 base 的 exponent 次幂；保留原有非有限数语义。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
           :tags $ #{} :builtin
           :tests $ []
@@ -16597,7 +16162,6 @@
         'prepend $ %{} 'CodeEntry
           :doc "|internal function for prepending to list\nSyntax: (prepend list element)\nParams: list (list), element (any)\nReturns: list\nReturns new list with element added at beginning"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T) T
             -> $ List T
             :generics T
@@ -16629,13 +16193,11 @@
         'quit! $ %{} 'CodeEntry
           :doc "|以指定状态码终止宿主进程。语法：(quit! exit-code)。exit-code 必须是 0..255 的整数；函数不会返回。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number (-> Unit)
           :tags $ #{} :builtin :control :internal
         'quote $ %{} 'CodeEntry
           :doc "|internal syntax for turning code into quoted data\nSyntax: (quote expr)\nParams: expr (any code)\nReturns: quoted data structure\nPrevents evaluation and returns code as data"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Syntax (-> T) (:generics T)
           :tags $ #{} :builtin :internal :macro :syntax
           :tests $ []
@@ -16698,7 +16260,6 @@
         'raise $ %{} 'CodeEntry
           :doc "|抛出异常，控制流不会从该调用返回。通常传入一个错误消息字符串。Native 会把实参拼成错误消息，JS 将第二个实参放入错误的 data 字段，WASM/WASI 在求值后触发 trap。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn M D (-> Never) (:generics M D)
           :tags $ #{} :builtin :control :internal
           :tests $ [] $ %{} 'TestEntry (:name |keeps-live-branch-type)
@@ -16711,7 +16272,6 @@
         'range $ %{} 'CodeEntry
           :doc "|internal function for creating number ranges\nSyntax: (range start end) or (range end)\nParams: start (number, optional), end (number)\nReturns: list\nCreates list of numbers from start to end (exclusive)"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number Number Number
             -> $ List Number
           :tags $ #{} :builtin :internal
@@ -16752,7 +16312,6 @@
         'read-dir $ %{} 'CodeEntry
           :doc "|List paths inside a directory.\nSyntax: (read-dir path recursive?)\nParams: path (string), recursive? (optional boolean, defaults to false)\nReturns: sorted list of path strings"
           :code $ quote &read-dir
-          :examples $ []
           :schema $ quote $ Fn String Bool
             -> $ List String
           :tags $ #{} :builtin :file :internal :io :wasi
@@ -16771,7 +16330,6 @@
         'read-file $ %{} 'CodeEntry
           :doc "|internal function for reading files\nSyntax: (read-file filepath)\nParams: filepath (string)\nReturns: string content or error\nReads file content as string, throws error if file not found"
           :code $ quote &read-file
-          :examples $ []
           :schema $ quote $ Fn String (-> String)
           :tags $ #{} :builtin :file :internal :io :wasi
           :tests $ []
@@ -16786,7 +16344,6 @@
         'read-stdin-line $ %{} 'CodeEntry
           :doc "|从 stdin 同步读取单行文本，剥离尾部 \\n 或 \\r\\n；遇到 EOF 返回 Option :none。"
           :code $ quote $ defn read-stdin-line () (&read-stdin-line)
-          :examples $ []
           :schema $ quote $ Fn
             -> $ Option String
             :features :io
@@ -16795,14 +16352,12 @@
           :doc "|同步读取 stdin 至 EOF，最多 4 MiB，严格 UTF-8；返回 Result<String,String>。失败或超限可能已消费部分输入，不保证可重试。Node 需 read_stdin 字节注入；browser 返回 unsupported；WASI 需 --boundary component。"
           :code $ quote $ defn read-stdin-text ()
             &read-stdin-text Result "|read-stdin-text failed: host read error, invalid UTF-8, or input exceeds 4 MiB"
-          :examples $ []
           :schema $ quote $ Fn
             -> $ Result String String
           :tags $ #{} :core :io :wasi
         'recur $ %{} 'CodeEntry
           :doc "|internal function for tail recursion\nSyntax: (recur args...)\nParams: args (any, variable number)\nReturns: recur structure for tail call optimization\nEnables tail call optimization by marking recursive calls\nNotes: recur must be called directly in tail position of the enclosing function or loop body; tail position flows through if branches, the last form of let/do, match branch bodies and the try body. Other uses fail the check, and an escaping recur value is a runtime error."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (& Syntax) (-> Never)
           :tags $ #{} :builtin :internal :syntax
           :tests $ []
@@ -16880,17 +16435,15 @@
           :tags $ #{} :builtin :dynamic :internal :state
         'register-calcit-builtin-impls $ %{} 'CodeEntry (:doc "|注册 JavaScript 后端内建方法实现。Native 入口返回 Unit。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn JsObject (-> Unit)
           :tags $ #{} :builtin :dynamic :effect :internal
-        'repeat $ %{} 'CodeEntry (:doc |)
+        'repeat $ %{} 'CodeEntry
           :code $ quote $ defn repeat (x n0)
             loop
                 acc $ []
                 n n0
               fn-type $ Fn (List T) Number $ -> (List T)
               if (&<= n 0) acc $ recur (append acc x) (&- n 1)
-          :examples $ []
           :schema $ quote $ Fn T Number
             -> $ List T
             :generics T
@@ -17149,7 +16702,6 @@
               (:ok value)
                 Result :ok $ f value
               (:err err) (Result :err err)
-          :examples $ []
           :schema $ quote $ Fn (Result T E)
             Fn T (-> U) (:features :pass)
             -> $ Result U E
@@ -17403,7 +16955,6 @@
         'round $ %{} 'CodeEntry
           :doc "|公开的舍入函数。round n 接收并返回 Number，沿用既有的最近整数及中点舍入规则；不执行整数 refinement 转换。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number (-> Number)
           :tags $ #{} :builtin
           :tests $ []
@@ -17502,7 +17053,6 @@
               and (integer? size) (>= size 0) (<= size 65536)
               &secure-random-bytes Result size "|secure-random-bytes failed"
               Result :err "|secure-random-bytes expected an integer byte count in 0..65536"
-          :examples $ []
           :schema $ quote $ Fn Number
             -> $ Result Buffer String
           :tags $ #{} :crypto :io :wasi
@@ -17529,7 +17079,6 @@
                 match (&map:get m k)
                   (:some value) (&map:assoc acc k value)
                   (:none) acc
-          :examples $ []
           :schema $ quote $ Fn (Map K V) (List K)
             -> $ Map K V
             :generics K V
@@ -17558,7 +17107,6 @@
         'sin $ %{} 'CodeEntry
           :doc "|公开的正弦函数。sin n 接收以弧度表示的 Number，返回 Number；保留原有非有限数语义。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number (-> Number)
           :tags $ #{} :builtin
           :tests $ [] $ %{} 'TestEntry (:name |evaluates-zero-and-quarter-turn)
@@ -17637,7 +17185,6 @@
         'sort $ %{} 'CodeEntry
           :doc "|internal function for sorting lists\nSyntax: (sort list) or (sort list comparator)\nParams: list (list), comparator (function, optional)\nReturns: list\nReturns sorted list using natural order or custom comparator"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T T (-> Number) (:features :pass)
             -> $ List T
@@ -17693,7 +17240,6 @@
         'split $ %{} 'CodeEntry
           :doc "|internal function for splitting strings\nSyntax: (split s delimiter)\nParams: s (string), delimiter (string)\nReturns: list of strings\nSplits string by delimiter into list of substrings; empty pieces are dropped, so an empty string yields an empty list. An empty delimiter splits into characters."
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String String
             -> $ List String
           :tags $ #{} :builtin :internal
@@ -17716,7 +17262,6 @@
         'split-lines $ %{} 'CodeEntry
           :doc "|internal function for splitting lines\nSyntax: (split-lines s)\nParams: s (string)\nReturns: list of strings\nSplits string by newlines into list of lines"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String
             -> $ List String
           :tags $ #{} :builtin :internal
@@ -17777,7 +17322,6 @@
         'sqrt $ %{} 'CodeEntry
           :doc "|公开的平方根函数。sqrt n 接收 Number 并返回 Number；保留负数及非有限数的原有语义，不返回 Result 或整数 refinement。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Number (-> Number)
           :tags $ #{} :builtin
           :tests $ [] $ %{} 'TestEntry (:name |finds-square-root)
@@ -17786,7 +17330,6 @@
         'starts-with? $ %{} 'CodeEntry
           :doc "|internal function for checking string prefix\nSyntax: (starts-with? s prefix)\nParams: s (string), prefix (string)\nReturns: boolean\nReturns true if string starts with prefix"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String String (-> Bool)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -17803,19 +17346,19 @@
               :tags $ #{} :core :unit
         'stdin-tty? $ %{} 'CodeEntry (:doc "|返回 stdin 是否连接到交互式终端 (TTY)。")
           :code $ quote $ defn stdin-tty? () (&stdin-tty?)
-          :examples $ []
           :schema $ quote $ Fn (-> Bool) (:features :io)
           :tags $ #{} :core :io :wasi
           :tests $ [] $ %{} 'TestEntry (:name |returns-bool)
-            :code $ quote $ assert= true $ bool? (stdin-tty?)
+            :code $ quote $ assert= true
+              bool? $ stdin-tty?
             :tags $ #{} :core :env :unit
         'stdout-tty? $ %{} 'CodeEntry (:doc "|返回 stdout 是否连接到交互式终端 (TTY)。")
           :code $ quote $ defn stdout-tty? () (&stdout-tty?)
-          :examples $ []
           :schema $ quote $ Fn (-> Bool) (:features :io)
           :tags $ #{} :core :io :wasi
           :tests $ [] $ %{} 'TestEntry (:name |returns-bool)
-            :code $ quote $ assert= true $ bool? (stdout-tty?)
+            :code $ quote $ assert= true
+              bool? $ stdout-tty?
             :tags $ #{} :core :env :unit
         'str $ %{} 'CodeEntry (:doc "|converts values to string and concatenates them")
           :code $ quote $ defn str (x0 & xs)
@@ -18108,7 +17651,6 @@
                   quasiquote $ &let (~v# ~value)
                     &assert-then "|expected struct value to match" (&struct? ~v#) (&struct-match-internal ~v# ~@body)
                 quasiquote $ &assert-then "|expected struct value to match" (&struct? ~value) (&struct-match-internal ~value ~@body)
-          :examples $ []
           :schema $ quote $ Macro (Expr A) (& SyntaxList)
             -> $ Expr T
             :generics A T
@@ -18179,7 +17721,6 @@
               raise $ str-spaced "|struct-with expects a list of pairs (each with exactly two elements), got:" pairs
             ; "|call &struct:with"
             quasiquote $ &struct:with ~struct_value $ ~@ (&list:concat & pairs)
-          :examples $ []
           :schema $ quote $ Macro (Expr Struct) (& SyntaxList)
             -> $ Expr Struct
           :tags $ #{} :macro
@@ -18331,7 +17872,6 @@
         'syntax? $ %{} 'CodeEntry (:doc "|detecting syntax element")
           :code $ quote $ defn syntax? (x)
             &= (&type-of x) :syntax
-          :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T)
         'tag? $ %{} 'CodeEntry (:doc "|Check if a value is a tag (keyword)")
           :code $ quote &runtime-implementation
@@ -18358,14 +17898,13 @@
             :code $ quote $ assert= ([] 0 1 2 3)
               take (range 10) 4
             :tags $ #{} :core :unit
-        'take-last $ %{} 'CodeEntry (:doc |)
+        'take-last $ %{} 'CodeEntry
           :code $ quote $ defn take-last (xs n)
             if
               >= n $ &list:count xs
               , xs $ slice xs
                 - (&list:count xs) n
                 Some $ &list:count xs
-          :examples $ []
           :schema $ quote $ Fn (List T) Number
             -> $ List T
             :generics T
@@ -18429,7 +17968,6 @@
             or (symbol? x) (tag? x)
               = (&type-of x) :method
               = (&type-of x) :fn
-          :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T)
         'to-js-dict $ %{} 'CodeEntry
           :doc "|Compile-time typed JavaScript plain-object dictionary encoder inside a `:js-ffi` adapter. Accepts a closed nominal `defstruct` and emits monomorphic inline JS object construction with kebab-case -> camelCase keys, omitting `Option` fields on `:none`, converting `List<U>` to native JS `Array`, passing `defexternal`/`JsObject`/`JsCallable` through zero-copy, and invoking `.to-js-scalar` on `JsDictScalar` implementors. Rejects `Dynamic`, `Fn`, `Map`, `Set`, and non-`JsDictScalar` enums at compile time. Syntax: (to-js-dict value). Unavailable on Native, WASM/WASI, and `--static-core`."
@@ -18440,7 +17978,6 @@
         'to-lispy-string $ %{} 'CodeEntry
           :doc "|输出 Calcit 值的诊断表示，列表保留 [] 构造形态，例如 ([] 1 |a) 显示为 ([] 1 |a)。它不是源码 Lisp 格式化、Cirru EDN 序列化或 ToString 标量转换；不要与 format-to-lisp 自动互换。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn T (-> String) (:generics T)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |distinguishes-display-from-lisp-format)
@@ -18453,7 +17990,6 @@
         'to-pairs $ %{} 'CodeEntry
           :doc "|把 Map 转为无序的 Set，每个条目是 `Tuple K V`：运行时是包含键和值的两个元素的 List，类型上分别保留键和值的类型。与 Map.to-list 不同，外层是 Set。可通过 .to-pairs 调用，再用集合方法操作；返回值不是 Enum。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             -> $ Set $ Tuple K V
             :generics K V
@@ -18475,7 +18011,6 @@
         'to-string $ %{} 'CodeEntry
           :doc "|将实现 ToString 的值转换为文本。标量转换不等同于 Show 的用户展示或 Debug 的诊断表示；没有实现的集合、名义值与开放 Dynamic 不能直接调用。"
           :code $ quote $ defn to-string (value) (.to-string value)
-          :examples $ []
           :schema $ quote $ Fn T (-> String) (:generics T)
             :where $ T ToString
           :tests $ []
@@ -18569,7 +18104,6 @@
         'to-symbol $ %{} 'CodeEntry
           :doc "|将 String 转为 Symbol；严格类型调用只接受 String，成功返回 Symbol。旧 turn-symbol 留作内部兼容入口。"
           :code $ quote $ defn to-symbol (source) (turn-symbol source)
-          :examples $ []
           :schema $ quote $ Fn String (-> Symbol)
           :tests $ [] $ %{} 'TestEntry (:name |converts-string-to-symbol)
             :code $ quote $ do
@@ -18598,13 +18132,11 @@
             :tags $ #{} :core :unit
         'todo! $ %{} 'CodeEntry (:doc "|标记尚未实现的代码。可省略说明或提供字符串，执行时总是失败，预处理会报告 E_TODO。")
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> Never)
           :tags $ #{} :builtin :control :internal
         'trim $ %{} 'CodeEntry
           :doc "|internal function for trimming strings\nSyntax: (trim s)\nParams: s (string)\nReturns: string\nRemoves whitespace from beginning and end of string"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String String (-> String)
           :tags $ #{} :builtin :internal
           :tests $ []
@@ -19017,6 +18549,7 @@
                   edn-resp $ try-parse-cirru-edn-as "|%{} :RuntimeMapResponse (:code 201) (:message (%:: :Option :none)) (:body ({} (1 |num) (:tags (#{} :a nil)))) (:meta (%:: :Option :some (%{} :RuntimeMapMeta (:kind :wire))))" $ RuntimeMapResponse EdnValue
                   bad-resp $ try-parse-cirru-edn-as "|%{} :RuntimeMapResponse (:code |oops) (:message (%:: :Option :none)) (:body nil) (:meta (%:: :Option :none))" $ RuntimeMapResponse EdnValue
                   plain-map-resp $ try-parse-cirru-edn-as "|{} (:code 200) (:body nil)" $ RuntimeMapResponse EdnValue
+                  extra-map-resp $ try-parse-cirru-edn-as "|{} (:code 200) (:body nil) (:extra 1)" $ RuntimeMapResponse EdnValue
                 assert-type tag-resp $ Result
                   RuntimeMapResponse $ Map Tag Tag
                   , String
@@ -19054,9 +18587,14 @@
                     assert= true $ or (.includes? msg |$.code) (.includes? msg "|struct type or fields")
                   (:ok _) (raise "|expected invalid code to fail")
                 match plain-map-resp
-                  (:err msg)
-                    assert= true $ or (.includes? msg "|expected struct :RuntimeMapResponse") (.includes? msg "|struct type or fields")
-                  (:ok _) (raise "|expected plain map to be rejected for struct")
+                  (:ok resp)
+                    do
+                      assert= 200 $ :code resp
+                      assert= None $ :message resp
+                      assert= (EdnValue :nil) (:body resp)
+                      assert= None $ :meta resp
+                  (:err msg) (raise msg)
+                assert= true $ .err? extra-map-resp
               :tags $ #{} :core :unit
         'try-parse-cirru-list $ %{} 'CodeEntry
           :doc "|Parse a Cirru expression list as Result<List,String>; errors are returned instead of raised. Prefer the .parse-cirru-list String method in user code."
@@ -19322,7 +18860,6 @@
         'turn-symbol $ %{} 'CodeEntry
           :doc "|内部 String → Symbol 转换。严格类型调用只接受 String，成功返回 Symbol；不支持的输入会报错。native 运行时仍接受 Tag/Symbol 作为历史兼容，但这不是静态类型契约；新代码不应依赖该隐式转换。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> Symbol)
           :tags $ #{} :builtin :dynamic :internal
           :tests $ [] $ %{} 'TestEntry (:name |returns-typed-symbol-from-string)
@@ -19357,7 +18894,6 @@
         'unix-time-ms $ %{} 'CodeEntry
           :doc "|返回 Unix epoch 以来的系统时间，单位为毫秒。JS 使用 Date.now()；native 与 WASI Preview 1 也可用。系统时钟可能被宿主校准，不保证单调递增；早于 epoch 时失败。WASI 0.3 command 与 core WASM 尚不支持时钟。"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn (-> Number)
           :tags $ #{} :builtin :internal :io :time :wasi
           :tests $ [] $ %{} 'TestEntry (:name |reports-nonnegative-epoch-milliseconds)
@@ -19369,7 +18905,6 @@
         'unreachable! $ %{} 'CodeEntry
           :doc "|标记按程序逻辑不可到达的分支。可省略说明，也可传入一个 String。执行到这里会报错，消息包含调用位置。返回类型为 Never。"
           :code $ quote $ def unreachable! &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String (-> Never)
           :tags $ #{} :builtin :control
           :tests $ [] $ %{} 'TestEntry (:name |preserves-live-branch-type)
@@ -19386,16 +18921,14 @@
         'unsafe-coerce $ %{} 'CodeEntry
           :doc "|Explicitly attach a type annotation without a runtime validation.\nSyntax: (unsafe-coerce value type-expr)\nParams: value (any), type-expr (type annotation)\nReturns: value unchanged\nUse only at trusted FFI boundaries so downstream code can be statically checked. The declared type is not validated at runtime."
           :code $ quote $ def unsafe-coerce &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn A Syntax (-> T) (:generics A T)
           :tags $ #{} :builtin :dynamic :internal :meta :syntax
-        'unselect-keys $ %{} 'CodeEntry (:doc |)
+        'unselect-keys $ %{} 'CodeEntry
           :code $ quote $ defn unselect-keys (m xs)
             assert "|expected map for unselecting" $ map? m
             foldl xs m $ defn %unselect-keys (acc k)
               fn-type $ Fn (Map K V) K $ -> (Map K V)
               &map:dissoc acc k
-          :examples $ []
           :schema $ quote $ Fn (Map K V) (List K)
             -> $ Map K V
             :generics K V
@@ -19571,7 +19104,6 @@
               and (integer? milliseconds) (>= milliseconds 0) (<= milliseconds 4294967295)
               &wait-ms Result milliseconds "|wait-ms failed"
               Result :err "|wait-ms expected an integer millisecond duration in 0..4294967295"
-          :examples $ []
           :schema $ quote $ Fn Number
             -> $ Result Unit String
           :tags $ #{} :io :time :wasi
@@ -19650,7 +19182,6 @@
                 fn () $ Option :none
                 fn (~x)
                   Option :some $ do $ ~@ body
-          :examples $ []
           :schema $ quote $ Macro SyntaxList (& Syntax)
             -> $ Expr $ Option T
             :generics T
@@ -19681,7 +19212,7 @@
                 assert= &unit $ when-not true (reset! effects 9) (raise |unselected)
                 assert= 1 $ deref effects
               :tags $ #{} :core :unit
-        'with-cpu-time $ %{} 'CodeEntry (:doc |)
+        'with-cpu-time $ %{} 'CodeEntry
           :code $ quote $ defmacro with-cpu-time (x)
             let
                 started $ gensym |started
@@ -19697,7 +19228,6 @@
                       , 3
                     , |ms
                 ~ v
-          :examples $ []
           :schema $ quote $ Macro (Expr T)
             -> $ Expr T
             :generics T
@@ -19722,7 +19252,6 @@
         'write-file $ %{} 'CodeEntry
           :doc "|internal function for writing files\nSyntax: (write-file filepath content)\nParams: filepath (string), content (string)\nReturns: &unit or error\nWrites string content to file"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn String String (-> Unit)
           :tags $ #{} :builtin :file :internal :io :wasi
         'zip $ %{} 'CodeEntry
@@ -19814,7 +19343,7 @@
                   zip-with ([] 1) ([])
                     fn (a b) (&+ a b)
               :tags $ #{} :core :unit
-        'zipmap $ %{} 'CodeEntry (:doc |)
+        'zipmap $ %{} 'CodeEntry
           :code $ quote $ defn zipmap (xs0 ys0)
             loop
                 acc $ {}
@@ -19828,7 +19357,6 @@
                   &map:assoc acc (&list:nth xs 0) (&list:nth ys 0)
                   rest xs
                   rest ys
-          :examples $ []
           :schema $ quote $ Fn (List K) (List V)
             -> $ Map K V
             :generics K V
@@ -19862,14 +19390,13 @@
                 assert= (&{})
                   zipmap ([]) ([])
               :tags $ #{} :core :lexical-binder :unit
-        '{,} $ %{} 'CodeEntry (:doc |)
+        '{,} $ %{} 'CodeEntry
           :code $ quote $ defmacro {,} (& body)
             &let
               xs $ &list:filter body $ defn &{,} (x)
                 fn-type $ Fn Syntax $ -> Bool
                 not $ &= x ',
               quasiquote $ &{} ~@xs
-          :examples $ []
           :schema $ quote $ Macro (& Syntax)
             -> $ Expr $ Map K V
             :generics K V
@@ -19895,13 +19422,11 @@
         '~ $ %{} 'CodeEntry
           :doc "|internal syntax for interpolating value in macro\nSyntax: (~ expr) inside quasiquote\nParams: expr (expression to evaluate)\nReturns: evaluated expression\nUnquotes expression inside quasiquote"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :macro :syntax
         '~@ $ %{} 'CodeEntry
           :doc "|internal syntax for spreading interpolate value in macro\nSyntax: (~@ list-expr) inside quasiquote\nParams: list-expr (expression that evaluates to list)\nReturns: spliced list elements\nUnquotes and splices list elements inside quasiquote"
           :code $ quote &runtime-implementation
-          :examples $ []
           :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :macro :syntax
       :ns $ %{} 'NsEntry (:doc "|built-in function and macros in `calcit.core`")
@@ -19912,35 +19437,29 @@
         '&core-add-list-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Add on list")
           :code $ quote $ def &core-add-list-impl
             &impl::new :&core-add-list-impl $ :: :add &list:concat
-          :examples $ []
           :schema $ quote Impl
         '&core-add-number-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Add on number")
           :code $ quote $ def &core-add-number-impl
             &impl::new :&core-add-number-impl $ :: :add &+
-          :examples $ []
           :schema $ quote Impl
         '&core-add-string-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Add on string")
           :code $ quote $ def &core-add-string-impl
             &impl::new :&core-add-string-impl $ :: :add &str:concat
-          :examples $ []
           :schema $ quote Impl
         '&core-compare-impl $ %{} 'CodeEntry
           :doc "|Core trait impl for Compare on comparable scalars"
           :code $ quote $ def &core-compare-impl
             &impl::new :&core-compare-impl $ :: :compare &compare
-          :examples $ []
           :schema $ quote Impl
-        '&core-compare-number-impl $ %{} 'CodeEntry (:doc |)
+        '&core-compare-number-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-compare-number-impl
             &impl::new :&core-compare-number-impl $ :: :compare &compare
-          :examples $ []
           :schema $ quote Impl
-        '&core-compare-string-impl $ %{} 'CodeEntry (:doc |)
+        '&core-compare-string-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-compare-string-impl
             &impl::new :&core-compare-string-impl $ :: :compare &str:compare
-          :examples $ []
           :schema $ quote Impl
-        '&core-contains-enum-impl $ %{} 'CodeEntry (:doc |)
+        '&core-contains-enum-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-contains-enum-impl
             &impl::new :&core-contains-enum-impl $ :: :contains? $ fn (x k)
               fn-type $ Fn T K (-> Bool) (:generics T K)
@@ -19949,124 +19468,100 @@
                   &< k $ &enum:count x
                   , false
                 raise "|Enum .contains? expected a Number index"
-          :examples $ []
           :schema $ quote Impl
-        '&core-contains-field-struct-impl $ %{} 'CodeEntry (:doc |)
+        '&core-contains-field-struct-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-contains-field-struct-impl
             &impl::new :&core-contains-field-struct-impl $ :: :contains-field? contains-field?
-          :examples $ []
           :schema $ quote Impl
-        '&core-contains-index-enum-impl $ %{} 'CodeEntry (:doc |)
+        '&core-contains-index-enum-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-contains-index-enum-impl
             &impl::new :&core-contains-index-enum-impl $ :: :contains-index? $ fn (value index)
               fn-type $ Fn T Number (-> Bool) (:generics T)
               and (integer? index) (&>= index 0)
                 &< index $ &enum:count value
-          :examples $ []
           :schema $ quote Impl
-        '&core-contains-struct-impl $ %{} 'CodeEntry (:doc |)
+        '&core-contains-struct-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-contains-struct-impl
             &impl::new :&core-contains-struct-impl $ :: :contains? &struct:contains?
-          :examples $ []
           :schema $ quote Impl
-        '&core-countable-buffer-impl $ %{} 'CodeEntry (:doc |)
+        '&core-countable-buffer-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-countable-buffer-impl
             &impl::new :&core-countable-buffer-impl $ :: :count &buffer:count
-          :examples $ []
           :schema $ quote Impl
-        '&core-countable-enum-impl $ %{} 'CodeEntry (:doc |)
+        '&core-countable-enum-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-countable-enum-impl
             &impl::new :&core-countable-enum-impl $ :: :count &enum:count
-          :examples $ []
           :schema $ quote Impl
-        '&core-countable-list-impl $ %{} 'CodeEntry (:doc |)
+        '&core-countable-list-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-countable-list-impl
             &impl::new :&core-countable-list-impl $ :: :count &list:count
-          :examples $ []
           :schema $ quote Impl
-        '&core-countable-map-impl $ %{} 'CodeEntry (:doc |)
+        '&core-countable-map-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-countable-map-impl
             &impl::new :&core-countable-map-impl $ :: :count &map:count
-          :examples $ []
           :schema $ quote Impl
-        '&core-countable-set-impl $ %{} 'CodeEntry (:doc |)
+        '&core-countable-set-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-countable-set-impl
             &impl::new :&core-countable-set-impl $ :: :count &set:count
-          :examples $ []
           :schema $ quote Impl
-        '&core-countable-string-impl $ %{} 'CodeEntry (:doc |)
+        '&core-countable-string-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-countable-string-impl
             &impl::new :&core-countable-string-impl $ :: :count &str:count
-          :examples $ []
           :schema $ quote Impl
-        '&core-countable-struct-impl $ %{} 'CodeEntry (:doc |)
+        '&core-countable-struct-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-countable-struct-impl
             &impl::new :&core-countable-struct-impl $ :: :count &struct:count
-          :examples $ []
           :schema $ quote Impl
         '&core-debug-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Debug")
           :code $ quote $ def &core-debug-impl
             &impl::new :&core-debug-impl $ :: :debug &core-debug-value
-          :examples $ []
           :schema $ quote Impl
-        '&core-debug-value $ %{} 'CodeEntry (:doc |)
+        '&core-debug-value $ %{} 'CodeEntry
           :code $ quote $ defn &core-debug-value (value) (&str value)
-          :examples $ []
           :schema $ quote $ Fn T (-> String) (:generics T)
         '&core-eq-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Eq")
           :code $ quote $ def &core-eq-impl
             &impl::new :&core-eq-impl $ :: :eq? &=
-          :examples $ []
           :schema $ quote Impl
         '&core-hash-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Hash")
           :code $ quote $ def &core-hash-impl
             &impl::new :&core-hash-impl $ :: :hash &hash
-          :examples $ []
           :schema $ quote Impl
         '&core-len-buffer-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Len on buffer")
           :code $ quote $ def &core-len-buffer-impl
             &impl::new :&core-len-buffer-impl $ :: :len &buffer:count
-          :examples $ []
           :schema $ quote Impl
         '&core-len-list-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Len on list")
           :code $ quote $ def &core-len-list-impl
             &impl::new :&core-len-list-impl $ :: :len &list:count
-          :examples $ []
           :schema $ quote Impl
         '&core-len-map-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Len on map")
           :code $ quote $ def &core-len-map-impl
             &impl::new :&core-len-map-impl $ :: :len &map:count
-          :examples $ []
           :schema $ quote Impl
         '&core-len-set-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Len on set")
           :code $ quote $ def &core-len-set-impl
             &impl::new :&core-len-set-impl $ :: :len &set:count
-          :examples $ []
           :schema $ quote Impl
         '&core-len-string-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Len on string")
           :code $ quote $ def &core-len-string-impl
             &impl::new :&core-len-string-impl $ :: :len &str:count
-          :examples $ []
           :schema $ quote Impl
         '&core-mappable-list-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Mappable on list")
           :code $ quote $ def &core-mappable-list-impl
             &impl::new :&core-mappable-list-impl $ :: :map &list:map
-          :examples $ []
           :schema $ quote Impl
         '&core-mappable-map-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Mappable on map")
           :code $ quote $ def &core-mappable-map-impl
             &impl::new :&core-mappable-map-impl $ :: :map &map:map
-          :examples $ []
           :schema $ quote Impl
-        '&core-mappable-set-impl $ %{} 'CodeEntry (:doc |)
+        '&core-mappable-set-impl $ %{} 'CodeEntry
           :code $ quote $ def &core-mappable-set-impl
             &impl::new :&core-mappable-set-impl $ :: :map &set:map
-          :examples $ []
           :schema $ quote Impl
         '&core-multiply-number-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Multiply on number")
           :code $ quote $ def &core-multiply-number-impl
             &impl::new :&core-multiply-number-impl $ :: :multiply &*
-          :examples $ []
           :schema $ quote Impl
         '&iter-list-any? $ %{} 'CodeEntry
           :doc "|Built-in Iterable .any? implementation for list."
@@ -20077,7 +19572,6 @@
                 if (bool? matched)
                   if matched (&fold-step :stop true) (&fold-step :continue acc)
                   raise "|any? predicate must return Bool"
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T (-> Bool) (:features :pass)
             -> Bool
@@ -20089,7 +19583,6 @@
             do
               foldl xs &unit $ defn %each (_acc x) (f x) &unit
               , &unit
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T (-> R) (:features :pass)
             -> Unit
@@ -20104,7 +19597,6 @@
                 if (bool? matched)
                   if matched (&fold-step :continue acc) (&fold-step :stop false)
                   raise "|every? predicate must return Bool"
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T (-> Bool) (:features :pass)
             -> Bool
@@ -20118,7 +19610,6 @@
                 if (bool? matched)
                   if matched (&fold-step :stop true) (&fold-step :continue acc)
                   raise "|any? predicate must return Bool"
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             Fn (Tuple K V) (-> Bool) (:features :pass)
             -> Bool
@@ -20129,7 +19620,6 @@
             do
               foldl xs &unit $ defn %each (_acc x) (f x) &unit
               , &unit
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             Fn (Tuple K V) (-> R) (:features :pass)
             -> Unit
@@ -20144,7 +19634,6 @@
                 if (bool? matched)
                   if matched (&fold-step :continue acc) (&fold-step :stop false)
                   raise "|every? predicate must return Bool"
-          :examples $ []
           :schema $ quote $ Fn (Map K V)
             Fn (Tuple K V) (-> Bool) (:features :pass)
             -> Bool
@@ -20158,7 +19647,6 @@
                 if (bool? matched)
                   if matched (&fold-step :stop true) (&fold-step :continue acc)
                   raise "|any? predicate must return Bool"
-          :examples $ []
           :schema $ quote $ Fn (Set T)
             Fn T (-> Bool) (:features :pass)
             -> Bool
@@ -20169,7 +19657,6 @@
             do
               foldl xs &unit $ defn %each (_acc x) (f x) &unit
               , &unit
-          :examples $ []
           :schema $ quote $ Fn (Set T)
             Fn T (-> R) (:features :pass)
             -> Unit
@@ -20184,7 +19671,6 @@
                 if (bool? matched)
                   if matched (&fold-step :continue acc) (&fold-step :stop false)
                   raise "|every? predicate must return Bool"
-          :examples $ []
           :schema $ quote $ Fn (Set T)
             Fn T (-> Bool) (:features :pass)
             -> Bool
@@ -20198,7 +19684,6 @@
                 &< i $ &list:count xs
               Some $ &list:nth xs i
               , None
-          :examples $ []
           :schema $ quote $ Fn (List T) Number
             -> $ Option T
             :generics T
@@ -20207,7 +19692,6 @@
           :doc "|Safe last character lookup for String returning Option<String>."
           :code $ quote $ defn &seq-str-last (s)
             if (&str:empty? s) None $ &str:nth s $ &- (&str:count s) 1
-          :examples $ []
           :schema $ quote $ Fn String
             -> $ Option String
           :tags $ #{} :internal
@@ -20219,26 +19703,23 @@
                 &< i $ &str:count s
               &str:nth s i
               , None
-          :examples $ []
           :schema $ quote $ Fn String Number
             -> $ Option String
           :tags $ #{} :internal
-        '&slice-list $ %{} 'CodeEntry (:doc |)
+        '&slice-list $ %{} 'CodeEntry
           :code $ quote $ defn &slice-list (xs start end)
             match end
               (:some end) (&list:slice xs start end)
               (:none) (&list:slice xs start)
-          :examples $ []
           :schema $ quote $ Fn (List T) Number (Option Number)
             -> $ List T
             :generics T
           :tags $ #{} :internal
-        '&slice-string $ %{} 'CodeEntry (:doc |)
+        '&slice-string $ %{} 'CodeEntry
           :code $ quote $ defn &slice-string (xs start end)
             match end
               (:some end) (&str:slice xs start end)
               (:none) (&str:slice xs start)
-          :examples $ []
           :schema $ quote $ Fn String Number (Option Number) (-> String)
           :tags $ #{} :internal
         '&update-list $ %{} 'CodeEntry
@@ -20247,7 +19728,6 @@
             if (&list:contains? xs index)
               &list:assoc xs index $ f $ &list:nth xs index
               , xs
-          :examples $ []
           :schema $ quote $ Fn (List T) Number
             Fn T (-> T) (:features :pass)
             -> $ List T
@@ -20260,13 +19740,12 @@
               (:some value)
                 &map:assoc m k $ f value
               (:none) m
-          :examples $ []
           :schema $ quote $ Fn (Map K V) K
             Fn V (-> V) (:features :pass)
             -> $ Map K V
             :generics K V
           :tags $ #{} :internal
-        'normalize-trait-type $ %{} 'CodeEntry (:doc |)
+        'normalize-trait-type $ %{} 'CodeEntry
           :code $ quote $ defn normalize-trait-type (t0)
             if
               and (list? t0)
@@ -20299,7 +19778,6 @@
                                   &list:nth t0 4
                                 , t0
               , t0
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> Dynamic) (:open :reflect)
       :ns $ %{} 'NsEntry (:doc "|internal function and macros for `calcit.core`")
         :code $ quote $ ns calcit.internal (:require)

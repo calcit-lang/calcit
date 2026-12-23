@@ -102,12 +102,13 @@ pub(super) fn canonicalize_code_type_syntax(node: &Cirru) -> (Cirru, usize) {
 
 /// Heads whose second argument is a decode or cast target type. `edit format`
 /// migrates these, while loading only reports them as `W_LEGACY_SYNTAX`.
-pub(super) const DECODER_TYPE_HEADS: [&str; 9] = [
+pub(super) const DECODER_TYPE_HEADS: [&str; 10] = [
   "decode-map-as",
   "encode-map-as",
   "try-decode-map-as",
   "parse-cirru-edn-as",
   "try-parse-cirru-edn-as",
+  "format-cirru-edn-as",
   "try-parse-json-as",
   "format-json-as",
   "js-cast",

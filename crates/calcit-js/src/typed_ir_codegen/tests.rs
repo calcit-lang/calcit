@@ -2865,6 +2865,62 @@ fn typed_json_codecs_roundtrip_and_errors_in_js() {
   }
 }
 
+#[test]
+fn typed_js_codegen_schema_directed_format_cirru_edn_as_and_compact_buf_parity() {
+  let snapshot_text = r#"
+{} (:about |) (:package |app.edn) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.edn/main!) (:mode :js) (:reload-fn 'app.edn/main!)
+  :files $ {}
+    |app.edn $ %{} 'FileEntry
+      :defs $ {}
+        'Status $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Status (:idle) (:running Number) (:failed String Number)
+          :examples $ []
+          :schema $ quote EnumDef
+        'Packet $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Packet (:id String) (:status Status) (:note (Option String)) (:payload Buffer)
+          :examples $ []
+          :schema $ quote StructDef
+        'ItemUnion $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion ItemUnion Number Status
+          :examples $ []
+          :schema $ quote UnionDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p1 $ Packet :id |pkt-1 :status (Status :running 3) :note None :payload (&buffer 0xca 0xfe 0x01)
+                p2 $ Packet :id |pkt-2 :status (Status :idle) :note (Some |ok) :payload (&buffer)
+                w1 $ format-cirru-edn-as p1 Packet
+                w2 $ format-cirru-edn-as p2 Packet
+                c1 $ if (= w1 "|{} (:id |pkt-1) (:payload (buf cafe01)) (:status (:: :running 3))") 1 0
+                c2 $ if (= w2 "|{} (:id |pkt-2) (:note |ok) (:payload (buf)) (:status :idle)") 2 0
+                c3 $ if (= (Result :ok p1) (try-parse-cirru-edn-as w1 Packet)) 4 0
+                c4 $ if (= (Result :ok p2) (try-parse-cirru-edn-as w2 Packet)) 8 0
+                c5 $ if (= (Result :ok (&buffer 0xca 0xfe 0x01)) (try-parse-cirru-edn-as "|buf ca fe 01" Buffer)) 16 0
+                c6 $ if (= (Result :ok (&buffer 0xca 0xfe 0x01)) (try-parse-cirru-edn-as "|buf |cafe01" Buffer)) 32 0
+                c7 $ if (= (Result :ok (Status :failed |io 500)) (try-parse-cirru-edn-as "|[] :failed |io 500" Status)) 64 0
+                u1 $ format-cirru-edn-as (Status :idle) ItemUnion
+                u2 $ format-cirru-edn-as (Status :running 9) ItemUnion
+                c8 $ if (and (= u1 "|do :idle") (= (Result :ok (Status :idle)) (try-parse-cirru-edn-as u1 ItemUnion))) 128 0
+                c9 $ if (and (= u2 "|:: :running 9") (= (Result :ok (Status :running 9)) (try-parse-cirru-edn-as u2 ItemUnion))) 256 0
+                c10 $ match (edn:parse "|[] :running 5")
+                  (:ok doc) (if (= (Result :ok (Status :running 5)) (try-decode-map-as doc Status)) 512 0)
+                  (:err _) 0
+                c11 $ if (= "|buf cafe01" (trim (format-cirru-edn (&buffer 0xca 0xfe 0x01)))) 1024 0
+              &+ c1 (&+ c2 (&+ c3 (&+ c4 (&+ c5 (&+ c6 (&+ c7 (&+ c8 (&+ c9 (&+ c10 c11)))))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.edn
+"#;
+  let ir = compile_and_lower_snapshot(snapshot_text, "app.edn", &["Status", "Packet", "ItemUnion", "main!"]);
+  let js = emit_typed_program_to_js(&ir).expect("emit typed static EDN codecs JS");
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+    assert_eq!(stdout, "2047");
+  }
+}
+
 fn run_native_zero_arg_fn(ns: &str, def: &str) -> Calcit {
   let stack = CallStackList::default();
   let val = calcit_core::runner::evaluate_symbol_from_program(def, ns, None, &stack)

@@ -24,6 +24,22 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.78.0（开发中）：面向静态类型的 Schema 驱动 Cirru EDN 改造与 `format-cirru-edn-as`（#3790）
+
+面向静态类型与跨后端（Native / JS / WASM-WASI）一致的数据编解码，将 Cirru EDN 从动态时期的运行时内存转储契约升级为静态 Schema 驱动契约，并在读取侧保持最大化宽读兼容：
+
+- **新增对称的编译期受检写出原语 `format-cirru-edn-as value TypeExpr`**：
+  - 与 `try-parse-cirru-edn-as` 形成三端一致的单行静态 Cirru EDN 往返编解码对（无需经过 `Dynamic` 中转）：`defstruct` 写出为干净的 `{}` tag-keyed Map 并自动省略 `Option :none` 字段，`Option` 写出为 `nil` 或直写内层值，零载荷 `defenum` 写出为 `:variant`、带载荷写出为 `(:: :variant p0 ...)`，`Buffer` 写出为紧凑单叶子 `(buf cafe01)`，`EdnValue` 直接按纯 EDN 子树写出。
+  - 编译期严格校验目标类型可无歧义序列化，对 `Dynamic`、`Unit`、`FfiResource`、`Ref`、`Option Nil` 及同形状碰撞的 `Union` 直接报 `E_CODEC_DERIVE`。
+- **升级静态宽读契约与打通 `EdnValue` → `try-decode-map-as` 枚举解码**：
+  - `try-parse-cirru-edn-as` / `parse-cirru-edn-as` 现同时支持干净静态写法（`{}` 结构体、`nil`/直写/省略 `Option`、`:variant` / `(:: :variant ...)` / `([] :variant ...)` 枚举）与历史名义存档写法（`%{} 'StructName`、`%:: 'EnumName 'variant`，显式写出名义标签时继续校验类型名匹配）。
+  - `edn:parse`（`EdnValue`）与 `json:parse`（`JsonValue`）经 `try-decode-map-as` 解码自定义 `defenum` 时，Native、JS 与 WASM 三端现统一支持 `:variant`（或字符串）与 `([] :variant p0 ...)`。
+- **三端紧凑 `Buffer`（`buf`）默认写出与宽读对齐**：
+  - Native、JS 与 WASM 的 `format-cirru-edn` / `format-cirru-edn-as` 默认输出紧凑单叶子 `(buf cafe01)`（空缓冲为 `(buf)`），读取侧三端均同时宽读 `(buf cafe01)`、`(buf |cafe01)` 与旧多叶子 `(buf ca fe 01)`。
+- **破坏性清理与迁移提示**：
+  - **从静态 typed EDN 编解码中移除可变引用 `Ref`（`(atom ...)`）**：`try-parse-cirru-edn-as` / `parse-cirru-edn-as` / `format-cirru-edn-as` 的目标类型包含 `Ref T` 时，Native 与 JS 现与 WASM 一致在编译期报 `E_CODEC_DERIVE`。新代码请序列化解引用后的纯值类型 `T`，并在加载边界重新用 `atom` 包装；若存量磁盘归档中含有旧 `(atom <value>)` 节点（含嵌套 `Ref` 字段），升级前请先在 `< 0.78` 下读取解引用后重新以纯值 `T` 落盘（或通过一次性迁移脚本剥离归档中的外层 `atom` 包装），再在 `>= 0.78` 中按纯值 `T` 解码。
+  - **纯 `{}` Map 现可按声明字段解码为目标 `defstruct`**：依赖 `try-parse-cirru-edn-as` 拒绝合法字段的纯 `{}` Map 的旧断言需改为校验未知字段、缺失必填字段或错误名义标签 `%{} 'WrongStruct`。
+
 ## 0.77.0：Snapshot 单一事实来源收敛（省略冗余 `:mode` 与自动精简 `:modules`）
 
 `0.76.0` 已在读取侧支持从 `:target` 推导 `:mode`，并支持从同级 `deps.cirru` 自动挂载 `:dependencies`。`0.77.0` 在写入与格式化侧完成收敛，减少 `calcit.cirru` 中的重复元数据：

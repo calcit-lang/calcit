@@ -547,7 +547,7 @@ fn map_option_preserves_nesting_limit_when_trying_nil_payload() {
     ],
   )
   .expect("Option Nil shape");
-  let decoder = MapDecoder { shape: &shape };
+  let decoder = MapDecoder::new(&shape);
   let at_limit = decoder
     .decode_node(0, &Calcit::Nil, "$", MAX_DECODE_DEPTH - 1)
     .expect("inner nil is within the budget");
@@ -817,4 +817,75 @@ fn decodes_plain_and_explicit_edn_into_edn_value_field_and_rejects_non_plain() {
     decode_map(&shape, &Calcit::Map(bad_ref_store)).is_err(),
     "Ref inside EdnValue must be rejected"
   );
+}
+
+#[test]
+fn recursive_union_enum_retries_stay_linear_on_deep_failing_chains() {
+  let make_chain_enum = |name: &str, leaf: &str| {
+    let proto = CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(
+        EdnTag::new(name),
+        vec![EdnTag::new(leaf), EdnTag::new("next")],
+      )),
+      vec![
+        Calcit::List(Arc::new(CalcitList::default())),
+        Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::Nil]))),
+      ],
+    );
+    Arc::new(CalcitEnumDef::from_struct(proto).expect("chain enum"))
+  };
+  let left_def = make_chain_enum("Left", "l_end");
+  let right_def = make_chain_enum("Right", "r_end");
+  let ev_def = edn_value_enum();
+
+  // Node 0: Tree = Left(1) | Right(2), both having `:next -> 0`
+  let shape = DataShapeGraph::from_nodes(
+    0,
+    vec![
+      DataShapeNode::Union {
+        name: Arc::from("Tree"),
+        nominal_path: None,
+        members: vec![1, 2],
+      },
+      DataShapeNode::Enum {
+        nominal: left_def,
+        nominal_path: None,
+        type_args: vec![].into(),
+        variants: vec![(EdnTag::new("l_end"), vec![]), (EdnTag::new("next"), vec![0])],
+      },
+      DataShapeNode::Enum {
+        nominal: right_def,
+        nominal_path: None,
+        type_args: vec![].into(),
+        variants: vec![(EdnTag::new("r_end"), vec![]), (EdnTag::new("next"), vec![0])],
+      },
+    ],
+  )
+  .expect("recursive Tree shape");
+
+  // 80 levels of anonymous `(:: :next ...)` / wire `[:next ...]` ending in `:unknown`:
+  // Without failure memoization this performs > 2^80 recursive attempts; with memoization it completes in microseconds.
+  let mut edn_input = cirru_edn::Edn::tag("unknown");
+  let mut wire_input = make_edn_value(&ev_def, "tag", vec![Calcit::new_str("unknown")]);
+  for _ in 0..80 {
+    edn_input = cirru_edn::Edn::Enum(cirru_edn::EdnEnumView {
+      type_name: None,
+      variant: Arc::from("next"),
+      extra: vec![edn_input],
+    });
+    wire_input = make_edn_value(
+      &ev_def,
+      "list",
+      vec![Calcit::from(vec![
+        make_edn_value(&ev_def, "tag", vec![Calcit::new_str("next")]),
+        wire_input,
+      ])],
+    );
+  }
+
+  let err_edn = decode(&shape, &edn_input).expect_err("deep unknown variant in EDN must fail");
+  assert!(err_edn.message.contains("has no variant :unknown"), "got: {err_edn}");
+
+  let err_wire = decode_map(&shape, &wire_input).expect_err("deep unknown variant in closed wire must fail");
+  assert!(err_wire.message.contains("has no variant :unknown"), "got: {err_wire}");
 }

@@ -719,6 +719,53 @@ try {
     "typed EDN decoding must reject non-Nil input for the Nil node"
   );
 
+  // Mixed defaulted + required defstruct fields must keep `null` sentinel fields required:
+  const mixedDefaultStruct = runtimeA.defstruct(
+    runtimeA.newTag("MixedDefaultProbe"),
+    new runtimeA.CalcitSliceList([runtimeA.newTag("id"), runtimeA.newTag("string")]),
+    new runtimeA.CalcitSliceList([runtimeA.newTag("count"), runtimeA.newTag("number"), 0])
+  );
+  const mixedStructShape = {
+    version: 3,
+    root: 0,
+    fingerprint: "mixed-default-struct",
+    nodes: [
+      { kind: "struct", nominal: mixedDefaultStruct, fields: [["count", 1], ["id", 2]] },
+      { kind: "number" },
+      { kind: "string" },
+    ],
+  };
+  assert.throws(
+    () => runtimeA.parse_cirru_edn_as("{}", mixedStructShape),
+    /missing \[id\]/,
+    "defstruct null default sentinel must not mark required fields as optional"
+  );
+  const filledMixed = runtimeA.parse_cirru_edn_as("{} (:id |abc)", mixedStructShape);
+  assert.equal(runtimeA._$n_struct_$o_get(filledMixed, runtimeA.newTag("id")), "abc");
+  assert.equal(runtimeA._$n_struct_$o_get(filledMixed, runtimeA.newTag("count")), 0);
+
+  // Explicit `%:: 'Wrong 'idle` must fail nominal validation while anonymous `:: :idle` succeeds:
+  const statusEnumDef = runtimeA.defenum(
+    runtimeA.newTag("StatusProbe"),
+    new runtimeA.CalcitSliceList([runtimeA.newTag("idle")])
+  );
+  const statusEnumShape = {
+    version: 3,
+    root: 0,
+    fingerprint: "status-enum-probe",
+    nodes: [{ kind: "enum", nominal: statusEnumDef, variants: [{ tag: "idle", payload: [] }] }],
+  };
+  assert.equal(
+    runtimeA.parse_cirru_edn_as(":: :idle", statusEnumShape).enumPrototype,
+    statusEnumDef,
+    "anonymous :: :idle must decode into StatusProbe"
+  );
+  assert.throws(
+    () => runtimeA.parse_cirru_edn_as("%:: 'Wrong 'idle", statusEnumShape),
+    /expected enum :StatusProbe, got enum :Wrong/,
+    "unresolved explicit %:: enum name must not bypass nominal validation"
+  );
+
   const effectRef = runtimeA.ref(1);
   assert.equal(runtimeA.reset_$x_(effectRef, 2), 2, "reset! must return the written value");
   const validatedEnum = new runtimeA.CalcitEnumDef(

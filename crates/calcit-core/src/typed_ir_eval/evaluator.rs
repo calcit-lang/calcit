@@ -16,8 +16,8 @@ use crate::typed_ir::{
 };
 
 use super::data_shape::{
-  eval_decode_map_as_intrinsic, eval_encode_map_as_intrinsic, eval_format_json_as_intrinsic, eval_parse_cirru_edn_as_intrinsic,
-  eval_parse_json_as_intrinsic,
+  eval_decode_map_as_intrinsic, eval_encode_map_as_intrinsic, eval_format_cirru_edn_as_intrinsic, eval_format_json_as_intrinsic,
+  eval_parse_cirru_edn_as_intrinsic, eval_parse_json_as_intrinsic,
 };
 use super::fallback_lowering::lower_typed_expr_to_calcit_fallback;
 use super::{native_typed_ir_err, native_typed_ir_err_at};
@@ -836,6 +836,7 @@ impl<'a> TypedIrEvaluator<'a> {
             Err(failure) => builtins::core_enum_value("Result", "err", vec![Calcit::Str(failure.msg.into())]),
           };
         }
+        "format-cirru-edn-as" => return eval_format_cirru_edn_as_intrinsic(args, call_stack),
         "format-json-as" => return eval_format_json_as_intrinsic(args, call_stack),
         "decode-map-as" => return eval_decode_map_as_intrinsic(args, call_stack),
         "try-decode-map-as" => {

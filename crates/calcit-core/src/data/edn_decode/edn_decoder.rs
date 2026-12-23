@@ -1,4 +1,5 @@
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cirru_edn::{Edn, EdnEnumView, EdnStructView, EdnTag};
@@ -11,22 +12,48 @@ use super::{EdnDecodeError, MAX_DECODE_DEPTH, is_core_edn_value_enum, make_edn_v
 
 pub(super) struct Decoder<'a> {
   pub(super) shape: &'a DataShapeGraph,
+  /// Operation-local memo of `(node_id, input_ptr) -> (relative_path_suffix, message)`
+  /// so recursive union/enum fallback retries cannot re-traverse a failing subtree exponentially.
+  failed: RefCell<HashMap<(usize, usize), (String, String)>>,
 }
 
-impl Decoder<'_> {
+impl<'a> Decoder<'a> {
+  pub(super) fn new(shape: &'a DataShapeGraph) -> Self {
+    Self {
+      shape,
+      failed: RefCell::new(HashMap::new()),
+    }
+  }
+
   pub(super) fn decode_node(&self, node_id: usize, input: &Edn, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
     if depth > MAX_DECODE_DEPTH {
       return Err(EdnDecodeError::depth_limit(path));
     }
+    let cache_key = (node_id, std::ptr::from_ref(input) as usize);
+    if let Some((rel_suffix, message)) = self.failed.borrow().get(&cache_key) {
+      return Err(EdnDecodeError::at(&format!("{path}{rel_suffix}"), message.clone()));
+    }
+    let result = self.decode_node_uncached(node_id, input, path, depth);
+    if let Err(err) = &result
+      && !err.depth_exceeded
+    {
+      let rel_suffix = err.path.strip_prefix(path).unwrap_or("").to_owned();
+      self.failed.borrow_mut().insert(cache_key, (rel_suffix, err.message.clone()));
+    }
+    result
+  }
+
+  fn decode_node_uncached(&self, node_id: usize, input: &Edn, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
     let Some(node) = self.shape.nodes.get(node_id) else {
       return Err(EdnDecodeError::at(path, format!("invalid data shape node #{node_id}")));
     };
 
     match node {
-      DataShapeNode::Dynamic | DataShapeNode::FfiResource | DataShapeNode::MapOption { .. } => Err(EdnDecodeError::at(
+      DataShapeNode::Dynamic | DataShapeNode::FfiResource => Err(EdnDecodeError::at(
         path,
         "internal decoder error: open runtime-map node is unavailable for Cirru EDN",
       )),
+      DataShapeNode::MapOption { nominal, inner, .. } => self.decode_option(nominal, *inner, input, path, depth),
       DataShapeNode::Nil => match input {
         Edn::Nil => Ok(Calcit::Nil),
         _ => Err(kind_mismatch(path, "nil", input)),
@@ -130,13 +157,22 @@ impl Decoder<'_> {
         _ => Err(kind_mismatch(path, "map", input)),
       },
       DataShapeNode::Union { name, members, .. } => {
-        let mut first_error = None;
-        for member in members {
-          if !self.shape.nodes.get(*member).is_some_and(|node| edn_matches_kind(node, input)) {
-            continue;
+        let mut exact = Vec::new();
+        let mut fallback = Vec::new();
+        for &member in members {
+          if let Some(mnode) = self.shape.nodes.get(member) {
+            if edn_matches_exact_kind(mnode, input) {
+              exact.push(member);
+            } else if edn_matches_fallback_kind(mnode, input) {
+              fallback.push(member);
+            }
           }
-          match self.decode_node(*member, input, path, depth + 1) {
+        }
+        let mut first_error = None;
+        for member in exact.into_iter().chain(fallback) {
+          match self.decode_node(member, input, path, depth + 1) {
             Ok(value) => return Ok(value),
+            Err(error) if error.depth_exceeded => return Err(error),
             Err(error) => {
               first_error.get_or_insert(error);
             }
@@ -151,7 +187,12 @@ impl Decoder<'_> {
         }
         _ => Err(kind_mismatch(path, "atom", input)),
       },
-      DataShapeNode::Struct { nominal, fields, .. } => self.decode_struct(nominal, fields, input, path, depth),
+      DataShapeNode::Struct {
+        nominal,
+        nominal_path,
+        fields,
+        ..
+      } => self.decode_struct(nominal, nominal_path, fields, input, path, depth),
       DataShapeNode::Enum {
         nominal,
         nominal_path,
@@ -161,9 +202,135 @@ impl Decoder<'_> {
     }
   }
 
+  fn inner_enum_has_variant(&self, node_id: usize, variant_name: &str) -> bool {
+    match self.shape.nodes.get(node_id) {
+      Some(DataShapeNode::Ref(inner)) => self.inner_enum_has_variant(*inner, variant_name),
+      Some(DataShapeNode::Enum { variants, .. }) => variants.iter().any(|(v, _)| v.ref_str() == variant_name),
+      Some(DataShapeNode::Union { members, .. }) => members.iter().any(|&m| self.inner_enum_has_variant(m, variant_name)),
+      _ => false,
+    }
+  }
+
+  fn decode_option(
+    &self,
+    nominal: &Arc<CalcitEnumDef>,
+    inner: usize,
+    input: &Edn,
+    path: &str,
+    depth: usize,
+  ) -> Result<Calcit, EdnDecodeError> {
+    if let Edn::Enum(EdnEnumView { variant, type_name, extra }) = input {
+      let is_explicit_option = match type_name.as_deref() {
+        Some(en) => en == "Option" || en == "calcit.core/Option",
+        None => {
+          let v = variant.as_ref();
+          ((v == "none" && extra.is_empty()) || (v == "some" && extra.len() == 1)) && !self.inner_enum_has_variant(inner, v)
+        }
+      };
+      if is_explicit_option {
+        return match (variant.as_ref(), extra.as_slice()) {
+          ("none", []) => Ok(Calcit::Enum(CalcitEnumValue {
+            tag: Arc::new(Calcit::Tag(EdnTag::new("none"))),
+            extra: vec![].into(),
+            sum_type: Some(nominal.clone()),
+          })),
+          ("some", [item]) => {
+            let decoded = self.decode_node(inner, item, path, depth + 1)?;
+            Ok(Calcit::Enum(CalcitEnumValue {
+              tag: Arc::new(Calcit::Tag(EdnTag::new("some"))),
+              extra: vec![decoded].into(),
+              sum_type: Some(nominal.clone()),
+            }))
+          }
+          _ => Err(EdnDecodeError::at(path, "invalid Option value")),
+        };
+      }
+    }
+    if matches!(input, Edn::Nil) {
+      return match self.decode_node(inner, input, path, depth + 1) {
+        Ok(value) => Ok(Calcit::Enum(CalcitEnumValue {
+          tag: Arc::new(Calcit::Tag(EdnTag::new("some"))),
+          extra: vec![value].into(),
+          sum_type: Some(nominal.clone()),
+        })),
+        Err(error) if error.depth_exceeded => Err(error),
+        Err(_) => Ok(Calcit::Enum(CalcitEnumValue {
+          tag: Arc::new(Calcit::Tag(EdnTag::new("none"))),
+          extra: vec![].into(),
+          sum_type: Some(nominal.clone()),
+        })),
+      };
+    }
+    let payload = self.decode_node(inner, input, path, depth + 1)?;
+    Ok(Calcit::Enum(CalcitEnumValue {
+      tag: Arc::new(Calcit::Tag(EdnTag::new("some"))),
+      extra: vec![payload].into(),
+      sum_type: Some(nominal.clone()),
+    }))
+  }
+
+  fn decode_struct_entries<'b>(
+    &self,
+    nominal: &Arc<CalcitStructDef>,
+    fields: &[(EdnTag, usize)],
+    entries: &[(&'b str, &'b Edn)],
+    path: &str,
+    depth: usize,
+  ) -> Result<Calcit, EdnDecodeError> {
+    let expected_names: HashSet<&str> = fields.iter().map(|(field, _)| field.ref_str()).collect();
+    let required_names: HashSet<&str> = fields
+      .iter()
+      .enumerate()
+      .filter_map(|(idx, (field, field_node))| {
+        let is_opt = matches!(self.shape.nodes.get(*field_node), Some(DataShapeNode::MapOption { .. }));
+        (!is_opt && nominal.field_default(idx).is_none()).then_some(field.ref_str())
+      })
+      .collect();
+    let actual_names: HashSet<&str> = entries.iter().map(|(field, _)| *field).collect();
+    if actual_names.len() != entries.len() {
+      let duplicates = sorted_duplicate_names(entries.iter().map(|(field, _)| *field));
+      return Err(EdnDecodeError::at(
+        path,
+        format!("struct :{} has duplicate fields [{}]", nominal.name, duplicates.join(", ")),
+      ));
+    }
+    let missing = sorted_name_diff(&required_names, &actual_names);
+    let unknown = sorted_name_diff(&actual_names, &expected_names);
+    if !missing.is_empty() || !unknown.is_empty() {
+      return Err(EdnDecodeError::at(
+        path,
+        format!(
+          "struct :{} fields mismatch; missing [{}], unknown [{}]",
+          nominal.name,
+          missing.join(", "),
+          unknown.join(", ")
+        ),
+      ));
+    }
+
+    let mut values = Vec::with_capacity(fields.len());
+    for (idx, (field, field_node)) in fields.iter().enumerate() {
+      if let Some((_, raw_value)) = entries.iter().find(|(candidate, _)| *candidate == field.ref_str()) {
+        values.push(self.decode_node(*field_node, raw_value, &format!("{path}.{}", field.ref_str()), depth + 1)?);
+      } else if let Some(DataShapeNode::MapOption { nominal: opt_nom, .. }) = self.shape.nodes.get(*field_node) {
+        values.push(Calcit::Enum(CalcitEnumValue {
+          tag: Arc::new(Calcit::Tag(EdnTag::new("none"))),
+          extra: vec![].into(),
+          sum_type: Some(opt_nom.clone()),
+        }));
+      } else if let Some(default_val) = nominal.field_default(idx) {
+        values.push(default_val.clone());
+      } else {
+        unreachable!("required struct fields were checked");
+      }
+    }
+    Ok(Calcit::Struct(CalcitStructValue::from_values(nominal.clone(), values)))
+  }
+
   fn decode_struct(
     &self,
     nominal: &Arc<CalcitStructDef>,
+    nominal_path: &Option<(Arc<str>, Arc<str>)>,
     fields: &[(EdnTag, usize)],
     input: &Edn,
     path: &str,
@@ -171,52 +338,27 @@ impl Decoder<'_> {
   ) -> Result<Calcit, EdnDecodeError> {
     match input {
       Edn::Struct(EdnStructView { name, pairs }) => {
-        if name.as_ref() != nominal.name.ref_str() {
+        if !matches_struct_name(name.as_ref(), nominal, nominal_path) {
           return Err(EdnDecodeError::at(
             path,
             format!("expected struct {}, got struct {name}", nominal.name),
           ));
         }
-
-        let expected_names: HashSet<&str> = fields.iter().map(|(field, _)| field.ref_str()).collect();
-        let required_names: HashSet<&str> = fields
-          .iter()
-          .enumerate()
-          .filter_map(|(idx, (field, _))| nominal.field_default(idx).is_none().then_some(field.ref_str()))
-          .collect();
-        let actual_names: HashSet<&str> = pairs.iter().map(|(field, _)| field.ref_str()).collect();
-        if actual_names.len() != pairs.len() {
-          let duplicates = sorted_duplicate_names(pairs.iter().map(|(field, _)| field.ref_str()));
-          return Err(EdnDecodeError::at(
-            path,
-            format!("struct :{} has duplicate fields [{}]", nominal.name, duplicates.join(", ")),
-          ));
+        let borrowed: Vec<(&str, &Edn)> = pairs.iter().map(|(k, v)| (k.ref_str(), v)).collect();
+        self.decode_struct_entries(nominal, fields, &borrowed, path, depth)
+      }
+      Edn::Map(entries) => {
+        let mut borrowed: Vec<(&str, &Edn)> = Vec::with_capacity(entries.0.len());
+        for (raw_key, raw_val) in &entries.0 {
+          let key_name = match raw_key {
+            Edn::Tag(t) => t.ref_str(),
+            Edn::Str(s) => s.as_ref(),
+            _ => return Err(EdnDecodeError::at(path, "struct map keys must be tags or strings")),
+          };
+          borrowed.push((key_name, raw_val));
         }
-        let missing = sorted_name_diff(&required_names, &actual_names);
-        let unknown = sorted_name_diff(&actual_names, &expected_names);
-        if !missing.is_empty() || !unknown.is_empty() {
-          return Err(EdnDecodeError::at(
-            path,
-            format!(
-              "struct :{} fields mismatch; missing [{}], unknown [{}]",
-              nominal.name,
-              missing.join(", "),
-              unknown.join(", ")
-            ),
-          ));
-        }
-
-        let mut values = Vec::with_capacity(fields.len());
-        for (idx, (field, field_node)) in fields.iter().enumerate() {
-          if let Some((_, raw_value)) = pairs.iter().find(|(candidate, _)| candidate == field) {
-            values.push(self.decode_node(*field_node, raw_value, &format!("{path}.{}", field.ref_str()), depth + 1)?);
-          } else if let Some(default_val) = nominal.field_default(idx) {
-            values.push(default_val.clone());
-          } else {
-            unreachable!("required struct fields were checked");
-          }
-        }
-        Ok(Calcit::Struct(CalcitStructValue::from_values(nominal.clone(), values)))
+        borrowed.sort_by_key(|(a, _)| *a);
+        self.decode_struct_entries(nominal, fields, &borrowed, path, depth)
       }
       _ => Err(kind_mismatch(path, &format!("struct :{}", nominal.name), input)),
     }
@@ -234,57 +376,65 @@ impl Decoder<'_> {
     depth: usize,
   ) -> Result<Calcit, EdnDecodeError> {
     let is_edn_value = is_core_edn_value_enum(nominal, nominal_path);
+    let decode_variant = |actual_tag: &str, extra: &[Edn]| -> Result<Calcit, EdnDecodeError> {
+      let Some((variant_tag, payload_nodes)) = variants.iter().find(|(candidate, _)| candidate.ref_str() == actual_tag) else {
+        return Err(EdnDecodeError::at(
+          path,
+          format!("enum :{} has no variant :{actual_tag}", nominal.name()),
+        ));
+      };
+      if extra.len() != payload_nodes.len() {
+        return Err(EdnDecodeError::at(
+          path,
+          format!(
+            "enum :{} variant :{} expects {} payload(s), got {}",
+            nominal.name(),
+            variant_tag,
+            payload_nodes.len(),
+            extra.len()
+          ),
+        ));
+      }
+      let mut values = Vec::with_capacity(payload_nodes.len());
+      for (idx, (payload_node, raw_value)) in payload_nodes.iter().zip(extra.iter()).enumerate() {
+        values.push(self.decode_node(*payload_node, raw_value, &format!("{path}.payload[{idx}]"), depth + 1)?);
+      }
+      if is_edn_value
+        && variant_tag.ref_str() == "number"
+        && let Some(Calcit::Number(n)) = values.first()
+        && !n.is_finite()
+      {
+        return Err(EdnDecodeError::at(path, format!("EdnValue number must be finite, got {n}")));
+      }
+      Ok(Calcit::Enum(CalcitEnumValue {
+        tag: Arc::new(Calcit::Tag(variant_tag.clone())),
+        extra: values.into(),
+        sum_type: Some(nominal.clone()),
+      }))
+    };
+
     match input {
       Edn::Enum(EdnEnumView { variant, type_name, extra }) => {
-        let Some(actual_enum_name) = type_name.as_deref() else {
-          return Err(EdnDecodeError::at(
-            path,
-            format!("expected enum :{}, got anonymous enum", nominal.name()),
-          ));
-        };
-        if actual_enum_name != nominal.name().ref_str() {
-          return Err(EdnDecodeError::at(
-            path,
-            format!("expected enum :{}, got enum :{actual_enum_name}", nominal.name()),
-          ));
+        if let Some(actual_enum_name) = type_name.as_deref() {
+          if !matches_enum_name(actual_enum_name, nominal, nominal_path) {
+            return Err(EdnDecodeError::at(
+              path,
+              format!("expected enum :{}, got enum :{actual_enum_name}", nominal.name()),
+            ));
+          }
+          decode_variant(variant.as_ref(), extra)
+        } else if is_edn_value {
+          Err(EdnDecodeError::at(path, "cannot decode anonymous-enum into calcit.core/EdnValue"))
+        } else {
+          decode_variant(variant.as_ref(), extra)
         }
-        let actual_tag = variant.as_ref();
-        let Some((variant_tag, payload_nodes)) = variants.iter().find(|(candidate, _)| candidate.ref_str() == actual_tag) else {
-          return Err(EdnDecodeError::at(
-            path,
-            format!("enum :{} has no variant :{actual_tag}", nominal.name()),
-          ));
-        };
-        if extra.len() != payload_nodes.len() {
-          return Err(EdnDecodeError::at(
-            path,
-            format!(
-              "enum :{} variant :{} expects {} payload(s), got {}",
-              nominal.name(),
-              variant_tag,
-              payload_nodes.len(),
-              extra.len()
-            ),
-          ));
-        }
-        let mut values = Vec::with_capacity(payload_nodes.len());
-        for (idx, (payload_node, raw_value)) in payload_nodes.iter().zip(extra.iter()).enumerate() {
-          values.push(self.decode_node(*payload_node, raw_value, &format!("{path}.payload[{idx}]"), depth + 1)?);
-        }
-        if is_edn_value
-          && variant_tag.ref_str() == "number"
-          && let Some(Calcit::Number(n)) = values.first()
-          && !n.is_finite()
-        {
-          return Err(EdnDecodeError::at(path, format!("EdnValue number must be finite, got {n}")));
-        }
-        Ok(Calcit::Enum(CalcitEnumValue {
-          tag: Arc::new(Calcit::Tag(variant_tag.clone())),
-          extra: values.into(),
-          sum_type: Some(nominal.clone()),
-        }))
       }
       _ if is_edn_value => self.decode_plain_edn_to_edn_value(node_id, nominal, input, path, depth),
+      Edn::Tag(tag) => decode_variant(tag.ref_str(), &[]),
+      Edn::List(items) if matches!(items.0.first(), Some(Edn::Tag(_))) => {
+        let Some(Edn::Tag(tag)) = items.0.first() else { unreachable!() };
+        decode_variant(tag.ref_str(), &items.0[1..])
+      }
       _ => Err(kind_mismatch(path, &format!("enum :{}", nominal.name()), input)),
     }
   }
@@ -378,9 +528,26 @@ fn edn_kind(value: &Edn) -> &'static str {
   }
 }
 
-/// Shallow runtime-kind test that selects a union member for Cirru EDN input.
-fn edn_matches_kind(node: &DataShapeNode, input: &Edn) -> bool {
+fn matches_struct_name(actual: &str, nominal: &CalcitStructDef, nominal_path: &Option<(Arc<str>, Arc<str>)>) -> bool {
+  actual == nominal.name.ref_str()
+    || nominal_path
+      .as_ref()
+      .is_some_and(|(ns, def)| actual.strip_prefix(ns.as_ref()).and_then(|s| s.strip_prefix('/')) == Some(def.as_ref()))
+    || nominal.definition_ref.as_deref() == Some(actual)
+}
+
+fn matches_enum_name(actual: &str, nominal: &CalcitEnumDef, nominal_path: &Option<(Arc<str>, Arc<str>)>) -> bool {
+  actual == nominal.name().ref_str()
+    || nominal_path
+      .as_ref()
+      .is_some_and(|(ns, def)| actual.strip_prefix(ns.as_ref()).and_then(|s| s.strip_prefix('/')) == Some(def.as_ref()))
+    || nominal.definition_ref().map(AsRef::as_ref) == Some(actual)
+}
+
+/// Primary runtime-kind test that selects exact union members for Cirru EDN input.
+fn edn_matches_exact_kind(node: &DataShapeNode, input: &Edn) -> bool {
   match (node, input) {
+    (DataShapeNode::Nil, Edn::Nil) => true,
     (DataShapeNode::Number | DataShapeNode::Numeric(_), Edn::Number(_)) => true,
     (DataShapeNode::Bool, Edn::Bool(_)) => true,
     (DataShapeNode::String, Edn::Str(_)) => true,
@@ -392,10 +559,32 @@ fn edn_matches_kind(node: &DataShapeNode, input: &Edn) -> bool {
     (DataShapeNode::Set(_), Edn::Set(_)) => true,
     (DataShapeNode::Map { .. }, Edn::Map(_)) => true,
     (DataShapeNode::Ref(_), Edn::Atom(_)) => true,
-    (DataShapeNode::Struct { nominal, .. }, Edn::Struct(EdnStructView { name, .. })) => name.as_ref() == nominal.name.ref_str(),
-    (DataShapeNode::Enum { nominal, .. }, Edn::Enum(EdnEnumView { type_name, .. })) => {
-      type_name.as_deref() == Some(nominal.name().ref_str())
+    (DataShapeNode::Struct { nominal, nominal_path, .. }, Edn::Struct(EdnStructView { name, .. })) => {
+      matches_struct_name(name.as_ref(), nominal, nominal_path)
     }
+    (DataShapeNode::Enum { nominal, nominal_path, .. }, Edn::Enum(EdnEnumView { type_name: Some(name), .. })) => {
+      matches_enum_name(name.as_ref(), nominal, nominal_path)
+    }
+    (DataShapeNode::Enum { nominal, nominal_path, .. }, input) if is_core_edn_value_enum(nominal, nominal_path) => matches!(
+      input,
+      Edn::Nil | Edn::Bool(_) | Edn::Number(_) | Edn::Str(_) | Edn::Tag(_) | Edn::Symbol(_) | Edn::List(_) | Edn::Set(_) | Edn::Map(_)
+    ),
+    (DataShapeNode::MapOption { .. }, Edn::Enum(EdnEnumView { type_name: Some(name), .. })) => {
+      name.as_ref() == "Option" || name.as_ref() == "calcit.core/Option"
+    }
+    _ => false,
+  }
+}
+
+/// Secondary schema-directed union fallback (`{}` -> Struct, `:tag` / `::` / `[] :tag` -> Enum, raw/nil -> Option).
+fn edn_matches_fallback_kind(node: &DataShapeNode, input: &Edn) -> bool {
+  match node {
+    DataShapeNode::Struct { .. } => matches!(input, Edn::Map(_)),
+    DataShapeNode::Enum { nominal, nominal_path, .. } if !is_core_edn_value_enum(nominal, nominal_path) => {
+      matches!(input, Edn::Enum(EdnEnumView { type_name: None, .. }) | Edn::Tag(_))
+        || matches!(input, Edn::List(items) if matches!(items.0.first(), Some(Edn::Tag(_))))
+    }
+    DataShapeNode::MapOption { .. } => true,
     _ => false,
   }
 }

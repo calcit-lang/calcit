@@ -221,6 +221,7 @@ pub(super) fn collect_type_owner_namespaces_in_expr(expr: &TypedExpr, program: &
             | "try-decode-map-as"
             | "parse-cirru-edn-as"
             | "try-parse-cirru-edn-as"
+            | "format-cirru-edn-as"
             | "try-parse-json-as"
             | "format-json-as"
             | "encode-map-as"

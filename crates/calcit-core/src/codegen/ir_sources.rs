@@ -648,6 +648,7 @@ fn collect_compiled_edges(code: &Calcit, ns: &str, deps: &mut BTreeSet<String>, 
           Calcit::Syntax(
             CalcitSyntax::ParseCirruEdnAs
             | CalcitSyntax::TryParseCirruEdnAs
+            | CalcitSyntax::FormatCirruEdnAs
             | CalcitSyntax::TryParseJsonAs
             | CalcitSyntax::FormatJsonAs
             | CalcitSyntax::DecodeMapAs

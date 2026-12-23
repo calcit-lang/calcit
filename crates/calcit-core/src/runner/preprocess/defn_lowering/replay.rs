@@ -52,6 +52,7 @@ pub(in super::super) fn body_for_parameter_recheck(form: &Calcit) -> Calcit {
       Some(Calcit::Syntax(
         CalcitSyntax::ParseCirruEdnAs
           | CalcitSyntax::TryParseCirruEdnAs
+          | CalcitSyntax::FormatCirruEdnAs
           | CalcitSyntax::TryParseJsonAs
           | CalcitSyntax::FormatJsonAs
           | CalcitSyntax::DecodeMapAs

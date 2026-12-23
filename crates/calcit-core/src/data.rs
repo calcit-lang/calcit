@@ -8,6 +8,7 @@ use crate::{
 pub mod cirru;
 pub mod cirru_snippet;
 pub mod edn;
+pub(crate) mod edn_codec;
 pub(crate) mod edn_decode;
 pub(crate) mod json_codec;
 pub(crate) mod map_encode;

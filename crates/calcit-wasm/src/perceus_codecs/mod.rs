@@ -134,6 +134,7 @@ struct JsonSerializeSpec {
 #[derive(Clone, Debug)]
 struct EdnFormatSpec {
   ty: Arc<CalcitTypeAnnotation>,
+  schema_directed: bool,
   fn_idx: u32,
 }
 

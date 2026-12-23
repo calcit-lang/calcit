@@ -99,6 +99,9 @@ pub enum CalcitSyntax {
   /// Parse Cirru EDN into a closed type and return runtime failures as Result.
   #[strum(serialize = "try-parse-cirru-edn-as")]
   TryParseCirruEdnAs,
+  /// Format a statically typed value into canonical schema-directed Cirru EDN text.
+  #[strum(serialize = "format-cirru-edn-as")]
+  FormatCirruEdnAs,
   /// Parse JSON text into a closed type and return runtime failures as Result.
   #[strum(serialize = "try-parse-json-as")]
   TryParseJsonAs,
@@ -260,6 +263,11 @@ impl CalcitSyntax {
             param_types: vec![Arc::clone(&string_t), Arc::clone(&syntax_t)],
             return_type: Arc::clone(&result_value_t),
           }),
+          FormatCirruEdnAs => Some(SyntaxTypeSignature {
+            param_names: vec!["value", "type"],
+            param_types: vec![Arc::clone(&value_t), Arc::clone(&syntax_t)],
+            return_type: Arc::clone(&string_t),
+          }),
           TryParseJsonAs => Some(SyntaxTypeSignature {
             param_names: vec!["text", "type"],
             param_types: vec![Arc::clone(&string_t), Arc::clone(&syntax_t)],
@@ -379,6 +387,7 @@ mod tests {
       CalcitSyntax::EncodeMapAs,
       CalcitSyntax::ParseCirruEdnAs,
       CalcitSyntax::TryParseCirruEdnAs,
+      CalcitSyntax::FormatCirruEdnAs,
       CalcitSyntax::TryParseJsonAs,
       CalcitSyntax::FormatJsonAs,
     ] {
