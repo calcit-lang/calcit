@@ -193,6 +193,10 @@ pub(crate) fn try_run_standalone_command(
         cli_handlers::handle_program_diff_command(diff_cmd, &cli_args.input)?;
         return Ok(Some(()));
       }
+      AnalyzeSubcommand::ApiDiff(api_diff_cmd) => {
+        cli_handlers::handle_api_diff_command(api_diff_cmd, &cli_args.input)?;
+        return Ok(Some(()));
+      }
       AnalyzeSubcommand::WeakTypes(options) => {
         if !options.schema_evidence {
           let (mut snapshot, input_cache) = if options.incremental {

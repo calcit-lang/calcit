@@ -2,6 +2,7 @@
 //!
 //! These handlers implement: query, docs (including remote libraries), cirru, edit, tree subcommands
 
+mod api_diff;
 mod atomic_write;
 mod call_graph_diff;
 mod chunk_display;
@@ -32,6 +33,7 @@ mod tips;
 mod tree;
 mod tree_mutation;
 
+pub use api_diff::handle_api_diff_command;
 pub use call_graph_diff::handle_call_graph_diff_command;
 pub use cirru::handle_cirru_command;
 pub use command_echo::{print_command_echo, should_echo_command};

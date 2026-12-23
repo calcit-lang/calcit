@@ -726,6 +726,21 @@ Git revision 一侧是只读历史：如果它仍使用已退役的类型存储�
 
 schema 按持久化合同比较，包括 `Struct` / `StructDef` 等值类别、函数 feature 与缺失标注和显式 `Dynamic` 的区别；诊断中的缩写或截断不决定是否变化。实际变更使用现有 `schema-signature` 分类并要求 semantic review，等价的 Map/Set 重排保持不变。互不包含的类别变化记为 `changed`；`--fail-on-widening` 只拒绝已证明的放宽，其他合同变化通过 `:semantic-review-required` 评估。
 
+### 公共 API 兼容性与 SemVer 差异（`analyze api-diff`）
+
+发布前需要判断两个 Snapshot 文件之间的公共契约变化属于 `breaking`、`additive`、`patch` 还是 `none` 时，使用 `analyze api-diff`：
+
+```bash
+# 对比旧 Snapshot 与当前默认 calcit.cirru（Markdown 人类可读输出）
+calcit calcit.cirru analyze api-diff old.cirru
+
+# 显式传入两个 Snapshot 文件，输出 Cirru EDN 或 JSON
+calcit analyze api-diff old.cirru new.cirru --format edn
+calcit analyze api-diff old.cirru new.cirru --format json
+```
+
+该命令比较非测试命名空间的公开定义、schema（参数/返回型变、arity、函数及回调 `:features`）、`defstruct` 字段、`defenum` 变体、`deftrait` 成员与要求、`defunion`/`deftype` 与 `defimpl`，输出标准 SemVer 的 `recommended-bump`（`major` / `minor` / `patch` / `none`）以及 `0.y.z` 阶段的 `pre-1-0-bump`（`breaking` 对应 `minor`，`additive`/`patch` 对应 `patch`）。
+
 ## WASM preview 命令
 
 WASM 支持范围不能与 Calcit 表层语义混淆：macro 在编译前展开，类型已证明的普通方法可经过静态 lowering 与泛型单态化编译，不需要为了目标后端把调用改成 native call。开放 Dynamic、运行时派发、未闭合的 ABI 或尚未实现的宿主能力则需要逐项检查；`query type --format edn` 的方法证据也不代替实际目标编译与运行。各构造的支持状态、所需类型证据与 `E_WASM_*` 诊断见 [WASM 支持矩阵](../installation/wasm-support.md)。内部字符串内存保存 UTF-8 字节长度，不改变 `.len` 使用 Unicode 标量数量的公开契约。
