@@ -8,8 +8,8 @@ use cirru_edn::EdnTag;
 use wasm_encoder::{BlockType, Ieee64, Instruction, ValType};
 
 use crate::perceus_codegen::{
-  DESC_BUFFER, EnumLayout, FN_ALLOC, FN_FREE, FN_RC_DROP, FN_RC_DUP, PerceusCodegenError, PerceusWasmCtx, PerceusWasmOptions,
-  effective_ownership, extract_list_elem_type, mem_f64, mem_i32, mem_u8, unwrap_schema_alias, wasm_val_type,
+  DESC_BUFFER, EnumLayout, FN_ALLOC, FN_FREE, FN_RC_DROP, FN_RC_DUP, FN_STR_FROM_RODATA, PerceusCodegenError, PerceusWasmCtx,
+  PerceusWasmOptions, effective_ownership, extract_list_elem_type, mem_f64, mem_i32, mem_u8, unwrap_schema_alias, wasm_val_type,
 };
 use crate::{WasiWorld, WasmBoundary};
 
@@ -350,6 +350,36 @@ pub(crate) fn try_emit_wasi_proc(
       ctx.expect_arity("&get-env", args, 1)?;
       ctx.emit_expr(&args[0])?;
       let fn_idx = ctx.component.fn_cli_get_env.expect("fn_cli_get_env");
+      ctx.emit_raw(Instruction::Call(fn_idx));
+      Ok(true)
+    }
+    CalcitProc::NativeCwd => {
+      ctx.expect_arity("&cwd", args, 0)?;
+      let (addr, len) = ctx.registry.lookup_string(b"/");
+      ctx.emit(Instruction::I32Const(addr));
+      ctx.emit(Instruction::I32Const(len));
+      ctx.emit(Instruction::Call(FN_STR_FROM_RODATA));
+      Ok(true)
+    }
+    CalcitProc::NativeEnvMap => {
+      ctx.expect_arity("&env-map", args, 0)?;
+      let fn_idx = ctx.component.fn_cli_env_map.expect("fn_cli_env_map");
+      ctx.emit_raw(Instruction::Call(fn_idx));
+      Ok(true)
+    }
+    CalcitProc::NativeStdinTty => {
+      ctx.expect_arity("&stdin-tty?", args, 0)?;
+      ctx.emit(Instruction::I32Const(0));
+      Ok(true)
+    }
+    CalcitProc::NativeStdoutTty => {
+      ctx.expect_arity("&stdout-tty?", args, 0)?;
+      ctx.emit(Instruction::I32Const(0));
+      Ok(true)
+    }
+    CalcitProc::NativeReadStdinLine => {
+      ctx.expect_arity("&read-stdin-line", args, 0)?;
+      let fn_idx = ctx.component.fn_cli_read_stdin_line.expect("fn_cli_read_stdin_line");
       ctx.emit_raw(Instruction::Call(fn_idx));
       Ok(true)
     }

@@ -33,7 +33,7 @@ calcit edit schema 'app.main/render!' --add-feature io
 
 函数体里“出现即使用”。下面任一项出现在函数体中（包括没有自己 `fn-type` 的 lambda），函数就需要对应的 feature：
 
-1. 原始操作。`:state`：`deref`、`reset!`、`swap!`、`generate-id!`（旧 `add-watch!` / `remove-watch!` 已在 `0.63.0` 移除并报 `E_REMOVED_CORE_FUNCTION`）。`:io`：`println`、`eprintln`、`echo`、`&display-stack`、`get-env`、`get-args`、文件与目录读写、`read-stdin-text`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes`、`quit!`。
+1. 原始操作。`:state`：`deref`、`reset!`、`swap!`、`generate-id!`（旧 `add-watch!` / `remove-watch!` 已在 `0.63.0` 移除并报 `E_REMOVED_CORE_FUNCTION`）。`:io`：`println`、`eprintln`、`echo`、`&display-stack`、`get-env`、`env-map`、`get-args`、`cwd`、`stdin-tty?`、`stdout-tty?`、文件与目录读写、`read-stdin-text`、`read-stdin-line`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes`、`quit!`。
 2. 调用一个 schema 声明了 `:state` / `:io` 的定义。
 3. 把这样的定义当作值传出去，例如 `.map xs log!`。
 4. 调用一个类型带 feature 的 `Fn` 参数或局部变量。

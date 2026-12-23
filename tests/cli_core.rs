@@ -39,6 +39,8 @@ mod native_typed_ir_cli;
 mod query_refs_transitive_cli;
 #[path = "cli_core/script_mode_cli.rs"]
 mod script_mode_cli;
+#[path = "cli_core/scripting_host_primitives_cli.rs"]
+mod scripting_host_primitives_cli;
 #[path = "cli_core/test_backend_cli.rs"]
 mod test_backend_cli;
 #[cfg(feature = "wasm")]

@@ -71,6 +71,11 @@ pub(crate) fn proc_effect(proc: &CalcitProc) -> Option<Effect> {
     NativeDisplayStack
     | GetEnv
     | GetArgs
+    | NativeCwd
+    | NativeEnvMap
+    | NativeStdinTty
+    | NativeStdoutTty
+    | NativeReadStdinLine
     | ReadFile
     | NativeFsReadBytes
     | NativeFsReadText

@@ -117,6 +117,16 @@ pub enum CalcitProc {
   GetEnv,
   #[strum(serialize = "&get-args")]
   GetArgs,
+  #[strum(serialize = "&cwd")]
+  NativeCwd,
+  #[strum(serialize = "&env-map")]
+  NativeEnvMap,
+  #[strum(serialize = "&stdin-tty?")]
+  NativeStdinTty,
+  #[strum(serialize = "&stdout-tty?")]
+  NativeStdoutTty,
+  #[strum(serialize = "&read-stdin-line")]
+  NativeReadStdinLine,
   #[strum(serialize = "unix-time-ms")]
   UnixTimeMs,
   #[strum(serialize = "&wait-ms")]

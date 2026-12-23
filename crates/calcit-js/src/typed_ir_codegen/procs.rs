@@ -276,6 +276,11 @@ pub(super) fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::
     "read-dir" => ("$readDir", 1..=2),
     "get-args" => ("$getArgs", EXACT_0),
     "get-env" => ("$getEnv", EXACT_1),
+    "cwd" => ("$cwd", EXACT_0),
+    "env-map" => ("$envMap", EXACT_0),
+    "stdin-tty?" => ("$stdinTty", EXACT_0),
+    "stdout-tty?" => ("$stdoutTty", EXACT_0),
+    "read-stdin-line" => ("$readStdinLine", EXACT_0),
     "quit!" => ("$quit", EXACT_1),
     "monotonic-time-ms" => ("$monotonicTimeMs", EXACT_0),
     "unix-time-ms" => ("$unixTimeMs", EXACT_0),
@@ -1246,6 +1251,36 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
       "$getArgs()".to_owned()
     }
     GetEnv => check_unary(proc, &emitted, ctx, |k| format!("$getEnv({k})")),
+    NativeCwd => {
+      if !check_arity(0, ctx) {
+        return "undefined".to_owned();
+      }
+      "$cwd()".to_owned()
+    }
+    NativeEnvMap => {
+      if !check_arity(0, ctx) {
+        return "undefined".to_owned();
+      }
+      "$envMap()".to_owned()
+    }
+    NativeStdinTty => {
+      if !check_arity(0, ctx) {
+        return "undefined".to_owned();
+      }
+      "$stdinTty()".to_owned()
+    }
+    NativeStdoutTty => {
+      if !check_arity(0, ctx) {
+        return "undefined".to_owned();
+      }
+      "$stdoutTty()".to_owned()
+    }
+    NativeReadStdinLine => {
+      if !check_arity(0, ctx) {
+        return "undefined".to_owned();
+      }
+      "$readStdinLine()".to_owned()
+    }
     MonotonicTimeMs => {
       if !check_arity(0, ctx) {
         return "undefined".to_owned();

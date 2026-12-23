@@ -188,6 +188,76 @@ pub fn get_args(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   Ok(Calcit::from(CalcitList::from(args.as_slice())))
 }
 
+pub fn cwd(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if !xs.is_empty() {
+    return CalcitErr::err_str(CalcitErrKind::Arity, format!("cwd expected no arguments, got {}", xs.len()));
+  }
+  let dir = env::current_dir().map_err(|e| CalcitErr::use_str(CalcitErrKind::Effect, format!("cwd failed: {e}")))?;
+  let path = dir
+    .into_os_string()
+    .into_string()
+    .map_err(|_| CalcitErr::use_str(CalcitErrKind::Effect, "cwd path is not valid UTF-8"))?;
+  Ok(Calcit::Str(path.into()))
+}
+
+pub fn env_map(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if !xs.is_empty() {
+    return CalcitErr::err_str(CalcitErrKind::Arity, format!("env-map expected no arguments, got {}", xs.len()));
+  }
+  let mut map = rpds::HashTrieMap::new_sync();
+  for (key, value) in env::vars_os() {
+    let key = key
+      .into_string()
+      .map_err(|_| CalcitErr::use_str(CalcitErrKind::Effect, "env-map encountered a non-UTF-8 variable name"))?;
+    let value = value
+      .into_string()
+      .map_err(|_| CalcitErr::use_str(CalcitErrKind::Effect, format!("env-map {key}: value is not valid UTF-8")))?;
+    map.insert_mut(Calcit::Str(key.into()), Calcit::Str(value.into()));
+  }
+  Ok(Calcit::Map(map))
+}
+
+pub fn stdin_tty(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  use std::io::IsTerminal;
+  if !xs.is_empty() {
+    return CalcitErr::err_str(CalcitErrKind::Arity, format!("stdin-tty? expected no arguments, got {}", xs.len()));
+  }
+  Ok(Calcit::Bool(std::io::stdin().is_terminal()))
+}
+
+pub fn stdout_tty(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  use std::io::IsTerminal;
+  if !xs.is_empty() {
+    return CalcitErr::err_str(CalcitErrKind::Arity, format!("stdout-tty? expected no arguments, got {}", xs.len()));
+  }
+  Ok(Calcit::Bool(std::io::stdout().is_terminal()))
+}
+
+pub fn read_stdin_line(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  use std::io::BufRead;
+  if !xs.is_empty() {
+    return CalcitErr::err_str(
+      CalcitErrKind::Arity,
+      format!("read-stdin-line expected no arguments, got {}", xs.len()),
+    );
+  }
+  let mut line = String::new();
+  let bytes_read = std::io::stdin()
+    .lock()
+    .read_line(&mut line)
+    .map_err(|e| CalcitErr::use_str(CalcitErrKind::Effect, format!("read-stdin-line failed: {e}")))?;
+  if bytes_read == 0 {
+    return option_value::none();
+  }
+  if line.ends_with('\n') {
+    line.pop();
+    if line.ends_with('\r') {
+      line.pop();
+    }
+  }
+  option_value::some(Calcit::Str(line.into()))
+}
+
 pub fn unix_time_ms(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   if !xs.is_empty() {
     return CalcitErr::err_str(

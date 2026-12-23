@@ -134,7 +134,7 @@ core 中与服务端和边界解码相关的 API 已直接提供 `Result` / `Opt
 | JS 宿主异常捕获（`:features :js-ffi`） | `try-js` | `Result T String` |
 | Cirru 源码 / 列表解析（native / JS） | `try-parse-cirru`、`try-parse-cirru-list` | `Result<..., String>` |
 | 深层容器路径读取（已于 `0.65.0` 移除，报 `E_REMOVED_CORE_FUNCTION`） | `defstruct` + `(:field value)` 或 `.get` + `match` | `Option<V>` / 名义字段类型 |
-| 集合索引 / 环境变量 | `get`、`first`、`last`、`nth`、`get-env` | `Option T` |
+| 集合索引 / 环境变量 / 按行读取 stdin | `get`、`first`、`last`、`nth`、`get-env`、`read-stdin-line` | `Option T` |
 | 文件与目录操作 | `FsPath .read-text`、`.read-bytes`、`.read-dir`、`.walk-dir`、`.write-text!`、`.write-bytes!`、`.create-dir-all!`、`.remove-file!`、`.rename!`、`read-stdin-text` | `Result<..., String>` |
 
 闭合解码的目标可以是 `deftype` 别名，包括已填入类型参数的泛型别名，或绑定到此类类型的类型槽。解码仍按展开后的类型检查实际值；未绑定泛型和递归别名不会成为开放的 `Dynamic`。`try-decode-map-as` 的运行时解码支持 native 和 JS，WASM 暂不支持。

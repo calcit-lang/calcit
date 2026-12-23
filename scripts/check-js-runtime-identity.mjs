@@ -97,6 +97,16 @@ try {
   );
   assert.equal(runtimeA.write_file("demo.txt", "next"), undefined, "write-file must preserve its Unit contract");
   assert.deepEqual(writes, [["demo.txt", "next"]]);
+  assert.equal(runtimeA.cwd(), process.cwd(), "cwd must return process.cwd() in Node.js");
+  assert.equal(runtimeA.env_map().get("PATH"), process.env.PATH, "env-map must expose process.env entries");
+  assert.equal(typeof runtimeA.stdin_tty_$q_(), "boolean", "stdin-tty? must return a boolean");
+  assert.equal(typeof runtimeA.stdout_tty_$q_(), "boolean", "stdout-tty? must return a boolean");
+  const injectedLines = ["first", "", null];
+  let injectedLineIndex = 0;
+  globalThis.__calcit_injections__.read_stdin_line = () => injectedLines[injectedLineIndex++];
+  assert.equal(runtimeA.read_stdin_line().extra[0], "first");
+  assert.equal(runtimeA.read_stdin_line().extra[0], "");
+  assert.equal(runtimeA.read_stdin_line().tag.value, "none");
   globalThis.__calcit_injections__.read_file = () => undefined;
   assert.throws(() => runtimeA.read_file("bad.txt"), /expected a string result/);
   globalThis.__calcit_injections__.read_dir = () => ["ok", 1];

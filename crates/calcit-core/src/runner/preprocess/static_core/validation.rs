@@ -109,6 +109,11 @@ fn is_forbidden_proc(proc: &CalcitProc) -> Option<&'static str> {
     | ReadDir
     | GetEnv
     | GetArgs
+    | NativeCwd
+    | NativeEnvMap
+    | NativeStdinTty
+    | NativeStdoutTty
+    | NativeReadStdinLine
     | MonotonicTimeMs
     | UnixTimeMs
     | NativeWaitMs

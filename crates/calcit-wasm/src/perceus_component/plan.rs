@@ -427,7 +427,7 @@ pub(crate) fn prepare_component_for_program(
   let unit_ty = Arc::new(CalcitTypeAnnotation::Unit);
   let bool_ty = Arc::new(CalcitTypeAnnotation::Bool);
 
-  if plan.uses_env || plan.uses_preview1_env {
+  if plan.uses_env || plan.uses_preview1_env || plan.uses_stdin_line {
     let opt_str = Arc::new(CalcitTypeAnnotation::TypeRef(
       Arc::from("calcit.core/Option"),
       Arc::new(vec![str_ty.clone()]),
@@ -1216,6 +1216,26 @@ fn scan_expr_wasi_usage(
             plan.uses_preview1_env = true;
             plan.needs_utf8_validator = true;
           }
+        }
+        CalcitProc::NativeCwd => {
+          require_wasi_wait_capability(owner, "cwd", options)?;
+          registry.intern_string(b"/");
+        }
+        CalcitProc::NativeEnvMap => {
+          require_wasi_component_capability(owner, "env-map", options, true)?;
+          plan.uses_env = true;
+          plan.uses_env_map = true;
+        }
+        CalcitProc::NativeStdinTty => {
+          require_wasi_wait_capability(owner, "stdin-tty?", options)?;
+        }
+        CalcitProc::NativeStdoutTty => {
+          require_wasi_wait_capability(owner, "stdout-tty?", options)?;
+        }
+        CalcitProc::NativeReadStdinLine => {
+          require_wasi_component_capability(owner, "read-stdin-line", options, false)?;
+          plan.uses_stdin = true;
+          plan.uses_stdin_line = true;
         }
         CalcitProc::Quit => {
           if !options.wasi {
