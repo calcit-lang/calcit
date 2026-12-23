@@ -158,7 +158,31 @@ fn retired_fix_rules_are_rejected_and_point_to_upgrade_docs() {
         "--format",
         "json",
       ],
-      &["0.48.0", "Option<T>", "docs/run/upgrade.md"],
+      &["Unknown fix rule `optional-parameters-v1`", "docs/run/upgrade-history.md"],
+    ),
+    (
+      &["--rule", "core-option-method-v1", "--format", "json"],
+      &["0.79.0", "0.78.x", "docs/run/upgrade.md"],
+    ),
+    (
+      &["--rule", "core-identity-conversion-v1", "--format", "json"],
+      &["0.79.0", "0.78.x", "docs/run/upgrade.md"],
+    ),
+    (
+      &["--rule", "js-ffi-namespace-v1", "--format", "json"],
+      &["0.79.0", "0.78.x", "docs/run/upgrade.md"],
+    ),
+    (
+      &["--rule", "legacy-comment-nil-v1", "--format", "json"],
+      &["0.79.0", "0.78.x", "docs/run/upgrade.md"],
+    ),
+    (
+      &["--preset", "core-api-0.28-v1", "--format", "json"],
+      &["0.79.0", "0.78.x", "docs/run/upgrade.md"],
+    ),
+    (
+      &["--preset", "core-api-0.29-v1", "--format", "json"],
+      &["0.79.0", "0.78.x", "docs/run/upgrade.md"],
     ),
   ];
   for (args, expected_snippets) in cases {
@@ -188,14 +212,9 @@ fn core_nominal_previews_skip_unrelated_type_slot_declarations() {
     ),
     "install type-slot declaration",
   );
-  let api_report = run_fix_json(
-    &snapshot,
-    &["--preset", "core-api-0.28-v1", "--ns", "fix-command.main", "--format", "json"],
-    "whole-namespace API preview with unrelated type slot",
-  );
-  assert_eq!(api_report["data"]["suggestions"], serde_json::json!([]));
   let before = fs::read(&snapshot).expect("snapshot should read");
-  for rule in ["core-option-method-v1", "core-result-method-v1"] {
+  {
+    let rule = "core-result-method-v1";
     let report = run_fix_json(
       &snapshot,
       &["--rule", rule, "--include-attached", "--format", "json"],
@@ -207,29 +226,18 @@ fn core_nominal_previews_skip_unrelated_type_slot_declarations() {
   }
   apply_edit_transaction(
     &snapshot,
-    &[
-      &[
-        "edit",
-        "def",
-        "fix-command.main/option-candidate",
-        "--code",
-        "quote $ defn option-candidate () $ calcit.core/option:some? $ Option :some 1",
-      ],
-      &[
-        "edit",
-        "def",
-        "fix-command.main/result-candidate",
-        "--code",
-        "quote $ defn result-candidate () $ calcit.core/result:ok? $ Result :ok 1",
-      ],
-    ],
+    &[&[
+      "edit",
+      "def",
+      "fix-command.main/result-candidate",
+      "--code",
+      "quote $ defn result-candidate () $ calcit.core/result:ok? $ Result :ok 1",
+    ]],
     "install real candidates",
   );
   let before = fs::read(&snapshot).expect("snapshot should read");
-  for (rule, definition, short_name) in [
-    ("core-option-method-v1", "fix-command.main/option-candidate", "option-candidate"),
-    ("core-result-method-v1", "fix-command.main/result-candidate", "result-candidate"),
-  ] {
+  {
+    let (rule, definition, short_name) = ("core-result-method-v1", "fix-command.main/result-candidate", "result-candidate");
     let report = run_fix_json(
       &snapshot,
       &[
@@ -252,254 +260,6 @@ fn core_nominal_previews_skip_unrelated_type_slot_declarations() {
     assert_eq!(report["data"]["validation"]["status"], "passed");
     assert_eq!(fs::read(&snapshot).expect("snapshot should read"), before);
   }
-}
-
-#[test]
-fn core_option_method_rule_uses_proven_receiver_and_is_idempotent() {
-  let (_directory, snapshot) = copy_fixture("tests/fixtures/fix-command.cirru");
-  apply_edit_transaction(
-    &snapshot,
-    &[
-      &[
-        "edit",
-        "def",
-        "fix-command.main/option-methods",
-        "--code",
-        "quote $ defn option-methods (opt) (+ (option:unwrap opt) (option:unwrap-or opt 0))",
-      ],
-      &[
-        "edit",
-        "schema",
-        "fix-command.main/option-methods",
-        "--code",
-        "quote $ Fn (Option Number) (-> Number)",
-      ],
-      &[
-        "edit",
-        "add-test",
-        "fix-command.main/option-methods",
-        "typed-option-result",
-        "--code",
-        "quote $ assert= 4 $ option-methods $ Option :some 2",
-      ],
-    ],
-    "install Option helper fixture",
-  );
-
-  let args = [
-    "--rule",
-    "core-option-method-v1",
-    "--ns",
-    "fix-command.main",
-    "--def",
-    "option-methods",
-    "--format",
-    "json",
-  ];
-  let report = run_fix_json(&snapshot, &args, "Option method preview");
-  let suggestions = report["data"]["suggestions"].as_array().expect("suggestions should be an array");
-  assert_eq!(suggestions.len(), 2, "report: {report}");
-  assert!(
-    suggestions.iter().all(|s| s["applicability"] == "machine-applicable"),
-    "report: {report}"
-  );
-  assert_eq!(report["data"]["validation"]["status"], "passed");
-
-  let stale = run_fix(
-    &snapshot,
-    &[
-      "--rule",
-      "core-option-method-v1",
-      "--ns",
-      "fix-command.main",
-      "--def",
-      "option-methods",
-      "--apply",
-      "--allow-no-vcs",
-      "--expect-revision",
-      "md5:stale",
-      "--format",
-      "json",
-    ],
-  );
-  assert!(!stale.status.success());
-  assert!(String::from_utf8_lossy(&stale.stderr).contains("Snapshot revision mismatch"));
-
-  let revision = report["revision"].as_str().expect("preview should return revision");
-  apply_fix_json(&snapshot, &args, revision, "Option method apply");
-  let updated = fs::read_to_string(&snapshot).expect("updated fixture should read");
-  assert!(updated.contains("opt .unwrap"), "snapshot: {updated}");
-  assert!(updated.contains("opt .unwrap-or 0"), "snapshot: {updated}");
-  assert_eq!(
-    run_fix_json(&snapshot, &args, "Option method idempotence")["data"]["suggestions"],
-    serde_json::json!([])
-  );
-  assert_success(
-    &run_calcit(&snapshot, &["test", "fix-command.main/option-methods", "--require-match"]),
-    "Calcit attached test after Option migration",
-  );
-}
-
-/// `calcit/test-types-inference.cirru` itself calls the Option methods since
-/// 0.41.0 (#2653); restore the helper spelling the migration tests start from.
-fn copy_with_legacy_option_helpers(target: &Path) {
-  let source = fs::read_to_string("calcit/test-types-inference.cirru").expect("read type inference Snapshot");
-  let legacy = source
-    .replace(".unwrap-or None 7", "option:unwrap-or (Option :none) 7")
-    .replace(".none? $ Some 1", "option:none? $ Option :some 1")
-    .replace(".some? $ Some 1", "option:some? $ Option :some 1");
-  assert_ne!(legacy, source, "legacy Option helper fixtures should be restored");
-  fs::write(target, legacy).expect("write legacy Option Snapshot");
-}
-
-#[test]
-fn core_option_method_rule_migrates_callback_helpers() {
-  // `option:map` / `and-then` / `or-else` / `fold` join the 0.41.0 migration (#2653).
-  let (_directory, snapshot) = copy_fixture("tests/fixtures/fix-command.cirru");
-  apply_edit_transaction(
-    &snapshot,
-    &[
-      &[
-        "edit",
-        "def",
-        "fix-command.main/option-callbacks",
-        "--code",
-        "quote $ defn option-callbacks (opt) $ let\n    a $ option:map opt inc\n    b $ option:and-then a $ fn (x) (Some x)\n    c $ option:or-else b $ fn () (Some 0)\n  option:fold c (fn () 0) (fn (x) x)",
-      ],
-      &[
-        "edit",
-        "schema",
-        "fix-command.main/option-callbacks",
-        "--code",
-        "quote $ Fn (Option Number) (-> Number)",
-      ],
-      &[
-        "edit",
-        "add-test",
-        "fix-command.main/option-callbacks",
-        "callback-result",
-        "--code",
-        "quote $ assert= 3 $ option-callbacks $ Some 2",
-      ],
-    ],
-    "install Option callback fixture",
-  );
-
-  let args = [
-    "--rule",
-    "core-option-method-v1",
-    "--ns",
-    "fix-command.main",
-    "--def",
-    "option-callbacks",
-    "--format",
-    "json",
-  ];
-  let report = run_fix_json(&snapshot, &args, "Option callback preview");
-  let suggestions = report["data"]["suggestions"].as_array().expect("suggestions should be an array");
-  assert_eq!(suggestions.len(), 4, "report: {report}");
-  assert!(
-    suggestions.iter().all(|s| s["applicability"] == "machine-applicable"),
-    "report: {report}"
-  );
-
-  apply_fix_json(&snapshot, &args, report["revision"].as_str().unwrap(), "Option callback apply");
-  let updated = fs::read_to_string(&snapshot).expect("updated fixture should read");
-  for method in [".map inc", ".and-then", ".or-else", ".fold"] {
-    assert!(updated.contains(method), "missing {method}: {updated}");
-  }
-  assert!(!updated.contains("option:fold c"), "snapshot: {updated}");
-  assert_eq!(
-    run_fix_json(&snapshot, &args, "Option callback idempotence")["data"]["suggestions"],
-    serde_json::json!([])
-  );
-  assert_success(
-    &run_calcit(&snapshot, &["test", "fix-command.main/option-callbacks", "--require-match"]),
-    "Calcit attached test after Option callback migration",
-  );
-}
-
-#[test]
-fn core_option_method_rule_migrates_proven_empty_option_with_typed_fallback() {
-  let (directory, snapshot) = copy_fixture("calcit/test-wasm.cirru");
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "tree",
-        "replace",
-        "test-wasm.main/test-option-unwrap-or",
-        "--path",
-        "@3",
-        "--input-format",
-        "cirru",
-        "--expect",
-        "quote $ None .unwrap-or 7",
-        "--code",
-        "quote $ option:unwrap-or (Option :none) 7",
-      ],
-    ),
-    "restore legacy empty Option helper",
-  );
-  let args = [
-    "--rule",
-    "core-option-method-v1",
-    "--ns",
-    "test-wasm.main",
-    "--def",
-    "test-option-unwrap-or",
-    "--format",
-    "json",
-  ];
-  let report = run_fix_json(&snapshot, &args, "empty Option migration preview");
-  assert_eq!(report["data"]["suggestions"][0]["applicability"], "machine-applicable", "{report}");
-  assert_eq!(report["data"]["validation"]["status"], "passed", "{report}");
-  apply_fix_json(
-    &snapshot,
-    &args,
-    report["revision"].as_str().unwrap(),
-    "empty Option migration apply",
-  );
-  assert_eq!(
-    run_fix_json(&snapshot, &args, "empty Option idempotence")["data"]["suggestions"],
-    serde_json::json!([])
-  );
-
-  let named_snapshot = directory.path().join("named-option.cirru");
-  copy_with_legacy_option_helpers(&named_snapshot);
-  let named_args = [
-    "--rule",
-    "core-option-method-v1",
-    "--ns",
-    "test-types-inference.main",
-    "--def",
-    "infer-named-none-fallback",
-    "--format",
-    "json",
-  ];
-  let named_report = run_fix_json(&named_snapshot, &named_args, "named empty Option migration preview");
-  assert_eq!(
-    named_report["data"]["suggestions"][0]["applicability"], "machine-applicable",
-    "{named_report}"
-  );
-  assert_eq!(named_report["data"]["validation"]["status"], "passed", "{named_report}");
-  apply_fix_json(
-    &named_snapshot,
-    &named_args,
-    named_report["revision"].as_str().unwrap(),
-    "named empty Option migration apply",
-  );
-  assert_eq!(
-    run_fix_json(&named_snapshot, &named_args, "named empty Option idempotence")["data"]["suggestions"],
-    serde_json::json!([])
-  );
-  assert_success(
-    &run_calcit(
-      &named_snapshot,
-      &["test", "test-types-inference.main/infer-named-none-fallback", "--require-match"],
-    ),
-    "named empty Option behavior after method migration",
-  );
 }
 
 #[test]
@@ -646,9 +406,7 @@ fn result_success_with_dynamic_payload_stays_open_across_fallback() {
 
 #[test]
 fn result_method_fix_uses_concrete_success_evidence_but_not_dynamic_fallback() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.path().join("calcit.cirru");
-  copy_with_legacy_option_helpers(&snapshot);
+  let (_directory, snapshot) = copy_fixture("calcit/test-types-inference.cirru");
   let args = [
     "--rule",
     "core-result-method-v1",
@@ -694,12 +452,8 @@ fn result_method_fix_uses_concrete_success_evidence_but_not_dynamic_fallback() {
 
 #[test]
 fn core_nominal_predicate_rules_migrate_proven_calls_idempotently() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.path().join("proven-predicates.cirru");
-  copy_with_legacy_option_helpers(&snapshot);
+  let (_directory, snapshot) = copy_fixture("calcit/test-types-inference.cirru");
   for (definition, rule) in [
-    ("infer-option-some-predicate", "core-option-method-v1"),
-    ("infer-option-none-predicate", "core-option-method-v1"),
     ("infer-result-ok-predicate", "core-result-method-v1"),
     ("infer-result-err-predicate", "core-result-method-v1"),
   ] {
@@ -771,10 +525,8 @@ fn core_nominal_predicate_rules_migrate_proven_calls_idempotently() {
     ],
     "install open predicate definitions",
   );
-  for (definition, rule) in [
-    ("open-option-predicate", "core-option-method-v1"),
-    ("open-result-predicate", "core-result-method-v1"),
-  ] {
+  {
+    let (definition, rule) = ("open-result-predicate", "core-result-method-v1");
     let preview = run_fix(
       &open_snapshot,
       &[
@@ -922,475 +674,6 @@ fn core_result_method_rule_keeps_open_and_shadowed_receivers_for_review() {
     "shadowed Result preview",
   );
   assert_eq!(report["data"]["suggestions"][0]["applicability"], "requires-review", "{report}");
-}
-
-#[test]
-fn core_option_method_rule_requires_review_without_proven_receiver() {
-  let (_directory, snapshot) = copy_fixture("tests/fixtures/fix-command.cirru");
-  apply_edit_transaction(
-    &snapshot,
-    &[
-      &[
-        "edit",
-        "def",
-        "fix-command.main/open-option",
-        "--code",
-        "quote $ defn open-option (opt) option:unwrap-or opt 0",
-      ],
-      &[
-        "edit",
-        "schema",
-        "fix-command.main/open-option",
-        "--code",
-        "quote $ Fn (Option Dynamic) (-> Dynamic)",
-      ],
-      &[
-        "edit",
-        "def",
-        "fix-command.main/option-helper-value",
-        "--code",
-        "quote $ defn option-helper-value () option:unwrap",
-      ],
-      &[
-        "edit",
-        "schema",
-        "fix-command.main/option-helper-value",
-        "--code",
-        "quote $ Fn (-> Dynamic)",
-      ],
-    ],
-    "install unproven Option fixtures",
-  );
-  for name in ["open-option", "option-helper-value"] {
-    let report = run_fix_json(
-      &snapshot,
-      &[
-        "--rule",
-        "core-option-method-v1",
-        "--ns",
-        "fix-command.main",
-        "--def",
-        name,
-        "--format",
-        "json",
-      ],
-      "unproven Option preview",
-    );
-    assert_eq!(
-      report["data"]["suggestions"][0]["applicability"], "requires-review",
-      "report: {report}"
-    );
-    assert_eq!(report["data"]["suggestions"][0]["replacement"], serde_json::Value::Null);
-    assert_eq!(report["data"]["validation"]["checked_operations"], 0);
-  }
-}
-
-#[test]
-fn core_option_method_rule_uses_source_receiver_type_evidence() {
-  let (_directory, snapshot) = copy_fixture("tests/fixtures/fix-command.cirru");
-  let target = "fix-command.main/nth-or";
-  apply_edit_transaction(
-    &snapshot,
-    &[
-      &[
-        "edit",
-        "def",
-        "fix-command.main/env-or",
-        "--code",
-        "quote $ defn env-or () $ option:unwrap-or (get-env |CALCIT_TEST_ENV) |missing",
-      ],
-      &["edit", "schema", "fix-command.main/env-or", "--code", "quote $ Fn (-> String)"],
-      &[
-        "edit",
-        "def",
-        target,
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ defn nth-or (tails calls) $ option:unwrap-or (nth (do (swap! calls inc) tails) 0) 9",
-      ],
-      &[
-        "edit",
-        "schema",
-        target,
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ Fn (List Number) (Ref Number) (-> Number)",
-      ],
-      &[
-        "edit",
-        "add-test",
-        target,
-        "preserves-value-fallback-and-evaluation",
-        "--tags",
-        "unit",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ let\n    calls $ ref 0\n  assert= 2 $ nth-or ([] 2) calls\n  assert= 1 $ deref calls\n  assert= 9 $ nth-or ([]) calls\n  assert= 2 $ deref calls",
-      ],
-    ],
-    "install source receiver fixtures",
-  );
-
-  let env_args = [
-    "--rule",
-    "core-option-method-v1",
-    "--ns",
-    "fix-command.main",
-    "--def",
-    "env-or",
-    "--format",
-    "json",
-  ];
-  let env_report = run_fix_json(&snapshot, &env_args, "get-env Option method preview");
-  assert_eq!(
-    env_report["data"]["suggestions"][0]["applicability"], "machine-applicable",
-    "{env_report}"
-  );
-  assert_eq!(env_report["data"]["validation"]["status"], "passed");
-  apply_fix_json(
-    &snapshot,
-    &env_args,
-    env_report["revision"].as_str().unwrap(),
-    "get-env Option method apply",
-  );
-  let updated = fs::read_to_string(&snapshot).expect("updated fixture should read");
-  assert!(
-    updated.contains("get-env |CALCIT_TEST_ENV") && updated.contains(".unwrap-or |missing"),
-    "snapshot: {updated}"
-  );
-
-  // Typed nth lowering gives an inner List node the original call coordinates.
-  let original = run_calcit(&snapshot, &["test", target, "--require-match"]);
-  assert!(
-    String::from_utf8_lossy(&original.stdout).contains("E_OPTION_HELPER_CALL")
-      || String::from_utf8_lossy(&original.stderr).contains("E_OPTION_HELPER_CALL"),
-    "the helper call should warn before migration"
-  );
-  let queried = run_calcit(&snapshot, &["query", "type-at", target, "--path", "3.1", "--format", "json"]);
-  assert_success(&queried, "query original nth result");
-  let evidence = parse_stdout(&queried);
-  assert_eq!(evidence["data"]["confidence"], "exact", "{evidence}");
-  assert_eq!(evidence["data"]["inferred_type"], "calcit.core/Option Number", "{evidence}");
-
-  let selector = [
-    "--rule",
-    "core-option-method-v1",
-    "--ns",
-    "fix-command.main",
-    "--def",
-    "nth-or",
-    "--format",
-    "json",
-  ];
-  let before = fs::read(&snapshot).expect("source bytes");
-  let report = run_fix_json(&snapshot, &selector, "preview lowered receiver migration");
-  assert_eq!(fs::read(&snapshot).expect("source bytes"), before);
-  assert_eq!(report["data"]["suggestions"].as_array().unwrap().len(), 1, "{report}");
-  assert_eq!(report["data"]["suggestions"][0]["applicability"], "machine-applicable", "{report}");
-  apply_fix_json(
-    &snapshot,
-    &selector,
-    report["revision"].as_str().unwrap(),
-    "apply proven source receiver migration",
-  );
-  assert_success(
-    &run_calcit(&snapshot, &["test", target, "--require-match"]),
-    "migrated receiver semantics",
-  );
-  assert_eq!(
-    run_fix_json(&snapshot, &selector, "repeat lowered receiver migration")["data"]["suggestions"],
-    serde_json::json!([])
-  );
-}
-
-#[test]
-fn core_option_method_rule_accepts_single_use_core_macro_wrappers() {
-  let (_directory, snapshot) = copy_fixture("tests/fixtures/fix-command.cirru");
-  apply_edit_transaction(
-    &snapshot,
-    &[
-      &[
-        "edit",
-        "def",
-        "fix-command.main/asserted-option",
-        "--code",
-        "quote $ defn asserted-option (opt) $ assert= 2 $ do $ option:unwrap-or opt 0",
-      ],
-      &[
-        "edit",
-        "schema",
-        "fix-command.main/asserted-option",
-        "--code",
-        "quote $ Fn (Option Number) (-> Unit)",
-      ],
-      &[
-        "edit",
-        "add-test",
-        "fix-command.main/asserted-option",
-        "preserves-result",
-        "--code",
-        "quote $ asserted-option $ Option :some 2",
-      ],
-      &[
-        "edit",
-        "def",
-        "fix-command.main/closure-option",
-        "--code",
-        "quote $ defn closure-option (opt) $ let ((f $ fn () $ option:unwrap-or opt 0)) (f)",
-      ],
-      &[
-        "edit",
-        "schema",
-        "fix-command.main/closure-option",
-        "--code",
-        "quote $ Fn (Option Number) (-> Number)",
-      ],
-      &[
-        "edit",
-        "add-test",
-        "fix-command.main/closure-option",
-        "preserves-result",
-        "--code",
-        "quote $ assert= 2 $ closure-option $ Option :some 2",
-      ],
-      &[
-        "edit",
-        "def",
-        "fix-command.main/gated-option",
-        "--code",
-        "quote $ defn gated-option (opt) $ if-not false (option:unwrap-or opt 0) 0",
-      ],
-      &[
-        "edit",
-        "schema",
-        "fix-command.main/gated-option",
-        "--code",
-        "quote $ Fn (Option Number) (-> Number)",
-      ],
-    ],
-    "install macro wrapper fixtures",
-  );
-  for definition in ["asserted-option", "closure-option"] {
-    let args = [
-      "--rule",
-      "core-option-method-v1",
-      "--ns",
-      "fix-command.main",
-      "--def",
-      definition,
-      "--format",
-      "json",
-    ];
-    let report = run_fix_json(&snapshot, &args, "macro-wrapped Option method preview");
-    assert_eq!(report["data"]["suggestions"][0]["applicability"], "machine-applicable", "{report}");
-    assert_eq!(report["data"]["validation"]["status"], "passed", "{report}");
-    apply_fix_json(
-      &snapshot,
-      &args,
-      report["revision"].as_str().unwrap(),
-      "macro-wrapped Option method apply",
-    );
-    assert_eq!(
-      run_fix_json(&snapshot, &args, "macro-wrapped Option idempotence")["data"]["suggestions"],
-      serde_json::json!([])
-    );
-    let target = format!("fix-command.main/{definition}");
-    assert_success(
-      &run_calcit(&snapshot, &["test", &target, "--require-match"]),
-      "Calcit behavior test",
-    );
-  }
-  let report = run_fix_json(
-    &snapshot,
-    &[
-      "--rule",
-      "core-option-method-v1",
-      "--ns",
-      "fix-command.main",
-      "--def",
-      "gated-option",
-      "--format",
-      "json",
-    ],
-    "unapproved macro preview",
-  );
-  assert_eq!(report["data"]["suggestions"][0]["applicability"], "requires-review", "{report}");
-  assert_eq!(report["data"]["suggestions"][0]["replacement"], serde_json::Value::Null);
-}
-
-#[test]
-fn core_option_method_rule_resolves_short_option_name_in_source_namespace() {
-  let (_directory, snapshot) = copy_fixture("calcit/test-types-inference.cirru");
-  apply_edit_transaction(
-    &snapshot,
-    &[
-      &[
-        "tree",
-        "replace",
-        "test-types-inference.main/infer-raise-left",
-        "--path",
-        "@3.2",
-        "--input-format",
-        "cirru",
-        "--expect",
-        "quote $ value .unwrap",
-        "--code",
-        "quote $ option:unwrap value",
-      ],
-      &[
-        "tree",
-        "replace",
-        "test-types-inference.main/infer-raise-right",
-        "--path",
-        "@3.2",
-        "--input-format",
-        "cirru",
-        "--expect",
-        "quote $ value .unwrap",
-        "--code",
-        "quote $ option:unwrap value",
-      ],
-    ],
-    "restore legacy source calls",
-  );
-  for definition in ["infer-raise-left", "infer-raise-right"] {
-    let args = [
-      "--rule",
-      "core-option-method-v1",
-      "--ns",
-      "test-types-inference.main",
-      "--def",
-      definition,
-      "--format",
-      "json",
-    ];
-    let report = run_fix_json(&snapshot, &args, "short core Option preview");
-    assert_eq!(report["data"]["suggestions"][0]["applicability"], "machine-applicable", "{report}");
-    assert_eq!(report["data"]["validation"]["status"], "passed", "{report}");
-    apply_fix_json(&snapshot, &args, report["revision"].as_str().unwrap(), "short core Option apply");
-    assert_eq!(
-      run_fix_json(&snapshot, &args, "short core Option idempotence")["data"]["suggestions"],
-      serde_json::json!([])
-    );
-    let target = format!("test-types-inference.main/{definition}");
-    assert_success(
-      &run_calcit(&snapshot, &["test", &target, "--require-match"]),
-      "Calcit Option/raise behavior test",
-    );
-  }
-}
-
-#[test]
-fn scoped_fix_preserves_unselected_short_schema_surface() {
-  let (_directory, snapshot) = copy_fixture("calcit/test-types-inference.cirru");
-  apply_edit_transaction(
-    &snapshot,
-    &[
-      &[
-        "tree",
-        "replace",
-        "test-types-inference.main/infer-raise-left",
-        "--path",
-        "@3.2",
-        "--input-format",
-        "cirru",
-        "--expect",
-        "quote $ value .unwrap",
-        "--code",
-        "quote $ option:unwrap value",
-      ],
-      &[
-        "edit",
-        "schema",
-        "test-types-inference.main/dynamic-last-compat",
-        "--code",
-        "quote $ Fn Dynamic (-> $ Option Dynamic)",
-      ],
-    ],
-    "prepare scoped Option fixture",
-  );
-  let before = fs::read_to_string(&snapshot).expect("read baseline Snapshot");
-  assert!(before.contains("-> $ Option Dynamic"));
-  assert_eq!(before.matches("option:unwrap value").count(), 1);
-
-  let args = [
-    "--rule",
-    "core-option-method-v1",
-    "--ns",
-    "test-types-inference.main",
-    "--def",
-    "infer-raise-left",
-    "--format",
-    "json",
-  ];
-  let report = run_fix_json(&snapshot, &args, "preview scoped Option migration");
-  assert_eq!(report["data"]["suggestions"].as_array().map(Vec::len), Some(1));
-  assert_eq!(fs::read_to_string(&snapshot).expect("read after preview"), before);
-  let applied = apply_fix_json(
-    &snapshot,
-    &args,
-    report["revision"].as_str().unwrap(),
-    "apply scoped Option migration",
-  );
-  assert_eq!(applied["data"]["new_revision"], report["data"]["new_revision"]);
-  let after = fs::read_to_string(&snapshot).expect("read applied Snapshot");
-  assert_eq!(after, before.replacen("option:unwrap value", "value .unwrap", 1));
-  assert_eq!(
-    run_fix_json(&snapshot, &args, "repeat scoped Option migration")["data"]["suggestions"],
-    serde_json::json!([])
-  );
-}
-
-#[test]
-fn core_option_method_rule_does_not_assume_shadowed_short_option_is_core() {
-  let (_directory, snapshot) = copy_fixture("tests/fixtures/fix-command.cirru");
-  apply_edit_transaction(
-    &snapshot,
-    &[
-      &[
-        "edit",
-        "def",
-        "fix-command.main/Option",
-        "--code",
-        "quote $ defenum Option ([] 'T) (:some 'T) (:none)",
-      ],
-      &["edit", "schema", "fix-command.main/Option", "--code", "quote EnumDef"],
-      &[
-        "edit",
-        "def",
-        "fix-command.main/shadowed-option",
-        "--code",
-        "quote $ defn shadowed-option () $ option:unwrap $ Option :some 2",
-      ],
-      &[
-        "edit",
-        "schema",
-        "fix-command.main/shadowed-option",
-        "--code",
-        "quote $ Fn (-> Number)",
-      ],
-    ],
-    "install shadowed short Option fixture",
-  );
-  let report = run_fix_json(
-    &snapshot,
-    &[
-      "--rule",
-      "core-option-method-v1",
-      "--ns",
-      "fix-command.main",
-      "--def",
-      "shadowed-option",
-      "--format",
-      "json",
-    ],
-    "shadowed short Option preview",
-  );
-  assert_eq!(report["data"]["suggestions"][0]["applicability"], "requires-review", "{report}");
-  assert_eq!(report["data"]["suggestions"][0]["replacement"], serde_json::Value::Null);
 }
 
 #[test]

@@ -274,12 +274,12 @@ project namespaces only and fails the check like `E_NIL_LITERAL_FORBIDDEN`.
 `Result` and application enums still report `E_ENUM_CONTRACT`, which also fails the check.
 
 A direct call to an `option:*` helper (`option:unwrap-or`, `option:map`,
-`option:fold` and the rest) in project source is a `E_OPTION_HELPER_CALL`
-warning (0.41.0, #2653). The helpers are the implementations behind the Option
+`option:fold` and the rest) in project source is an `E_OPTION_HELPER_CALL`
+diagnostic (0.41.0, #2653). The helpers are the implementations behind the Option
 methods, so call `.unwrap-or` / `.map` / `.fold` instead. Calls that a core
 macro expands to, such as the `option:fold` of `if-let`, are not reported.
-`calcit fix --rule core-option-method-v1` rewrites calls whose receiver is a
-proven Option.
+(The legacy `core-option-method-v1` fix rule retired in 0.79.0; last shipped in
+`0.78.x`.)
 
 `%{} Point (:x 1) (:y 2)` in project source, where `Point` names a top-level
 `defstruct`, is rejected as `E_LEGACY_SYNTAX` (promoted from

@@ -452,49 +452,6 @@ fn schema_reference_rewrite_changes_resolved_trait_bounds() {
 }
 
 #[test]
-fn legacy_comment_nil_collector_respects_quotes_comments_shadowing_and_macro_boundaries() {
-  let source = cirru_parser::parse(
-    r#"
-defn demo (when)
-  cirru-quote (do (;nil) 1)
-  when true (;nil)
-  capture (do (;nil) 1)
-  &let (x 1)
-    ;nil
-    , 2
-  ;nil
-  ; trailing-comment
-"#,
-  )
-  .expect("valid cirru");
-  let mut candidates = Vec::new();
-  let shadowed = std::collections::HashSet::new();
-  let local_shadowed = std::collections::HashSet::new();
-  let mut is_macro = |head: &str| head == "capture";
-  collect_legacy_comment_nil_paths(
-    &source[0],
-    &mut Vec::new(),
-    NilExprPosition::Value,
-    false,
-    true,
-    &shadowed,
-    &local_shadowed,
-    &mut is_macro,
-    &mut candidates,
-  );
-  // 1) cirru-quote is skipped
-  // 2) `when true (;nil)` with shadowed `when` -> Value (unsafe)
-  // 3) `capture (do (;nil) 1)` -> inside_unproven_macro = true (unsafe)
-  // 4) `&let (x 1) (;nil) (, 2)` -> Discarded (safe)
-  // 5) trailing `;nil` before `; trailing-comment` when root returns Value -> Value (unsafe)
-  assert_eq!(candidates.len(), 4);
-  assert!(!candidates[0].position.allows_unit_rewrite(), "shadowed when must be Value");
-  assert!(candidates[1].inside_unproven_macro, "capture macro arg must stay guarded");
-  assert!(candidates[2].position.allows_unit_rewrite(), "&let non-tail is Discarded");
-  assert!(!candidates[3].position.allows_unit_rewrite(), "tail before comment is Value");
-}
-
-#[test]
 fn macro_diagnostic_capture_distinguishes_project_compile_time_logs_and_deduplicates_by_source() {
   use calcit_core::calcit::{Calcit, GENERATED_DEF, NodeLocation};
   use calcit_core::call_stack::CallStackList;

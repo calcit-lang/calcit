@@ -6349,46 +6349,14 @@ fn calcit_js_namespace_and_fix_rule_isolate_js_syntax_procs() {
     "expected E_TARGET_MISMATCH in:\n{native_err}"
   );
 
-  // 3. `calcit fix --rule js-ffi-namespace-v1` rewrites bare JS procs while preserving locals & quotes.
-  let preview = run_calcit(&snapshot, &["fix", "--rule", "js-ffi-namespace-v1", "--format", "json"]);
-  assert_success(&preview, "fix js-ffi-namespace-v1 preview");
-  let pj: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("parse fix preview json");
-  let revision = pj["revision"].as_str().expect("revision").to_owned();
-  let suggestions = pj["data"]["suggestions"].as_array().expect("suggestions");
-  assert_eq!(
-    suggestions.len(),
-    3,
-    "expected 3 bare JS proc rewrites (&js-object x2, js-get x1): {suggestions:?}"
-  );
+  // 3. `js-ffi-namespace-v1` retired in 0.79.0 and points to 0.78.x + upgrade docs.
+  let retired = run_calcit(&snapshot, &["fix", "--rule", "js-ffi-namespace-v1", "--format", "json"]);
+  assert!(!retired.status.success(), "retired js-ffi-namespace-v1 must be rejected");
+  let retired_err = String::from_utf8_lossy(&retired.stderr);
   assert!(
-    suggestions
-      .iter()
-      .all(|s| s["diagnostic_code"] == "FIX_JS_FFI_NAMESPACE" && s["applicability"] == "machine-applicable"),
-    "all suggestions must be machine-applicable: {suggestions:?}"
+    retired_err.contains("0.79.0") && retired_err.contains("0.78.x") && retired_err.contains("docs/run/upgrade.md"),
+    "expected 0.79.0 retirement hint in:\n{retired_err}"
   );
-
-  let apply = run_calcit(
-    &snapshot,
-    &[
-      "fix",
-      "--rule",
-      "js-ffi-namespace-v1",
-      "--apply",
-      "--allow-no-vcs",
-      "--expect-revision",
-      &revision,
-      "--format",
-      "json",
-    ],
-  );
-  assert_success(&apply, "fix js-ffi-namespace-v1 apply");
-
-  // 4. After applying, zero bare JS procs remain and `--check-only` still passes cleanly.
-  let after = run_calcit(&snapshot, &["fix", "--rule", "js-ffi-namespace-v1", "--format", "json"]);
-  assert_success(&after, "fix js-ffi-namespace-v1 post-apply preview");
-  let aj: serde_json::Value = serde_json::from_slice(&after.stdout).expect("parse post-apply json");
-  assert_eq!(aj["data"]["suggestions"].as_array().unwrap().len(), 0);
-  assert_success(&run_calcit(&snapshot, &["--check-only"]), "post-fix JS check-only must pass");
 }
 
 #[test]
@@ -6797,7 +6765,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
           :examples $ []
           :schema $ quote $ Fn Number (-> Number)
         'to-js $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn to-js (x) (js-array x)
+          :code $ quote $ defn to-js (x) (calcit.js/js-array x)
           :examples $ []
           :schema $ quote $ Fn Number (-> JsObject) (:features :js-ffi)
       :ns $ %{} 'NsEntry (:doc |)
@@ -6818,37 +6786,12 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
           :require $ repro.core :refer $ add-one
 "#;
   fs::write(&snapshot, initial_repro).expect("write #3260 minimal reproduction snapshot");
+  assert_success(&run_calcit(&snapshot, &["edit", "format"]), "format #3260 snapshot");
+  let migrated_source = fs::read_to_string(&snapshot).expect("read formatted snapshot");
 
-  // 1. Migrate bare `js-array` -> `calcit.js/js-array` via `js-ffi-namespace-v1`.
-  let preview = run_calcit(&snapshot, &["fix", "--rule", "js-ffi-namespace-v1", "--format", "json"]);
-  assert_success(&preview, "preview js-ffi-namespace-v1 on cross-target native snapshot");
-  let preview_json: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("parse fix preview json");
-  let revision = preview_json["revision"].as_str().expect("fix revision").to_owned();
-  assert_eq!(preview_json["data"]["suggestions"].as_array().unwrap().len(), 1);
-
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "fix",
-        "--rule",
-        "js-ffi-namespace-v1",
-        "--apply",
-        "--allow-no-vcs",
-        "--expect-revision",
-        &revision,
-        "--format",
-        "json",
-      ],
-    ),
-    "apply js-ffi-namespace-v1 on cross-target native snapshot",
-  );
-  let migrated_source = fs::read_to_string(&snapshot).expect("read migrated snapshot");
-  assert!(migrated_source.contains("calcit.js/js-array"), "{migrated_source}");
-
-  // 2. Post-migration: `--check-only --all-defs`, `--check-only --ns repro.core`, `--check-only`, and native run ALL succeed.
+  // 1. `--check-only --all-defs`, `--check-only --ns repro.core`, `--check-only`, and native run ALL succeed.
   let all_defs_ok = run_calcit(&snapshot, &["--check-only", "--all-defs", "--format", "json"]);
-  assert_success(&all_defs_ok, "--check-only --all-defs must succeed after js-ffi-namespace-v1");
+  assert_success(&all_defs_ok, "--check-only --all-defs must succeed with isolated calcit.js/*");
   let all_defs_report: serde_json::Value = serde_json::from_slice(&all_defs_ok.stdout).expect("parse all-defs json");
   assert_eq!(all_defs_report["data"]["status"], "passed", "{all_defs_report}");
   assert!(
@@ -7035,10 +6978,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   fs::write(
     &reachable_violation,
     migrated_source
-      .replace(
-        ":require $ repro.core :refer $ add-one",
-        ":require $ repro.core :refer $ add-one to-js",
-      )
+      .replace("repro.core :refer $ add-one", "repro.core :refer $ add-one to-js")
       .replace("println $ add-one 1", "let ((_ $ to-js 1)) (println $ add-one 1)"),
   )
   .expect("write reachable violation snapshot");
@@ -7322,8 +7262,8 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   let init_override_snapshot = directory.0.join("init-fn-override.cirru");
   let init_override_source = migrated_source
     .replace(
-      ":require $ repro.core :refer $ add-one",
-      ":require $ repro.core :refer $ add-one to-js",
+      "repro.core :refer $ add-one",
+      "repro.core :refer $ add-one to-js",
     )
     .replace(
       "'reload! $ %{} 'CodeEntry",
@@ -7608,10 +7548,7 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   fs::write(
     &shadowed_native_snapshot,
     migrated_source
-      .replace(
-        ":require $ repro.core :refer $ add-one",
-        ":require $ repro.core :refer $ add-one to-js",
-      )
+      .replace("repro.core :refer $ add-one", "repro.core :refer $ add-one to-js")
       .replace(
         "defn main! () $ println (add-one 1)",
         "defn main! () $ let ((to-js 1)) $ println (add-one to-js)",
@@ -8032,7 +7969,7 @@ fn retired_062_core_apis_and_deprecated_call_audit() {
       String::from_utf8_lossy(&bare_res.stderr)
     );
     assert!(
-      bare_out.contains("E_REMOVED_CORE_FUNCTION") && bare_out.contains(call_expr) && bare_out.contains("js-ffi-namespace-v1"),
+      bare_out.contains("E_REMOVED_CORE_FUNCTION") && bare_out.contains(call_expr),
       "bare {name}: expected E_REMOVED_CORE_FUNCTION -> `{call_expr}`:\n{bare_out}"
     );
 

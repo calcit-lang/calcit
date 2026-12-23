@@ -58,9 +58,18 @@ pub(super) fn fix_scope_args(options: &FixCommand) -> Vec<String> {
 pub(super) fn validate_options(options: &FixCommand) -> Result<(), String> {
   StructuredOutputFormat::parse(&options.format, "fix")?;
   // Rule names answer first so flags such as `--include-attached` cannot hide unknown or retired-rule guidance.
-  if options.rule.as_deref() == Some(OPTIONAL_PARAMETERS_RULE) {
+  if let Some(rule) = options.rule.as_deref()
+    && RETIRED_079_RULES.contains(&rule)
+  {
     return Err(format!(
-      "Fix rule `{OPTIONAL_PARAMETERS_RULE}` was retired in 0.48.0 together with legacy `?` optional parameters. Run it with a 0.47.x Calcit CLI before upgrading, or migrate `?` parameters to trailing `Option<T>` omission; see docs/run/upgrade.md."
+      "Fix rule `{rule}` was retired in 0.79.0 after downstream migration reached zero hits. Run it with a 0.78.x Calcit CLI before upgrading; see docs/run/upgrade.md."
+    ));
+  }
+  if let Some(preset) = options.preset.as_deref()
+    && RETIRED_079_PRESETS.contains(&preset)
+  {
+    return Err(format!(
+      "Fix preset `{preset}` was retired in 0.79.0 together with `core-identity-conversion-v1`. Run it with a 0.78.x Calcit CLI before upgrading; see docs/run/upgrade.md."
     ));
   }
   if let Some(rule) = options.rule.as_deref()
@@ -71,9 +80,7 @@ pub(super) fn validate_options(options: &FixCommand) -> Result<(), String> {
         | SINGLE_EXPRESSION_DO_RULE
         | NAMED_ENUM_CONSTRUCTOR_RULE
         | NAMED_STRUCT_CONSTRUCTOR_RULE
-        | CORE_OPTION_METHOD_RULE
         | CORE_RESULT_METHOD_RULE
-        | CORE_IDENTITY_CONVERSION_RULE
         | RENAME_DEFINITION_RULE
         | RENAME_LOCAL_RULE
         | VALUE_TO_ZERO_ARG_FN_RULE
@@ -85,15 +92,13 @@ pub(super) fn validate_options(options: &FixCommand) -> Result<(), String> {
         | CALLABLE_CONTRACT_PROOF_RULE
         | NOMINAL_WRITE_PROOF_RULE
         | CORE_ABSENCE_RULE
-        | LEGACY_COMMENT_NIL_RULE
         | REDUNDANT_HINT_FN_RULE
-        | JS_FFI_NAMESPACE_RULE
         | EFFECT_FEATURES_RULE
     )
   {
     return Err(
       format!(
-        "Unknown fix rule `{rule}`. Available rules: `{REMOVED_DATA_API_RULE}`, `{REDUNDANT_DO_RULE}`, `{SINGLE_EXPRESSION_DO_RULE}`, `{NAMED_ENUM_CONSTRUCTOR_RULE}`, `{NAMED_STRUCT_CONSTRUCTOR_RULE}`, `{CORE_OPTION_METHOD_RULE}`, `{CORE_RESULT_METHOD_RULE}`, `{CORE_IDENTITY_CONVERSION_RULE}`, `{RENAME_DEFINITION_RULE}`, `{RENAME_LOCAL_RULE}`, `{VALUE_TO_ZERO_ARG_FN_RULE}`, `{SYNTHESIZE_SCHEMA_RULE}`, `{SPREAD_CALL_PROOF_RULE}`, `{CORE_ABSENCE_RULE}`, `{LEGACY_COMMENT_NIL_RULE}`, `{REDUNDANT_HINT_FN_RULE}`, `{JS_FFI_NAMESPACE_RULE}`, `{EFFECT_FEATURES_RULE}`. Rules retired in earlier releases are listed with their last shipping CLI in docs/run/upgrade.md and docs/run/upgrade-history.md."
+        "Unknown fix rule `{rule}`. Available rules: `{REMOVED_DATA_API_RULE}`, `{REDUNDANT_DO_RULE}`, `{SINGLE_EXPRESSION_DO_RULE}`, `{NAMED_ENUM_CONSTRUCTOR_RULE}`, `{NAMED_STRUCT_CONSTRUCTOR_RULE}`, `{CORE_RESULT_METHOD_RULE}`, `{RENAME_DEFINITION_RULE}`, `{RENAME_LOCAL_RULE}`, `{VALUE_TO_ZERO_ARG_FN_RULE}`, `{SYNTHESIZE_SCHEMA_RULE}`, `{SPREAD_CALL_PROOF_RULE}`, `{CORE_ABSENCE_RULE}`, `{REDUNDANT_HINT_FN_RULE}`, `{EFFECT_FEATURES_RULE}`. Rules retired in earlier releases are listed with their last shipping CLI in docs/run/upgrade.md and docs/run/upgrade-history.md."
       ) + &format!(
         " Review-only compiler rules: `{UNSAFE_COERCE_BOUNDARY_RULE}`, `{ASSERT_TYPE_PROOF_RULE}`, `{CONCRETE_RETURN_PROOF_RULE}`, `{CALLABLE_CONTRACT_PROOF_RULE}`, `{NOMINAL_WRITE_PROOF_RULE}`."
       ),
@@ -197,13 +202,10 @@ pub(super) fn validate_options(options: &FixCommand) -> Result<(), String> {
     ));
   }
   if let Some(preset) = options.preset.as_deref()
-    && !matches!(
-      preset,
-      SURFACE_LATEST_V1_PRESET | SURFACE_LATEST_V2_PRESET | CORE_API_028_V1_PRESET | CORE_API_029_V1_PRESET
-    )
+    && !matches!(preset, SURFACE_LATEST_V1_PRESET | SURFACE_LATEST_V2_PRESET)
   {
     return Err(format!(
-      "Unknown fix preset `{preset}`. Available presets: `{SURFACE_LATEST_V1_PRESET}`, `{SURFACE_LATEST_V2_PRESET}`, `{CORE_API_028_V1_PRESET}`, `{CORE_API_029_V1_PRESET}`."
+      "Unknown fix preset `{preset}`. Available presets: `{SURFACE_LATEST_V1_PRESET}`, `{SURFACE_LATEST_V2_PRESET}`."
     ));
   }
   Ok(())
@@ -238,13 +240,9 @@ pub(super) fn selected_rule_ids(options: &FixCommand) -> Vec<&'static str> {
         | CONCRETE_RETURN_PROOF_RULE
         | CALLABLE_CONTRACT_PROOF_RULE
         | NOMINAL_WRITE_PROOF_RULE
-        | CORE_OPTION_METHOD_RULE
         | CORE_RESULT_METHOD_RULE
-        | CORE_IDENTITY_CONVERSION_RULE
         | CORE_ABSENCE_RULE
-        | LEGACY_COMMENT_NIL_RULE
         | REDUNDANT_HINT_FN_RULE
-        | JS_FFI_NAMESPACE_RULE
         | EFFECT_FEATURES_RULE
     ) {
       return vec![match rule {
@@ -258,13 +256,9 @@ pub(super) fn selected_rule_ids(options: &FixCommand) -> Vec<&'static str> {
         CONCRETE_RETURN_PROOF_RULE => CONCRETE_RETURN_PROOF_RULE,
         CALLABLE_CONTRACT_PROOF_RULE => CALLABLE_CONTRACT_PROOF_RULE,
         NOMINAL_WRITE_PROOF_RULE => NOMINAL_WRITE_PROOF_RULE,
-        CORE_OPTION_METHOD_RULE => CORE_OPTION_METHOD_RULE,
         CORE_RESULT_METHOD_RULE => CORE_RESULT_METHOD_RULE,
-        CORE_IDENTITY_CONVERSION_RULE => CORE_IDENTITY_CONVERSION_RULE,
         CORE_ABSENCE_RULE => CORE_ABSENCE_RULE,
-        LEGACY_COMMENT_NIL_RULE => LEGACY_COMMENT_NIL_RULE,
         REDUNDANT_HINT_FN_RULE => REDUNDANT_HINT_FN_RULE,
-        JS_FFI_NAMESPACE_RULE => JS_FFI_NAMESPACE_RULE,
         _ => EFFECT_FEATURES_RULE,
       }];
     }
@@ -273,8 +267,6 @@ pub(super) fn selected_rule_ids(options: &FixCommand) -> Vec<&'static str> {
   match options.preset.as_deref() {
     Some(SURFACE_LATEST_V1_PRESET) => SURFACE_LATEST_V1_RULES.to_vec(),
     Some(SURFACE_LATEST_V2_PRESET) => SURFACE_LATEST_V2_RULES.to_vec(),
-    Some(CORE_API_028_V1_PRESET) => CORE_API_028_V1_RULES.to_vec(),
-    Some(CORE_API_029_V1_PRESET) => CORE_API_029_V1_RULES.to_vec(),
     _ => AVAILABLE_RULES.to_vec(),
   }
 }
@@ -286,13 +278,6 @@ pub(super) fn fix_rule_metadata(rule_id: &'static str) -> FixRuleMetadata {
       rule_id,
       diagnostic_code: CORE_ABSENCE_DIAGNOSTIC,
       evidence_source: "legacy-nil-consumer-and-proven-receiver-domain",
-      lifecycle: "migration-bridge",
-      source_version_required: false,
-    },
-    LEGACY_COMMENT_NIL_RULE => FixRuleMetadata {
-      rule_id,
-      diagnostic_code: LEGACY_COMMENT_NIL_DIAGNOSTIC,
-      evidence_source: "resolved-source-ast-and-schema",
       lifecycle: "migration-bridge",
       source_version_required: false,
     },
@@ -373,32 +358,11 @@ pub(super) fn fix_rule_metadata(rule_id: &'static str) -> FixRuleMetadata {
       lifecycle: "current-semantics",
       source_version_required: false,
     },
-    CORE_OPTION_METHOD_RULE => FixRuleMetadata {
-      rule_id,
-      diagnostic_code: CORE_OPTION_METHOD_DIAGNOSTIC,
-      evidence_source: "compiler-resolved-reference-and-proven-receiver-method",
-      lifecycle: "semantic-refactor",
-      source_version_required: false,
-    },
     CORE_RESULT_METHOD_RULE => FixRuleMetadata {
       rule_id,
       diagnostic_code: CORE_RESULT_METHOD_DIAGNOSTIC,
       evidence_source: "compiler-resolved-reference-and-proven-receiver-method",
       lifecycle: "semantic-refactor",
-      source_version_required: false,
-    },
-    CORE_IDENTITY_CONVERSION_RULE => FixRuleMetadata {
-      rule_id,
-      diagnostic_code: CORE_IDENTITY_CONVERSION_DIAGNOSTIC,
-      evidence_source: "reader-resolved-builtin-proc-and-proven-conversion-argument",
-      lifecycle: "semantic-refactor",
-      source_version_required: false,
-    },
-    JS_FFI_NAMESPACE_RULE => FixRuleMetadata {
-      rule_id,
-      diagnostic_code: JS_FFI_NAMESPACE_DIAGNOSTIC,
-      evidence_source: "lexical-scope-and-js-ffi-builtin-table",
-      lifecycle: "migration-bridge",
       source_version_required: false,
     },
     RENAME_DEFINITION_RULE => FixRuleMetadata {
@@ -475,20 +439,6 @@ pub(super) fn suggestion_operations(suggestion: &FixSuggestion) -> Vec<Vec<Strin
       format!("quote $ {original}"),
       "--code".to_owned(),
       format!("quote $ {replacement}"),
-    ]],
-    Some(FixOperation::ReplaceNodeWithLeaf {
-      original_json_ast,
-      replacement_leaf,
-    }) => vec![vec![
-      "tree".to_owned(),
-      "replace".to_owned(),
-      suggestion.definition.clone(),
-      "--path".to_owned(),
-      format_path(&suggestion.target_path),
-      "--expect".to_owned(),
-      original_json_ast.clone(),
-      "--code".to_owned(),
-      format!("quote {replacement_leaf}"),
     ]],
     Some(FixOperation::SpliceDo) => {
       let mut head_path = suggestion.target_path.clone();

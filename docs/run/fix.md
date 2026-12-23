@@ -114,11 +114,10 @@ calcit calcit.cirru fix
 calcit calcit.cirru fix --ns app.main --def render! --format edn
 ```
 
-升级函数形式兼容名时，可显式把附带测试与示例纳入同一次预览：
+升级函数形式兼容名或结构改写时，可显式把附带测试与示例纳入同一次预览：
 
 ```bash
-calcit calcit.cirru fix --rule core-identity-conversion-v1 --include-attached --format edn
-calcit calcit.cirru fix --preset core-api-0.28-v1 --include-attached --format edn
+calcit calcit.cirru fix --rule core-result-method-v1 --include-attached --format edn
 calcit calcit.cirru fix --preset surface-latest-v2 --include-attached --format edn
 ```
 
@@ -128,7 +127,6 @@ calcit calcit.cirru fix --preset surface-latest-v2 --include-attached --format e
 预览不写入文件；应用时仍须核对 revision 并传 `--expect-revision`，随后运行附带测试。
 不传 `--include-attached` 时仍只扫描 `:code`。
 
-当前支持显式的 `core-identity-conversion-v1` 等改名规则。
 附带方法改写与 `:code` 共享接收者类型、方法实现和源码来源的证明，局部 `let` 类型由实际预处理结果保留。
 一个示例区域中混有需要 review 的表达式时，整个区域暂不自动改写。
 `redundant-do-v1` 与 `single-expression-do-v1` 也支持附带区域，复用原 body 规则。
@@ -136,16 +134,9 @@ calcit calcit.cirru fix --preset surface-latest-v2 --include-attached --format e
 quoted data 不改写，未知宏中无法证明执行上下文的区域保留 review。
 项目的 `named-enum-constructor-v1`、`named-struct-constructor-v1` 也支持附带区域，
 复用定义来源、字段完整性和嵌套 payload 证明，保留字段在源码中的求值顺序。
-`core-option-method-v1`、`core-result-method-v1` 支持附带 helper 调用：
+`core-result-method-v1` 支持附带 helper 调用：
 接收者和 fallback 的类型证明、方法实现与宏来源要求和普通定义相同。
 局部绑定只收集真实绑定位置，初始化表达式中的类型名不视为遮蔽。
-转换规则 `core-identity-conversion-v1` 也支持附带区域，
-与普通定义共用实参类型、方法实现和源码上下文证明；局部接收者保留实际预处理类型，
-reader 展开的调用不会被误认成其中叶节点的类型。
-未知宏保留 review，quoted data 原样保留。
-`core-api-0.28-v1 --include-attached` 把该 preset 当前的 1 条规则应用于附带区域（0.29.0 与 0.31.0 去掉了随旧名退役的
-别名与方法规则，原 15 条以 0.28.x 的 CLI 为准），
-不改变不传 flag 时的扫描范围。同一区域中有需要 review 的表达式时不部分写入。
 `removed-data-api-v1` 与 `surface-latest-v1/v2` 也支持附带区域；旧 API 使用编译器的现有诊断定位，
 `tuple?` 的值/定义含义选择仍需人工 review。组合规则逐步重新证明 source，整个测试或示例区域仍只产生一次原子替换。
 其他未覆盖规则的附带组合会列出不支持的规则并报错，不会静默跳过。
@@ -180,22 +171,7 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
   （如 `schema/Effect`）在展开处仍按宏所在 namespace 解析，属于 `machine-applicable`；无前缀原型在展开处
   可能被局部绑定捕获，给出 `requires-review`。原型本身是 `~proto` 或字段由 `~@` 拼接时不给建议；
   `defmacro` 中模板外的展开期代码与 `quote` 数据保持不变。
-- `core-option-method-v1` 在原有取值迁移之外，也把 `option:some?` / `option:none?` 改为
-  `value .some?` / `value .none?`，0.41.0 起还把 `option:map` / `option:and-then` / `option:or-else` /
-  `option:fold` 改为 `.map` / `.and-then` / `.or-else` / `.fold`（项目代码直接调用这些 helper 会报
-  `E_OPTION_HELPER_CALL`）。只有编译器已解析到对应 core helper、接收者静态类型
-  能证明分派到同一个 Option 方法的源码调用才自动改写。取值调用仍改为 `value .unwrap`
-  或 `value .unwrap-or fallback`；唯一的空值 fallback 特例是
-  `option:unwrap-or (Option :none) fallback`：源码引用须证明构造器
-  来自 core、没有 payload，且 fallback 有具体类型、目标方法契约为 `proven`，才允许改写。
-  源码中推断为短名
-  `Option<T>` 时先按当前命名空间解析；同名项目类型不得仅凭拼写当成 core Option。接收者和备用值仍
-  各求值一次、顺序不变；除此空值特例外，开放的 `Option<Dynamic>`、函数值引用、未知 macro 来源或无法回溯
-  的类型证据只报告 `requires-review`。已核实会单次保留调用的 core `let`、`cond`、`do`、
-  `fn`、`assert=` 等展开可通过宏边界，但仍必须满足同一静态类型与方法契约；其他宏不自动放行。
-  当前须显式指定 `--rule`，不改写已发布的 preset，
-  也不把内部 helper 立即删除。默认只覆盖定义的 `:code`；显式传 `--include-attached` 时，
-  附带 `:tests` / `:examples` 使用同一证明。先预览、核对来源和 revision，再应用并运行严格检查与业务测试。
+- `core-option-method-v1`、`core-identity-conversion-v1`、`js-ffi-namespace-v1` 与 `legacy-comment-nil-v1` 已在 0.79.0 退役（#3793），最后提供它们的 CLI 版本为 `0.78.x`；当前 CLI 显式指定时会返回退役提示并指向 [升级指南](upgrade.md)。残留的 `option:*` 直接调用与裸名 `js-*` 仍由编译器 `E_OPTION_HELPER_CALL` / `E_REMOVED_CORE_FUNCTION` 门禁定位。
 - `core-result-method-v1` 把 `result:ok?` / `result:err?` 改为 `value .ok?` / `value .err?`，
   也处理 `result:unwrap-or result fallback` 到 `result .unwrap-or fallback`；仍须证明 core 来源和
   同一个接收者方法契约，不因谓词返回 Bool 就跳过接收者类型检查。
@@ -211,7 +187,6 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
   兼容入口最早于 0.27.0 且满足[退场条件](../features/api-roles.md#旧方法-helper-的退场条件)后才考虑移除，
   不能把一次空预览误认为已完成消费者迁移。
 - `core-integer-predicate-v1` 随函数 `round?` 在 0.31.0 退役，只在 0.30.x 及更早的 CLI 中提供：它把 reader 解析为内建 Proc 的单参数 `round?` 调用头改为 `calcit.core/integer?`。当前 CLI 用 `--rule` 选择它时报未知规则；残留的 `round?` 调用在检查时报告未知名字，告警末尾给出 `integer?`。Number `.round?` 已在 0.29.0 删除（`E_REMOVED_SYNTAX`）。见[升级指南](upgrade.md#0310-删除已弃用的兼容函数)。
-- `core-identity-conversion-v1` 把参数已证明为 String 的内建 `turn-symbol`（以及在 `0.62.0-alpha.4`~`0.62.0-alpha.6` 上已移除前的 `turn-tag`）完整调用分别改为 `calcit.core/to-symbol`（与 `calcit.core/to-tag`）；`turn-tag` 已在 `0.62.0` 物理移除（报 `E_REMOVED_CORE_FUNCTION`）。两条路径调用相同的底层转换，实参仍只求值一次；Dynamic、局部同名绑定、quoted 数据、未知 macro 与一等函数值都不自动改写。先用 `calcit calcit.cirru fix --rule core-identity-conversion-v1 --format edn` 预览，核对来源与 revision，再带 `--expect-revision` 应用并复查；包含在 `core-api-0.28-v1`；旧 surface preset 不变。WASM 仍不支持动态 Tag/Symbol intern，迁移不意味着获得 WASM 支持。
 - 0.29.0 起，`core-set-include-v1`、`core-list-fold-v1`、`core-list-flat-map-v1`、`core-list-join-string-v1`、
   `core-list-get-v1`、`core-collection-combine-v1`、`core-predicate-method-v1` 随 List `.reduce` / `.bind` / `.join-str` / `.nth`、
   Map/Set `.mappend`、Set `.add`、Map/Set `.contains?` 与 Map `.includes?` 一起退役；Map `.add` 没有迁移规则，需人工改写为 `.assoc key value`。这些规则只在 0.28.x 的 CLI 中提供，需在升级 CLI
@@ -353,28 +328,9 @@ calcit calcit.cirru fix --preset surface-latest-v2 --format edn
 `--preset` 与 `--rule` 互斥。apply 必须原样重复 preview 的 `--preset`、`--ns` 和 `--def`；第二次 preview
 应返回空建议。未来集合发生变化时应发布新的 preset ID，既有 ID 不应静默改变含义。
 
-### 0.28 核心 API 命名迁移
+### 0.28 / 0.29 核心 API 命名迁移（已退役）
 
-`core-api-0.29-v1` 与当前 `core-api-0.28-v1` 相同，只含 1 条规则；原来追加的 `core-ref-constructor-v1` 已随 `defatom` 在 0.31.0 退场。它不再迁移 0.31.0 已删除的兼容方法、`round?` 与 `defatom`；仍有这些调用的项目必须在升级前，用 0.30.x 的 CLI 依次运行 `core-list-add-v1`、`core-collection-len-v1`、`core-effect-method-v1`、`core-integer-predicate-v1`、`core-ref-constructor-v1`，各自预览后携带 revision 应用，见升级指南的[兼容方法](upgrade.md#0310-删除已弃用的兼容方法)与[兼容函数](upgrade.md#0310-删除已弃用的兼容函数)小节。
-
-`core-api-0.28-v1` 当前只含 1 条已证明等价的叶子改写规则。它适合在结构升级后迁移仍受支持的核心 API 名称；每个调用仍须满足对应规则的类型、来源和源码位置证明。表中的规则也可用 `--rule` 单独选择，未回填进旧的 `surface-latest-v1/v2`。已经退场的旧入口与历史迁移 CLI 见[升级指南](upgrade.md#兼容入口的退场节奏)。
-
-| 范围 | 展开的规则 |
-| --- | --- |
-| 标量转换 | `core-identity-conversion-v1` |
-
-```bash
-calcit calcit.cirru fix --preset core-api-0.28-v1 --format edn
-calcit calcit.cirru fix --preset core-api-0.28-v1 \
-  --apply --expect-revision 'md5:<preview 返回的 revision>'
-calcit calcit.cirru fix --preset core-api-0.28-v1 --format edn
-```
-
-此集合只替换 definition `:code` 内已证明的叶子，嵌套调用的参数和 source path 保持原位。预览的 `:data :filters :source-coverage` 在 `:scanned-regions` 列出字符串 `|code`，在 `:manual-review-regions` 列出 `|tests`、`|examples`。未证明的候选继续作为 `requires-review` 返回，quoted data 和 macro 定义沿用各规则的边界。普通函数、primitive 和方法参数的求值上下文由 reader 或 compiler-resolved 来源确认，未知宏仍需人工核对其是否观察源码拼写。
-
-应用后重复预览，`machine-applicable` 建议应为空；`requires-review` 候选可能仍在，不能把它们当成已迁移或为了清零而自动应用。逐项核对这些候选以及 attached `:tests` / `:examples`，再运行项目严格检查和测试。使用已发布 `0.28.0-alpha.2` 的 Respo 副本验证中自动迁移 15 处后没有剩余可自动应用的建议，32 处人工审阅候选保留，48 个 definition tests 全部通过；这不代表整个项目的旧名已经清零。
-
-先用 `surface-latest-v2` 整理构造器和 `do` 结构，再运行本 preset；如需迁移 `option:*/result:*` helper，分别使用 `core-option-method-v1`、`core-result-method-v1` 并逐次核对新 revision。这些规则会改写完整调用树，不能和叶子集合未经组合证明就一次应用。旧 `surface-latest-v1/v2` 的冻结范围保持原有定义；strict workflow 的证明检查另见下节。
+`core-api-0.28-v1` 与 `core-api-0.29-v1` preset 以及它们展开的 `core-identity-conversion-v1` 规则已在 0.79.0 退役（#3793）；最后提供它们的 CLI 为 `0.78.x`。如需在升级前对历史旧项目批量迁移 0.28–0.31 期间的核心 API 名称，请按[升级指南](upgrade.md)分别固定使用 `0.28.x`、`0.30.x` 或 `0.78.x` 的 CLI 完成迁移后再升级。当前版本中可继续运行 `surface-latest-v2` 与 `core-result-method-v1`。
 
 ## 项目级严格迁移工作流
 
