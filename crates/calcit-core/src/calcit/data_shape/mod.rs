@@ -147,6 +147,22 @@ impl DataShapeGraph {
     Self::build_with_options(target, default_ns, true, false, true)
   }
 
+  /// Builds a closed data shape for typed Cirru EDN decoding (`try-parse-cirru-edn-as` / `parse-cirru-edn-as`).
+  /// Enables schema-directed `MapOption` and rejects `Dynamic`, `FfiResource`, and mutable `Ref` (`atom`).
+  pub fn build_for_edn_decode(target: &CalcitTypeAnnotation, default_ns: &str) -> Result<Self, DataShapeError> {
+    let graph = Self::build_with_options(target, default_ns, false, false, true)?;
+    graph.validate_edn_decode_representable()?;
+    Ok(graph)
+  }
+
+  /// Builds a closed data shape for typed Cirru EDN formatting (`format-cirru-edn-as`).
+  /// Rejects `Dynamic`, `FfiResource`, `Ref`, `Unit`, and `Option<Nil>`.
+  pub fn build_for_edn_encode(target: &CalcitTypeAnnotation, default_ns: &str) -> Result<Self, DataShapeError> {
+    let graph = Self::build_with_options(target, default_ns, false, false, true)?;
+    graph.validate_edn_encode_representable()?;
+    Ok(graph)
+  }
+
   /// Builds a closed data shape for typed JSON codecs (`try-parse-json-as` / `format-json-as`).
   /// Rejects open/non-JSON types (`Dynamic`, `FfiResource`, `Unit`, `Symbol`, `Buffer`,
   /// `CirruQuote`, `Ref`), non-String/Tag map keys, `Option<Option<T>>`, and `Option<Nil>`.

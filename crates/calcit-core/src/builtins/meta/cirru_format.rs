@@ -286,7 +286,7 @@ pub fn format_cirru_edn(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
       };
       let raw = edn::calcit_to_edn(a)?;
       Ok(Calcit::Str(
-        cirru_edn::format(&edn::sanitize_edn_for_format(&raw), use_inline)?.into(),
+        cirru_edn::format_compact(&edn::sanitize_edn_for_format(&raw), use_inline)?.into(),
       ))
     }
     None => {

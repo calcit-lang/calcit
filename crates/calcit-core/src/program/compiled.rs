@@ -26,6 +26,7 @@ pub(super) fn collect_compiled_dep_keys(code: &Calcit, deps: &mut Vec<(Arc<str>,
         Some(Calcit::Syntax(
           CalcitSyntax::ParseCirruEdnAs
             | CalcitSyntax::TryParseCirruEdnAs
+            | CalcitSyntax::FormatCirruEdnAs
             | CalcitSyntax::TryParseJsonAs
             | CalcitSyntax::FormatJsonAs
             | CalcitSyntax::DecodeMapAs

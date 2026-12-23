@@ -290,6 +290,7 @@ fn classify_list_call_evidence(
       | CalcitSyntax::ToJsDict
       | CalcitSyntax::ParseCirruEdnAs
       | CalcitSyntax::TryParseCirruEdnAs
+      | CalcitSyntax::FormatCirruEdnAs
       | CalcitSyntax::TryParseJsonAs
       | CalcitSyntax::FormatJsonAs
       | CalcitSyntax::DecodeMapAs
@@ -332,6 +333,7 @@ fn should_enforce_invariant_a(items: &CalcitList) -> bool {
             | CalcitSyntax::AssertType
             | CalcitSyntax::ParseCirruEdnAs
             | CalcitSyntax::TryParseCirruEdnAs
+            | CalcitSyntax::FormatCirruEdnAs
             | CalcitSyntax::TryParseJsonAs
             | CalcitSyntax::FormatJsonAs
             | CalcitSyntax::AnyBox
@@ -503,6 +505,7 @@ fn visit_checked_nodes(expr: &Calcit, scope: &ScopeTypes, namespace: &str, visit
       | CalcitSyntax::ToJsDict
       | CalcitSyntax::ParseCirruEdnAs
       | CalcitSyntax::TryParseCirruEdnAs
+      | CalcitSyntax::FormatCirruEdnAs
       | CalcitSyntax::TryParseJsonAs
       | CalcitSyntax::FormatJsonAs
       | CalcitSyntax::DecodeMapAs

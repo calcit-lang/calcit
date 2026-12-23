@@ -21,12 +21,13 @@ Cirru EDN 是 Calcit 原生的带身份数据交换格式。跨系统协议与�
 
 | 场景 | 推荐 API | 返回类型 | 目标端支持 |
 | --- | --- | --- | --- |
-| **直接将 EDN 文本（含名义记录）解析为闭合类型** | `try-parse-cirru-edn-as text T` | `Result T String` | Native / JS / WASI |
+| **直接将 EDN 文本（支持干净静态写法与历史名义存档）解析为闭合类型** | `try-parse-cirru-edn-as text T` | `Result T String` | Native / JS / WASI |
+| **将闭合类型值一步序列化为无 `%` 前缀的静态标准 EDN 文本** | `format-cirru-edn-as val T` | `String` | Native / JS / WASI |
 | **直接将 JSON 文本严格解析为闭合类型** | `try-parse-json-as text T` | `Result T String` | Native / JS / WASI |
 | **将闭合类型值一步序列化为 JSON 文本** | `format-json-as val T` | `String` | Native / JS / WASI |
 | **将运行时开放 Map 或 `EdnValue`/`JsonValue` 解码为名义类型** | `try-decode-map-as val T` | `Result T String` | Native / JS / WASI |
 | **将名义类型编码为开放传输结构** | `encode-map-as val T` | `Dynamic`（WASI 支持闭合形状，含 `Struct`、`Enum`、`Union`、`Ref` 与递归形状；不支持 `CirruQuote` 与编码为 `EdnValue` 的 `Buffer`） | Native / JS / WASI |
-| **将任意 Calcit 值（含名义 `Struct`/`Enum`）格式化为 EDN 文本** | `format-cirru-edn val` | `String` | Native / JS / WASI |
+| **将任意 Calcit 值格式化为带运行时名义身份（`%{}`/`%::`）的调试/快照 EDN** | `format-cirru-edn val` | `String` | Native / JS / WASI |
 | **解析未知结构的纯 EDN 数据** | `edn:parse text` | `Result EdnValue String` | Native / JS / WASI |
 | **将封闭 `EdnValue` 格式化为纯 EDN 文本** | `.to-edn v` / `edn:format v` | `String` | Native / JS / WASI |
 | **解析未知结构的任意 JSON** | `json:parse text` | `Result JsonValue String` | Native / JS / WASI |
@@ -74,7 +75,7 @@ let
     , .includes? "|\"status\":200"
 ```
 
-## 3. 编译期严格类型编解码（`try-parse-cirru-edn-as` / `try-parse-json-as` / `format-json-as` / `try-decode-map-as` / `encode-map-as`）
+## 3. 编译期严格类型编解码（`try-parse-cirru-edn-as` / `format-cirru-edn-as` / `try-parse-json-as` / `format-json-as` / `try-decode-map-as` / `encode-map-as`）
 
 编译器按所在命名空间的顶层类型定义自动派生 `DataShapeGraph`，递归校验字段、枚举载荷与容器元素，不执行隐式强转，并在失败时返回精确路径（如 `$.items[1].price`）：
 
@@ -84,13 +85,41 @@ let
     raw-map $ {} $ :value |config/app.cirru
     decoded $ try-decode-map-as raw-map FsPath
     path-val $ FsPath :value |src/main.cirru
+    edn-wire $ format-cirru-edn-as path-val FsPath
     wire-data $ encode-map-as path-val FsPath
     roundtrip $ try-decode-map-as wire-data FsPath
   assert= true $ parsed-list .ok?
+  assert= "|{} (:value |src/main.cirru)" edn-wire
+  assert= (Result :ok path-val) (try-parse-cirru-edn-as edn-wire FsPath)
   assert=
     Result :ok $ FsPath :value |config/app.cirru
     , decoded
   assert= (Result :ok path-val) roundtrip
+```
+
+### 一步式 Schema 驱动静态 Cirru EDN 编解码（`try-parse-cirru-edn-as` / `format-cirru-edn-as`）
+
+`try-parse-cirru-edn-as text T` 与 `format-cirru-edn-as val T` 在 Native、JS 和 WASM/WASI 三端共享同一套编译期 `DataShapeGraph` 契约，采用面向静态类型的无 `%` 标准表示写出，并在读取端保持对历史名义存档的宽读兼容：
+
+- **结构体（`defstruct`）**：`format-cirru-edn-as` 输出干净的 tag-keyed Map `{} (:field value) ...`，`Option :none` 字段自动省略、`Option :some x` 字段直接写出 `x`。`try-parse-cirru-edn-as` 同时接受 `{}` 与历史 `%{} 'StructName ...`（显式写出 `%{}` 时继续校验结构体名匹配），严格拒绝未知或重复字段，自动回填 `defstruct` 默认值并将省略的 `Option` 字段还原为 `None`。
+- **`Option T`**：`Option :none` 写出为 `nil`（结构体字段中直接省略），`Option :some x` 直接写出为 `x`；读取端同时兼容 `nil`、直写值 `x`、`(:: :none)` / `(:: :some x)` 与历史 `(%:: 'Option 'none)` / `(%:: 'Option 'some x)`。
+- **枚举（`defenum` / `Result`）**：零载荷变体写出为 `:variant`，带载荷变体写出为 `(:: :variant p0 ...)`；读取端（含 `edn:parse` 后的 `try-decode-map-as`）同时接受 `:variant`、`(:: :variant p0 ...)`、`([] :variant p0 ...)` 以及历史 `(%:: 'EnumName 'variant p0 ...)`。
+- **二进制缓冲（`Buffer`）**：三端统一默认写出紧凑单叶子十六进制 `(buf cafe01)`（空缓冲为 `(buf)`），读取端同时兼容 `(buf cafe01)`、`(buf |cafe01)` 与旧多叶子 `(buf ca fe 01)`。
+- **编译期边界拒绝**：`Dynamic`、`FfiResource`、可变引用 `Ref`（`atom`）在 `try-parse-cirru-edn-as` 与 `format-cirru-edn-as` 中均在编译期以 `E_CODEC_DERIVE` 拒绝；`format-cirru-edn-as` 同时拒绝 `Unit`、`Option Nil` 与同形状歧义 `Union`。
+
+```cirru
+defenum LogLevel (:info) (:custom String)
+
+defstruct EndpointConfig (:host String) (:level LogLevel)
+  :cert $ Option String
+  :token Buffer
+
+let
+    cfg $ EndpointConfig :host |127.0.0.1 :level (LogLevel :custom |debug) :cert None :token (&buffer 0xca 0xfe)
+    wire $ format-cirru-edn-as cfg EndpointConfig
+    restored $ try-parse-cirru-edn-as wire EndpointConfig
+  assert= "|{} (:host |127.0.0.1) (:level (:: :custom |debug)) (:token (buf cafe))" wire
+  assert= (Result :ok cfg) restored
 ```
 
 ### 一步式强类型 JSON 编解码（`try-parse-json-as` / `format-json-as`）
@@ -151,9 +180,9 @@ let
   assert= true $ missing-host .err?
 ```
 
-### `format-cirru-edn` 与名义持久化契约
+### `format-cirru-edn-as` 与 `format-cirru-edn` 职责区分
 
-`format-cirru-edn` 会按名义身份输出 `defstruct` 与 `defenum` 值：结构体写成 `%{} 'StructName (:field value) ...`，枚举写成 `%:: 'EnumName 'variant payload...`。因此，由 `format-cirru-edn` 生成的名义存档文本必须使用 `try-parse-cirru-edn-as` 按目标类型解码；传给 `edn:parse` 会因为 `%{}` / `%::` 不属于纯 EDN 数据而返回 `Result :err`。
+业务配置、跨系统消息与持久化优先使用编译期校验的 `format-cirru-edn-as val T`（输出无 `%` 前缀的静态标准单行 EDN）；`format-cirru-edn` 则保留用于带运行时名义身份（`%{} 'StructName` / `%:: 'EnumName 'variant`）的调试与快照转储。两者的输出均可通过 `try-parse-cirru-edn-as` 严格解码回目标类型（传给纯数据 `edn:parse` 时，含 `%{}` / `%::` 的名义转储仍会返回 `Result :err`）。
 
 当名义结构体内部包含 `EdnValue` 字段（例如 `:states (Map CoordKey EdnValue)` 或 `:meta EdnValue`）时，`try-parse-cirru-edn-as` 与 `try-decode-map-as` 都会把对应位置的纯 EDN 子树直接解码为 `EdnValue`（无需先手动改写成 `%:: :EdnValue ...`），同时继续校验外层名义结构并拒绝 `EdnValue` 内部出现 `%{}` / `%::` / `::`：
 
@@ -210,7 +239,7 @@ let
   assert= true $ (restore-app-state corrupted-text) .err?
 ```
 
-受检文本解析把一个值解码为名义 Struct 时，该值须使用对应记录名的 `%{}` 写法，字段必须完整且不能多出或重复。如果目标是同时包含 Map 和 Struct 的联合类型，普通 Map 仍可由 Map 分支接收。`Option` 字段也要在文本中出现，名义值的序列化写法可由 `format-cirru-edn` 生成。 跨 Native 和 JS 交换的 Struct 应避开字段名 `__struct`，这是 JS 运行时的内部标记。
+受检文本解析把一个值解码为名义 Struct 时，既接受干净的 `{}` tag-keyed Map，也宽读兼容对应记录名的 `%{}` 写法；字段不能多出未知键或重复键，省略的 `Option` 字段自动还原为 `None`，声明了默认值的字段自动回填默认值。跨 Native 和 JS 交换的 Struct 应避开字段名 `__struct`，这是 JS 运行时的内部标记。
 
 如果存档使用的是普通 Map，可通过 `edn:parse`（返回 `Result EdnValue String`）或 `json:parse`（返回 `Result JsonValue String`）先解析文本，再直接将结果传给 `try-decode-map-as` 校验为目标名义类型（旧的开放 `parse-cirru-edn` / `json-parse` 已在 `0.62.0` 移除）。此路径会把已提供的普通字段值解码为 `Some`，并把缺失的 `Option` 字段还原为 `None`。`Option` 位置（含带 `Option` 成员的联合类型）上的 `nil`（包括 `EdnValue :nil` 和 `JsonValue :null`）在 Native、JS 和 WASM/WASI 中都解码为 `None`；若内层类型本身接受 `nil`（如 `Option Nil`），则得到 `Some nil`。例如 `try-decode-map-as ({} (:label nil) (:count 3)) (Map Tag (Option Number))` 得到 `:label` 为 `None`、`:count` 为 `Some 3`。对于普通运行时 Map 解码为名义 Struct，Native、JS 和 WASM/WASI 均执行严格字段校验：包含未声明键、非 Tag/String 键或同名 Tag/String 重复键时均返回 `Result :err`；如果业务需要忽略额外字段，请先投影到声明字段或使用封闭 wire 值。
 

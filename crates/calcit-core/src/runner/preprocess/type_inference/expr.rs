@@ -351,7 +351,7 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
           })
         }
 
-        Calcit::Syntax(CalcitSyntax::FormatJsonAs, _) => Some(Arc::new(CalcitTypeAnnotation::String)),
+        Calcit::Syntax(CalcitSyntax::FormatCirruEdnAs | CalcitSyntax::FormatJsonAs, _) => Some(Arc::new(CalcitTypeAnnotation::String)),
 
         Calcit::Syntax(CalcitSyntax::EncodeMapAs, _) => xs
           .get(3)

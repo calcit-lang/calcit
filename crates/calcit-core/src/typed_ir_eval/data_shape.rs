@@ -110,6 +110,26 @@ pub(super) fn eval_parse_json_as_intrinsic(args: &[Calcit], call_stack: &CallSta
   })
 }
 
+pub(super) fn eval_format_cirru_edn_as_intrinsic(args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  if args.len() != 2 {
+    return Err(native_typed_ir_err(
+      CalcitErrKind::Arity,
+      format!("format-cirru-edn-as expected 2 arguments, got {}", args.len()),
+      call_stack,
+    ));
+  }
+  let graph = parse_shape_arg(&args[1], "format-cirru-edn-as", call_stack)?;
+  let formatted = crate::data::edn_codec::format_cirru_edn_as(&graph, &args[0]).map_err(|error| {
+    CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Type,
+      format!("format-cirru-edn-as failed at {}: {}", error.path, error.message),
+      call_stack,
+      None,
+    )
+  })?;
+  Ok(Calcit::new_str(formatted))
+}
+
 pub(super) fn eval_format_json_as_intrinsic(args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
   if args.len() != 2 {
     return Err(native_typed_ir_err(

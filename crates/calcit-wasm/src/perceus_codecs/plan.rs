@@ -131,7 +131,8 @@ pub(crate) fn prepare_codecs_for_program(
   if plan.uses_sb {
     for lit in [
       "null", "true", "false", "nil", "&unit", "do ", "\n", " ", ",", ":", "\"", "[", "]", "{", "}", "%{}", "(%{}", "%::", "(%::",
-      "[]", "([]", "([])", "{}", "#{}", "(#{}", "(#{})", "(", ")", "({}", "({})", "|", "\"|", " at ",
+      "[]", "([]", "([])", "{}", "#{}", "(#{}", "(#{})", "(", ")", "({}", "({})", "|", "\"|", " at ", "buf", "&buffer", " 0x", "::",
+      "(::", ":: ", "(:: ",
     ] {
       registry.intern_string(lit.as_bytes());
     }
@@ -293,6 +294,17 @@ fn register_edn_formatter_for_type(
   registry: &mut TypeRegistry,
   depth: usize,
 ) -> Result<String, PerceusCodegenError> {
+  register_edn_formatter_for_type_with_mode(owner, ty, false, plan, registry, depth)
+}
+
+fn register_edn_formatter_for_type_with_mode(
+  owner: &str,
+  ty: &Arc<CalcitTypeAnnotation>,
+  schema_directed: bool,
+  plan: &mut CodecModulePlan,
+  registry: &mut TypeRegistry,
+  depth: usize,
+) -> Result<String, PerceusCodegenError> {
   if depth > 40 {
     return Err(PerceusCodegenError::new(owner, "Cirru EDN formatter type nesting exceeded limit"));
   }
@@ -312,7 +324,8 @@ fn register_edn_formatter_for_type(
   let base_key = registry
     .monomorphized_type_key(norm.as_ref(), 0)
     .ok_or_else(|| PerceusCodegenError::new(owner, format!("cannot format non-concrete type `{norm:?}` to Cirru EDN")))?;
-  let full_key = format!("edn:{base_key}");
+  let prefix = if schema_directed { "edn_as" } else { "edn" };
+  let full_key = format!("{prefix}:{base_key}");
   if plan.edn_formatters.contains_key(&full_key) {
     return Ok(full_key);
   }
@@ -320,25 +333,33 @@ fn register_edn_formatter_for_type(
     full_key.clone(),
     EdnFormatSpec {
       ty: norm.clone(),
+      schema_directed,
       fn_idx: 0,
     },
   );
 
+  if schema_directed && norm.is_option_type() {
+    if let Some(inner) = extract_applied_type_args(norm.as_ref()).into_iter().next() {
+      register_edn_formatter_for_type_with_mode(owner, &inner, true, plan, registry, depth + 1)?;
+    }
+    return Ok(full_key);
+  }
+
   if let CalcitTypeAnnotation::Nullable(inner) = norm.as_ref() {
-    register_edn_formatter_for_type(owner, inner, plan, registry, depth + 1)?;
+    register_edn_formatter_for_type_with_mode(owner, inner, schema_directed, plan, registry, depth + 1)?;
   } else if let Some(elem) = extract_list_elem_type(norm.as_ref()).or_else(|| extract_set_elem_type(norm.as_ref())) {
-    register_edn_formatter_for_type(owner, &elem, plan, registry, depth + 1)?;
+    register_edn_formatter_for_type_with_mode(owner, &elem, schema_directed, plan, registry, depth + 1)?;
   } else if let Some((kt, vt)) = extract_map_kv_types(norm.as_ref()) {
-    register_edn_formatter_for_type(owner, &kt, plan, registry, depth + 1)?;
-    register_edn_formatter_for_type(owner, &vt, plan, registry, depth + 1)?;
+    register_edn_formatter_for_type_with_mode(owner, &kt, schema_directed, plan, registry, depth + 1)?;
+    register_edn_formatter_for_type_with_mode(owner, &vt, schema_directed, plan, registry, depth + 1)?;
   } else if let CalcitTypeAnnotation::Tuple(slots) = norm.as_ref() {
     for s in slots.iter() {
-      register_edn_formatter_for_type(owner, s, plan, registry, depth + 1)?;
+      register_edn_formatter_for_type_with_mode(owner, s, schema_directed, plan, registry, depth + 1)?;
     }
   } else if let Some(union_def) = resolve_union_def(norm.as_ref()) {
     if let Ok(members) = union_def.checked_members() {
       for member in members {
-        register_edn_formatter_for_type(owner, &member.annotation, plan, registry, depth + 1)?;
+        register_edn_formatter_for_type_with_mode(owner, &member.annotation, schema_directed, plan, registry, depth + 1)?;
       }
     }
   } else if let Some(tmpl) = registry.resolve_struct_template(None, norm.as_ref()) {
@@ -356,7 +377,14 @@ fn register_edn_formatter_for_type(
       } else {
         f.ty.substitute_type_vars(&bindings)
       };
-      register_edn_formatter_for_type(owner, &fty, plan, registry, depth + 1)?;
+      let fty_norm = unwrap_schema_alias(fty.as_ref()).unwrap_or_else(|| fty.clone());
+      if schema_directed && fty_norm.is_option_type() {
+        if let Some(inner) = extract_applied_type_args(fty_norm.as_ref()).into_iter().next() {
+          register_edn_formatter_for_type_with_mode(owner, &inner, true, plan, registry, depth + 1)?;
+        }
+      } else {
+        register_edn_formatter_for_type_with_mode(owner, &fty, schema_directed, plan, registry, depth + 1)?;
+      }
     }
   } else if !is_nominal_named(norm.as_ref(), "EdnValue")
     && let Some(tmpl) = registry.resolve_enum_template(None, norm.as_ref())
@@ -370,13 +398,14 @@ fn register_edn_formatter_for_type(
     }
     for v in &tmpl.variants {
       registry.intern_string(format!("'{}", v.tag.ref_str()).as_bytes());
+      registry.intern_string(format!(":{}", v.tag.ref_str()).as_bytes());
       for pt in &v.payload_types {
         let sub = if bindings.is_empty() {
           pt.clone()
         } else {
           pt.substitute_type_vars(&bindings)
         };
-        register_edn_formatter_for_type(owner, &sub, plan, registry, depth + 1)?;
+        register_edn_formatter_for_type_with_mode(owner, &sub, schema_directed, plan, registry, depth + 1)?;
       }
     }
   }
@@ -1983,6 +2012,30 @@ fn scan_core_codec_op(
       plan.uses_json_parse = true;
       let jv_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/JsonValue"), Arc::new(Vec::new()));
       register_map_shape_decoder_graph(owner, &jv_ty, shape_json.as_ref(), graph, true, plan, registry)?;
+    }
+    "format-cirru-edn-as" => {
+      let Some(input_arg) = args.first() else {
+        return Err(PerceusCodegenError::new(owner, "`format-cirru-edn-as` requires a value argument"));
+      };
+      let Some(PerceusExprKind::Literal(TypedLiteral::Str(shape_json))) = args.get(1).map(|a| &a.kind) else {
+        return Err(PerceusCodegenError::new(
+          owner,
+          "`format-cirru-edn-as` requires a static DataShape descriptor literal",
+        ));
+      };
+      let graph = parse_shape_graph_json(shape_json.as_ref()).map_err(|msg| PerceusCodegenError::new(owner, msg))?;
+      if graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n, ShapeNode::CirruQuote | ShapeNode::Unit | ShapeNode::Dynamic))
+      {
+        return Err(PerceusCodegenError::new(
+          owner,
+          "E_WASM_TARGET: `format-cirru-edn-as` does not support CirruQuote, Unit, or Dynamic shapes in WASM",
+        ));
+      }
+      let val_eff = resolve_effective_expr_type(input_arg, local_types);
+      register_edn_formatter_for_type_with_mode(owner, &val_eff, true, plan, registry, 0)?;
     }
     "format-json-as" => {
       let Some(input_arg) = args.first() else {

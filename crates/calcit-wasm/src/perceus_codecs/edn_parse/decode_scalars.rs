@@ -371,6 +371,144 @@ pub(super) fn emit_decode_scalar_or_option(
       f.instruction(&Instruction::Return);
       f.instruction(&Instruction::End);
 
+      // Single-leaf compact hex `(buf cafe01)` / `(buf |cafe01)` / `(buf |)` (and 1-byte `(buf fe)`).
+      f.instruction(&Instruction::LocalGet(8));
+      f.instruction(&Instruction::I32Const(2));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      {
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Load(mem_i32(20)));
+        f.instruction(&Instruction::LocalGet(7));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32Shl);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Load(mem_i32(8)));
+        f.instruction(&Instruction::LocalSet(10));
+        emit_cirru_load_leaf_ptr_len(f, 0, 10, 14, 4, 5, 6);
+        f.instruction(&Instruction::LocalGet(4));
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Return);
+        f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::LocalGet(6));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GtU);
+        f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+        f.instruction(&Instruction::LocalGet(5));
+        f.instruction(&Instruction::I32Load8U(mem_u8(0)));
+        f.instruction(&Instruction::I32Const(b'|' as i32));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::Else);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        {
+          f.instruction(&Instruction::LocalGet(5));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalSet(5));
+          f.instruction(&Instruction::LocalGet(6));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::I32Sub);
+          f.instruction(&Instruction::LocalSet(6));
+        }
+        f.instruction(&Instruction::Else);
+        {
+          f.instruction(&Instruction::LocalGet(6));
+          f.instruction(&Instruction::I32Eqz);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::Return);
+          f.instruction(&Instruction::End);
+        }
+        f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::LocalGet(6));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Return);
+        f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::LocalGet(6));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32ShrU);
+        f.instruction(&Instruction::LocalTee(3));
+        f.instruction(&Instruction::I32Const(19));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Const(-8));
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::LocalTee(13));
+        f.instruction(&Instruction::Call(io + FN_ALLOC));
+        f.instruction(&Instruction::LocalSet(11));
+
+        f.instruction(&Instruction::LocalGet(11));
+        f.instruction(&Instruction::LocalGet(13));
+        f.instruction(&Instruction::I32Const(LARGE_BLOCK_SIZE_TAG));
+        f.instruction(&Instruction::LocalGet(13));
+        f.instruction(&Instruction::I32Const(FREE_LIST_MAX_BYTES));
+        f.instruction(&Instruction::I32LtU);
+        f.instruction(&Instruction::Select);
+        f.instruction(&Instruction::I32Const(16));
+        f.instruction(&Instruction::I32Shl);
+        f.instruction(&Instruction::I32Const(DESC_BUFFER & 0xFFFF));
+        f.instruction(&Instruction::I32Or);
+        f.instruction(&Instruction::I32Store(mem_i32(4)));
+        f.instruction(&Instruction::LocalGet(11));
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32Store(mem_i32(8)));
+
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::LocalSet(9));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::LocalSet(10));
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        f.instruction(&Instruction::Loop(BlockType::Empty));
+        {
+          f.instruction(&Instruction::LocalGet(9));
+          f.instruction(&Instruction::LocalGet(3));
+          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::BrIf(1));
+
+          emit_parse_hex_digits(f, 5, 6, 10, 12, 13, 14, 15, 2);
+          f.instruction(&Instruction::LocalGet(15));
+          f.instruction(&Instruction::I32Eqz);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::LocalGet(11));
+          f.instruction(&Instruction::Call(io + FN_FREE));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::Return);
+          f.instruction(&Instruction::End);
+
+          f.instruction(&Instruction::LocalGet(11));
+          f.instruction(&Instruction::LocalGet(9));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalGet(13));
+          f.instruction(&Instruction::I32Store8(mem_u8(12)));
+
+          f.instruction(&Instruction::LocalGet(9));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalSet(9));
+          f.instruction(&Instruction::Br(0));
+        }
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::LocalGet(11));
+        f.instruction(&Instruction::I32Store(mem_i32(8)));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::Return);
+      }
+      f.instruction(&Instruction::End);
+
       f.instruction(&Instruction::LocalGet(8));
       f.instruction(&Instruction::I32Const(1));
       f.instruction(&Instruction::I32Sub);
@@ -474,31 +612,48 @@ pub(super) fn emit_decode_scalar_or_option(
       let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(0) as i32;
       let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(1) as i32;
       let inner_vt = wasm_val_type(spec.node_types[*inner].as_ref());
+      let inner_admits_nil = matches!(spec.graph.nodes[*inner], ShapeNode::Nil)
+        || super::super::is_nominal_named(spec.node_types[*inner].as_ref(), "EdnValue");
 
-      // `nil` leaf -> Option::None
-      f.instruction(&Instruction::LocalGet(4));
-      f.instruction(&Instruction::If(BlockType::Empty));
-      {
-        emit_bytes_eq_const(f, 5, 6, b"nil");
+      // `nil` leaf -> Option::None (unless inner itself admits `nil`, such as `Option Nil` / `Option EdnValue`)
+      if !inner_admits_nil {
+        f.instruction(&Instruction::LocalGet(4));
         f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::I32Const(opt_layout.total_bytes));
-        f.instruction(&Instruction::Call(io + FN_ALLOC));
-        f.instruction(&Instruction::LocalTee(11));
-        f.instruction(&Instruction::I32Const(opt_layout.kind_and_size));
-        f.instruction(&Instruction::I32Store(mem_i32(4)));
-        f.instruction(&Instruction::LocalGet(11));
-        f.instruction(&Instruction::I32Const(none_idx));
-        f.instruction(&Instruction::I32Store(mem_i32(8)));
-        f.instruction(&Instruction::LocalGet(2));
-        f.instruction(&Instruction::LocalGet(11));
-        f.instruction(&Instruction::I32Store(mem_i32(8)));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::Return);
+        {
+          emit_bytes_eq_const(f, 5, 6, b"nil");
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::I32Const(opt_layout.total_bytes));
+          f.instruction(&Instruction::Call(io + FN_ALLOC));
+          f.instruction(&Instruction::LocalTee(11));
+          f.instruction(&Instruction::I32Const(opt_layout.kind_and_size));
+          f.instruction(&Instruction::I32Store(mem_i32(4)));
+          f.instruction(&Instruction::LocalGet(11));
+          f.instruction(&Instruction::I32Const(none_idx));
+          f.instruction(&Instruction::I32Store(mem_i32(8)));
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::LocalGet(11));
+          f.instruction(&Instruction::I32Store(mem_i32(8)));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::Return);
+          f.instruction(&Instruction::End);
+        }
         f.instruction(&Instruction::End);
       }
-      f.instruction(&Instruction::End);
 
-      // Explicit `(%:: :Option :none)` / `(%:: 'Option :none)` or `(%:: :Option :some <inner>)`
+      // Explicit `(%:: :Option :none)` / `(%:: 'Option :none)` / `(:: :none)` or `:some <inner>`
+      let inner_has_opt_variant = |v_check: &str| -> bool {
+        fn check_node(nodes: &[ShapeNode], idx: usize, v: &str) -> bool {
+          match nodes.get(idx) {
+            Some(ShapeNode::Ref(i)) => check_node(nodes, *i, v),
+            Some(ShapeNode::Enum { variants, .. }) => variants.iter().any(|(vn, _)| vn == v),
+            Some(ShapeNode::Union { members, .. }) => members.iter().any(|&m| check_node(nodes, m, v)),
+            _ => false,
+          }
+        }
+        check_node(&spec.graph.nodes, *inner, v_check)
+      };
+      let allow_anon_none = !inner_has_opt_variant("none");
+      let allow_anon_some = !inner_has_opt_variant("some");
       f.instruction(&Instruction::LocalGet(4));
       f.instruction(&Instruction::I32Eqz);
       f.instruction(&Instruction::If(BlockType::Empty));
@@ -509,11 +664,11 @@ pub(super) fn emit_decode_scalar_or_option(
         f.instruction(&Instruction::LocalGet(3));
         f.instruction(&Instruction::I32Load(mem_i32(16)));
         f.instruction(&Instruction::LocalTee(8));
-        f.instruction(&Instruction::I32Const(3));
+        f.instruction(&Instruction::I32Const(2));
         f.instruction(&Instruction::I32GeU);
         f.instruction(&Instruction::If(BlockType::Empty));
         {
-          // Child 0 == `%::`
+          // Child 0 == `%::` or `::`
           f.instruction(&Instruction::LocalGet(0));
           f.instruction(&Instruction::I32Load(mem_i32(20)));
           f.instruction(&Instruction::LocalGet(7));
@@ -526,7 +681,87 @@ pub(super) fn emit_decode_scalar_or_option(
           f.instruction(&Instruction::LocalGet(4));
           f.instruction(&Instruction::If(BlockType::Empty));
           {
+            if allow_anon_none || allow_anon_some {
+              emit_bytes_eq_const(f, 5, 6, b"::");
+              f.instruction(&Instruction::If(BlockType::Empty));
+              {
+                // Child 1 == `:none` / `'none` (c_count == 2) or `:some` / `'some` (c_count == 3)
+                f.instruction(&Instruction::LocalGet(0));
+                f.instruction(&Instruction::I32Load(mem_i32(20)));
+                f.instruction(&Instruction::LocalGet(7));
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Add);
+                f.instruction(&Instruction::I32Const(2));
+                f.instruction(&Instruction::I32Shl);
+                f.instruction(&Instruction::I32Add);
+                f.instruction(&Instruction::I32Load(mem_i32(8)));
+                f.instruction(&Instruction::LocalSet(10));
+                emit_cirru_load_leaf_ptr_len(f, 0, 10, 14, 4, 5, 6);
+                f.instruction(&Instruction::LocalGet(4));
+                f.instruction(&Instruction::If(BlockType::Empty));
+                {
+                  if allow_anon_none {
+                    emit_bytes_eq_const(f, 5, 6, b":none");
+                    emit_bytes_eq_const(f, 5, 6, b"'none");
+                    f.instruction(&Instruction::I32Or);
+                    f.instruction(&Instruction::LocalGet(8));
+                    f.instruction(&Instruction::I32Const(2));
+                    f.instruction(&Instruction::I32Eq);
+                    f.instruction(&Instruction::I32And);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    {
+                      f.instruction(&Instruction::I32Const(opt_layout.total_bytes));
+                      f.instruction(&Instruction::Call(io + FN_ALLOC));
+                      f.instruction(&Instruction::LocalTee(11));
+                      f.instruction(&Instruction::I32Const(opt_layout.kind_and_size));
+                      f.instruction(&Instruction::I32Store(mem_i32(4)));
+                      f.instruction(&Instruction::LocalGet(11));
+                      f.instruction(&Instruction::I32Const(none_idx));
+                      f.instruction(&Instruction::I32Store(mem_i32(8)));
+                      f.instruction(&Instruction::LocalGet(2));
+                      f.instruction(&Instruction::LocalGet(11));
+                      f.instruction(&Instruction::I32Store(mem_i32(8)));
+                      f.instruction(&Instruction::I32Const(1));
+                      f.instruction(&Instruction::Return);
+                    }
+                    f.instruction(&Instruction::End);
+                  }
+                  if allow_anon_some {
+                    emit_bytes_eq_const(f, 5, 6, b":some");
+                    emit_bytes_eq_const(f, 5, 6, b"'some");
+                    f.instruction(&Instruction::I32Or);
+                    f.instruction(&Instruction::LocalGet(8));
+                    f.instruction(&Instruction::I32Const(3));
+                    f.instruction(&Instruction::I32Eq);
+                    f.instruction(&Instruction::I32And);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    {
+                      f.instruction(&Instruction::LocalGet(0));
+                      f.instruction(&Instruction::I32Load(mem_i32(20)));
+                      f.instruction(&Instruction::LocalGet(7));
+                      f.instruction(&Instruction::I32Const(2));
+                      f.instruction(&Instruction::I32Add);
+                      f.instruction(&Instruction::I32Const(2));
+                      f.instruction(&Instruction::I32Shl);
+                      f.instruction(&Instruction::I32Add);
+                      f.instruction(&Instruction::I32Load(mem_i32(8)));
+                      f.instruction(&Instruction::LocalSet(1));
+                    }
+                    f.instruction(&Instruction::End);
+                  }
+                }
+                f.instruction(&Instruction::End);
+                // Re-load leaf flag for child 0 before `%::` check below in case we fell through
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::LocalSet(6));
+              }
+              f.instruction(&Instruction::End);
+            }
             emit_bytes_eq_const(f, 5, 6, b"%::");
+            f.instruction(&Instruction::LocalGet(8));
+            f.instruction(&Instruction::I32Const(3));
+            f.instruction(&Instruction::I32GeU);
+            f.instruction(&Instruction::I32And);
             f.instruction(&Instruction::If(BlockType::Empty));
             {
               // Child 1 == `:Option` / `'Option` / `:calcit.core/Option` / `'calcit.core/Option`

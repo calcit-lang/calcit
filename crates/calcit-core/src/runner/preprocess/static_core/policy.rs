@@ -322,6 +322,7 @@ fn find_unisolated_weak_use(expr: &Calcit, isolated: bool, is_root_defn: bool, s
           | CalcitSyntax::AssertTraits
           | CalcitSyntax::ParseCirruEdnAs
           | CalcitSyntax::TryParseCirruEdnAs
+          | CalcitSyntax::FormatCirruEdnAs
           | CalcitSyntax::TryParseJsonAs
           | CalcitSyntax::FormatJsonAs
           | CalcitSyntax::DecodeMapAs

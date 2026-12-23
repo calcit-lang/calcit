@@ -210,6 +210,10 @@ pub(super) fn preprocess_syntax_call(
       ctx.call_location = call_location;
       preprocess_parse_cirru_edn_as(name, name_ns, args, ctx)
     }
+    CalcitSyntax::FormatCirruEdnAs => {
+      ctx.call_location = call_location;
+      preprocess_format_cirru_edn_as(name, name_ns, args, ctx)
+    }
     CalcitSyntax::TryParseJsonAs => {
       ctx.call_location = call_location;
       preprocess_try_parse_json_as(name, name_ns, args, ctx)

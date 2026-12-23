@@ -237,6 +237,14 @@ export let to_cirru_edn = (x: CalcitValue): CirruEdnFormat => {
   if (x instanceof CalcitCirruQuote) {
     return ["quote", x.value];
   }
+  if (x instanceof Uint8Array) {
+    if (x.length === 0) return ["buf"];
+    let hex = "";
+    for (let idx = 0; idx < x.length; idx++) {
+      hex += x[idx].toString(16).padStart(2, "0");
+    }
+    return ["buf", hex];
+  }
   if (x instanceof CalcitMap || x instanceof CalcitSliceMap) {
     let buffer: CirruEdnFormat = ["{}"];
     let pairs_buffer: [CalcitValue, CalcitValue][] = [];
@@ -406,8 +414,12 @@ const extract_cirru_edn_inner = (x: CirruEdnFormat, options: CalcitValue, preser
     if (x[0] === "'") {
       return new CalcitSymbol(x.slice(1));
     }
-    if (x.match(/^(-?)\d+(\.\d*$)?/)) {
-      return parseFloat(x);
+    if (EDN_NUMBER_PATTERN.test(x)) {
+      const n = Number(x);
+      if (!Number.isFinite(n)) {
+        throw new Error(`EDN number must be finite, got: ${x}`);
+      }
+      return n;
     }
     // strict behavior as Rust semantics
     throw new Error(`unknown syntax for EDN: ${x}`);
@@ -564,6 +576,39 @@ const extract_cirru_edn_inner = (x: CirruEdnFormat, options: CalcitValue, preser
         throw new Error(`atom expects 1 argument, got: ${x}`);
       }
       return ref(extract_cirru_edn_inner(x[1], options, preserveSourceEntries));
+    }
+    if (x[0] === "buf") {
+      const items = x.slice(1).filter(notComment);
+      if (items.length === 0) {
+        return new Uint8Array(0);
+      }
+      if (items.length === 1) {
+        const rawHex = items[0];
+        if (typeof rawHex !== "string") {
+          throw new Error(`expected hex string in buffer, got: ${rawHex}`);
+        }
+        const hexStr = rawHex.startsWith("|") ? rawHex.slice(1) : rawHex;
+        if (!rawHex.startsWith("|") && hexStr.length === 0) {
+          throw new Error("expected non-empty even-length hex string in buffer, got empty leaf");
+        }
+        if (hexStr.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hexStr)) {
+          throw new Error(`invalid hex string in buffer, got: ${rawHex}`);
+        }
+        const out = new Uint8Array(hexStr.length >> 1);
+        for (let i = 0; i < out.length; i++) {
+          out[i] = parseInt(hexStr.slice(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+      }
+      const out = new Uint8Array(items.length);
+      for (let i = 0; i < items.length; i++) {
+        const leaf = items[i];
+        if (typeof leaf !== "string" || !/^[0-9a-fA-F]{2}$/.test(leaf)) {
+          throw new Error(`expected length 2 hex string in buffer, got: ${leaf}`);
+        }
+        out[i] = parseInt(leaf, 16);
+      }
+      return out;
     }
   }
   throw new Error(`Unexpected data from EDN: ${x}`);

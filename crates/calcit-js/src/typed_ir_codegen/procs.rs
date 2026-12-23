@@ -551,6 +551,7 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     (
       "parse-cirru-edn-as"
       | "try-parse-cirru-edn-as"
+      | "format-cirru-edn-as"
       | "try-parse-json-as"
       | "format-json-as"
       | "decode-map-as"
@@ -570,6 +571,7 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
       let helper = match def {
         "parse-cirru-edn-as" => "$parseCirruEdnAs",
         "try-parse-cirru-edn-as" => "$tryParseCirruEdnAs",
+        "format-cirru-edn-as" => "$formatCirruEdnAs",
         "try-parse-json-as" => "$tryParseJsonAs",
         "format-json-as" => "$formatJsonAs",
         "decode-map-as" => "$decodeMapAs",

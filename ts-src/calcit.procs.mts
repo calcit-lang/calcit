@@ -2575,9 +2575,21 @@ const decode_union_node = (
   mapToStruct: boolean
 ): any => {
   const exact = node.members.filter((member) => union_member_matches(graph.nodes[member], input, byIdentity));
-  const fallback = mapToStruct && (input instanceof CalcitMap || input instanceof CalcitSliceMap)
-    ? node.members.filter((member) => graph.nodes[member]?.kind === "struct" && !exact.includes(member))
-    : [];
+  const fallback = node.members.filter((member) => {
+    if (exact.includes(member)) return false;
+    const child = graph.nodes[member];
+    if (child == null) return false;
+    if (mapToStruct && (input instanceof CalcitMap || input instanceof CalcitSliceMap || input instanceof TypedEdnMapView) && child.kind === "struct") {
+      return true;
+    }
+    if (!byIdentity && child.kind === "enum") {
+      if (input instanceof CalcitEnumValue && input.enumPrototype == null) return true;
+      if (input instanceof CalcitTag) return true;
+      if ((input instanceof CalcitList || input instanceof CalcitSliceList) && input.len() >= 1 && input.get(0) instanceof CalcitTag) return true;
+    }
+    if (child.kind === "map-option") return true;
+    return false;
+  });
   let firstError: unknown = null;
   for (const member of [...exact, ...fallback]) {
     try {
@@ -2685,33 +2697,113 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
       });
       return new CalcitSliceMap(entries);
     }
+    case "map-option": {
+      if (input instanceof CalcitEnumValue) {
+        const innerHasOptVariant = (idx: number, vName: string): boolean => {
+          const n = graph.nodes[idx];
+          if (n == null) return false;
+          if (n.kind === "ref") return innerHasOptVariant(n.inner, vName);
+          if (n.kind === "enum") return n.variants.some((vr) => vr.tag === vName);
+          if (n.kind === "union") return n.members.some((m) => innerHasOptVariant(m, vName));
+          return false;
+        };
+        const isExplicitOpt = input.enumPrototype != null
+          ? (enum_prototype_name(input.enumPrototype) === "Option" || enum_prototype_name(input.enumPrototype) === "calcit.core/Option")
+          : (input.tag instanceof CalcitTag
+            && ((input.tag.value === "none" && input.extra.length === 0) || (input.tag.value === "some" && input.extra.length === 1))
+            && !innerHasOptVariant(node.inner, input.tag.value));
+        if (isExplicitOpt) {
+          if (!(input.tag instanceof CalcitTag)) return fail(path, "Option variant is not a tag");
+          if (input.tag.value === "none" && input.extra.length === 0) {
+            return new CalcitEnumValue(newTag("none"), [], node.nominal);
+          }
+          if (input.tag.value === "some" && input.extra.length === 1) {
+            const val = decode_typed_edn_node(graph, node.inner, input.extra[0], path, depth + 1, fail);
+            return new CalcitEnumValue(newTag("some"), [val], node.nominal);
+          }
+          return fail(path, "invalid Option value");
+        }
+      }
+      if (input === null) {
+        try {
+          const val = decode_typed_edn_node(graph, node.inner, input, path, depth + 1, fail);
+          return new CalcitEnumValue(newTag("some"), [val], node.nominal);
+        } catch (err) {
+          if (err instanceof Error && err.message.includes("decode nesting exceeds")) throw err;
+          return new CalcitEnumValue(newTag("none"), [], node.nominal);
+        }
+      }
+      return new CalcitEnumValue(
+        newTag("some"),
+        [decode_typed_edn_node(graph, node.inner, input, path, depth + 1, fail)],
+        node.nominal
+      );
+    }
     case "ref":
       if (!(input instanceof CalcitRef)) return fail(path, `expected atom, got ${typed_edn_kind(input)}`);
       return ref(decode_typed_edn_node(graph, node.inner, input.value, `${path}.value`, depth + 1, fail));
     case "struct": {
-      if (!(input instanceof CalcitStructValue)) {
+      let entryPairs: Array<[string, any]> = [];
+      if (input instanceof CalcitStructValue) {
+        const expectedShort = node.nominal.name.value;
+        const expectedFull = node.nominal.definitionRef;
+        if (input.name.value !== expectedShort && (expectedFull == null || input.name.value !== expectedFull)) {
+          return fail(path, `expected struct :${expectedShort}, got struct :${input.name.value}`);
+        }
+        entryPairs = input.fields.map((field, idx) => [field.value, input.values[idx]]);
+      } else if (input instanceof CalcitMap || input instanceof CalcitSliceMap || input instanceof TypedEdnMapView) {
+        const rawEntries = input instanceof TypedEdnMapView ? input.entries : input.pairs();
+        for (const [k, v] of rawEntries) {
+          const keyName = k instanceof CalcitTag ? k.value : typeof k === "string" ? k : null;
+          if (keyName == null) {
+            return fail(path, "struct map keys must be tags or strings");
+          }
+          entryPairs.push([keyName, v]);
+        }
+      } else {
         return fail(path, `expected struct :${node.nominal.name.value}, got ${typed_edn_kind(input)}`);
       }
-      if (input.name.value !== node.nominal.name.value) {
-        return fail(path, `expected struct :${node.nominal.name.value}, got struct :${input.name.value}`);
-      }
       const expectedNames = node.fields.map(([name]) => name);
-      const actualNames = input.fields.map((field) => field.value);
-      const missing = expectedNames.filter((name) => !actualNames.includes(name)).sort();
+      const requiredNames = node.fields
+        .filter(([name, fNodeIdx]) => {
+          if (graph.nodes[fNodeIdx]?.kind === "map-option") return false;
+          const declIdx = node.nominal.fields.findIndex((f) => f.value === name);
+          return !(declIdx >= 0 && (node.nominal as any).fieldDefaults?.[declIdx] !== undefined);
+        })
+        .map(([name]) => name);
+      const actualNames = entryPairs.map(([name]) => name);
+      const seen = new Set<string>();
+      const dups = new Set<string>();
+      for (const n of actualNames) {
+        if (seen.has(n)) dups.add(n);
+        seen.add(n);
+      }
+      if (dups.size > 0) {
+        return fail(path, `struct :${node.nominal.name.value} has duplicate fields [${Array.from(dups).sort().join(", ")}]`);
+      }
+      const missing = requiredNames.filter((name) => !seen.has(name)).sort();
       const unknown = actualNames.filter((name) => !expectedNames.includes(name)).sort();
-      if (missing.length > 0 || unknown.length > 0 || expectedNames.length !== actualNames.length) {
+      if (missing.length > 0 || unknown.length > 0) {
         return fail(
           path,
           `struct :${node.nominal.name.value} fields mismatch; missing [${missing.join(", ")}], unknown [${unknown.join(", ")}]`
         );
       }
+      const entryLookup = new Map<string, any>(entryPairs);
       const decodedFields = new Map<string, CalcitValue>();
       node.fields.forEach(([name, fieldNode]) => {
-        const idx = actualNames.indexOf(name);
-        decodedFields.set(name, decode_typed_edn_node(graph, fieldNode, input.values[idx], `${path}.${name}`, depth + 1, fail));
+        if (entryLookup.has(name)) {
+          decodedFields.set(name, decode_typed_edn_node(graph, fieldNode, entryLookup.get(name), `${path}.${name}`, depth + 1, fail));
+        } else {
+          const fn = graph.nodes[fieldNode];
+          if (fn?.kind === "map-option") {
+            decodedFields.set(name, new CalcitEnumValue(newTag("none"), [], fn.nominal));
+          } else {
+            const declIdx = node.nominal.fields.findIndex((f) => f.value === name);
+            decodedFields.set(name, (node.nominal as any).fieldDefaults?.[declIdx]);
+          }
+        }
       });
-      // Re-align by name so values produced by older runtimes or external data
-      // still adopt the current nominal declaration's canonical field layout.
       if (decodedFields.size !== node.nominal.fields.length) {
         return fail(path, `struct :${node.nominal.name.value} decoder fields do not match its nominal declaration`);
       }
@@ -2724,29 +2816,43 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
       return new CalcitStructValue(node.nominal.name, node.nominal.fields, values, node.nominal);
     }
     case "enum": {
-      if (!(input instanceof CalcitEnumValue) || input.enumPrototype == null) {
+      let tagValue: string | null = null;
+      let rawExtra: any[] = [];
+      if (input instanceof CalcitEnumValue) {
+        if (input.enumPrototype != null) {
+          const actualEnumName = enum_prototype_name(input.enumPrototype);
+          const expectedFull = (node.nominal as any).definitionRef;
+          if (actualEnumName !== node.nominal.name() && (expectedFull == null || actualEnumName !== expectedFull)) {
+            return fail(path, `expected enum :${node.nominal.name()}, got enum :${actualEnumName}`);
+          }
+        }
+        if (!(input.tag instanceof CalcitTag)) {
+          return fail(path, `enum :${node.nominal.name()} variant must be a tag`);
+        }
+        tagValue = input.tag.value;
+        rawExtra = input.extra;
+      } else if (input instanceof CalcitTag) {
+        tagValue = input.value;
+        rawExtra = [];
+      } else if ((input instanceof CalcitList || input instanceof CalcitSliceList) && input.len() >= 1 && input.get(0) instanceof CalcitTag) {
+        const items = Array.from(input.items());
+        tagValue = (items[0] as CalcitTag).value;
+        rawExtra = items.slice(1);
+      } else {
         return fail(path, `expected enum :${node.nominal.name()}, got ${typed_edn_kind(input)}`);
       }
-      const actualEnumName = enum_prototype_name(input.enumPrototype);
-      if (actualEnumName !== node.nominal.name()) {
-        return fail(path, `expected enum :${node.nominal.name()}, got enum :${actualEnumName}`);
-      }
-      if (!(input.tag instanceof CalcitTag)) {
-        return fail(path, `enum :${node.nominal.name()} variant must be a tag`);
-      }
-      const inputTag = input.tag;
-      const variant = node.variants.find((candidate) => candidate.tag === inputTag.value);
+      const variant = node.variants.find((candidate) => candidate.tag === tagValue);
       if (variant == null) {
-        return fail(path, `enum :${node.nominal.name()} has no variant :${inputTag.value}`);
+        return fail(path, `enum :${node.nominal.name()} has no variant :${tagValue}`);
       }
-      if (variant.payload.length !== input.extra.length) {
+      if (variant.payload.length !== rawExtra.length) {
         return fail(
           path,
-          `enum :${node.nominal.name()} variant :${variant.tag} expects ${variant.payload.length} payload(s), got ${input.extra.length}`
+          `enum :${node.nominal.name()} variant :${variant.tag} expects ${variant.payload.length} payload(s), got ${rawExtra.length}`
         );
       }
       const values = variant.payload.map((payloadNode, idx) =>
-        decode_typed_edn_node(graph, payloadNode, input.extra[idx], `${path}.payload[${idx}]`, depth + 1, fail)
+        decode_typed_edn_node(graph, payloadNode, rawExtra[idx], `${path}.payload[${idx}]`, depth + 1, fail)
       );
       return new CalcitEnumValue(newTag(variant.tag), values, node.nominal);
     }
@@ -2759,7 +2865,7 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
         (member) => decode_typed_edn_node(graph, member, input, path, depth + 1, fail),
         fail,
         false,
-        false
+        true
       );
     default:
       return fail(path, `invalid data shape node kind: ${(node as any).kind}`);
@@ -2774,7 +2880,9 @@ export let parse_cirru_edn_as = (code: string, graph: DataShapeGraph): CalcitVal
   }
   const enumOptions: CalcitValue[] = [];
   for (const node of graph.nodes) {
-    if (node.kind === "enum") enumOptions.push(newTag(node.nominal.name()), node.nominal);
+    if (node.kind === "enum" || node.kind === "map-option") {
+      enumOptions.push(newTag(node.nominal.name()), node.nominal);
+    }
   }
 
   let input: any;

@@ -45,8 +45,13 @@ pub(super) fn lower_data_shape_syntax_expr(
   let default_ns = if lowering_ns.is_empty() { CORE_NS } else { lowering_ns.as_ref() };
   let shape_graph = items.get(3).and_then(DataShapeGraph::from_calcit_handle).or_else(|| match syntax {
     CalcitSyntax::ParseCirruEdnAs | CalcitSyntax::TryParseCirruEdnAs => {
-      DataShapeGraph::build(target_ty.as_ref(), default_ns).ok().map(Arc::new)
+      DataShapeGraph::build_for_edn_decode(target_ty.as_ref(), default_ns)
+        .ok()
+        .map(Arc::new)
     }
+    CalcitSyntax::FormatCirruEdnAs => DataShapeGraph::build_for_edn_encode(target_ty.as_ref(), default_ns)
+      .ok()
+      .map(Arc::new),
     CalcitSyntax::TryParseJsonAs | CalcitSyntax::FormatJsonAs => {
       DataShapeGraph::build_for_json(target_ty.as_ref(), default_ns).ok().map(Arc::new)
     }
@@ -74,6 +79,7 @@ pub(super) fn lower_data_shape_syntax_expr(
       "try-parse-json-as",
       CalcitTypeAnnotation::core_result_type(resolved_target_ty, Arc::new(CalcitTypeAnnotation::String)),
     ),
+    CalcitSyntax::FormatCirruEdnAs => ("format-cirru-edn-as", Arc::new(CalcitTypeAnnotation::String)),
     CalcitSyntax::FormatJsonAs => ("format-json-as", Arc::new(CalcitTypeAnnotation::String)),
     CalcitSyntax::DecodeMapAs => ("decode-map-as", resolved_target_ty),
     CalcitSyntax::TryDecodeMapAs => (

@@ -210,7 +210,7 @@ pub fn preprocess_parse_cirru_edn_as(
     ));
   }
   let (source_type_form, type_form, target) = prepare_data_shape_target(head, args, ctx)?;
-  let decoder = crate::calcit::data_shape::DataShapeGraph::build(target.as_ref(), ctx.file_ns).map_err(|error| {
+  let decoder = crate::calcit::data_shape::DataShapeGraph::build_for_edn_decode(target.as_ref(), ctx.file_ns).map_err(|error| {
     CalcitErr::use_msg_stack_location(
       CalcitErrKind::Type,
       format!("{head} cannot derive a decoder: {error}"),
@@ -407,6 +407,69 @@ pub fn preprocess_try_parse_json_as(
     text_form,
     type_form,
     decoder.into_calcit_handle(),
+  ]))
+}
+
+pub fn preprocess_format_cirru_edn_as(
+  head: &CalcitSyntax,
+  head_ns: &str,
+  args: &CalcitList,
+  ctx: &mut PreprocessContext,
+) -> Result<Calcit, CalcitErr> {
+  if let Some(lowered) = preprocess_lowered_decoder_form(head, head_ns, args, ctx)? {
+    return Ok(lowered);
+  }
+  if args.len() != 2 {
+    return Err(
+      CalcitErr::use_msg_stack_location(
+        CalcitErrKind::Arity,
+        format!("{head} expected a value and a type expression, got {}", args.len()),
+        ctx.call_stack,
+        args.first().and_then(Calcit::get_location),
+      )
+      .with_code("E_ARITY"),
+    );
+  }
+
+  let value_form = preprocess_expr(
+    args.first().expect("validated format-cirru-edn-as value"),
+    ctx.scope_defs,
+    ctx.scope_types,
+    ctx.file_ns,
+    ctx.check_warnings,
+    ctx.call_stack,
+  )?;
+  let (source_type_form, type_form, target) = prepare_data_shape_target(head, args, ctx)?;
+  if type_checking::expression_has_known_mismatch(&value_form, &target, ctx.scope_types) {
+    let actual = resolve_type_value(&value_form, ctx.scope_types)
+      .map(|actual| actual.to_brief_string())
+      .unwrap_or_else(|| "unknown".to_owned());
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!(
+        "{head} formats a value of the declared type, but the value has type `{actual}` and the target is `{}`",
+        target.to_brief_string()
+      ),
+      "E_CODEC_DERIVE",
+      ctx.call_stack,
+      value_form.get_location().or_else(|| source_type_form.get_location()),
+    ));
+  }
+  let encoder = crate::calcit::data_shape::DataShapeGraph::build_for_edn_encode(target.as_ref(), ctx.file_ns).map_err(|error| {
+    CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Type,
+      format!("{head} cannot derive a Cirru EDN encoder: {error}"),
+      ctx.call_stack,
+      decoder_derive_location(&source_type_form, args, ctx),
+    )
+    .with_code("E_CODEC_DERIVE")
+  })?;
+
+  Ok(Calcit::from(vec![
+    Calcit::Syntax(head.to_owned(), Arc::from(head_ns)),
+    value_form,
+    type_form,
+    encoder.into_calcit_handle(),
   ]))
 }
 

@@ -3,100 +3,74 @@
   :about "|Machine-generated snapshot. Do not edit directly — changes will be overwritten. Use `calcit query` to inspect and `calcit edit`/`calcit tree` to modify. Run `calcit docs agents --contract` before mutations; use `--full` for first orientation or changed contract digest. Manual edits must follow format and schema conventions, then run `calcit edit format`."
   :package |test-edn
   :entries $ {} $ :default
-    {} (:description |) (:init-fn 'test-edn.main/main!) (:mode :native) (:reload-fn 'test-edn.main/reload!)
-      :feature-policy $ {}
+    {} (:init-fn 'test-edn.main/main!) (:mode :native) (:reload-fn 'test-edn.main/reload!)
       :modules $ [] |./util.cirru
-      :type-slots $ {}
   :files $ {}
     'test-edn.main $ %{} 'FileEntry
       :defs $ {}
-        'A $ %{} 'CodeEntry (:doc |)
+        'A $ %{} 'CodeEntry
           :code $ quote $ defstruct A (:a Dynamic)
-          :examples $ []
           :schema $ quote StructDef
-        'A-typed-person $ %{} 'CodeEntry (:doc |)
+        'A-typed-person $ %{} 'CodeEntry
           :code $ quote $ def A-typed-person (parse-cirru-edn-as "|%{} :Person (:age 23) (:name |Top)" Person)
-          :examples $ []
           :schema $ quote Person
-        'AttrScalar $ %{} 'CodeEntry (:doc |)
+        'AttrScalar $ %{} 'CodeEntry
           :code $ quote $ defunion AttrScalar String Tag Number Bool
-          :examples $ []
           :schema $ quote UnionDef
-        'BooleanFields $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftype BooleanFields (MapOf Bool)
-          :examples $ []
-        'Box $ %{} 'CodeEntry (:doc |)
+        'BooleanFields $ %{} 'CodeEntry $ :code
+          quote $ deftype BooleanFields $ MapOf Bool
+        'Box $ %{} 'CodeEntry
           :code $ quote $ defstruct Box (:generics T) (:value T)
-          :examples $ []
           :schema $ quote StructDef
-        'DemoEnum $ %{} 'CodeEntry (:doc |)
+        'DemoEnum $ %{} 'CodeEntry
           :code $ quote $ defenum DemoEnum (:ok) (:err String)
-          :examples $ []
           :schema $ quote EnumDef
-        'JsonOrNumber $ %{} 'CodeEntry (:doc |)
+        'JsonOrNumber $ %{} 'CodeEntry
           :code $ quote $ defunion JsonOrNumber JsonValue Number
-          :examples $ []
-        'MapOf $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftype MapOf (:generics T) (Map Tag T)
-          :examples $ []
-        'NumberOrString $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defunion NumberOrString Number String
-          :examples $ []
-        'OptOrString $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defunion OptOrString (Option Number) String
-          :examples $ []
           :schema $ quote UnionDef
-        'Person $ %{} 'CodeEntry (:doc |)
+        'MapOf $ %{} 'CodeEntry $ :code
+          quote $ deftype MapOf (:generics T) (Map Tag T)
+        'NumberOrString $ %{} 'CodeEntry
+          :code $ quote $ defunion NumberOrString Number String
+          :schema $ quote UnionDef
+        'OptOrString $ %{} 'CodeEntry
+          :code $ quote $ defunion OptOrString (Option Number) String
+          :schema $ quote UnionDef
+        'Person $ %{} 'CodeEntry
           :code $ quote $ defstruct Person (:name String) (:age Number)
-          :examples $ []
           :schema $ quote StructDef
-        'Response $ %{} 'CodeEntry (:doc |)
+        'Response $ %{} 'CodeEntry
           :code $ quote $ defstruct Response (:code Number)
             :message $ Option String
             :body Dynamic
-          :examples $ []
           :schema $ quote StructDef
-        'Team $ %{} 'CodeEntry (:doc |)
+        'Team $ %{} 'CodeEntry
           :code $ quote $ defstruct Team
             :members $ :: 'List Person
-          :examples $ []
           :schema $ quote StructDef
-        'WireOrNumber $ %{} 'CodeEntry (:doc |)
+        'WireOrNumber $ %{} 'CodeEntry
           :code $ quote $ defunion WireOrNumber EdnValue Number
-          :examples $ []
-        'WireRow $ %{} 'CodeEntry (:doc |)
+          :schema $ quote UnionDef
+        'WireRow $ %{} 'CodeEntry
           :code $ quote $ defstruct WireRow (:id Number)
-          :examples $ []
           :schema $ quote StructDef
-        'WireRowOrMap $ %{} 'CodeEntry (:doc |)
+        'WireRowOrMap $ %{} 'CodeEntry
           :code $ quote $ defunion WireRowOrMap test-edn.main/WireRow (Map String Number)
-          :examples $ []
-        'main! $ %{} 'CodeEntry (:doc |)
+          :schema $ quote UnionDef
+        'main! $ %{} 'CodeEntry
           :code $ quote $ defn main! () (log-title "|Testing edn") (test-edn) (test-edn-comment)
             inside-eval: $ test-symbol
-            test-atom
+            test-static-edn
             test-typed-edn
             test-imported-typed-edn
             test-imported-type-names
             test-top-level-typed-edn
             test-runtime-map-decode
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-        'reload! $ %{} 'CodeEntry (:doc |)
+        'reload! $ %{} 'CodeEntry
           :code $ quote $ defn reload! () &unit
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
-        'test-atom $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn test-atom () (log-title "|Testing atom to edn")
-            let
-                a $ parse-cirru-edn-as "|atom 1" $ Ref Number
-              println "|Check a" a
-              assert= true $ ref? a
-              assert= 1 $ deref a
-              assert= "|atom 1" $ trim $ format-cirru-edn a
-          :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io)
-        'test-edn $ %{} 'CodeEntry (:doc |)
+        'test-edn $ %{} 'CodeEntry
           :code $ quote $ defn test-edn ()
             let
                 edn-demo "|%{} :Person (:age 23) (:name |Chen)"
@@ -115,7 +89,7 @@
               assert=
                 {} $ :code $ cirru-quote (+ 1 2 3)
                 parse-cirru-edn-as "|{} $ :code $ quote (+ 1 2 3)" $ Map Tag CirruQuote
-              assert= (Option :some 1)
+              assert= (Some 1)
                 parse-cirru-edn-as "|%:: :Option :some 1" $ Option Number
               assert= :cirru-quote $ &type-of $ parse-cirru "|a b"
               let
@@ -157,9 +131,8 @@
                 assert= "|%:: 'DemoEnum 'err |oops" $ trim $ format-cirru-edn enum-err
               assert= "|do \"|a b\"" $ trim $ format-cirru-edn "|a b"
               assert= "|do |hello" $ trim $ format-cirru-edn |hello
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-        'test-edn-comment $ %{} 'CodeEntry (:doc |)
+        'test-edn-comment $ %{} 'CodeEntry
           :code $ quote $ defn test-edn-comment () (log-title "|Testing edn comment")
             assert=
               [] 1 2 (; comment) 3
@@ -167,11 +140,10 @@
             assert=
               {} (:a 1) (:b 2) (; comment)
               parse-cirru-edn-as "|{} (:a 1) (:b 2)" $ Map Tag Number
-            assert= (Option :some 1)
+            assert= (Some 1)
               parse-cirru-edn-as "|%:: :Option :some (; comment) 1" $ Option Number
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-        'test-imported-type-names $ %{} 'CodeEntry (:doc |)
+        'test-imported-type-names $ %{} 'CodeEntry
           :code $ quote $ defn test-imported-type-names ()
             let
                 referred $ parse-cirru-edn-as "|%{} :External (:label |linked)" External
@@ -202,19 +174,17 @@
                 {} $ :label |linked
                 , schema/External
               , &unit
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tests $ [] $ %{} 'TestEntry (:name |imported-type-names)
             :code $ quote $ test-imported-type-names
             :tags $ #{} :unit
-        'test-imported-typed-edn $ %{} 'CodeEntry (:doc |)
+        'test-imported-typed-edn $ %{} 'CodeEntry
           :code $ quote $ defn test-imported-typed-edn ()
             assert=
               %{} External $ :label |linked
               parse-cirru-edn-as "|%{} :External (:label |linked)" External
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
-        'test-runtime-map-decode $ %{} 'CodeEntry (:doc |)
+        'test-runtime-map-decode $ %{} 'CodeEntry
           :code $ quote $ defn test-runtime-map-decode ()
             let
                 response $ decode-map-as
@@ -275,7 +245,6 @@
               assert= true $ result:ok? $ try-parse-cirru-edn-as "|{} (:show? true)" BooleanFields
               assert= true $ result:err? $ try-parse-cirru-edn-as "|{} (:show? |bad)" BooleanFields
               , &unit
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tests $ []
             %{} 'TestEntry (:name |nominal-enum-boundary)
@@ -479,7 +448,43 @@
                     , &unit
                 run!
               :tags $ #{} :closed-wire :unit
-        'test-symbol $ %{} 'CodeEntry (:doc |)
+        'test-static-edn $ %{} 'CodeEntry
+          :code $ quote $ defn test-static-edn ()
+            let
+                p0 $ Person :name |Ada :age 23
+                p-wire $ format-cirru-edn-as p0 Person
+                e-ok $ DemoEnum :ok
+                e-err $ DemoEnum :err |oops
+                b0 $ &buffer 0xca 0xfe 0x01
+                b-empty $ &buffer
+              assert= "|{} (:age 23) (:name |Ada)" p-wire
+              assert= (Result :ok p0) (try-parse-cirru-edn-as p-wire Person)
+              assert= "|do :ok" $ format-cirru-edn-as e-ok DemoEnum
+              assert= "|:: :err |oops" $ format-cirru-edn-as e-err DemoEnum
+              assert= (Result :ok e-ok) (try-parse-cirru-edn-as "|do :ok" DemoEnum)
+              assert= (Result :ok e-err) (try-parse-cirru-edn-as "|:: :err |oops" DemoEnum)
+              assert= (Result :ok e-err) (try-parse-cirru-edn-as "|[] :err |oops" DemoEnum)
+              assert= (Result :ok e-ok)
+                try-decode-map-as
+                  .unwrap $ edn:parse "|do :ok"
+                  , DemoEnum
+              assert= (Result :ok e-err)
+                try-decode-map-as
+                  .unwrap $ edn:parse "|[] :err |oops"
+                  , DemoEnum
+              assert= "|buf cafe01" $ format-cirru-edn-as b0 Buffer
+              assert= |buf $ format-cirru-edn-as b-empty Buffer
+              assert= "|buf cafe01" $ trim $ format-cirru-edn b0
+              assert= (Result :ok b0) (try-parse-cirru-edn-as "|buf cafe01" Buffer)
+              assert= (Result :ok b0) (try-parse-cirru-edn-as "|buf |cafe01" Buffer)
+              assert= (Result :ok b0) (try-parse-cirru-edn-as "|buf ca fe 01" Buffer)
+              assert= (Result :ok b-empty) (try-parse-cirru-edn-as |buf Buffer)
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+          :tests $ [] $ %{} 'TestEntry (:name |static-edn-roundtrip)
+            :code $ quote $ test-static-edn
+            :tags $ #{} :unit
+        'test-symbol $ %{} 'CodeEntry
           :code $ quote $ defn test-symbol () (log-title "|Testing symbol to edn")
             assert= (&extract-code-into-edn 'aa)
               {} (:ns |test-edn.main) (:kind :symbol) (:val |aa) (:at-def |test-symbol)
@@ -506,16 +511,14 @@
               assert=
                 format-to-lisp $ &data-to-code code
                 , "|([] (quote +) 1 2)"
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-        'test-top-level-typed-edn $ %{} 'CodeEntry (:doc |)
+        'test-top-level-typed-edn $ %{} 'CodeEntry
           :code $ quote $ defn test-top-level-typed-edn ()
             assert=
               %{} Person (:name |Top) (:age 23)
               , A-typed-person
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
-        'test-typed-edn $ %{} 'CodeEntry (:doc |)
+        'test-typed-edn $ %{} 'CodeEntry
           :code $ quote $ defn test-typed-edn ()
             let
                 person $ parse-cirru-edn-as "|%{} :Person (:age 23) (:name |Ada)" Person
@@ -557,23 +560,19 @@
               assert=
                 {} $ :a |second
                 parse-cirru-edn-as "|{} (:a |first) (:a |second)" $ Map Tag String
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
-      :ns $ %{} 'NsEntry (:doc |)
-        :code $ quote $ ns test-edn.main
-          :require
-            util.core :refer $ inside-eval: log-title
-            test-edn.schema :refer $ External
-            test-edn.schema :as schema
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns test-edn.main $ :require
+          util.core :refer $ inside-eval: log-title
+          test-edn.schema :refer $ External
+          test-edn.schema :as schema
     'test-edn.schema $ %{} 'FileEntry
       :defs $ {}
-        'External $ %{} 'CodeEntry (:doc |)
+        'External $ %{} 'CodeEntry
           :code $ quote $ defstruct External (:label String)
-          :examples $ []
           :schema $ quote StructDef
-        'Person $ %{} 'CodeEntry (:doc |)
+        'Person $ %{} 'CodeEntry
           :code $ quote $ defstruct Person (:handle String)
-          :examples $ []
           :schema $ quote StructDef
-      :ns $ %{} 'NsEntry (:doc |)
-        :code $ quote $ ns test-edn.schema
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns test-edn.schema

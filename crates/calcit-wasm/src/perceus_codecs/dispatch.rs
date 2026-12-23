@@ -573,6 +573,7 @@ enum CodecCoreIntrinsic {
   FormatToLisp,
   ToLispyString,
   ParseCirruEdnAs { unwrap: bool },
+  FormatCirruEdnAs,
   TryParseJsonAs,
   FormatJsonAs,
   DecodeMapAs { unwrap: bool },
@@ -597,6 +598,7 @@ impl CodecCoreIntrinsic {
       "to-lispy-string" => Some(Self::ToLispyString),
       "try-parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: false }),
       "parse-cirru-edn-as" => Some(Self::ParseCirruEdnAs { unwrap: true }),
+      "format-cirru-edn-as" => Some(Self::FormatCirruEdnAs),
       "try-parse-json-as" => Some(Self::TryParseJsonAs),
       "format-json-as" => Some(Self::FormatJsonAs),
       "try-decode-map-as" => Some(Self::DecodeMapAs { unwrap: false }),
@@ -817,6 +819,12 @@ pub(crate) fn try_emit_codec_core_call(
       cg.block_depth -= 1;
       Ok(true)
     }
+    CodecCoreIntrinsic::FormatCirruEdnAs => {
+      cg.expect_arity(name, args, 2)?;
+      let val_eff = cg.effective_type(&args[0]);
+      emit_edn_as_format_call(cg, &args[0], val_eff.as_ref())?;
+      Ok(true)
+    }
     CodecCoreIntrinsic::FormatJsonAs => {
       cg.expect_arity(name, args, 2)?;
       let val_eff = cg.effective_type(&args[0]);
@@ -985,6 +993,55 @@ fn is_edn_top_level_scalar(ty: &CalcitTypeAnnotation) -> bool {
       | CalcitTypeAnnotation::Symbol
       | CalcitTypeAnnotation::Tag
   )
+}
+
+fn emit_edn_as_format_call(
+  cg: &mut PerceusWasmCtx<'_>,
+  val_expr: &PerceusExpr,
+  val_ty: &CalcitTypeAnnotation,
+) -> Result<(), PerceusCodegenError> {
+  let norm = unwrap_schema_alias(val_ty).unwrap_or_else(|| Arc::new(val_ty.clone()));
+  let base_key = cg
+    .registry
+    .monomorphized_type_key(norm.as_ref(), 0)
+    .ok_or_else(|| PerceusCodegenError::new(cg.owner, format!("cannot format `{norm:?}` to Cirru EDN")))?;
+  let full_key = format!("edn_as:{base_key}");
+  let spec = cg
+    .codecs
+    .edn_formatters
+    .get(&full_key)
+    .ok_or_else(|| PerceusCodegenError::new(cg.owner, format!("missing Cirru EDN formatter for `{full_key}`")))?;
+  let fn_idx = spec.fn_idx;
+  let vt = wasm_val_type(norm.as_ref());
+  let is_heap = effective_ownership(val_expr.ownership, norm.as_ref()).is_heap_managed() && vt == ValType::I32;
+
+  cg.emit_expr(val_expr)?;
+  let val_tmp = cg.alloc_local(vt);
+  cg.emit(Instruction::LocalSet(val_tmp));
+
+  let sb = cg.alloc_local(ValType::I32);
+  cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_new));
+  cg.emit(Instruction::LocalTee(sb));
+  cg.emit(Instruction::LocalGet(val_tmp));
+  cg.emit(Instruction::I32Const(0));
+  cg.emit_raw(Instruction::Call(fn_idx));
+
+  if is_heap {
+    cg.emit(Instruction::LocalGet(val_tmp));
+    cg.emit(Instruction::Call(FN_RC_DROP));
+  }
+
+  cg.emit(Instruction::LocalGet(sb));
+  cg.emit(Instruction::I32Load(mem_i32(12)));
+  cg.emit(Instruction::I32Const(64 * 1024));
+  cg.emit(Instruction::I32GtU);
+  cg.emit(Instruction::If(BlockType::Empty));
+  cg.emit(Instruction::Unreachable);
+  cg.emit(Instruction::End);
+
+  cg.emit(Instruction::LocalGet(sb));
+  cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_finish));
+  Ok(())
 }
 
 fn emit_edn_format_call(

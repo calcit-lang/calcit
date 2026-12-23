@@ -142,7 +142,7 @@ impl MapDecoder<'_> {
         nominal_path,
         variants,
         ..
-      } => self.decode_enum(node_id, nominal, nominal_path, variants, input, path, depth),
+      } => self.decode_enum(node_id, nominal, nominal_path, variants, input, wire_input, path, depth),
       DataShapeNode::Union { name, members, .. } => self.decode_union(name, members, input, path, depth),
       DataShapeNode::Ref(inner) => {
         let Calcit::Ref(_, cell) = input else {
@@ -407,12 +407,64 @@ impl MapDecoder<'_> {
     nominal_path: &Option<(Arc<str>, Arc<str>)>,
     variants: &[(EdnTag, Vec<usize>)],
     input: &Calcit,
+    wire_input: bool,
     path: &str,
     depth: usize,
   ) -> Result<Calcit, EdnDecodeError> {
     let is_edn_value = is_core_edn_value_enum(nominal, nominal_path);
     if is_edn_value && !matches!(input, Calcit::Enum(_)) {
       return self.decode_plain_calcit_to_edn_value(node_id, nominal, input, path, depth);
+    }
+    if wire_input && !is_edn_value && !matches!(input, Calcit::Enum(_)) {
+      let decode_wire_variant = |actual_tag: &str, raw_payloads: &[Calcit]| -> Result<Calcit, EdnDecodeError> {
+        let Some((variant_tag, payload_nodes)) = variants.iter().find(|(candidate, _)| candidate.ref_str() == actual_tag) else {
+          return Err(EdnDecodeError::at(
+            path,
+            format!("enum :{} has no variant :{actual_tag}", nominal.name()),
+          ));
+        };
+        if raw_payloads.len() != payload_nodes.len() {
+          return Err(EdnDecodeError::at(
+            path,
+            format!(
+              "enum :{} variant :{variant_tag} expects {} payload(s), got {}",
+              nominal.name(),
+              payload_nodes.len(),
+              raw_payloads.len()
+            ),
+          ));
+        }
+        let mut values = Vec::with_capacity(payload_nodes.len());
+        for (idx, (payload_node, item)) in payload_nodes.iter().zip(raw_payloads.iter()).enumerate() {
+          values.push(self.decode_node(*payload_node, item, &format!("{path}.payload[{idx}]"), depth + 1)?);
+        }
+        Ok(Calcit::Enum(CalcitEnumValue {
+          tag: Arc::new(Calcit::Tag(variant_tag.clone())),
+          extra: values.into(),
+          sum_type: Some(nominal.clone()),
+        }))
+      };
+      match input {
+        Calcit::Tag(tag) => return decode_wire_variant(tag.ref_str(), &[]),
+        Calcit::Str(s) => return decode_wire_variant(s, &[]),
+        Calcit::List(items) if !items.is_empty() => {
+          let head_raw = items.first().expect("non-empty list");
+          let head_val = unwrap_wire_shallow(head_raw, path)?.unwrap_or_else(|| head_raw.clone());
+          let tag_name = match &head_val {
+            Calcit::Tag(t) => t.ref_str().to_owned(),
+            Calcit::Str(s) => s.to_string(),
+            _ => {
+              return Err(EdnDecodeError::at(
+                path,
+                format!("enum :{} list must start with a variant tag or string", nominal.name()),
+              ));
+            }
+          };
+          let rest: Vec<Calcit> = items.iter().skip(1).cloned().collect();
+          return decode_wire_variant(&tag_name, &rest);
+        }
+        _ => {}
+      }
     }
     let Calcit::Enum(enum_value) = input else {
       return Err(map_kind_mismatch(path, &format!("enum :{}", nominal.name()), input));
@@ -488,6 +540,29 @@ impl MapDecoder<'_> {
             candidates.contains(member) || matches!(self.shape.nodes.get(*member), Some(DataShapeNode::MapOption { .. }))
           })
           .collect();
+      }
+      if wire.is_some() && matches!(probe, Calcit::Tag(_) | Calcit::Str(_) | Calcit::List(_)) {
+        for &member in members {
+          if !candidates.contains(&member)
+            && matches!(
+              self.shape.nodes.get(member),
+              Some(DataShapeNode::Enum {
+                nominal,
+                nominal_path,
+                ..
+              }) if !is_core_edn_value_enum(nominal, nominal_path)
+            )
+          {
+            candidates.push(member);
+          }
+        }
+      }
+      if wire.is_some() && !matches!(probe, Calcit::Nil) {
+        for &member in members {
+          if !candidates.contains(&member) && matches!(self.shape.nodes.get(member), Some(DataShapeNode::MapOption { .. })) {
+            candidates.push(member);
+          }
+        }
       }
       candidates
     };

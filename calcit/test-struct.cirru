@@ -3,77 +3,61 @@
   :about "|Machine-generated snapshot. Do not edit directly — changes will be overwritten. Use `calcit query` to inspect and `calcit edit`/`calcit tree` to modify. Run `calcit docs agents --contract` before mutations; use `--full` for first orientation or changed contract digest. Manual edits must follow format and schema conventions, then run `calcit edit format`."
   :package |test-struct
   :entries $ {} $ :default
-    {} (:description |) (:init-fn 'test-struct.main/main!) (:mode :native) (:reload-fn 'test-struct.main/reload!)
-      :feature-policy $ {}
+    {} (:init-fn 'test-struct.main/main!) (:mode :native) (:reload-fn 'test-struct.main/reload!)
       :modules $ [] |./util.cirru
-      :type-slots $ {}
   :files $ {} $ 'test-struct.main
     %{} 'FileEntry
       :defs $ {}
-        'A $ %{} 'CodeEntry (:doc |)
+        'A $ %{} 'CodeEntry
           :code $ quote $ defstruct A (:a Dynamic)
-          :examples $ []
           :schema $ quote StructDef
-        'A0 $ %{} 'CodeEntry (:doc |)
+        'A0 $ %{} 'CodeEntry
           :code $ quote $ defstruct A0 (:name String)
-          :examples $ []
           :schema $ quote StructDef
-        'B $ %{} 'CodeEntry (:doc |)
+        'B $ %{} 'CodeEntry
           :code $ quote $ defstruct B (:b Dynamic)
-          :examples $ []
           :schema $ quote StructDef
-        'BirdImpl $ %{} 'CodeEntry (:doc |)
+        'BirdImpl $ %{} 'CodeEntry
           :code $ quote $ defimpl Lagopus BirdTrait
             .show $ fn (self)
               println $ &struct:get self :name
             .rename $ fn (self name)
               fn-type $ Fn Lagopus String $ -> Dynamic
               .assoc self :name name
-          :examples $ []
           :schema $ quote Impl
-        'BirdShape $ %{} 'CodeEntry (:doc |)
+        'BirdShape $ %{} 'CodeEntry
           :code $ quote $ defstruct BirdShape (:show AnyFn) (:rename AnyFn)
-          :examples $ []
           :schema $ quote StructDef
-        'BirdTrait $ %{} 'CodeEntry (:doc |)
+        'BirdTrait $ %{} 'CodeEntry
           :code $ quote $ deftrait BirdTrait (.show AnyFn) (.rename AnyFn)
-          :examples $ []
           :schema $ quote Trait
-        'C $ %{} 'CodeEntry (:doc |)
+        'C $ %{} 'CodeEntry
           :code $ quote $ defstruct C (:c Dynamic)
-          :examples $ []
           :schema $ quote StructDef
-        'Cat $ %{} 'CodeEntry (:doc |)
+        'Cat $ %{} 'CodeEntry
           :code $ quote $ defstruct Cat (:name String) (:color Tag)
-          :examples $ []
           :schema $ quote StructDef
-        'City $ %{} 'CodeEntry (:doc |)
+        'City $ %{} 'CodeEntry
           :code $ quote $ defstruct City (:name String) (:province String)
-          :examples $ []
           :schema $ quote StructDef
-        'CompactEvent $ %{} 'CodeEntry (:doc |)
+        'CompactEvent $ %{} 'CodeEntry
           :code $ quote $ defenum CompactEvent (:Idle) (:Deliver test-struct.main/CompactPacket)
-          :examples $ []
           :schema $ quote EnumDef
-        'CompactPacket $ %{} 'CodeEntry (:doc |)
+        'CompactPacket $ %{} 'CodeEntry
           :code $ quote $ defstruct CompactPacket (:u Unit) (:flag Bool) (:kind Tag) (:small UInt8) (:delta Int16) (:label String)
-          :examples $ []
           :schema $ quote StructDef
-        'ContextBox $ %{} 'CodeEntry (:doc |)
+        'ContextBox $ %{} 'CodeEntry
           :code $ quote $ defstruct ContextBox (:generics T) (:value T)
             :count $ Option Number
-          :examples $ []
           :schema $ quote StructDef
-        'CssValue $ %{} 'CodeEntry (:doc |)
+        'CssValue $ %{} 'CodeEntry
           :code $ quote $ defunion CssValue String Number Tag
-          :examples $ []
           :schema $ quote UnionDef
-        'DefaultEmptyContainers $ %{} 'CodeEntry (:doc |)
+        'DefaultEmptyContainers $ %{} 'CodeEntry
           :code $ quote $ defstruct DefaultEmptyContainers
             :items (List String) ([])
             :table (Map Tag Number) ({})
             :marks (Set Tag) (#{})
-          :examples $ []
           :schema $ quote StructDef
           :tests $ [] $ %{} 'TestEntry (:name |typed-decoding-fills-empty-container-defaults)
             :code $ quote $ let
@@ -90,11 +74,10 @@
               assert= true $ .err? json-bad
               assert= true $ .err? edn-bad
             :tags $ #{} :struct-defaults :unit
-        'DefaultFields $ %{} 'CodeEntry (:doc |)
+        'DefaultFields $ %{} 'CodeEntry
           :code $ quote $ defstruct DefaultFields (:host String) (:port Number 8080) (:label String |guest) (:mode Tag :read) (:secure? Bool false)
             :tags (List String) ([])
             :proxy $ Option String
-          :examples $ []
           :schema $ quote StructDef
           :tests $ []
             %{} 'TestEntry (:name |omitted-fields-take-declared-defaults)
@@ -175,10 +158,9 @@
                 assert= (Result :ok expected-jv-partial) jv-partial
                 assert= true $ .err? jv-bad-null
               :tags $ #{} :struct-defaults :unit
-        'DefaultOnly $ %{} 'CodeEntry (:doc |)
+        'DefaultOnly $ %{} 'CodeEntry
           :code $ quote $ defstruct DefaultOnly (:size Number 12)
             :hint $ Option String
-          :examples $ []
           :schema $ quote StructDef
           :tests $ [] $ %{} 'TestEntry
             :name |top-level-definition-fills-empty-container-defaults
@@ -188,36 +170,29 @@
               assert= ({}) (:table value)
               assert= (#{}) (:marks value)
             :tags $ #{} :struct-defaults :unit
-        'Demo $ %{} 'CodeEntry (:doc |)
+        'Demo $ %{} 'CodeEntry
           :code $ quote $ defstruct Demo (:a Dynamic) (:b Dynamic) (:c Dynamic) (:d Dynamic)
-          :examples $ []
           :schema $ quote StructDef
-        'Lagopus $ %{} 'CodeEntry (:doc |)
+        'Lagopus $ %{} 'CodeEntry
           :code $ quote $ defstruct Lagopus (:name String) (:impls BirdTrait)
-          :examples $ []
           :schema $ quote StructDef
-        'MapLiteralStore $ %{} 'CodeEntry (:doc |)
+        'MapLiteralStore $ %{} 'CodeEntry
           :code $ quote $ defstruct MapLiteralStore
             {} $ :text String
-          :examples $ []
           :schema $ quote StructDef
           :tests $ [] $ %{} 'TestEntry (:name |map-literal-fields)
             :code $ quote $ let
                 store $ MapLiteralStore :text |ok
               assert= |ok $ :text store
-        'NullableEvent $ %{} 'CodeEntry (:doc |)
+        'NullableEvent $ %{} 'CodeEntry
           :code $ quote $ def NullableEvent
             fn (value) &unit
-          :examples $ []
           :schema $ quote $ Fn Number (-> Unit)
-        'NullableEventHandler $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftype NullableEventHandler
-            Fn Number $ -> Unit
-          :examples $ []
-        'NullableEventStore $ %{} 'CodeEntry (:doc |)
+        'NullableEventHandler $ %{} 'CodeEntry $ :code
+          quote $ deftype NullableEventHandler $ Fn Number (-> Unit)
+        'NullableEventStore $ %{} 'CodeEntry
           :code $ quote $ defstruct NullableEventStore
             :handlers $ :: Map Tag $ :: JsNullish test-struct.main/NullableEventHandler
-          :examples $ []
           :schema $ quote StructDef
           :tests $ []
             %{} 'TestEntry (:name |named-callback-members)
@@ -271,13 +246,12 @@
                     , &unit
                 run!
               :tags $ #{} :collection-proof
-        'NullableLiteralStore $ %{} 'CodeEntry (:doc |)
+        'NullableLiteralStore $ %{} 'CodeEntry
           :code $ quote $ defstruct NullableLiteralStore
             :items $ List $ JsNullish Number
             :unique $ Set $ JsNullish Number
             :nested $ Map Tag $ List
               Map Tag $ JsNullish Number
-          :examples $ []
           :schema $ quote StructDef
           :tests $ [] $ %{} 'TestEntry (:name |nested-literal-members)
             :code $ quote $ let
@@ -295,11 +269,10 @@
                   , &unit
               run!
             :tags $ #{} :collection-proof
-        'NullableNumberStore $ %{} 'CodeEntry (:doc |)
+        'NullableNumberStore $ %{} 'CodeEntry
           :code $ quote $ defstruct NullableNumberStore
             :values $ Map Tag $ JsNullish Number
             :nested $ List $ Map Tag (JsNullish Number)
-          :examples $ []
           :schema $ quote StructDef
           :tests $ []
             %{} 'TestEntry (:name |concrete-members)
@@ -339,11 +312,10 @@
                     , &unit
                 run!
               :tags $ #{} :collection-proof
-        'OptionFields $ %{} 'CodeEntry (:doc |)
+        'OptionFields $ %{} 'CodeEntry
           :code $ quote $ defstruct OptionFields
             :count $ Option Number
             :label $ Option String
-          :examples $ []
           :schema $ quote StructDef
           :tests $ []
             %{} 'TestEntry (:name |direct-constructor-admits-option-values)
@@ -391,34 +363,40 @@
                 let
                     value $ OptionFields :count None :label $ Some |hello
                     wire $ format-cirru-edn value
+                    clean-wire $ format-cirru-edn-as value OptionFields
+                  assert= "|{} (:label |hello)" clean-wire
                   assert= (Result :ok value) (try-parse-cirru-edn-as wire OptionFields)
+                  assert= (Result :ok value) (try-parse-cirru-edn-as clean-wire OptionFields)
                   assert= (Result :ok value)
                     try-decode-map-as
                       {} $ :label |hello
                       , OptionFields
-                assert= true $ .err? $ try-parse-cirru-edn-as "|{} (:count (%:: :Option :none)) (:label (%:: :Option :some |hello))" OptionFields
-                assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :OptionFields (:label (%:: :Option :none))" OptionFields
+                  assert= (Result :ok value)
+                    try-parse-cirru-edn-as "|{} (:count (%:: :Option :none)) (:label (%:: :Option :some |hello))" OptionFields
+                  assert= (Result :ok value) (try-parse-cirru-edn-as "|{} (:count nil) (:label |hello)" OptionFields)
+                  assert=
+                    Result :ok $ OptionFields :count None :label None
+                    try-parse-cirru-edn-as "|%{} :OptionFields (:label (%:: :Option :none))" OptionFields
+                  assert=
+                    Result :ok $ [] value
+                    try-parse-cirru-edn-as "|[] ({} (:label |hello))" $ List OptionFields
                 assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :A0 (:count (%:: :Option :none)) (:label (%:: :Option :none))" OptionFields
                 assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :OptionFields (:count (%:: :Option :none)) (:label (%:: :Option :none)) (:legacy |extra)" OptionFields
+                assert= true $ .err? $ try-parse-cirru-edn-as "|{} (:label |hello) (:legacy |extra)" OptionFields
                 assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :OptionFields (:count (%:: :Option :none)) (:label (%:: :Option :none)) (:label (%:: :Option :some |again))" OptionFields
-                assert= true $ .err? $ try-parse-cirru-edn-as "|[] ({} (:count (%:: :Option :none)) (:label (%:: :Option :some |hello)))" (List OptionFields)
                 assert= true $ .err? $ try-parse-cirru-edn-as "|[] (%{} :OptionFields (:count (%:: :Option :none)) (:label (%:: :Option :none)) (:legacy |extra))" (List OptionFields)
               :tags $ #{} :unit
-        'Person $ %{} 'CodeEntry (:doc |)
+        'Person $ %{} 'CodeEntry
           :code $ quote $ defstruct Person (:name String) (:age Number) (:position Tag)
-          :examples $ []
           :schema $ quote StructDef
-        'Point2D $ %{} 'CodeEntry (:doc |)
+        'Point2D $ %{} 'CodeEntry
           :code $ quote $ defstruct Point2D (:x Number) (:y Number)
-          :examples $ []
           :schema $ quote StructDef
-        'StyleKey $ %{} 'CodeEntry (:doc |)
+        'StyleKey $ %{} 'CodeEntry
           :code $ quote $ defunion StyleKey Tag String
-          :examples $ []
           :schema $ quote UnionDef
-        'TagShorthandEvent $ %{} 'CodeEntry (:doc |)
+        'TagShorthandEvent $ %{} 'CodeEntry
           :code $ quote $ defstruct TagShorthandEvent (:type Tag) (:path String)
-          :examples $ []
           :schema $ quote StructDef
           :tests $ [] $ %{} 'TestEntry (:name |struct-receiver)
             :code $ quote $ let
@@ -426,10 +404,9 @@
               assert= :create ev.:type
               assert= |p ev.:path
               assert= (:type ev) ev.:type
-        'TypedStyle $ %{} 'CodeEntry (:doc |)
+        'TypedStyle $ %{} 'CodeEntry
           :code $ quote $ defstruct TypedStyle
             :style $ Option $ Map StyleKey CssValue
-          :examples $ []
           :schema $ quote StructDef
           :tests $ [] $ %{} 'TestEntry (:name |proves-mixed-option-map-members)
             :code $ quote $ let
@@ -439,17 +416,15 @@
                 Some $ {} (:padding-left 12) (:display :block) (|width |20px)
                 :style actual
             :tags $ #{} :collection-proof :unit
-        'assign-alias $ %{} 'CodeEntry (:doc |)
+        'assign-alias $ %{} 'CodeEntry
           :code $ quote $ defn assign-alias (source value)
             let
                 receiver source
                 assigned value
               reset! receiver assigned
-          :examples $ []
           :schema $ quote $ Fn (Ref T) T (-> T) (:generics T) (:features :state)
-        'assign-global $ %{} 'CodeEntry (:doc |)
+        'assign-global $ %{} 'CodeEntry
           :code $ quote $ defn assign-global (value) (reset! reset-proof-count value)
-          :examples $ []
           :schema $ quote $ Fn Number (-> Number) (:features :state)
           :tests $ [] $ %{} 'TestEntry (:name |global-number-and-nested-return)
             :code $ quote $ assert= &unit
@@ -459,9 +434,8 @@
                 assert= 3 $ deref reset-proof-count
                 assert= 0 $ assign-global 0
             :tags $ #{} :reset-proof :reset-wasm :types :unit
-        'assign-number $ %{} 'CodeEntry (:doc |)
+        'assign-number $ %{} 'CodeEntry
           :code $ quote $ defn assign-number (source value) (reset! source value)
-          :examples $ []
           :schema $ quote $ Fn (Ref Number) Number (-> Number) (:features :state)
           :tests $ []
             %{} 'TestEntry (:name |assigned-value-retains-scalar-and-alias-types)
@@ -510,26 +484,23 @@
                 assert= 2 $ deref order
                 assert= 7 $ deref source
               :tags $ #{} :reset-proof :types :unit
-        'assign-open $ %{} 'CodeEntry (:doc |)
+        'assign-open $ %{} 'CodeEntry
           :code $ quote $ defn assign-open (value)
             let
                 source $ ref value
               reset! source value
-          :examples $ []
           :schema $ quote $ Fn T (-> T) (:generics T)
-        'assign-option $ %{} 'CodeEntry (:doc |)
+        'assign-option $ %{} 'CodeEntry
           :code $ quote $ defn assign-option (source value) (reset! source value)
-          :examples $ []
           :schema $ quote $ Fn
             Ref $ Option String
             Option String
             -> $ Option String
             :features :state
-        'check-point-type $ %{} 'CodeEntry (:doc |)
+        'check-point-type $ %{} 'CodeEntry
           :code $ quote $ defn check-point-type (p) (&struct? p)
-          :examples $ []
           :schema $ quote $ Fn Point2D (-> Bool)
-        'checked-literal-alias $ %{} 'CodeEntry (:doc |)
+        'checked-literal-alias $ %{} 'CodeEntry
           :code $ quote $ defn checked-literal-alias ()
             let
                 values $ assert-type
@@ -537,7 +508,6 @@
                   Map Tag $ JsNullish Number
                 alias values
               NullableNumberStore :values alias :nested $ [] alias
-          :examples $ []
           :schema $ quote $ Fn (-> NullableNumberStore) (:features :js-ffi)
           :tests $ [] $ %{} 'TestEntry (:name |literal-contract)
             :code $ quote $ let
@@ -554,13 +524,12 @@
                   , &unit
               run!
             :tags $ #{} :collection-proof
-        'collect-unique-proof $ %{} 'CodeEntry (:doc |)
+        'collect-unique-proof $ %{} 'CodeEntry
           :code $ quote $ defn collect-unique-proof (names)
             let
                 initial $ assert-type (#{}) (Set String)
               fold names initial $ fn (days name)
                 .union days $ #{} name
-          :examples $ []
           :schema $ quote $ Fn (List String)
             -> $ Set String
           :tests $ [] $ %{} 'TestEntry (:name |empty-container-contract)
@@ -570,7 +539,7 @@
               assert= (#{} |a |b)
                 collect-unique-proof $ [] |a |b |a
             :tags $ #{} :empty-container-proof
-        'compact-packet-roundtrip $ %{} 'CodeEntry (:doc |)
+        'compact-packet-roundtrip $ %{} 'CodeEntry
           :code $ quote $ defn compact-packet-roundtrip (alt?)
             let
                 b0 $ if alt? false true
@@ -638,16 +607,14 @@
                       = (assert-type v Tag) t0
                     (:none) false
               and eq-ok struct-ops-ok enum-ops-ok map-ops-ok
-          :examples $ []
           :schema $ quote $ Fn Bool (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |compact-struct-enum-roundtrip)
             :code $ quote $ do
               assert= true $ compact-packet-roundtrip false
               assert= true $ compact-packet-roundtrip true
             :tags $ #{} :wasm-compact-portable
-        'default-fields-from-literal $ %{} 'CodeEntry (:doc |)
+        'default-fields-from-literal $ %{} 'CodeEntry
           :code $ quote $ defn default-fields-from-literal (fields) fields
-          :examples $ []
           :schema $ quote $ Fn DefaultFields (-> DefaultFields)
           :tests $ [] $ %{} 'TestEntry (:name |literal-rewrite-fills-declared-defaults)
             :code $ quote $ do
@@ -660,24 +627,22 @@
               assert= |guest $ :label $ default-fields-from-literal
                 {} $ :host |c
             :tags $ #{} :struct-defaults :unit
-        'empty-list-proof $ %{} 'CodeEntry (:doc |)
+        'empty-list-proof $ %{} 'CodeEntry
           :code $ quote $ defn empty-list-proof ()
             assert-type ([]) (List String)
-          :examples $ []
           :schema $ quote $ Fn
             -> $ List String
           :tests $ [] $ %{} 'TestEntry (:name |empty-container-contract)
             :code $ quote $ assert= ([]) (empty-list-proof)
             :tags $ #{} :empty-container-proof
-        'empty-map-proof $ %{} 'CodeEntry (:doc |)
+        'empty-map-proof $ %{} 'CodeEntry
           :code $ quote $ defn empty-map-proof () (&{})
-          :examples $ []
           :schema $ quote $ Fn
             -> $ Map Tag String
           :tests $ [] $ %{} 'TestEntry (:name |empty-container-contract)
             :code $ quote $ assert= ({}) (empty-map-proof)
             :tags $ #{} :empty-container-proof
-        'empty-set-proof $ %{} 'CodeEntry (:doc |)
+        'empty-set-proof $ %{} 'CodeEntry
           :code $ quote $ defn empty-set-proof (flag)
             assert-type
               let
@@ -685,7 +650,6 @@
                   alias initial
                 if flag alias $ #{}
               Set String
-          :examples $ []
           :schema $ quote $ Fn Bool
             -> $ Set String
           :tests $ [] $ %{} 'TestEntry (:name |empty-container-contract)
@@ -693,13 +657,11 @@
               assert= (#{}) (empty-set-proof true)
               assert= (#{}) (empty-set-proof false)
             :tags $ #{} :empty-container-proof
-        'main! $ %{} 'CodeEntry (:doc |)
+        'main! $ %{} 'CodeEntry
           :code $ quote $ defn main! () (test-struct) (test-methods) (test-match) (test-polymorphism) (test-edn) (test-struct-with) (test-loose-struct-rewrite) (test-map-to-struct) (test-postfix) (do true)
-          :examples $ []
           :schema $ quote $ Fn (-> Bool) (:features :io)
-        'nullable-callback-choice $ %{} 'CodeEntry (:doc |)
+        'nullable-callback-choice $ %{} 'CodeEntry
           :code $ quote $ defn nullable-callback-choice (present?) (if present? NullableEvent nil)
-          :examples $ []
           :schema $ quote $ Fn Bool
             -> $ JsNullish NullableEventHandler
             :features :js-ffi
@@ -712,9 +674,8 @@
                   , &unit
               run!
             :tags $ #{} :contextual-proof
-        'nullable-choice $ %{} 'CodeEntry (:doc |)
+        'nullable-choice $ %{} 'CodeEntry
           :code $ quote $ defn nullable-choice (present? value) (if present? value nil)
-          :examples $ []
           :schema $ quote $ Fn Bool Number
             -> $ JsNullish Number
             :features :js-ffi
@@ -727,13 +688,12 @@
                   , &unit
               run!
             :tags $ #{} :contextual-proof
-        'nullable-let-choice $ %{} 'CodeEntry (:doc |)
+        'nullable-let-choice $ %{} 'CodeEntry
           :code $ quote $ defn nullable-let-choice (present? value)
             let
                 selected value
                 alias selected
               if present? alias nil
-          :examples $ []
           :schema $ quote $ Fn Bool Number
             -> $ JsNullish Number
             :features :js-ffi
@@ -746,13 +706,12 @@
                   , &unit
               run!
             :tags $ #{} :contextual-proof
-        'nullable-literal-return $ %{} 'CodeEntry (:doc |)
+        'nullable-literal-return $ %{} 'CodeEntry
           :code $ quote $ defn nullable-literal-return (present?)
             let
                 values $ {} (:present 7) (:absent nil)
                 alias values
               if present? alias $ {} $ :absent nil
-          :examples $ []
           :schema $ quote $ Fn Bool
             -> $ Map Tag $ JsNullish Number
             :features :js-ffi
@@ -769,12 +728,11 @@
                   , &unit
               run!
             :tags $ #{} :collection-proof
-        'nullable-match $ %{} 'CodeEntry (:doc |)
+        'nullable-match $ %{} 'CodeEntry
           :code $ quote $ defn nullable-match (selected)
             match selected
               (:some value) value
               (:none) nil
-          :examples $ []
           :schema $ quote $ Fn (Option Number)
             -> $ JsNullish Number
             :features :js-ffi
@@ -787,18 +745,16 @@
                   , &unit
               run!
             :tags $ #{} :contextual-proof
-        'nullable-raised-choice $ %{} 'CodeEntry (:doc |)
+        'nullable-raised-choice $ %{} 'CodeEntry
           :code $ quote $ defn nullable-raised-choice (present? value)
             if present? value $ raise |no-value
-          :examples $ []
           :schema $ quote $ Fn Bool Number
             -> $ JsNullish Number
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
             :code $ quote $ assert= 7 (nullable-raised-choice true 7)
             :tags $ #{} :contextual-proof
-        'nullable-reversed-choice $ %{} 'CodeEntry (:doc |)
+        'nullable-reversed-choice $ %{} 'CodeEntry
           :code $ quote $ defn nullable-reversed-choice (present? value) (if present? nil value)
-          :examples $ []
           :schema $ quote $ Fn Bool Number
             -> $ JsNullish Number
             :features :js-ffi
@@ -811,14 +767,13 @@
                   , &unit
               run!
             :tags $ #{} :contextual-proof
-        'nullable-shadow-choice $ %{} 'CodeEntry (:doc |)
+        'nullable-shadow-choice $ %{} 'CodeEntry
           :code $ quote $ defn nullable-shadow-choice (present? value)
             let
                 selected value
               let
                   selected selected
                 if present? selected nil
-          :examples $ []
           :schema $ quote $ Fn Bool Number
             -> $ JsNullish Number
             :features :js-ffi
@@ -831,9 +786,8 @@
                   , &unit
               run!
             :tags $ #{} :contextual-proof
-        'nullish-literal-list $ %{} 'CodeEntry (:doc |)
+        'nullish-literal-list $ %{} 'CodeEntry
           :code $ quote $ defn nullish-literal-list () ([] 7 nil)
-          :examples $ []
           :schema $ quote $ Fn
             -> $ JsNullish $ List (JsNullish Number)
             :features :js-ffi
@@ -845,14 +799,12 @@
                   , &unit
               run!
             :tags $ #{} :collection-proof
-        'option-fields-count $ %{} 'CodeEntry (:doc |)
+        'option-fields-count $ %{} 'CodeEntry
           :code $ quote $ defn option-fields-count (fields) (:count fields)
-          :examples $ []
           :schema $ quote $ Fn OptionFields
             -> $ Option Number
-        'option-fields-from-literal $ %{} 'CodeEntry (:doc |)
+        'option-fields-from-literal $ %{} 'CodeEntry
           :code $ quote $ defn option-fields-from-literal (fields) fields
-          :examples $ []
           :schema $ quote $ Fn OptionFields (-> OptionFields)
           :tests $ [] $ %{} 'TestEntry
             :name |literal-rewrite-fills-omitted-option-fields-with-none
@@ -867,21 +819,19 @@
               assert= (OptionFields)
                 option-fields-from-literal $ {}
             :tags $ #{} :option-fields :unit
-        'read-asserted-map-literal-store $ %{} 'CodeEntry (:doc |)
+        'read-asserted-map-literal-store $ %{} 'CodeEntry
           :code $ quote $ defn read-asserted-map-literal-store (source)
             let
                 store source
               assert-type store MapLiteralStore
               :text store
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> String)
           :tests $ [] $ %{} 'TestEntry (:name |assert-type-statement-narrows-struct)
             :code $ quote $ assert= |ok
               read-asserted-map-literal-store $ MapLiteralStore :text |ok
-        'read-context-box $ %{} 'CodeEntry (:doc |)
+        'read-context-box $ %{} 'CodeEntry
           :code $ quote $ defn read-context-box (box)
             .unwrap-or (:count box) 160
-          :examples $ []
           :schema $ quote $ Fn (ContextBox T) (-> Number) (:generics T)
           :tests $ [] $ %{} 'TestEntry (:name |generic-contextual-constructors)
             :code $ quote $ let ()
@@ -891,12 +841,11 @@
               assert= 160 $ read-context-box $ {} (:value 1) (:count None)
               assert= 160 $ read-context-box $ {} (:value 1)
             :tags $ #{} :nominal-contextual
-        'read-env-option $ %{} 'CodeEntry (:doc |)
+        'read-env-option $ %{} 'CodeEntry
           :code $ quote $ defn read-env-option (name)
             let
                 key name
               &get-env key
-          :examples $ []
           :schema $ quote $ Fn String
             -> $ Option String
             :features :env :io
@@ -917,21 +866,19 @@
                 assert= (get-env present-name) (&get-env present-name)
                 assert= |fallback $ .unwrap-or (&get-env missing-name) |fallback
               :tags $ #{} :env-proof
-        'read-let-asserted-map-literal-store $ %{} 'CodeEntry (:doc |)
+        'read-let-asserted-map-literal-store $ %{} 'CodeEntry
           :code $ quote $ defn read-let-asserted-map-literal-store (source)
             let
                 store $ assert-type source MapLiteralStore
               :text store
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> String)
           :tests $ [] $ %{} 'TestEntry (:name |assert-type-expression-narrows-struct)
             :code $ quote $ assert= |ok
               read-let-asserted-map-literal-store $ MapLiteralStore :text |ok
-        'read-number-box $ %{} 'CodeEntry (:doc |)
+        'read-number-box $ %{} 'CodeEntry
           :code $ quote $ defn read-number-box (box)
             + (:value box)
               .unwrap-or (:count box) 160
-          :examples $ []
           :schema $ quote $ Fn (ContextBox Number) (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |concrete-contextual-constructors)
             :code $ quote $ let ()
@@ -939,20 +886,17 @@
               assert= 9 $ read-number-box $ {} (:value 1)
                 :count $ Some 8
             :tags $ #{} :nominal-contextual
-        'reload! $ %{} 'CodeEntry (:doc |)
+        'reload! $ %{} 'CodeEntry
           :code $ quote $ defn reload! () (println |reloaded)
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-        'reset-proof-count $ %{} 'CodeEntry (:doc |)
+        'reset-proof-count $ %{} 'CodeEntry
           :code $ quote $ defref reset-proof-count 0
-          :examples $ []
           :schema $ quote $ Ref Number
-        'sum-point $ %{} 'CodeEntry (:doc |)
+        'sum-point $ %{} 'CodeEntry
           :code $ quote $ defn sum-point (p)
             &+ (:x p) (:y p)
-          :examples $ []
           :schema $ quote $ Fn Point2D (-> Number)
-        'test-edn $ %{} 'CodeEntry (:doc |)
+        'test-edn $ %{} 'CodeEntry
           :code $ quote $ fn ()
             let
                 content "|%{} :Lagopus (:name |La)"
@@ -970,21 +914,18 @@
                   :c 4
                   :d 5
               assert= "|%{} 'Demo (:a 1) (:c 4) (:d 5)\n  :b $ [] 2 3" $ trim $ format-cirru-edn data
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-        'test-loose-struct-rewrite $ %{} 'CodeEntry (:doc |)
+        'test-loose-struct-rewrite $ %{} 'CodeEntry
           :code $ quote $ fn () (log-title "|Testing loose-to-struct rewrite")
             assert= 30 $ sum-point $ ?{} :x 10 :y 20
             assert= true $ check-point-type $ ?{} :x 10 :y 20
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-        'test-map-to-struct $ %{} 'CodeEntry (:doc |)
+        'test-map-to-struct $ %{} 'CodeEntry
           :code $ quote $ fn () (log-title "|Testing map-to-struct rewrite")
             assert= 30 $ sum-point $ {} (:x 10) (:y 20)
             assert= true $ check-point-type $ {} (:x 10) (:y 20)
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-        'test-match $ %{} 'CodeEntry (:doc |)
+        'test-match $ %{} 'CodeEntry
           :code $ quote $ fn () (log-title "|Testing struct match")
             let
                 a1 $ %{} A $ :a 1
@@ -1002,9 +943,8 @@
                 A aa $ :a aa
                 B bb $ :b bb
                 _ o (println |others) :other
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-        'test-methods $ %{} 'CodeEntry (:doc |)
+        'test-methods $ %{} 'CodeEntry
           :code $ quote $ fn () (log-title "|Testing struct methods")
             &let
               kitty $ %{} Cat (:name |kitty) (:color :red)
@@ -1028,9 +968,8 @@
                 persian $ &struct:extend-as kitty :Persian :age 10
                 assert= 10 $ &struct:nth persian 0 :age
                 assert= :Persian $ &struct:get-name persian
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
-        'test-polymorphism $ %{} 'CodeEntry (:doc |)
+        'test-polymorphism $ %{} 'CodeEntry
           :code $ quote $ fn () (log-title "|Test struct polymorphism") (println Lagopus)
             let
                 l1 $ %{} Lagopus $ :name |LagopusA
@@ -1045,7 +984,6 @@
                 l1t .show
                 l2t .show
                 assert= (&struct:impls l1) (&struct:impls l1b)
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'test-postfix $ %{} 'CodeEntry (:doc "|test postfix syntax")
           :code $ quote $ fn () (log-title "|Testing postfix syntax")
@@ -1060,9 +998,8 @@
                   l2 $ l1 .rename |LagopusB
                 assert-type l2 Lagopus
                 assert= |LagopusB $ :name l2
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-        'test-struct $ %{} 'CodeEntry (:doc |)
+        'test-struct $ %{} 'CodeEntry
           :code $ quote $ fn () (log-title "|Testing struct")
             let
                 p1 $ %{} Person (:name |Chen) (:age 20) (:position :mainland)
@@ -1109,16 +1046,14 @@
               assert= 3 $ count p1
               assert= 21 $ :age $ .assoc p1 :age 21
               assert= 20 $ :age p1
-          :examples $ []
           :schema $ quote $ Fn (-> Dynamic) (:features :io :js-ffi)
-        'test-struct-complete-construction $ %{} 'CodeEntry (:doc |)
+        'test-struct-complete-construction $ %{} 'CodeEntry
           :code $ quote $ defn test-struct-complete-construction ()
             let
                 complete $ Point2D :y 2 :x 1
                 ordered $ Point2D :x 1 :y 2
               assert= complete ordered
               , 1
-          :examples $ []
           :schema $ quote $ Fn (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |complete-alias-dynamic)
             :code $ quote $ assert= 1 (test-struct-complete-construction)
@@ -1134,8 +1069,7 @@
               assert= :hangzhou $ :position p1
               assert= :shanghai $ :position p2
               assert= |Chen $ :name p2
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-      :ns $ %{} 'NsEntry (:doc |)
-        :code $ quote $ ns test-struct.main
-          :require $ util.core :refer $ log-title inside-js:
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns test-struct.main $ :require
+          util.core :refer $ log-title inside-js:

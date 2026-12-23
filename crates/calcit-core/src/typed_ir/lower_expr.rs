@@ -761,6 +761,7 @@ fn lower_list_expr(
     Calcit::Syntax(
       syntax @ (CalcitSyntax::ParseCirruEdnAs
       | CalcitSyntax::TryParseCirruEdnAs
+      | CalcitSyntax::FormatCirruEdnAs
       | CalcitSyntax::TryParseJsonAs
       | CalcitSyntax::FormatJsonAs
       | CalcitSyntax::DecodeMapAs
