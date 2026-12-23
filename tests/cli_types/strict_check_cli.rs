@@ -6882,12 +6882,12 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   let dual_entry_snapshot = directory.0.join("dual-native-js.cirru");
   let dual_entry_source = migrated_source
     .replace(
-      ":entries $ {} $ :default\n    {} (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
-      ":entries $ {}\n    :default $ {} (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
+      ":entries $ {} $ :default\n    {} (:init-fn 'repro.main/main!) (:reload-fn 'repro.main/reload!) (:target :native)",
+      ":entries $ {}\n    :default $ {} (:init-fn 'repro.main/main!) (:reload-fn 'repro.main/reload!) (:target :native)",
     )
     .replace(
       "      :modules $ []\n  :files",
-      "      :modules $ []\n    :js $ {} (:init-fn 'repro.main/main!) (:mode :js) (:reload-fn 'repro.main/reload!) (:target :browser)\n      :modules $ []\n  :files",
+      "      :modules $ []\n    :js $ {} (:init-fn 'repro.main/main!) (:reload-fn 'repro.main/reload!) (:target :browser)\n      :modules $ []\n  :files",
     );
   assert!(
     dual_entry_source.contains(":js $ {}"),
@@ -7436,12 +7436,12 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   let alt_entry_snapshot = directory.0.join("alt-entry-with-mod.cirru");
   let alt_entry_source = migrated_source
     .replace(
-      ":entries $ {} $ :default\n    {} (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
-      ":entries $ {}\n    :default $ {} (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
+      ":entries $ {} $ :default\n    {} (:init-fn 'repro.main/main!) (:reload-fn 'repro.main/reload!) (:target :native)",
+      ":entries $ {}\n    :default $ {} (:init-fn 'repro.main/main!) (:reload-fn 'repro.main/reload!) (:target :native)",
     )
     .replace(
       "      :modules $ []\n  :files",
-      "      :modules $ []\n    :alt $ {} (:init-fn 'alt.mod/main!) (:mode :native) (:reload-fn 'alt.mod/reload!) (:target :native)\n      :modules $ [] |./alt-entry-mod.cirru\n  :files",
+      "      :modules $ []\n    :alt $ {} (:init-fn 'alt.mod/main!) (:reload-fn 'alt.mod/reload!) (:target :native)\n      :modules $ [] |./alt-entry-mod.cirru\n  :files",
     );
   assert!(
     alt_entry_source.contains(":alt $ {}"),

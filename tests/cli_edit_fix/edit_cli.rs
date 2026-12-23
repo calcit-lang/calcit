@@ -5661,3 +5661,118 @@ fn edit_rename_rejects_collisions_and_supports_dry_run_revision_guard_and_edn_js
   assert_eq!(commit_json["new_revision"], projected_rev);
   assert_eq!(commit_json["verification"]["status"], "passed");
 }
+
+#[test]
+fn edit_format_converges_mode_and_deps_modules_and_passes_check_and_test() {
+  let directory = TestDirectory::create();
+  let root = &directory.0;
+
+  // Materialize external modules under `.calcit/modules/` and a local module beside `calcit.cirru`.
+  let write_dep = |rel_path: &str, pkg: &str, ns: &str, def_name: &str, value: i64| {
+    let full = root.join(rel_path);
+    if let Some(parent) = full.parent() {
+      fs::create_dir_all(parent).expect("create module parent dir");
+    }
+    let body = format!(
+      r#"{{}} (:package |{pkg})
+  :entries $ {{}}
+    :default $ {{}} (:init-fn '{ns}/{def_name}) (:mode :native) (:reload-fn '{ns}/{def_name})
+      :modules $ []
+  :files $ {{}}
+    '{ns} $ %{{}} 'FileEntry
+      :defs $ {{}}
+        '{def_name} $ %{{}} 'CodeEntry
+          :code $ quote $ defn {def_name} () {value}
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{{}} 'NsEntry
+        :code $ quote $ ns {ns}
+"#
+    );
+    fs::write(full, body).expect("write module snapshot");
+  };
+
+  write_dep(".calcit/modules/dep-a/calcit.cirru", "dep-a", "dep-a.core", "val-a", 10);
+  write_dep(".calcit/modules/dep-a/sub.cirru", "dep-a-sub", "dep-a.sub", "val-sub", 20);
+  write_dep(
+    ".calcit/modules/dev-helper/calcit.cirru",
+    "dev-helper",
+    "dev-helper.core",
+    "val-dev",
+    30,
+  );
+  write_dep("local.cirru", "local", "local.core", "val-local", 40);
+
+  fs::write(
+    root.join("deps.cirru"),
+    "{} (:version |0.1.0)\n  :dependencies $ {} (|org/dep-a |0.1.0)\n  :dev-dependencies $ {} (|org/dev-helper |0.1.0)\n",
+  )
+  .expect("write sibling deps.cirru");
+
+  let snapshot = root.join("calcit.cirru");
+  let raw_snapshot = r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :native)
+      :modules $ [] |./local.cirru |dep-a/ |dep-a/sub.cirru |dev-helper/
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'total $ %{} 'CodeEntry
+          :code $ quote $ defn total ()
+            + (val-a) (val-sub) (val-dev) (val-local)
+          :schema $ quote $ Fn (-> Number)
+          :tests $ []
+            %{} 'TestEntry (:name |sums-all-modules)
+              :code $ quote $ assert= 100 (total)
+        'main! $ %{} 'CodeEntry
+          :code $ quote $ defn main! () (println (total))
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry
+        :code $ quote $ ns demo.main
+          :require
+            dep-a.core :refer $ val-a
+            dep-a.sub :refer $ val-sub
+            dev-helper.core :refer $ val-dev
+            local.core :refer $ val-local
+"#;
+  fs::write(&snapshot, raw_snapshot).expect("write demo snapshot");
+
+  // 1. Run `calcit edit format`
+  let fmt = run_calcit(&snapshot, &["edit", "format"]);
+  assert_success(&fmt, "calcit edit format should succeed");
+
+  let formatted = fs::read_to_string(&snapshot).expect("read formatted snapshot");
+  assert!(
+    !formatted.contains(":mode :native"),
+    "redundant :mode :native derivable from :target :native should be omitted:\n{formatted}"
+  );
+  assert!(formatted.contains(":target :native"), "expected :target :native:\n{formatted}");
+  assert!(
+    !formatted.contains("|dep-a/\"") && !formatted.contains("|dep-a/ ") && !formatted.contains("|dep-a/\n"),
+    "dep-a/ covered by deps.cirru :dependencies should be pruned:\n{formatted}"
+  );
+  assert!(formatted.contains("|./local.cirru"), "local module preserved:\n{formatted}");
+  assert!(formatted.contains("|dep-a/sub.cirru"), "custom sub-entry preserved:\n{formatted}");
+  assert!(
+    formatted.contains("|dev-helper/"),
+    "dev-dependencies-only module preserved in :modules:\n{formatted}"
+  );
+
+  // 2. Formatting again is idempotent.
+  let fmt2 = run_calcit(&snapshot, &["edit", "format"]);
+  assert_success(&fmt2, "second calcit edit format should succeed");
+  assert_eq!(
+    fs::read_to_string(&snapshot).expect("read snapshot after second format"),
+    formatted,
+    "calcit edit format must be idempotent"
+  );
+
+  // 3. `--check-only` and `test --require-match` both pass on the converged snapshot.
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only"]),
+    "calcit --check-only should pass after edit format",
+  );
+  assert_success(
+    &run_calcit(&snapshot, &["test", "--require-match"]),
+    "calcit test --require-match should pass after edit format",
+  );
+}
