@@ -85,7 +85,7 @@ Static Core 边界、Dynamic/Open、Any、nil、unsafe-coerce、宿主/JS FFI �
 | `E_DYNAMIC_METHOD_DISPATCH` | `E_` | `crates/calcit-core/src/runner/preprocess/method_resolution/validation.rs`<br>`crates/calcit-core/src/runner/preprocess/nominal_checks/method_calls.rs`<br>`crates/calcit-core/src/runner/preprocess/postfix_lowering.rs` |
 | `E_JS_FFI_CONTRACT` | `E_` | `crates/calcit-core/src/runner/preprocess/defn_lowering/schema.rs`<br>`crates/calcit-core/src/runner/preprocess/js_ffi.rs`<br>`crates/calcit-core/src/runner/preprocess/union_types.rs` |
 | `E_JS_FFI_FEATURE_REQUIRED` | `E_` | `crates/calcit-core/src/runner/preprocess/js_ffi.rs` |
-| `E_LEGACY_NIL_USAGE` | `E_` | `crates/calcit-cli/src/cli_handlers/fix/mod.rs`<br>`crates/calcit-core/src/snapshot/diagnostics.rs` |
+| `E_LEGACY_NIL_USAGE` | `E_` | `crates/calcit-core/src/snapshot/diagnostics.rs` |
 | `E_NIL_LITERAL_FORBIDDEN` | `E_` | `crates/calcit-core/src/runner/preprocess/call_lowering/mod.rs`<br>`crates/calcit-core/src/runner/preprocess/defn_lowering/nil_branch.rs`<br>`crates/calcit-core/src/runner/preprocess/defn_lowering/return_checks.rs`<br>`crates/calcit-core/src/snapshot/diagnostics.rs` |
 | `E_RUNTIME_TYPE_PREDICATE` | `E_` | `crates/calcit-core/src/snapshot/diagnostics.rs` |
 | `E_STATIC_CORE_BOUNDARY` | `E_` | `crates/calcit-core/src/runner/preprocess/static_core/mod.rs` |
