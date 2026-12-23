@@ -34,9 +34,23 @@ Snapshot 的模块配置示意如下；实际写入使用 `calcit config` 或受
       :modules $ [] |memof/calcit.cirru |lilac/
 ```
 
-通常模块安装在项目 `.calcit/modules/`；全局模块目录为 `~/.config/calcit/modules/`。
+通常模块安装在项目 `.calcit/modules/`；全局不可变缓存目录为 `~/.config/calcit/module-caches/`（可通过环境变量 `CALCIT_MODULE_CACHE` 覆盖，或遵循 `$XDG_CONFIG_HOME/calcit/module-caches/`）。
 用 `calcit config modules --format edn` 查看实际解析结果，不根据目录里已有的文件猜测依赖归属。
 以 `/` 结尾的模块路径会补上 `calcit.cirru`；已退役的 `compact.cirru` 会被拒绝并提示迁移。
+
+对于独立单文件 Snapshot 脚本（如 `~/bin/my-tool.cirru`，无需同级 `deps.cirru` 或 `.calcit/modules/`），可以在 `:modules` 中直接声明带版本坐标的全局缓存模块：
+
+```cirru.edn
+{}
+  :entries $ {}
+    :default $ {}
+      :modules $ [] |calcit-lang/calcit-command@0.1.0 |calcit-lang/calcit-command@0.1.0/extra/sub.cirru
+```
+
+- 坐标格式为 `<owner>/<repo>@<ref>` 或 `<owner>/<repo>@<ref>/<subfile>`（省略子文件时默认加载 `calcit.cirru`）。
+- `<ref>` 支持 40 位十六进制 Git commit SHA 直查（`git/<owner>/<repo>/<sha>/source/`），也支持通过 `caps` 写入的 `metadata.txt` 匹配标签或分支名。
+- 若缓存模块的 `source/deps.cirru` 声明了传递依赖且项目 `.calcit/modules/` 中尚未物化该依赖，Calcit 会自动按其声明坐标回退到全局缓存解析。
+- 缓存中缺少目标版本时，会提示执行 `caps download <owner>/<repo>@<ref>` 预拉取。`calcit edit format` 不会裁剪带版本坐标的 `:modules` 项。
 
 根项目的 `--entry demo` 只选择根 Snapshot 的入口。模块作为依赖加载时，递归读取它自己的
 `entries.default.modules`；不会把根项目的 entry 名传给每个依赖，也不会根据最终调用哪个纯函数来裁剪声明的模块。

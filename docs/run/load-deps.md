@@ -24,7 +24,7 @@ aliases:
 
 - `:dependencies`：运行期与下游消费者必需依赖（递归解析传递依赖）。
 - `:dev-dependencies`：仅根项目测试、示例与文档校验使用，不会传染给下游依赖方。
-- 安装后还须在 `calcit.cirru` 对应入口的 `:modules` 中显式列出需要加载的模块路径（以 `/` 结尾自动补全 `calcit.cirru`）：
+- 在有同级 `deps.cirru` 的项目中，Calcit 会自动挂载 `:dependencies` 对应的 `.calcit/modules/<repo>/` 模块；需要显式声明自定义子入口或本地文件时，可在 `calcit.cirru` 对应入口的 `:modules` 中列出（以 `/` 结尾自动补全 `calcit.cirru`）：
 
 ```cirru.edn
 {}
@@ -32,6 +32,8 @@ aliases:
     :default $ {}
       :modules $ [] |memof/ |respo.calcit/
 ```
+
+- 独立单文件 Snapshot（无同级 `deps.cirru` 与 `.calcit/modules/`）可在 `:modules` 中直接使用版本坐标 `<owner>/<repo>@<ref>`（或 `<owner>/<repo>@<ref>/<subfile>`）从 `~/.config/calcit/module-caches/`（或 `CALCIT_MODULE_CACHE`）加载已缓存模块；未命中时先执行 `caps download <owner>/<repo>@<ref>`。
 
 ## 2. `caps` 常用命令速查
 

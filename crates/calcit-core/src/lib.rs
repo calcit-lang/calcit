@@ -46,6 +46,10 @@ use crate::util::string::strip_shebang;
 
 pub const DEFAULT_SNAPSHOT_FILE: &str = "calcit.cirru";
 pub const LEGACY_SNAPSHOT_FILE: &str = "compact.cirru";
+/// Environment variable overriding the global `caps` module cache directory
+/// (defaults to `$XDG_CONFIG_HOME/calcit/module-caches/` or `~/.config/calcit/module-caches/`).
+pub const MODULE_CACHE_DIR_ENV: &str = "CALCIT_MODULE_CACHE";
+const VERSION_STORE_METADATA: &str = "metadata.txt";
 static QUIET_TOOL_OUTPUT: AtomicBool = AtomicBool::new(false);
 
 pub fn set_quiet_tool_output(v: bool) {
@@ -265,7 +269,7 @@ pub fn prune_redundant_deps_modules(snapshot: &mut snapshot::Snapshot, base_dir:
   for entry in snapshot.entries.values_mut() {
     let before = entry.modules.len();
     entry.modules.retain(|module_path| {
-      if module_path.starts_with("./") || Path::new(module_path).is_absolute() {
+      if module_path.starts_with("./") || Path::new(module_path).is_absolute() || is_versioned_module_coord(module_path) {
         return true;
       }
       let identity = normalized_module_snapshot_identity(module_path, base_dir, module_folder);
@@ -613,7 +617,293 @@ fn module_candidate_display_path(file_path: &str, fullpath: &Path, module_folder
   }
 }
 
+/// Parsed versioned module coordinate (`<owner>/<repo>@<ref>` or `<owner>/<repo>@<ref>/<subfile>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionedModuleCoord {
+  pub owner: String,
+  pub repo: String,
+  pub reference: String,
+  pub subfile: String,
+}
+
+/// Returns `true` when `path` uses versioned cache coordinate syntax (`<owner>/<repo>@<ref>...`).
+///
+/// Explicit relative paths (`./...`) and absolute paths are never treated as coordinates.
+pub fn is_versioned_module_coord(path: &str) -> bool {
+  !path.starts_with("./") && !Path::new(path).is_absolute() && path.contains('@')
+}
+
+fn validate_coord_segment(segment: &str, label: &str, full_path: &str) -> Result<(), String> {
+  if segment.is_empty()
+    || segment == "."
+    || segment == ".."
+    || segment.contains("..")
+    || segment.contains('\\')
+    || segment.contains('\0')
+    || segment.chars().any(char::is_whitespace)
+  {
+    return Err(format!(
+      "Invalid versioned module coordinate '{full_path}': invalid {label} segment '{segment}'"
+    ));
+  }
+  Ok(())
+}
+
+fn validate_coord_subfile(subfile: &str, full_path: &str) -> Result<(), String> {
+  use std::path::Component;
+  if subfile.contains('\\') || subfile.contains('\0') || subfile.starts_with('/') || subfile.contains("//") {
+    return Err(format!(
+      "Invalid versioned module coordinate '{full_path}': invalid subfile path '{subfile}'"
+    ));
+  }
+  let mut has_component = false;
+  for component in Path::new(subfile).components() {
+    match component {
+      Component::Normal(_) => has_component = true,
+      _ => {
+        return Err(format!(
+          "Invalid versioned module coordinate '{full_path}': path traversal or non-relative subfile '{subfile}' is not allowed"
+        ));
+      }
+    }
+  }
+  if !has_component {
+    return Err(format!(
+      "Invalid versioned module coordinate '{full_path}': invalid subfile path '{subfile}'"
+    ));
+  }
+  Ok(())
+}
+
+/// Parse `<owner>/<repo>@<ref>` or `<owner>/<repo>@<ref>/<subfile>` into a validated coordinate.
+pub fn parse_versioned_module_coord(path: &str) -> Result<VersionedModuleCoord, String> {
+  let Some((repo_part, ref_and_sub)) = path.split_once('@') else {
+    return Err(format!(
+      "Invalid versioned module coordinate '{path}': expected '<owner>/<repo>@<ref>' or '<owner>/<repo>@<ref>/<subfile>'"
+    ));
+  };
+  let Some((owner, repo)) = repo_part.split_once('/') else {
+    return Err(format!(
+      "Invalid versioned module coordinate '{path}': expected '<owner>/<repo>@<ref>'"
+    ));
+  };
+  if repo.contains('/') {
+    return Err(format!(
+      "Invalid versioned module coordinate '{path}': repository must be '<owner>/<repo>'"
+    ));
+  }
+  validate_coord_segment(owner, "owner", path)?;
+  validate_coord_segment(repo, "repo", path)?;
+
+  let (reference, subfile) = match ref_and_sub.split_once('/') {
+    Some((reference, sub)) => {
+      if reference.contains('@') {
+        return Err(format!(
+          "Invalid versioned module coordinate '{path}': unexpected '@' in ref '{reference}'"
+        ));
+      }
+      validate_coord_segment(reference, "ref", path)?;
+      let subfile = if sub.is_empty() {
+        DEFAULT_SNAPSHOT_FILE.to_owned()
+      } else {
+        validate_coord_subfile(sub, path)?;
+        sub.to_owned()
+      };
+      (reference, subfile)
+    }
+    None => {
+      if ref_and_sub.contains('@') {
+        return Err(format!(
+          "Invalid versioned module coordinate '{path}': unexpected '@' in ref '{ref_and_sub}'"
+        ));
+      }
+      validate_coord_segment(ref_and_sub, "ref", path)?;
+      (ref_and_sub, DEFAULT_SNAPSHOT_FILE.to_owned())
+    }
+  };
+
+  Ok(VersionedModuleCoord {
+    owner: owner.to_owned(),
+    repo: repo.to_owned(),
+    reference: reference.to_owned(),
+    subfile,
+  })
+}
+
+/// Return the ordered list of global `caps` module cache roots to search.
+///
+/// When `CALCIT_MODULE_CACHE` is set and non-empty, it is the sole cache root
+/// (isolated from the user's home directory). Otherwise, `$XDG_CONFIG_HOME/calcit/module-caches`
+/// (if set) and `~/.config/calcit/module-caches` are checked in order.
+pub fn module_cache_roots() -> Vec<PathBuf> {
+  if let Ok(raw) = std::env::var(MODULE_CACHE_DIR_ENV) {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() {
+      return vec![PathBuf::from(trimmed)];
+    }
+  }
+  let mut roots = Vec::new();
+  if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+    let trimmed = xdg.trim();
+    if !trimmed.is_empty() {
+      roots.push(PathBuf::from(trimmed).join("calcit").join("module-caches"));
+    }
+  }
+  let home = std::env::var_os("HOME")
+    .filter(|v| !v.is_empty())
+    .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
+  if let Some(home) = home {
+    let home_cache = PathBuf::from(home).join(".config").join("calcit").join("module-caches");
+    if !roots.contains(&home_cache) {
+      roots.push(home_cache);
+    }
+  }
+  roots
+}
+
+fn is_full_git_commit_sha(reference: &str) -> bool {
+  reference.len() == 40 && reference.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn store_metadata_value<'a>(content: &'a str, key: &str) -> Option<&'a str> {
+  content
+    .lines()
+    .find_map(|line| line.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim()))
+}
+
+fn find_cached_module_source(cache_root: &Path, coord: &VersionedModuleCoord) -> Option<PathBuf> {
+  let repo_dir = cache_root.join("git").join(&coord.owner).join(&coord.repo);
+  if !repo_dir.is_dir() {
+    return None;
+  }
+
+  if is_full_git_commit_sha(&coord.reference) {
+    let source_dir = repo_dir.join(coord.reference.to_ascii_lowercase()).join("source");
+    if source_dir.is_dir() {
+      return Some(source_dir);
+    }
+  }
+
+  let entries = fs::read_dir(&repo_dir).ok()?;
+  let mut matches: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+  for entry in entries.flatten() {
+    let rev_dir = entry.path();
+    let source_dir = rev_dir.join("source");
+    if !source_dir.is_dir() {
+      continue;
+    }
+    let metadata_path = rev_dir.join(VERSION_STORE_METADATA);
+    let Ok(content) = fs::read_to_string(&metadata_path) else {
+      continue;
+    };
+    if store_metadata_value(&content, "reference") == Some(coord.reference.as_str()) {
+      let modified = fs::metadata(&rev_dir)
+        .and_then(|meta| meta.modified())
+        .unwrap_or(std::time::UNIX_EPOCH);
+      matches.push((modified, source_dir));
+    }
+  }
+
+  matches
+    .into_iter()
+    .max_by(|(t1, p1), (t2, p2)| t1.cmp(t2).then_with(|| p1.cmp(p2)))
+    .map(|(_, source_dir)| source_dir)
+}
+
+fn resolve_versioned_module_coord(path: &str) -> Result<(String, PathBuf, String), String> {
+  let roots = module_cache_roots();
+  resolve_versioned_module_coord_in_roots(path, &roots)
+}
+
+fn resolve_versioned_module_coord_in_roots(path: &str, roots: &[PathBuf]) -> Result<(String, PathBuf, String), String> {
+  let coord = parse_versioned_module_coord(path)?;
+  for cache_root in roots {
+    if let Some(source_dir) = find_cached_module_source(cache_root, &coord) {
+      let snapshot_path = source_dir.join(&coord.subfile);
+      let display_path = format!("<cache>/{}/{}@{}/{}", coord.owner, coord.repo, coord.reference, coord.subfile);
+      return Ok((path.to_owned(), snapshot_path, display_path));
+    }
+  }
+
+  let cache_display = roots
+    .first()
+    .map(|p| p.display().to_string())
+    .unwrap_or_else(|| "~/.config/calcit/module-caches".to_owned());
+  Err(format!(
+    "Module `{}/{}@{}` is not present in the global module cache ('{cache_display}'). Run `caps download {}/{}@{}` (or `caps` in a project) to cache it.",
+    coord.owner, coord.repo, coord.reference, coord.owner, coord.repo, coord.reference
+  ))
+}
+
+fn read_deps_versioned_specs(root: &Path) -> HashMap<String, String> {
+  let deps_path = root.join("deps.cirru");
+  let Ok(content) = fs::read_to_string(&deps_path) else {
+    return HashMap::new();
+  };
+  let Ok(data) = cirru_edn::parse(&content) else {
+    return HashMap::new();
+  };
+  let Ok(deps) = data.view_map() else {
+    return HashMap::new();
+  };
+  let Edn::Map(entries) = deps.get_or_nil("dependencies") else {
+    return HashMap::new();
+  };
+  let mut specs = HashMap::new();
+  for (key, value) in &entries.0 {
+    let (Edn::Str(repo_spec), Edn::Str(reference)) = (key, value) else {
+      continue;
+    };
+    let trimmed_repo = repo_spec.trim().trim_end_matches('/');
+    let trimmed_repo = trimmed_repo.strip_suffix(".git").unwrap_or(trimmed_repo);
+    let trimmed_ref = reference.trim();
+    if trimmed_ref.is_empty() || trimmed_ref == "|" {
+      continue;
+    }
+    let Some((owner, repo)) = trimmed_repo.split_once('/') else {
+      continue;
+    };
+    if repo.contains('/') || owner.is_empty() || repo.is_empty() {
+      continue;
+    }
+    specs.insert(repo.to_owned(), format!("{owner}/{repo}@{trimmed_ref}"));
+  }
+  specs
+}
+
+fn resolve_transitive_dependency_spec(
+  dependency: &str,
+  deps_specs: &HashMap<String, String>,
+  base_dir: &Path,
+  module_folder: &Path,
+) -> String {
+  if dependency.starts_with("./") || Path::new(dependency).is_absolute() || is_versioned_module_coord(dependency) {
+    return dependency.to_owned();
+  }
+  if resolve_module_snapshot_candidates(dependency, base_dir, module_folder)
+    .iter()
+    .any(|(_, fullpath, _)| fullpath.exists())
+  {
+    return dependency.to_owned();
+  }
+  let (repo_name, rest) = match dependency.split_once('/') {
+    Some((name, rest)) => (name, rest),
+    None => (dependency, ""),
+  };
+  if let Some(coord) = deps_specs.get(repo_name) {
+    if rest.is_empty() || rest == DEFAULT_SNAPSHOT_FILE {
+      return coord.clone();
+    }
+    return format!("{coord}/{rest}");
+  }
+  dependency.to_owned()
+}
+
 pub fn resolve_module_snapshot_candidates(path: &str, base_dir: &Path, module_folder: &Path) -> Vec<(String, PathBuf, String)> {
+  if is_versioned_module_coord(path) {
+    return resolve_versioned_module_coord(path).into_iter().collect();
+  }
+
   let candidates = module_path_candidates(path);
   let mut items = candidates
     .iter()
@@ -639,6 +929,9 @@ pub fn resolve_module_snapshot_path(path: &str, base_dir: &Path, module_folder: 
     .into_iter()
     .next()
     .unwrap_or_else(|| {
+      if is_versioned_module_coord(path) {
+        return (path.to_string(), PathBuf::from(path), path.to_string());
+      }
       let fullpath = materialize_module_path(path, base_dir, module_folder);
       let display_path = module_candidate_display_path(path, &fullpath, module_folder);
       (path.to_string(), fullpath, display_path)
@@ -783,7 +1076,12 @@ fn load_module_recursive(
   source_hashes: &mut std::collections::BTreeMap<String, String>,
   display_paths: &mut Vec<String>,
 ) -> Result<snapshot::Snapshot, String> {
-  let candidates = resolve_module_snapshot_candidates(path, base_dir, module_folder);
+  let is_versioned = is_versioned_module_coord(path);
+  let candidates = if is_versioned {
+    vec![resolve_versioned_module_coord(path)?]
+  } else {
+    resolve_module_snapshot_candidates(path, base_dir, module_folder)
+  };
   let mut last_error: Option<String> = None;
 
   if let Some((_, canonical_path, _)) = candidates.first()
@@ -814,6 +1112,13 @@ fn load_module_recursive(
     }
     let mut content = match fs::read_to_string(&fullpath) {
       Ok(content) => content,
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound && is_versioned => {
+        last_error = Some(format!(
+          "Failed to read {} ({e}). Cached module `{path}` does not contain the requested snapshot file.",
+          fullpath.display()
+        ));
+        continue;
+      }
       Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.starts_with("./") && !Path::new(path).is_absolute() => {
         last_error = Some(format!(
           "Failed to read {} ({e}). Module `{path}` is not materialized under '{}'; run `caps` to materialize `.calcit/modules/`.",
@@ -881,11 +1186,14 @@ fn load_module_recursive(
           source_hashes.insert(canon_deps.to_string_lossy().into_owned(), disk_cache::md5_hex(&deps_bytes));
         }
 
+        let deps_specs = read_deps_versioned_specs(root);
         let dependencies = resolve_effective_module_paths(&snapshot.active_entry()?.modules, root, module_folder, false)?;
         for dependency in dependencies {
+          let resolved_dependency = resolve_transitive_dependency_spec(&dependency, &deps_specs, base_dir, module_folder);
+          let next_base = if resolved_dependency.starts_with("./") { root } else { base_dir };
           let dependency_snapshot = load_module_recursive(
-            &dependency,
-            base_dir,
+            &resolved_dependency,
+            next_base,
             module_folder,
             loaded,
             resolutions,
@@ -893,7 +1201,7 @@ fn load_module_recursive(
             source_hashes,
             display_paths,
           )?;
-          merge_module_files(&mut snapshot, &dependency_snapshot, &dependency)?;
+          merge_module_files(&mut snapshot, &dependency_snapshot, &resolved_dependency)?;
         }
 
         display_paths.push(display_path.clone());
@@ -1392,5 +1700,144 @@ mod module_resolution_tests {
 
     // Idempotent on second run.
     assert_eq!(super::prune_redundant_deps_modules(&mut snap, project, &module_folder), 0);
+  }
+
+  fn write_cached_module(cache_root: &Path, owner: &str, repo: &str, commit: &str, reference: &str, subfile: &str, namespace: &str) {
+    let rev_dir = cache_root.join("git").join(owner).join(repo).join(commit);
+    let source_dir = rev_dir.join("source");
+    let target_file = source_dir.join(subfile);
+    if let Some(parent) = target_file.parent() {
+      fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(
+      rev_dir.join("metadata.txt"),
+      format!("repository = {owner}/{repo}\nreference = {reference}\ncommit = {commit}\n"),
+    )
+    .unwrap();
+    let content = format!(
+      "{} (:package |{repo})\n  :version |0.0.0\n  :entries $ {{}}\n    :default $ {{}} (:mode :native) (:init-fn |{namespace}/main!) (:reload-fn |{namespace}/main!)\n      :modules $ []\n  :files $ {{}}\n    |{namespace} $ %{{}} :FileEntry\n      :ns $ %{{}} :CodeEntry (:doc |) (:code $ quote (ns {namespace})) (:examples $ []) (:schema nil)\n      :defs $ {{}}\n        |main! $ %{{}} :CodeEntry (:doc |) (:code $ quote (defn main! () nil)) (:examples $ []) (:schema nil)\n",
+      "{}"
+    );
+    fs::write(target_file, content).unwrap();
+  }
+
+  #[test]
+  fn parse_versioned_module_coord_accepts_valid_and_rejects_traversal() {
+    assert!(super::is_versioned_module_coord("calcit-lang/calcit-command@0.1.0"));
+    assert!(super::is_versioned_module_coord("../foo@0.1.0"));
+    assert!(!super::is_versioned_module_coord("./local@1.cirru"));
+    assert!(!super::is_versioned_module_coord("/abs/dir@1/mod.cirru"));
+    assert!(!super::is_versioned_module_coord("memof/"));
+
+    let basic = super::parse_versioned_module_coord("calcit-lang/calcit-command@0.1.0").unwrap();
+    assert_eq!(basic.owner, "calcit-lang");
+    assert_eq!(basic.repo, "calcit-command");
+    assert_eq!(basic.reference, "0.1.0");
+    assert_eq!(basic.subfile, "calcit.cirru");
+
+    let trailing_slash = super::parse_versioned_module_coord("calcit-lang/calcit-command@0.1.0/").unwrap();
+    assert_eq!(trailing_slash.subfile, "calcit.cirru");
+
+    let custom_sub = super::parse_versioned_module_coord("calcit-lang/calcit-command@0.1.0/sub/tool.cirru").unwrap();
+    assert_eq!(custom_sub.subfile, "sub/tool.cirru");
+
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let by_sha = super::parse_versioned_module_coord(&format!("org/lib@{sha}")).unwrap();
+    assert_eq!(by_sha.reference, sha);
+
+    for invalid in [
+      "../foo@0.1.0",
+      "org/..@0.1.0",
+      "org/repo@../x",
+      "org/repo@0.1.0/../secret.cirru",
+      "org/repo@0.1.0/sub/../../secret.cirru",
+      "org/repo@0.1.0//calcit.cirru",
+      "org/repo@",
+      "@0.1.0",
+      "repo@0.1.0",
+      "a/b/c@0.1.0",
+      "org/repo@a@b",
+    ] {
+      assert!(
+        super::parse_versioned_module_coord(invalid).is_err(),
+        "expected invalid coordinate to fail: {invalid}"
+      );
+    }
+  }
+
+  #[test]
+  fn resolve_versioned_module_coord_in_roots_supports_tag_sha_subfile_and_missing_error() {
+    let cache = tempfile::tempdir().expect("temp cache");
+    let sha = "793bc53b74847fc203a2a25703358c372deca769";
+    write_cached_module(
+      cache.path(),
+      "calcit-lang",
+      "calcit-command",
+      sha,
+      "0.1.0",
+      "calcit.cirru",
+      "calcit-command.core",
+    );
+    write_cached_module(
+      cache.path(),
+      "calcit-lang",
+      "calcit-command",
+      sha,
+      "0.1.0",
+      "extra/cli.cirru",
+      "calcit-command.cli",
+    );
+
+    let roots = vec![cache.path().to_path_buf()];
+
+    let (_, by_tag, display_tag) = super::resolve_versioned_module_coord_in_roots("calcit-lang/calcit-command@0.1.0", &roots).unwrap();
+    assert_eq!(
+      by_tag,
+      cache
+        .path()
+        .join("git/calcit-lang/calcit-command")
+        .join(sha)
+        .join("source/calcit.cirru")
+    );
+    assert_eq!(display_tag, "<cache>/calcit-lang/calcit-command@0.1.0/calcit.cirru");
+
+    let (_, by_sha, _) = super::resolve_versioned_module_coord_in_roots(&format!("calcit-lang/calcit-command@{sha}"), &roots).unwrap();
+    assert_eq!(by_sha, by_tag);
+
+    let (_, by_sub, _) =
+      super::resolve_versioned_module_coord_in_roots("calcit-lang/calcit-command@0.1.0/extra/cli.cirru", &roots).unwrap();
+    assert_eq!(
+      by_sub,
+      cache
+        .path()
+        .join("git/calcit-lang/calcit-command")
+        .join(sha)
+        .join("source/extra/cli.cirru")
+    );
+
+    let err = super::resolve_versioned_module_coord_in_roots("calcit-lang/missing@0.2.0", &roots).unwrap_err();
+    assert!(
+      err.contains("caps download calcit-lang/missing@0.2.0"),
+      "expected caps download guidance, got: {err}"
+    );
+  }
+
+  #[test]
+  fn prune_redundant_deps_modules_preserves_versioned_cache_coordinates() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let project = root.path();
+    let module_folder = project_module_folder(project);
+    write_module(project, "memof", &[], "memof.core");
+    fs::write(
+      project.join("deps.cirru"),
+      "{} (:version |0.1.0)\n  :dependencies $ {} (|calcit-lang/memof |0.0.72)\n",
+    )
+    .unwrap();
+
+    let mut snap = super::snapshot::Snapshot::default();
+    snap.entries.get_mut("default").unwrap().modules = vec!["calcit-lang/memof@0.0.72".to_owned(), "memof/".to_owned()];
+
+    assert_eq!(super::prune_redundant_deps_modules(&mut snap, project, &module_folder), 1);
+    assert_eq!(snap.entries["default"].modules, vec!["calcit-lang/memof@0.0.72".to_owned()]);
   }
 }
