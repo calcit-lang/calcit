@@ -1190,7 +1190,15 @@ fn load_module_recursive(
         let dependencies = resolve_effective_module_paths(&snapshot.active_entry()?.modules, root, module_folder, false)?;
         for dependency in dependencies {
           let resolved_dependency = resolve_transitive_dependency_spec(&dependency, &deps_specs, base_dir, module_folder);
-          let next_base = if resolved_dependency.starts_with("./") { root } else { base_dir };
+          let next_base = if resolved_dependency.starts_with("./")
+            && resolve_module_snapshot_candidates(&resolved_dependency, root, module_folder)
+              .iter()
+              .any(|(_, candidate, _)| candidate.exists())
+          {
+            root
+          } else {
+            base_dir
+          };
           let dependency_snapshot = load_module_recursive(
             &resolved_dependency,
             next_base,
