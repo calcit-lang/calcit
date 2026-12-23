@@ -1702,16 +1702,7 @@ mod module_resolution_tests {
     assert_eq!(super::prune_redundant_deps_modules(&mut snap, project, &module_folder), 0);
   }
 
-  fn write_cached_module(
-    cache_root: &Path,
-    owner: &str,
-    repo: &str,
-    commit: &str,
-    reference: &str,
-    subfile: &str,
-    namespace: &str,
-    deps_cirru: Option<&str>,
-  ) {
+  fn write_cached_module(cache_root: &Path, owner: &str, repo: &str, commit: &str, reference: &str, subfile: &str, namespace: &str) {
     let rev_dir = cache_root.join("git").join(owner).join(repo).join(commit);
     let source_dir = rev_dir.join("source");
     let target_file = source_dir.join(subfile);
@@ -1728,9 +1719,6 @@ mod module_resolution_tests {
       "{}"
     );
     fs::write(target_file, content).unwrap();
-    if let Some(deps) = deps_cirru {
-      fs::write(source_dir.join("deps.cirru"), deps).unwrap();
-    }
   }
 
   #[test]
@@ -1789,7 +1777,6 @@ mod module_resolution_tests {
       "0.1.0",
       "calcit.cirru",
       "calcit-command.core",
-      None,
     );
     write_cached_module(
       cache.path(),
@@ -1799,7 +1786,6 @@ mod module_resolution_tests {
       "0.1.0",
       "extra/cli.cirru",
       "calcit-command.cli",
-      None,
     );
 
     let roots = vec![cache.path().to_path_buf()];
