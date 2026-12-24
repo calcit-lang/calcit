@@ -1196,7 +1196,7 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
       let r = emit_expr(receiver, ctx);
       match (method, args) {
         ("add" | "mappend", [other]) => Some(format!("(({r}) + ({}))", emit_expr(other, ctx))),
-        ("rem", [other]) => Some(format!("$numberRem({r}, {})", emit_expr(other, ctx))),
+        ("rem", [other]) => Some(emit_number_rem_expr(receiver, other, &r, &emit_expr(other, ctx))),
         ("fract", []) => Some(format!("$fract({r})")),
         ("round", []) => Some(format!("$round({r})")),
         ("floor", []) => Some(format!("Math.floor({r})")),
@@ -1239,5 +1239,36 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
       }
     }
     _ => None,
+  }
+}
+
+pub(super) fn emit_number_rem_expr(lhs: &TypedExpr, rhs: &TypedExpr, lhs_js: &str, rhs_js: &str) -> String {
+  let const_safe_rhs = matches!(
+    &rhs.kind,
+    TypedExprKind::Literal(calcit_core::typed_ir::TypedLiteral::Number(n))
+      if n.is_finite() && n.fract() == 0.0 && *n != 0.0 && n.abs() <= 9_007_199_254_740_991.0
+  );
+  if const_safe_rhs {
+    let lhs_proven_safe_int = matches!(
+      CalcitTypeAnnotation::expand_schema_alias(&lhs.ty).as_ref(),
+      CalcitTypeAnnotation::Numeric(
+        calcit_core::calcit::CalcitNumericRefinement::Int8
+          | calcit_core::calcit::CalcitNumericRefinement::Int16
+          | calcit_core::calcit::CalcitNumericRefinement::Int32
+          | calcit_core::calcit::CalcitNumericRefinement::Int64
+          | calcit_core::calcit::CalcitNumericRefinement::UInt8
+          | calcit_core::calcit::CalcitNumericRefinement::UInt16
+          | calcit_core::calcit::CalcitNumericRefinement::UInt32
+          | calcit_core::calcit::CalcitNumericRefinement::UInt64
+          | calcit_core::calcit::CalcitNumericRefinement::Char
+      )
+    );
+    if lhs_proven_safe_int {
+      format!("((({lhs_js}) % ({rhs_js})) + 0)")
+    } else {
+      format!("$numberRemConst({lhs_js}, {rhs_js})")
+    }
+  } else {
+    format!("$numberRem({lhs_js}, {rhs_js})")
   }
 }

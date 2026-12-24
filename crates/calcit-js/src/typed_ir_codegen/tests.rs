@@ -4371,3 +4371,81 @@ console.log(JSON.stringify({ orig, grown, hist }));
     assert_eq!(stdout, r#"{"orig":[99],"grown":[99,0,1,2],"hist":[[],[0],[0,1]]}"#);
   }
 }
+
+#[test]
+fn linear_loop_cow_specializes_list_assoc_and_map_merge() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.cow2/main!) (:mode :js) (:reload-fn 'demo.cow2/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.cow2
+    %{} 'FileEntry
+      :defs $ {}
+        'patch-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn patch-list (base)
+              loop ((i 0) (acc base))
+                if (>= i (.len acc)) acc
+                  recur (+ i 1) (.assoc acc i (* (+ i 1) 10))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> (List Number))
+        'merge-batches $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn merge-batches (base n)
+              loop ((i 0) (acc base))
+                if (>= i n) acc
+                  recur (+ i 1) (.merge acc ({} (i (.rem (* i 7) 5))))
+          :examples $ []
+          :schema $ quote $ Fn (Map Number Number) Number (-> (Map Number Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn main! ()
+              let
+                  xs (patch-list ([] 1 2 3))
+                  m (merge-batches ({} (0 99)) 4)
+                + (.len xs) (.len m)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.cow2
+"#;
+
+  let ir = compile_and_lower_snapshot(snapshot_text, "demo.cow2", &["patch-list", "merge-batches", "main!"]);
+  let js = emit_typed_program_to_js(&ir).expect("emit list assoc & map merge COW typed JS");
+
+  assert!(
+    js.contains("$listAssocCow("),
+    "expected `$listAssocCow` specialization in patch_list:\n{js}"
+  );
+  assert!(
+    js.contains("$mapMergePrimCow("),
+    "expected `$mapMergePrimCow` specialization in merge_batches:\n{js}"
+  );
+  assert!(
+    js.contains("$numberRemConst("),
+    "expected `$numberRemConst` specialization for constant safe-integer divisor:\n{js}"
+  );
+
+  let driver = r#"
+const origList = [1, 2, 3];
+const patched = patch_list(origList);
+const origMap = new Map([[0, 99]]);
+const merged = merge_batches(origMap, 4);
+console.log(JSON.stringify({
+  origList,
+  patched,
+  origMap0: origMap.get(0),
+  origMapSize: origMap.size,
+  mergedEntries: Array.from(merged.entries()),
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(
+      stdout,
+      r#"{"origList":[1,2,3],"patched":[10,20,30],"origMap0":99,"origMapSize":1,"mergedEntries":[[0,0],[1,2],[2,4],[3,1]]}"#
+    );
+  }
+}

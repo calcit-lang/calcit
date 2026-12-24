@@ -1099,40 +1099,94 @@ impl<'a> FnCodegen<'a> {
       self.emit_native_to_f64(kind);
       return Ok(());
     }
+    const MAX_SAFE_INT: i64 = 9_007_199_254_740_991; // 2^53 - 1
+    const MAX_SAFE_SPAN: i64 = MAX_SAFE_INT * 2;
+    let const_safe_b: Option<i64> = match &b_expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Number(n))
+        if n.is_finite() && n.fract() == 0.0 && *n != 0.0 && n.abs() <= (MAX_SAFE_INT as f64) =>
+      {
+        Some(*n as i64)
+      }
+      _ => None,
+    };
+
     self.emit_expr(a_expr)?;
     let a = self.alloc_local(ValType::F64);
     self.emit(Instruction::LocalSet(a));
+
+    if let Some(bi_const) = const_safe_b {
+      let ai = self.alloc_local(ValType::I64);
+      self.emit(Instruction::LocalGet(a));
+      self.emit(Instruction::I64TruncSatF64S);
+      self.emit(Instruction::LocalTee(ai));
+      self.emit(Instruction::F64ConvertI64S);
+      self.emit(Instruction::LocalGet(a));
+      self.emit(Instruction::F64Eq);
+
+      self.emit(Instruction::LocalGet(ai));
+      self.emit(Instruction::I64Const(MAX_SAFE_INT));
+      self.emit(Instruction::I64Add);
+      self.emit(Instruction::I64Const(MAX_SAFE_SPAN));
+      self.emit(Instruction::I64LeU);
+      self.emit(Instruction::I32And);
+
+      self.emit(Instruction::I32Eqz);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::Unreachable);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      if bi_const == 1 || bi_const == -1 {
+        self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+      } else {
+        self.emit(Instruction::LocalGet(ai));
+        self.emit(Instruction::I64Const(bi_const));
+        self.emit(Instruction::I64RemS);
+        self.emit(Instruction::F64ConvertI64S);
+      }
+      return Ok(());
+    }
+
     self.emit_expr(b_expr)?;
     let b = self.alloc_local(ValType::F64);
     self.emit(Instruction::LocalSet(b));
 
-    const SAFE_INT_LIMIT: f64 = 9_007_199_254_740_992.0; // 2^53
+    let ai = self.alloc_local(ValType::I64);
+    let bi = self.alloc_local(ValType::I64);
+
     self.emit(Instruction::LocalGet(a));
+    self.emit(Instruction::I64TruncSatF64S);
+    self.emit(Instruction::LocalTee(ai));
+    self.emit(Instruction::F64ConvertI64S);
     self.emit(Instruction::LocalGet(a));
-    self.emit(Instruction::F64Trunc);
     self.emit(Instruction::F64Eq);
 
+    self.emit(Instruction::LocalGet(ai));
+    self.emit(Instruction::I64Const(MAX_SAFE_INT));
+    self.emit(Instruction::I64Add);
+    self.emit(Instruction::I64Const(MAX_SAFE_SPAN));
+    self.emit(Instruction::I64LeU);
+    self.emit(Instruction::I32And);
+
     self.emit(Instruction::LocalGet(b));
+    self.emit(Instruction::I64TruncSatF64S);
+    self.emit(Instruction::LocalTee(bi));
+    self.emit(Instruction::F64ConvertI64S);
     self.emit(Instruction::LocalGet(b));
-    self.emit(Instruction::F64Trunc);
     self.emit(Instruction::F64Eq);
     self.emit(Instruction::I32And);
 
-    self.emit(Instruction::LocalGet(a));
-    self.emit(Instruction::F64Abs);
-    self.emit(Instruction::F64Const(Ieee64::from(SAFE_INT_LIMIT)));
-    self.emit(Instruction::F64Lt);
+    self.emit(Instruction::LocalGet(bi));
+    self.emit(Instruction::I64Const(MAX_SAFE_INT));
+    self.emit(Instruction::I64Add);
+    self.emit(Instruction::I64Const(MAX_SAFE_SPAN));
+    self.emit(Instruction::I64LeU);
     self.emit(Instruction::I32And);
 
-    self.emit(Instruction::LocalGet(b));
-    self.emit(Instruction::F64Abs);
-    self.emit(Instruction::F64Const(Ieee64::from(SAFE_INT_LIMIT)));
-    self.emit(Instruction::F64Lt);
-    self.emit(Instruction::I32And);
-
-    self.emit(Instruction::LocalGet(b));
-    self.emit(Instruction::F64Const(Ieee64::from(0.0)));
-    self.emit(Instruction::F64Ne);
+    self.emit(Instruction::LocalGet(bi));
+    self.emit(Instruction::I64Const(0));
+    self.emit(Instruction::I64Ne);
     self.emit(Instruction::I32And);
 
     self.emit(Instruction::I32Eqz);
@@ -1142,10 +1196,8 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::End);
     self.block_depth -= 1;
 
-    self.emit(Instruction::LocalGet(a));
-    self.emit(Instruction::I64TruncF64S);
-    self.emit(Instruction::LocalGet(b));
-    self.emit(Instruction::I64TruncF64S);
+    self.emit(Instruction::LocalGet(ai));
+    self.emit(Instruction::LocalGet(bi));
     self.emit(Instruction::I64RemS);
     self.emit(Instruction::F64ConvertI64S);
     Ok(())

@@ -4,13 +4,13 @@ use super::*;
 
 impl<'a> FnCodegen<'a> {
   /// Emits `rc_dup(ptr_local)`.
-  pub(super) fn emit_rc_dup(&mut self, ptr_local: u32) {
+  pub(in crate::perceus_codegen) fn emit_rc_dup(&mut self, ptr_local: u32) {
     self.emit(Instruction::LocalGet(ptr_local));
     self.emit(Instruction::Call(FN_RC_DUP));
   }
 
   /// Emits `rc_drop(ptr_local)`.
-  pub(super) fn emit_rc_drop(&mut self, ptr_local: u32) {
+  pub(in crate::perceus_codegen) fn emit_rc_drop(&mut self, ptr_local: u32) {
     self.emit(Instruction::LocalGet(ptr_local));
     self.emit(Instruction::Call(FN_RC_DROP));
   }
@@ -24,7 +24,7 @@ impl<'a> FnCodegen<'a> {
   }
 
   /// Pushes `base_local + (idx_local << stride_shift)` onto the WASM stack.
-  pub(super) fn emit_slot_addr(&mut self, base_local: u32, idx_local: u32, stride_shift: i32) {
+  pub(in crate::perceus_codegen) fn emit_slot_addr(&mut self, base_local: u32, idx_local: u32, stride_shift: i32) {
     self.emit(Instruction::LocalGet(base_local));
     self.emit(Instruction::LocalGet(idx_local));
     self.emit(Instruction::I32Const(stride_shift));
@@ -120,18 +120,26 @@ impl<'a> FnCodegen<'a> {
   }
 
   fn emit_alloc_collection_of_len(&mut self, len_local: u32, stride_shift: i32, desc_id: i32) -> u32 {
-    self.emit(Instruction::LocalGet(len_local));
-    self.emit(Instruction::I32Const((i32::MAX - 16) >> stride_shift));
-    self.emit(Instruction::I32GtU);
-    self.emit_trap_if();
-
+    let has_hash_index = matches!(desc_id, DESC_SET_SCALAR | DESC_SET_HEAP | DESC_MAP_SS..=DESC_MAP_HH);
     let total_bytes = self.alloc_local(ValType::I32);
-    self.emit(Instruction::LocalGet(len_local));
-    self.emit(Instruction::I32Const(stride_shift));
-    self.emit(Instruction::I32Shl);
-    self.emit(Instruction::I32Const(16));
-    self.emit(Instruction::I32Add);
-    self.emit(Instruction::LocalSet(total_bytes));
+    if has_hash_index {
+      self.emit(Instruction::LocalGet(len_local));
+      self.emit(Instruction::I32Const(stride_shift));
+      self.emit(Instruction::Call(FN_HASHED_COLL_BYTES));
+      self.emit(Instruction::LocalSet(total_bytes));
+    } else {
+      self.emit(Instruction::LocalGet(len_local));
+      self.emit(Instruction::I32Const((i32::MAX - 16) >> stride_shift));
+      self.emit(Instruction::I32GtU);
+      self.emit_trap_if();
+
+      self.emit(Instruction::LocalGet(len_local));
+      self.emit(Instruction::I32Const(stride_shift));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Const(16));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalSet(total_bytes));
+    }
 
     let dst = self.emit_alloc_with_header(total_bytes, desc_id);
     self.emit(Instruction::LocalGet(dst));
@@ -141,6 +149,13 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalGet(dst));
     self.emit(Instruction::LocalGet(len_local));
     self.emit(Instruction::I32Store(mem_i32(12)));
+
+    if has_hash_index {
+      self.emit(Instruction::LocalGet(dst));
+      self.emit(Instruction::LocalGet(len_local));
+      self.emit(Instruction::I32Const(stride_shift));
+      self.emit(Instruction::Call(FN_HASHED_COLL_INIT_TRAILER));
+    }
     dst
   }
 
@@ -152,19 +167,73 @@ impl<'a> FnCodegen<'a> {
     self.emit_alloc_collection_of_len(len_local, 4, desc_id)
   }
 
-  /// Linearly scans a Set (`stride_shift = 3`) or Map (`stride_shift = 4`) for `needle_local`,
-  /// pushing the matching index or `-1` onto the WASM stack.
-  pub(super) fn emit_find_index_with_stride(
+  /// Returns `true` when `emit_borrowed_hash(ty, ...)` is guaranteed to be 100% consistent
+  /// with `emit_borrowed_equals(ty, ...)` for open-addressed `Map`/`Set` hash indexing.
+  fn can_hash_index_type(&self, ty: &CalcitTypeAnnotation, depth: usize) -> bool {
+    if depth > 8 {
+      return false;
+    }
+    if let Some(expanded) = unwrap_schema_alias(ty) {
+      return self.can_hash_index_type(expanded.as_ref(), depth + 1);
+    }
+    if crate::perceus_codecs::is_nominal_named(ty, "JsonValue") || crate::perceus_codecs::is_nominal_named(ty, "EdnValue") {
+      return false;
+    }
+    match ty {
+      CalcitTypeAnnotation::Number
+      | CalcitTypeAnnotation::Numeric(_)
+      | CalcitTypeAnnotation::Bool
+      | CalcitTypeAnnotation::Tag
+      | CalcitTypeAnnotation::Nil
+      | CalcitTypeAnnotation::Unit
+      | CalcitTypeAnnotation::String
+      | CalcitTypeAnnotation::Symbol
+      | CalcitTypeAnnotation::Buffer
+      | CalcitTypeAnnotation::CirruQuote => true,
+      CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Nullable(inner) => {
+        self.can_hash_index_type(inner.as_ref(), depth + 1)
+      }
+      CalcitTypeAnnotation::Tuple(items) => items.iter().all(|t| self.can_hash_index_type(t.as_ref(), depth + 1)),
+      CalcitTypeAnnotation::Map(k, v) => {
+        self.can_hash_index_type(k.as_ref(), depth + 1) && self.can_hash_index_type(v.as_ref(), depth + 1)
+      }
+      CalcitTypeAnnotation::StructDef(s) => {
+        s.generics.is_empty() && s.field_types.iter().all(|t| self.can_hash_index_type(t.as_ref(), depth + 1))
+      }
+      CalcitTypeAnnotation::EnumDef(e) => {
+        e.generics().is_empty()
+          && e
+            .variants()
+            .iter()
+            .all(|v| v.payload_types().iter().all(|t| self.can_hash_index_type(t.as_ref(), depth + 1)))
+      }
+      CalcitTypeAnnotation::TypeRef(_, _) => {
+        if let Some(s_layout) = self.registry.lookup_struct_spec(None, ty, None) {
+          !self.component.is_resource_desc(s_layout.desc_id)
+            && s_layout.fields.iter().all(|f| self.can_hash_index_type(f.ty.as_ref(), depth + 1))
+        } else if let Some(e_layout) = self.registry.lookup_enum_spec(None, ty, None) {
+          e_layout
+            .variants
+            .iter()
+            .all(|v| v.payload_types.iter().all(|t| self.can_hash_index_type(t.as_ref(), depth + 1)))
+        } else {
+          false
+        }
+      }
+      _ => false,
+    }
+  }
+
+  fn emit_linear_find_index_body(
     &mut self,
     ptr_local: u32,
+    len_local: u32,
     needle_local: u32,
     elem_ty: &CalcitTypeAnnotation,
     stride_shift: i32,
     depth: usize,
   ) -> Result<(), PerceusCodegenError> {
     let elem_val_ty = wasm_val_type(elem_ty);
-    let len_tmp = self.emit_load_collection_len(ptr_local);
-
     let i_tmp = self.alloc_local(ValType::I32);
     let found_idx = self.alloc_local(ValType::I32);
     self.emit(Instruction::I32Const(0));
@@ -177,7 +246,7 @@ impl<'a> FnCodegen<'a> {
     self.block_depth += 2;
     {
       self.emit(Instruction::LocalGet(i_tmp));
-      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::LocalGet(len_local));
       self.emit(Instruction::I32GeU);
       self.emit(Instruction::BrIf(1));
 
@@ -205,6 +274,290 @@ impl<'a> FnCodegen<'a> {
     self.block_depth -= 2;
 
     self.emit(Instruction::LocalGet(found_idx));
+    Ok(())
+  }
+
+  /// Looks up `needle_local` in a Set (`stride_shift = 3`) or Map (`stride_shift = 4`),
+  /// pushing the matching entry index or `-1` onto the WASM stack.
+  /// Uses the lazy open-addressed hash bucket trailer in O(1) when `len > 16`, and a
+  /// zero-overhead inline linear scan when `len <= 16`.
+  pub(super) fn emit_find_index_with_stride(
+    &mut self,
+    ptr_local: u32,
+    needle_local: u32,
+    elem_ty: &CalcitTypeAnnotation,
+    stride_shift: i32,
+    depth: usize,
+  ) -> Result<(), PerceusCodegenError> {
+    let saved_depth = self.block_depth;
+    let elem_val_ty = wasm_val_type(elem_ty);
+    let len_tmp = self.emit_load_collection_len(ptr_local);
+
+    if !self.can_hash_index_type(elem_ty, 0) {
+      self.emit_linear_find_index_body(ptr_local, len_tmp, needle_local, elem_ty, stride_shift, depth)?;
+      debug_assert_eq!(self.block_depth, saved_depth);
+      return Ok(());
+    }
+
+    let trailer_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(len_tmp));
+    self.emit(Instruction::I32Const(HASH_INDEX_THRESHOLD));
+    self.emit(Instruction::I32GtU);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    {
+      self.emit(Instruction::LocalGet(ptr_local));
+      self.emit(Instruction::I32Const(stride_shift));
+      self.emit(Instruction::Call(FN_HASHED_COLL_TRAILER));
+    }
+    self.emit(Instruction::Else);
+    {
+      self.emit(Instruction::I32Const(0));
+    }
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    self.emit(Instruction::LocalTee(trailer_tmp));
+
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    {
+      let mask_tmp = self.alloc_local(ValType::I32);
+      let indexed_len_tmp = self.alloc_local(ValType::I32);
+      let pos_tmp = self.alloc_local(ValType::I32);
+
+      self.emit(Instruction::LocalGet(trailer_tmp));
+      self.emit(Instruction::I32Load(mem_i32(4)));
+      self.emit(Instruction::I32Const(HASH_INDEX_COOKIE_XOR));
+      self.emit(Instruction::I32Xor);
+      self.emit(Instruction::LocalSet(mask_tmp));
+
+      self.emit(Instruction::LocalGet(trailer_tmp));
+      self.emit(Instruction::I32Load(mem_i32(0)));
+      self.emit(Instruction::LocalTee(indexed_len_tmp));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I32Ne);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      {
+        // Fast O(1) incremental sync when exactly 1 new entry was appended after an active index.
+        self.emit(Instruction::LocalGet(indexed_len_tmp));
+        self.emit(Instruction::I32Const(0));
+        self.emit(Instruction::I32GtU);
+        self.emit(Instruction::LocalGet(indexed_len_tmp));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32Eq);
+        self.emit(Instruction::I32And);
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        {
+          let last_elem = self.alloc_local(elem_val_ty);
+          self.emit_slot_addr(ptr_local, indexed_len_tmp, stride_shift);
+          self.emit_load_slot(16, elem_val_ty);
+          self.emit(Instruction::LocalSet(last_elem));
+
+          self.emit_borrowed_hash(elem_ty, last_elem, depth)?;
+          self.emit(Instruction::LocalGet(mask_tmp));
+          self.emit(Instruction::I32And);
+          self.emit(Instruction::LocalSet(pos_tmp));
+
+          self.emit(Instruction::Block(BlockType::Empty));
+          self.emit(Instruction::Loop(BlockType::Empty));
+          self.block_depth += 2;
+          {
+            self.emit(Instruction::LocalGet(trailer_tmp));
+            self.emit(Instruction::LocalGet(pos_tmp));
+            self.emit(Instruction::I32Const(2));
+            self.emit(Instruction::I32Shl);
+            self.emit(Instruction::I32Add);
+            self.emit(Instruction::I32Load(mem_i32(8)));
+            self.emit(Instruction::I32Eqz);
+            self.emit(Instruction::BrIf(1));
+
+            self.emit(Instruction::LocalGet(pos_tmp));
+            self.emit(Instruction::I32Const(1));
+            self.emit(Instruction::I32Add);
+            self.emit(Instruction::LocalGet(mask_tmp));
+            self.emit(Instruction::I32And);
+            self.emit(Instruction::LocalSet(pos_tmp));
+            self.emit(Instruction::Br(0));
+          }
+          self.emit(Instruction::End);
+          self.emit(Instruction::End);
+          self.block_depth -= 2;
+
+          self.emit(Instruction::LocalGet(trailer_tmp));
+          self.emit(Instruction::LocalGet(pos_tmp));
+          self.emit(Instruction::I32Const(2));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(len_tmp));
+          self.emit(Instruction::I32Store(mem_i32(8)));
+
+          self.emit(Instruction::LocalGet(trailer_tmp));
+          self.emit(Instruction::LocalGet(len_tmp));
+          self.emit(Instruction::I32Store(mem_i32(0)));
+        }
+        self.emit(Instruction::Else);
+        {
+          // Full rebuild: zero all `(mask + 1) * 4` bucket bytes and insert `0..len`.
+          self.emit(Instruction::LocalGet(trailer_tmp));
+          self.emit(Instruction::I32Const(8));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::LocalGet(mask_tmp));
+          self.emit(Instruction::I32Const(1));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::I32Const(2));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::MemoryFill(0));
+
+          let k_tmp = self.alloc_local(ValType::I32);
+          let cur_k = self.alloc_local(elem_val_ty);
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::LocalSet(k_tmp));
+          self.emit(Instruction::Block(BlockType::Empty));
+          self.emit(Instruction::Loop(BlockType::Empty));
+          self.block_depth += 2;
+          {
+            self.emit(Instruction::LocalGet(k_tmp));
+            self.emit(Instruction::LocalGet(len_tmp));
+            self.emit(Instruction::I32GeU);
+            self.emit(Instruction::BrIf(1));
+
+            self.emit_slot_addr(ptr_local, k_tmp, stride_shift);
+            self.emit_load_slot(16, elem_val_ty);
+            self.emit(Instruction::LocalSet(cur_k));
+
+            self.emit_borrowed_hash(elem_ty, cur_k, depth)?;
+            self.emit(Instruction::LocalGet(mask_tmp));
+            self.emit(Instruction::I32And);
+            self.emit(Instruction::LocalSet(pos_tmp));
+
+            self.emit(Instruction::Block(BlockType::Empty));
+            self.emit(Instruction::Loop(BlockType::Empty));
+            self.block_depth += 2;
+            {
+              self.emit(Instruction::LocalGet(trailer_tmp));
+              self.emit(Instruction::LocalGet(pos_tmp));
+              self.emit(Instruction::I32Const(2));
+              self.emit(Instruction::I32Shl);
+              self.emit(Instruction::I32Add);
+              self.emit(Instruction::I32Load(mem_i32(8)));
+              self.emit(Instruction::I32Eqz);
+              self.emit(Instruction::BrIf(1));
+
+              self.emit(Instruction::LocalGet(pos_tmp));
+              self.emit(Instruction::I32Const(1));
+              self.emit(Instruction::I32Add);
+              self.emit(Instruction::LocalGet(mask_tmp));
+              self.emit(Instruction::I32And);
+              self.emit(Instruction::LocalSet(pos_tmp));
+              self.emit(Instruction::Br(0));
+            }
+            self.emit(Instruction::End);
+            self.emit(Instruction::End);
+            self.block_depth -= 2;
+
+            self.emit(Instruction::LocalGet(trailer_tmp));
+            self.emit(Instruction::LocalGet(pos_tmp));
+            self.emit(Instruction::I32Const(2));
+            self.emit(Instruction::I32Shl);
+            self.emit(Instruction::I32Add);
+            self.emit(Instruction::LocalGet(k_tmp));
+            self.emit(Instruction::I32Const(1));
+            self.emit(Instruction::I32Add);
+            self.emit(Instruction::I32Store(mem_i32(8)));
+
+            self.emit_inc_i32(k_tmp);
+            self.emit(Instruction::Br(0));
+          }
+          self.emit(Instruction::End);
+          self.emit(Instruction::End);
+          self.block_depth -= 2;
+
+          self.emit(Instruction::LocalGet(trailer_tmp));
+          self.emit(Instruction::LocalGet(len_tmp));
+          self.emit(Instruction::I32Store(mem_i32(0)));
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+      }
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      // Open-addressed probe for `needle_local`.
+      let found_idx = self.alloc_local(ValType::I32);
+      let cand_idx = self.alloc_local(ValType::I32);
+      let cand_elem = self.alloc_local(elem_val_ty);
+      self.emit(Instruction::I32Const(-1));
+      self.emit(Instruction::LocalSet(found_idx));
+
+      self.emit_borrowed_hash(elem_ty, needle_local, depth)?;
+      self.emit(Instruction::LocalGet(mask_tmp));
+      self.emit(Instruction::I32And);
+      self.emit(Instruction::LocalSet(pos_tmp));
+
+      self.emit(Instruction::Block(BlockType::Empty));
+      self.emit(Instruction::Loop(BlockType::Empty));
+      self.block_depth += 2;
+      {
+        self.emit(Instruction::LocalGet(trailer_tmp));
+        self.emit(Instruction::LocalGet(pos_tmp));
+        self.emit(Instruction::I32Const(2));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::LocalTee(cand_idx));
+        self.emit(Instruction::I32Eqz);
+        self.emit(Instruction::BrIf(1));
+
+        self.emit(Instruction::LocalGet(cand_idx));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Sub);
+        self.emit(Instruction::LocalTee(cand_idx));
+
+        self.emit(Instruction::I32Const(stride_shift));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::LocalGet(ptr_local));
+        self.emit(Instruction::I32Add);
+        self.emit_load_slot(16, elem_val_ty);
+        self.emit(Instruction::LocalSet(cand_elem));
+
+        self.emit_borrowed_equals(elem_ty, cand_elem, needle_local, depth)?;
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        {
+          self.emit(Instruction::LocalGet(cand_idx));
+          self.emit(Instruction::LocalSet(found_idx));
+          self.emit(Instruction::Br(2));
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+
+        self.emit(Instruction::LocalGet(pos_tmp));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(mask_tmp));
+        self.emit(Instruction::I32And);
+        self.emit(Instruction::LocalSet(pos_tmp));
+        self.emit(Instruction::Br(0));
+      }
+      self.emit(Instruction::End);
+      self.emit(Instruction::End);
+      self.block_depth -= 2;
+
+      self.emit(Instruction::LocalGet(found_idx));
+    }
+    self.emit(Instruction::Else);
+    {
+      self.emit_linear_find_index_body(ptr_local, len_tmp, needle_local, elem_ty, stride_shift, depth)?;
+    }
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+
+    debug_assert_eq!(self.block_depth, saved_depth);
     Ok(())
   }
 

@@ -30,7 +30,7 @@ impl<'a> FnCodegen<'a> {
 
     let desc_id = map_desc_id(false, out_v_heap);
     let cap = s_layout.fields.len() as i32;
-    let total_bytes = (16 + cap * 16).max(MIN_ALLOC_BYTES);
+    let total_bytes = collection_hashed_total_bytes(cap, 4);
     let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
 
@@ -41,6 +41,12 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalGet(map_ptr));
     self.emit(Instruction::I32Const(cap));
     self.emit(Instruction::I32Store(mem_i32(12)));
+    if cap > HASH_INDEX_THRESHOLD {
+      self.emit(Instruction::LocalGet(map_ptr));
+      self.emit(Instruction::I32Const(cap));
+      self.emit(Instruction::I32Const(4));
+      self.emit(Instruction::Call(FN_HASHED_COLL_INIT_TRAILER));
+    }
 
     let effective_val_ty = if boxes_to_any {
       CalcitTypeAnnotation::Any

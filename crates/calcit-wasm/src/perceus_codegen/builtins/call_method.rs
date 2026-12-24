@@ -800,6 +800,80 @@ impl<'a> FnCodegen<'a> {
             return Ok(());
           } else {
             self.expect_arity(".unwrap-or", args, 1)?;
+            let map_get_pair = match &receiver.kind {
+              PerceusExprKind::CallMethod {
+                receiver: inner_recv,
+                method: inner_m,
+                args: inner_args,
+              } if inner_m.as_ref() == "get" && inner_args.len() == 1 => Some((inner_recv.as_ref(), &inner_args[0])),
+              PerceusExprKind::CallProc {
+                proc: CalcitProc::NativeMapGet,
+                args: inner_args,
+              } if inner_args.len() == 2 => Some((&inner_args[0], &inner_args[1])),
+              _ => None,
+            };
+            if active_tag == "some"
+              && let Some((map_expr, key_expr)) = map_get_pair
+              && let map_eff = self.effective_type(map_expr)
+              && let Some((raw_k, raw_v)) = extract_map_kv_types(map_eff.as_ref())
+              && wasm_val_type(raw_v.as_ref()) == val_ty
+              && classify_ownership(raw_v.as_ref()).is_heap_managed() == val_is_heap
+            {
+              let key_eff = self.effective_type(key_expr);
+              let merged_k = merge_type_evidence(&raw_k, &key_eff);
+              let k_val_ty = wasm_val_type(merged_k.as_ref());
+              let k_is_heap = classify_ownership(merged_k.as_ref()).is_heap_managed();
+              let def_eff = self.effective_type(&args[0]);
+              let def_is_heap = effective_ownership(args[0].ownership, def_eff.as_ref()).is_heap_managed();
+
+              self.emit_expr(map_expr)?;
+              let map_tmp = self.alloc_local(ValType::I32);
+              self.emit(Instruction::LocalSet(map_tmp));
+
+              self.emit_expr_coerced(key_expr, merged_k.as_ref())?;
+              let k_tmp = self.alloc_local(k_val_ty);
+              self.emit(Instruction::LocalSet(k_tmp));
+
+              self.emit_expr(&args[0])?;
+              let def_tmp = self.alloc_local(val_ty);
+              self.emit(Instruction::LocalSet(def_tmp));
+
+              let idx_tmp = self.alloc_local(ValType::I32);
+              self.emit_map_find_index_with_depth(map_tmp, k_tmp, merged_k.as_ref(), 0)?;
+              self.emit(Instruction::LocalSet(idx_tmp));
+              if k_is_heap {
+                self.emit_rc_drop(k_tmp);
+              }
+
+              self.emit(Instruction::LocalGet(idx_tmp));
+              self.emit(Instruction::I32Const(0));
+              self.emit(Instruction::I32GeS);
+              self.emit(Instruction::If(BlockType::Result(val_ty)));
+              self.block_depth += 1;
+              {
+                let v_tmp = self.alloc_local(val_ty);
+                self.emit_slot_addr(map_tmp, idx_tmp, 4);
+                self.emit_load_slot(24, val_ty);
+                self.emit(Instruction::LocalSet(v_tmp));
+                if val_is_heap {
+                  self.emit_rc_dup(v_tmp);
+                }
+                self.emit_rc_drop(map_tmp);
+                if def_is_heap {
+                  self.emit_rc_drop(def_tmp);
+                }
+                self.emit(Instruction::LocalGet(v_tmp));
+              }
+              self.emit(Instruction::Else);
+              {
+                self.emit_rc_drop(map_tmp);
+                self.emit(Instruction::LocalGet(def_tmp));
+              }
+              self.emit(Instruction::End);
+              self.block_depth -= 1;
+              return Ok(());
+            }
+
             let def_eff = self.effective_type(&args[0]);
             let def_is_heap = effective_ownership(args[0].ownership, def_eff.as_ref()).is_heap_managed();
             self.emit_expr(receiver)?;
