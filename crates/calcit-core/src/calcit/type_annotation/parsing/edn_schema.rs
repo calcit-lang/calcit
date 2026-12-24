@@ -6,6 +6,16 @@ impl CalcitTypeAnnotation {
   /// Only the variants that appear inside schema type expressions need to be handled:
   /// Preserve nested schema metadata as well as type expressions.
   pub(crate) fn edn_type_to_calcit(form: &Edn) -> Calcit {
+    Self::edn_type_to_calcit_in_ns(form, CORE_NS)
+  }
+
+  /// Convert an EDN schema expression without attaching an implicit namespace,
+  /// so Snapshot loading never depends on mutable global `PROGRAM_CODE_DATA`.
+  pub(crate) fn edn_type_to_unscoped_calcit(form: &Edn) -> Calcit {
+    Self::edn_type_to_calcit_in_ns(form, "")
+  }
+
+  fn edn_type_to_calcit_in_ns(form: &Edn, default_ns: &str) -> Calcit {
     match form {
       Edn::Nil => Calcit::Nil,
       Edn::Bool(value) => Calcit::Bool(*value),
@@ -14,26 +24,34 @@ impl CalcitTypeAnnotation {
       Edn::Symbol(s) => Calcit::Symbol {
         sym: s.clone(),
         info: Arc::new(CalcitSymbolInfo {
-          at_ns: Arc::from(CORE_NS),
+          at_ns: Arc::from(default_ns),
           at_def: Arc::from("type-annotation"),
         }),
         location: None,
       },
       Edn::List(xs) => {
-        let items: Vec<Calcit> = xs.0.iter().map(Self::edn_type_to_calcit).collect();
+        let items: Vec<Calcit> = xs.0.iter().map(|x| Self::edn_type_to_calcit_in_ns(x, default_ns)).collect();
         Calcit::List(Arc::new(CalcitList::from(items.as_slice())))
       }
-      Edn::Set(xs) => Calcit::Set(xs.0.iter().map(Self::edn_type_to_calcit).collect()),
+      Edn::Set(xs) => Calcit::Set(xs.0.iter().map(|x| Self::edn_type_to_calcit_in_ns(x, default_ns)).collect()),
       Edn::Map(xs) => {
         let mut ys = rpds::HashTrieMap::new_sync();
         for (k, v) in &xs.0 {
-          ys.insert_mut(Self::edn_type_to_calcit(k), Self::edn_type_to_calcit(v));
+          ys.insert_mut(
+            Self::edn_type_to_calcit_in_ns(k, default_ns),
+            Self::edn_type_to_calcit_in_ns(v, default_ns),
+          );
         }
         Calcit::Map(ys)
       }
       Edn::Enum(view) => Calcit::Enum(CalcitEnumValue {
-        tag: Arc::new(Self::edn_type_to_calcit(&Edn::Symbol(view.variant.clone()))),
-        extra: view.extra.iter().map(Self::edn_type_to_calcit).collect::<Vec<_>>().into(),
+        tag: Arc::new(Self::edn_type_to_calcit_in_ns(&Edn::Symbol(view.variant.clone()), default_ns)),
+        extra: view
+          .extra
+          .iter()
+          .map(|x| Self::edn_type_to_calcit_in_ns(x, default_ns))
+          .collect::<Vec<_>>()
+          .into(),
         sum_type: None,
       }),
       _ => Calcit::Nil,
@@ -46,7 +64,7 @@ impl CalcitTypeAnnotation {
   /// `(:: :ref :number)` or `(:: :list 'app/Item)` do not carry an argument
   /// scope. Named symbols are therefore interpreted as type references.
   pub fn parse_type_annotation_from_edn(form: &Edn) -> Arc<CalcitTypeAnnotation> {
-    Self::parse_type_annotation_form_inner(&Self::edn_type_to_calcit(form), &[], true)
+    Self::parse_type_annotation_form_inner(&Self::edn_type_to_unscoped_calcit(form), &[], true)
   }
 
   /// Parse a phase-aware macro signature. Runtime function schemas are not
@@ -201,14 +219,14 @@ impl CalcitTypeAnnotation {
       .map(|xs| {
         xs.0
           .iter()
-          .map(|x| Self::parse_type_annotation_form_with_generics(&Self::edn_type_to_calcit(x), generics.as_slice()))
+          .map(|x| Self::parse_type_annotation_form_with_generics(&Self::edn_type_to_unscoped_calcit(x), generics.as_slice()))
           .collect()
       })
       .unwrap_or_default();
 
     let return_type = map
       .tag_get("return")
-      .map(|v| Self::parse_type_annotation_form_with_generics(&Self::edn_type_to_calcit(v), generics.as_slice()))
+      .map(|v| Self::parse_type_annotation_form_with_generics(&Self::edn_type_to_unscoped_calcit(v), generics.as_slice()))
       .unwrap_or_else(|| crate::calcit::DYNAMIC_TYPE.clone());
     let where_bounds = map
       .tag_get("where")
@@ -221,7 +239,7 @@ impl CalcitTypeAnnotation {
     };
     let rest_type = map
       .tag_get("rest")
-      .map(|v| Self::parse_type_annotation_form_with_generics(&Self::edn_type_to_calcit(v), generics.as_slice()));
+      .map(|v| Self::parse_type_annotation_form_with_generics(&Self::edn_type_to_unscoped_calcit(v), generics.as_slice()));
     let mut features = map
       .tag_get("features")
       .and_then(|v| {
@@ -256,12 +274,12 @@ impl CalcitTypeAnnotation {
           Edn::List(xs) => Some(
             xs.0
               .iter()
-              .filter_map(
-                |item| match Self::parse_type_annotation_form_with_generics(&Self::edn_type_to_calcit(item), &[]).as_ref() {
+              .filter_map(|item| {
+                match Self::parse_type_annotation_form_with_generics(&Self::edn_type_to_unscoped_calcit(item), &[]).as_ref() {
                   CalcitTypeAnnotation::Fn(signature) => Some(signature.clone()),
                   _ => None,
-                },
-              )
+                }
+              })
               .collect::<Vec<_>>(),
           ),
           _ => None,
@@ -272,7 +290,7 @@ impl CalcitTypeAnnotation {
       open_reason,
       guard: map
         .tag_get("guard")
-        .map(|value| Self::parse_type_annotation_form_with_generics(&Self::edn_type_to_calcit(value), generics.as_slice())),
+        .map(|value| Self::parse_type_annotation_form_with_generics(&Self::edn_type_to_unscoped_calcit(value), generics.as_slice())),
       cases,
       runtime_arity: None,
       generics: Arc::new(generics),

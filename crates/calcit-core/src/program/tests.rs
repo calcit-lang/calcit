@@ -43,9 +43,10 @@ fn bundled_core_initialization_releases_program_lock_for_schema_lookups() {
   if std::env::var_os(CHILD).is_some() {
     calcit::set_def_code_lookup_hook_for_test(audited_lookup);
     assert!(!has_bundled_core_source(), "an empty program is not the bundled core");
-    assert!(
-      LOOKUPS.load(Ordering::Relaxed) > 0,
-      "the cold initializer must exercise schema lookups"
+    assert_eq!(
+      LOOKUPS.load(Ordering::Relaxed),
+      0,
+      "cold core snapshot initialization must remain pure and avoid global PROGRAM_CODE_DATA lookups"
     );
 
     let snapshot = crate::load_core_snapshot().expect("embedded core snapshot");
