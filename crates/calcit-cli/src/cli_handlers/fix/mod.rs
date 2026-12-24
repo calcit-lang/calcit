@@ -31,8 +31,6 @@ const NAMED_ENUM_CONSTRUCTOR_RULE: &str = "named-enum-constructor-v1";
 const NAMED_ENUM_CONSTRUCTOR_DIAGNOSTIC: &str = "FIX_NAMED_ENUM_CONSTRUCTOR";
 const NAMED_STRUCT_CONSTRUCTOR_RULE: &str = "named-struct-constructor-v1";
 const NAMED_STRUCT_CONSTRUCTOR_DIAGNOSTIC: &str = "FIX_NAMED_STRUCT_CONSTRUCTOR";
-const CORE_RESULT_METHOD_RULE: &str = "core-result-method-v1";
-const CORE_RESULT_METHOD_DIAGNOSTIC: &str = "FIX_CORE_RESULT_METHOD";
 const RENAME_DEFINITION_RULE: &str = "rename-definition-v1";
 const RENAME_DEFINITION_DIAGNOSTIC: &str = "REFACTOR_RENAME_DEFINITION";
 const RENAME_LOCAL_RULE: &str = "rename-local-v1";
@@ -57,8 +55,9 @@ const REDUNDANT_HINT_FN_DIAGNOSTIC: &str = "W_REDUNDANT_HINT_FN";
 const CORE_ABSENCE_DIAGNOSTIC: &str = "FIX_CORE_ABSENCE_TO_PUBLIC";
 const SURFACE_LATEST_V1_PRESET: &str = "surface-latest-v1";
 const SURFACE_LATEST_V2_PRESET: &str = "surface-latest-v2";
-const RETIRED_079_RULES: [&str; 4] = [
+const RETIRED_079_RULES: [&str; 5] = [
   "core-option-method-v1",
+  "core-result-method-v1",
   "core-identity-conversion-v1",
   "js-ffi-namespace-v1",
   "legacy-comment-nil-v1",
@@ -223,8 +222,8 @@ mod tests;
 pub(crate) use local_rename::{SOURCE_SCOPE_HEADS, source_reference_paths};
 
 use core_migrations::{
-  CoreNominalMethodKind, method_source_context_is_stable, plan_attached_fixes, plan_core_nominal_method_fixes,
-  plan_removed_data_api_fixes, preserves_nominal_method_call_through_macro, supports_attached_migrations,
+  method_source_context_is_stable, plan_attached_fixes, plan_removed_data_api_fixes, preserves_nominal_method_call_through_macro,
+  supports_attached_migrations,
 };
 use effect_features::{EFFECT_FEATURES_DIAGNOSTIC, EFFECT_FEATURES_RULE};
 use named_constructor::{NominalKind, imported_definition_target, plan_named_constructor_fixes, plan_named_constructor_source};
@@ -487,14 +486,6 @@ pub fn handle_fix_command(
     )?);
   } else if selected_rules.contains(&REMOVED_DATA_API_RULE) {
     suggestions.extend(plan_removed_data_api_fixes(options, &source_snapshot, snapshot_file, &warnings)?);
-  }
-  if selected_rules.contains(&CORE_RESULT_METHOD_RULE) {
-    suggestions.extend(plan_core_nominal_method_fixes(
-      &source_snapshot,
-      snapshot_file,
-      &selected_definitions,
-      CoreNominalMethodKind::Result,
-    )?);
   }
   if selected_rules.contains(&CORE_ABSENCE_RULE) {
     suggestions.extend(absence::plan(&source_snapshot, snapshot_file, &selected_definitions)?);

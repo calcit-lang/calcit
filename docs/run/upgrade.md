@@ -24,15 +24,16 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.79.0（开发中）：退役 4 条下游已清零的历史 `calcit fix` 规则（#3793）
+## 0.79.0（开发中）：退役 5 条下游已清零的历史 `calcit fix` 规则（#3793）
 
-- **退役 4 条零命中历史迁移规则与 2 个旧 preset**：经全生态下游扫描确认默认分支源码、附带测试/示例与宏模板均已清零，本版本从 `calcit fix` 移除以下临时迁移桥接规则与 preset，统一给出指向 `0.78.x` 与本手册的退役提示：
+- **退役 5 条零命中历史迁移规则与 2 个旧 preset**：经全生态下游扫描确认默认分支源码、附带测试/示例与宏模板均已清零，本版本从 `calcit fix` 移除以下临时迁移桥接规则与 preset，统一给出指向 `0.78.x` 与本手册的退役提示：
   - `core-option-method-v1`：旧 `option:*` helper 迁移为 `.some?` / `.none?` / `.unwrap` / `.unwrap-or` / `.map` / `.and-then` / `.or-else` / `.fold`（编译期 `E_OPTION_HELPER_CALL` 门禁保留，直接按方法形式改写）。
+  - `core-result-method-v1`：旧 `result:ok?` / `result:err?` / `result:unwrap-or` helper 迁移为 `.ok?` / `.err?` / `.unwrap-or`。
   - `core-identity-conversion-v1` 与仅包含它的 `core-api-0.28-v1`、`core-api-0.29-v1` preset：旧 `turn-symbol` → `to-symbol` 改名迁移。
   - `js-ffi-namespace-v1`：旧裸名 `js-*` → `calcit.js/*` 命名空间迁移（编译期 `E_REMOVED_CORE_FUNCTION` 门禁保留）。
   - `legacy-comment-nil-v1`：旧丢弃位置空 `(;nil)` → `&unit` 改写（`calcit analyze weak-types --only legacy-migration` 只读盘点保留）。
 - **清理 `optional-parameters-v1`（0.48.0 退役）旧提示桩**：显式传入 `--rule optional-parameters-v1` 现与其他早期已退役规则一致报 `Unknown fix rule`。
-- **旧项目迁移方式**：若存量项目仍需批量运行上述 4 条规则或 2 个 preset，请先固定使用最后一个包含它们的 CLI 版本（`0.78.x`）完成预览、应用与测试验证，再升级到 `0.79.0+`；也可直接使用当前受保护的结构化编辑命令（`calcit edit` / `calcit tree`）按编译器诊断逐处改写。`core-result-method-v1` 因生态仍有少量存量命中，暂保留至后续版本。
+- **旧项目迁移方式**：若存量项目仍需批量运行上述 5 条规则或 2 个 preset，请先固定使用最后一个包含它们的 CLI 版本（`0.78.x`）完成预览、应用与测试验证，再升级到 `0.79.0+`；也可直接使用当前受保护的结构化编辑命令（`calcit edit` / `calcit tree`）按编译器诊断逐处改写。
 
 ## 0.78.0：面向静态类型的 Schema 驱动 Cirru EDN、`format-cirru-edn-as` 与 Snapshot 脚本模式
 

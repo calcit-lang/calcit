@@ -117,7 +117,6 @@ calcit calcit.cirru fix --ns app.main --def render! --format edn
 升级函数形式兼容名或结构改写时，可显式把附带测试与示例纳入同一次预览：
 
 ```bash
-calcit calcit.cirru fix --rule core-result-method-v1 --include-attached --format edn
 calcit calcit.cirru fix --preset surface-latest-v2 --include-attached --format edn
 ```
 
@@ -134,9 +133,6 @@ calcit calcit.cirru fix --preset surface-latest-v2 --include-attached --format e
 quoted data 不改写，未知宏中无法证明执行上下文的区域保留 review。
 项目的 `named-enum-constructor-v1`、`named-struct-constructor-v1` 也支持附带区域，
 复用定义来源、字段完整性和嵌套 payload 证明，保留字段在源码中的求值顺序。
-`core-result-method-v1` 支持附带 helper 调用：
-接收者和 fallback 的类型证明、方法实现与宏来源要求和普通定义相同。
-局部绑定只收集真实绑定位置，初始化表达式中的类型名不视为遮蔽。
 `removed-data-api-v1` 与 `surface-latest-v1/v2` 也支持附带区域；旧 API 使用编译器的现有诊断定位，
 `tuple?` 的值/定义含义选择仍需人工 review。组合规则逐步重新证明 source，整个测试或示例区域仍只产生一次原子替换。
 其他未覆盖规则的附带组合会列出不支持的规则并报错，不会静默跳过。
@@ -171,21 +167,7 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
   （如 `schema/Effect`）在展开处仍按宏所在 namespace 解析，属于 `machine-applicable`；无前缀原型在展开处
   可能被局部绑定捕获，给出 `requires-review`。原型本身是 `~proto` 或字段由 `~@` 拼接时不给建议；
   `defmacro` 中模板外的展开期代码与 `quote` 数据保持不变。
-- `core-option-method-v1`、`core-identity-conversion-v1`、`js-ffi-namespace-v1` 与 `legacy-comment-nil-v1` 已在 0.79.0 退役（#3793），最后提供它们的 CLI 版本为 `0.78.x`；当前 CLI 显式指定时会返回退役提示并指向 [升级指南](upgrade.md)。残留的 `option:*` 直接调用与裸名 `js-*` 仍由编译器 `E_OPTION_HELPER_CALL` / `E_REMOVED_CORE_FUNCTION` 门禁定位。
-- `core-result-method-v1` 把 `result:ok?` / `result:err?` 改为 `value .ok?` / `value .err?`，
-  也处理 `result:unwrap-or result fallback` 到 `result .unwrap-or fallback`；仍须证明 core 来源和
-  同一个接收者方法契约，不因谓词返回 Bool 就跳过接收者类型检查。
-  已证明来自 core 的 `Result :err error` 没有成功值，因而可由具体 fallback
-  确定成功类型，同时保留错误类型；方法契约仍须为 `proven`，源码引用、求值次数和顺序也须可证明。
-  成功值有具体类型、方法契约已证明的 core `Result :ok value` 也可迁移；备用值不能代替成功值的类型证据。
-  普通 `Result<Dynamic,E>`、成功值来自 Dynamic 的 `Result :ok`、同名类型遮蔽、
-  函数值和未知 macro 只给 `requires-review`；具名构造若缺少精确源码类型证据同样保留审阅。
-  与 Option 规则一样，本规则须显式选择，不修改已发布 preset；通过 `--include-attached` 纳入 `:tests` / `:examples`。
-  先运行 `calcit calcit.cirru fix --rule core-result-method-v1 --format edn` 预览，再带原样
-  `--expect-revision` 应用；重复预览应为空，随后运行严格类型检查和项目测试。
-  0.26.0 不删除 Option/Result 旧方法 helper；它们仍是 core method 的实现目标。应用可直接调用的
-  兼容入口最早于 0.27.0 且满足[退场条件](../features/api-roles.md#旧方法-helper-的退场条件)后才考虑移除，
-  不能把一次空预览误认为已完成消费者迁移。
+- `core-option-method-v1`、`core-result-method-v1`、`core-identity-conversion-v1`、`js-ffi-namespace-v1` 与 `legacy-comment-nil-v1` 已在 0.79.0 退役（#3793），最后提供它们的 CLI 版本为 `0.78.x`；当前 CLI 显式指定时会返回退役提示并指向 [升级指南](upgrade.md)。残留的 `option:*` 直接调用与裸名 `js-*` 仍由编译器 `E_OPTION_HELPER_CALL` / `E_REMOVED_CORE_FUNCTION` 门禁定位。
 - `core-integer-predicate-v1` 随函数 `round?` 在 0.31.0 退役，只在 0.30.x 及更早的 CLI 中提供：它把 reader 解析为内建 Proc 的单参数 `round?` 调用头改为 `calcit.core/integer?`。当前 CLI 用 `--rule` 选择它时报未知规则；残留的 `round?` 调用在检查时报告未知名字，告警末尾给出 `integer?`。Number `.round?` 已在 0.29.0 删除（`E_REMOVED_SYNTAX`）。见[升级指南](upgrade.md#0310-删除已弃用的兼容函数)。
 - 0.29.0 起，`core-set-include-v1`、`core-list-fold-v1`、`core-list-flat-map-v1`、`core-list-join-string-v1`、
   `core-list-get-v1`、`core-collection-combine-v1`、`core-predicate-method-v1` 随 List `.reduce` / `.bind` / `.join-str` / `.nth`、
@@ -330,7 +312,7 @@ calcit calcit.cirru fix --preset surface-latest-v2 --format edn
 
 ### 0.28 / 0.29 核心 API 命名迁移（已退役）
 
-`core-api-0.28-v1` 与 `core-api-0.29-v1` preset 以及它们展开的 `core-identity-conversion-v1` 规则已在 0.79.0 退役（#3793）；最后提供它们的 CLI 为 `0.78.x`。如需在升级前对历史旧项目批量迁移 0.28–0.31 期间的核心 API 名称，请按[升级指南](upgrade.md)分别固定使用 `0.28.x`、`0.30.x` 或 `0.78.x` 的 CLI 完成迁移后再升级。当前版本中可继续运行 `surface-latest-v2` 与 `core-result-method-v1`。
+`core-api-0.28-v1` 与 `core-api-0.29-v1` preset 以及它们展开的 `core-identity-conversion-v1` 规则已在 0.79.0 退役（#3793）；最后提供它们的 CLI 为 `0.78.x`。如需在升级前对历史旧项目批量迁移 0.28–0.31 期间的核心 API 名称，请按[升级指南](upgrade.md)分别固定使用 `0.28.x`、`0.30.x` 或 `0.78.x` 的 CLI 完成迁移后再升级。当前版本中可继续运行 `surface-latest-v2`。
 
 ## 项目级严格迁移工作流
 

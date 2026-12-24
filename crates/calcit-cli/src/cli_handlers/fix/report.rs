@@ -80,7 +80,6 @@ pub(super) fn validate_options(options: &FixCommand) -> Result<(), String> {
         | SINGLE_EXPRESSION_DO_RULE
         | NAMED_ENUM_CONSTRUCTOR_RULE
         | NAMED_STRUCT_CONSTRUCTOR_RULE
-        | CORE_RESULT_METHOD_RULE
         | RENAME_DEFINITION_RULE
         | RENAME_LOCAL_RULE
         | VALUE_TO_ZERO_ARG_FN_RULE
@@ -98,7 +97,7 @@ pub(super) fn validate_options(options: &FixCommand) -> Result<(), String> {
   {
     return Err(
       format!(
-        "Unknown fix rule `{rule}`. Available rules: `{REMOVED_DATA_API_RULE}`, `{REDUNDANT_DO_RULE}`, `{SINGLE_EXPRESSION_DO_RULE}`, `{NAMED_ENUM_CONSTRUCTOR_RULE}`, `{NAMED_STRUCT_CONSTRUCTOR_RULE}`, `{CORE_RESULT_METHOD_RULE}`, `{RENAME_DEFINITION_RULE}`, `{RENAME_LOCAL_RULE}`, `{VALUE_TO_ZERO_ARG_FN_RULE}`, `{SYNTHESIZE_SCHEMA_RULE}`, `{SPREAD_CALL_PROOF_RULE}`, `{CORE_ABSENCE_RULE}`, `{REDUNDANT_HINT_FN_RULE}`, `{EFFECT_FEATURES_RULE}`. Rules retired in earlier releases are listed with their last shipping CLI in docs/run/upgrade.md and docs/run/upgrade-history.md."
+        "Unknown fix rule `{rule}`. Available rules: `{REMOVED_DATA_API_RULE}`, `{REDUNDANT_DO_RULE}`, `{SINGLE_EXPRESSION_DO_RULE}`, `{NAMED_ENUM_CONSTRUCTOR_RULE}`, `{NAMED_STRUCT_CONSTRUCTOR_RULE}`, `{RENAME_DEFINITION_RULE}`, `{RENAME_LOCAL_RULE}`, `{VALUE_TO_ZERO_ARG_FN_RULE}`, `{SYNTHESIZE_SCHEMA_RULE}`, `{SPREAD_CALL_PROOF_RULE}`, `{CORE_ABSENCE_RULE}`, `{REDUNDANT_HINT_FN_RULE}`, `{EFFECT_FEATURES_RULE}`. Rules retired in earlier releases are listed with their last shipping CLI in docs/run/upgrade.md and docs/run/upgrade-history.md."
       ) + &format!(
         " Review-only compiler rules: `{UNSAFE_COERCE_BOUNDARY_RULE}`, `{ASSERT_TYPE_PROOF_RULE}`, `{CONCRETE_RETURN_PROOF_RULE}`, `{CALLABLE_CONTRACT_PROOF_RULE}`, `{NOMINAL_WRITE_PROOF_RULE}`."
       ),
@@ -240,7 +239,6 @@ pub(super) fn selected_rule_ids(options: &FixCommand) -> Vec<&'static str> {
         | CONCRETE_RETURN_PROOF_RULE
         | CALLABLE_CONTRACT_PROOF_RULE
         | NOMINAL_WRITE_PROOF_RULE
-        | CORE_RESULT_METHOD_RULE
         | CORE_ABSENCE_RULE
         | REDUNDANT_HINT_FN_RULE
         | EFFECT_FEATURES_RULE
@@ -256,7 +254,6 @@ pub(super) fn selected_rule_ids(options: &FixCommand) -> Vec<&'static str> {
         CONCRETE_RETURN_PROOF_RULE => CONCRETE_RETURN_PROOF_RULE,
         CALLABLE_CONTRACT_PROOF_RULE => CALLABLE_CONTRACT_PROOF_RULE,
         NOMINAL_WRITE_PROOF_RULE => NOMINAL_WRITE_PROOF_RULE,
-        CORE_RESULT_METHOD_RULE => CORE_RESULT_METHOD_RULE,
         CORE_ABSENCE_RULE => CORE_ABSENCE_RULE,
         REDUNDANT_HINT_FN_RULE => REDUNDANT_HINT_FN_RULE,
         _ => EFFECT_FEATURES_RULE,
@@ -356,13 +353,6 @@ pub(super) fn fix_rule_metadata(rule_id: &'static str) -> FixRuleMetadata {
       diagnostic_code: NAMED_STRUCT_CONSTRUCTOR_DIAGNOSTIC,
       evidence_source: "resolved-source-ast",
       lifecycle: "current-semantics",
-      source_version_required: false,
-    },
-    CORE_RESULT_METHOD_RULE => FixRuleMetadata {
-      rule_id,
-      diagnostic_code: CORE_RESULT_METHOD_DIAGNOSTIC,
-      evidence_source: "compiler-resolved-reference-and-proven-receiver-method",
-      lifecycle: "semantic-refactor",
       source_version_required: false,
     },
     RENAME_DEFINITION_RULE => FixRuleMetadata {
