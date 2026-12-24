@@ -65,7 +65,7 @@ The public, human-facing form is distinct from macro-expanded core definitions a
 | --- | --- | --- |
 | `%ok value`、`%err error`、`%some value`、`%none`（均已在 0.31.0 删除） | `Result :ok value`、`Result :err error`、`Option :some value`、`Option :none` | 使用 0.30.x 的 CLI 运行 `core-nominal-constructor-v1`；被遮蔽或当函数值传递时人工确认 |
 | `option:unwrap value`、`option:unwrap-or value fallback` | `value .unwrap`、`value .unwrap-or fallback` | 直接改写为 Option 接收者方法（旧自动规则 `core-option-method-v1` 已在 0.79.0 退役，仅 0.78.x 及更早 CLI 提供） |
-| `result:unwrap-or result fallback` | `result .unwrap-or fallback` | `core-result-method-v1` 只改写目标方法已证明的调用；core `:err` 可由具体 fallback 确定成功类型，同时保留错误类型；开放 Result、`:ok` 动态值和遮蔽调用仍需审阅 |
+| `result:unwrap-or result fallback` | `result .unwrap-or fallback` | 直接改写为 Result 接收者方法（旧自动规则 `core-result-method-v1` 已在 0.79.0 退役，仅 0.78.x 及更早 CLI 提供） |
 | `option:some?` / `option:none?`、`result:ok?` / `result:err?` | `value .some?` / `.none?`、`value .ok?` / `.err?` | 沿用对应 Option / Result 方法规则，仍须证明接收者名义类型及同一 core 方法；裸 Dynamic 不能借 Bool 返回值绕过类型检查 |
 | `&str:includes? text fragment`（容易被误记为 `&string:include?`） | `text .includes? fragment` | 当前内部定义的准确拼写是 `&str:includes?`；String 的旧 `.contains?` 检查索引，已在 0.29.0 删除，索引查询使用 `.contains-index?`，不能把索引与子串查询机械互换 |
 | 静态 `%:: Enum :variant payload`、`%{} Struct (:field value)` | `Enum :variant payload`、`Struct :field value` | 只有类型定义能静态解析、variant/字段契约可证明时才自动修复；动态 prototype 边界仍可显式使用低层形式 |
@@ -345,7 +345,7 @@ calcit analyze check-examples --ns calcit.core --def fold
 
 具体接收者的实现可以提供比开放 trait 声明更精确的泛型关系。例如 `calcit query type "quote $ Option Number" --format edn` 的 `.map` 保留 `Fn<Number,U> → Option<U>`，并列出泛型 U；U 不是 Dynamic，也不是已经选择的业务类型。实现细化须保留 trait 的可证明接收者约束与 feature；闭合 trait 签名不会被覆盖。`Option<Dynamic>` 仍为 open，Agent 应先查询实际调用的 `type-at/context`，不能凭方法名强制把未知 payload 收窄。
 
-历史 `core-api-0.28-v1` preset 与 `core-option-method-v1` 规则已在 0.79.0 退役（最后提供它们的 CLI 为 `0.78.x`）；当前新代码直接写首选方法和命名空间函数，Option/Result 的 `option:*` / `result:*` 优先改写为 `.some?` / `.none?` / `.unwrap` / `.unwrap-or` 与 `.ok?` / `.err?` / `.unwrap-or`（`core-result-method-v1` 暂保留）。详见 [升级指南](../run/upgrade.md) 与 [fix 文档](../run/fix.md)。
+历史 `core-api-0.28-v1` preset 与 `core-option-method-v1` / `core-result-method-v1` 规则已在 0.79.0 退役（最后提供它们的 CLI 为 `0.78.x`）；当前新代码直接写首选方法和命名空间函数，Option/Result 的 `option:*` / `result:*` 直接改写为 `.some?` / `.none?` / `.unwrap` / `.unwrap-or` 与 `.ok?` / `.err?` / `.unwrap-or`。详见 [升级指南](../run/upgrade.md) 与 [fix 文档](../run/fix.md)。
 
 真实项目中，Quamolit 的 `quamolit.gpu-scalar-program/first-slot` 以 `get slots 0` 得到 `Option<BoundScalar>`，再调用 `.unwrap`；Timegrass 的 `app.server/main!` 对 `parse-float raw` 的 `Result<Number,String>` 调用 `.unwrap-or 11009`。这两条路径均可在各自 Snapshot 上用 `query context` 找到，再用 `query type "quote $ Option …"` 或 `query type "quote $ Result …"` 检查方法契约。它们说明推荐入口应由返回类型决定，而不是由内部函数名字决定；不要求改变这些项目的源码。
 
@@ -353,7 +353,7 @@ calcit analyze check-examples --ns calcit.core --def fold
 
 对 Option 的旧 helper，项目源码请直接改写为 `.some?` / `.none?` / `.unwrap` / `.unwrap-or` / `.map` / `.and-then` / `.or-else` / `.fold`（旧自动规则 `core-option-method-v1` 已在 0.79.0 退役，需要批量迁移旧项目时请先使用 0.78.x CLI）。改写后运行严格类型检查与项目测试。
 
-Result 的 `result:ok?` / `result:err?` / `result:unwrap-or` 沿用单独的 `core-result-method-v1` 规则，不新增顶层 CLI 入口。只有编译器能证明同一方法契约才自动迁移；已证明来自 core 的 `Result :err` 不携带成功值，因此允许具体 fallback 绑定成功类型，同时仍检查错误类型。成功值已有具体类型的 core `Result :ok` 可按同一方法契约迁移；普通开放 Result 和 `:ok` 的动态成功值不能凭 fallback 收窄，具名构造缺少精确源码证据时也保留审阅。旧 helper 作为 core 实现暂留；公开文档只推荐 `.ok?` / `.err?` / `.unwrap-or`。在真实消费者完成迁移、Agent 查询和升级文档统一首选写法、经过至少一个发布窗口且 JS/native/WASI 相关测试通过之前，不删除旧 helper。其他 `result:*` 逐项确认语义与迁移证据，不跟随批量废弃。
+Result 的 `result:ok?` / `result:err?` / `result:unwrap-or` 同样请直接改写为 `.ok?` / `.err?` / `.unwrap-or`（旧自动规则 `core-result-method-v1` 已在 0.79.0 退役，需要批量迁移旧项目时请先使用 0.78.x CLI）。旧 helper 作为 core 实现暂留；公开文档只推荐 `.ok?` / `.err?` / `.unwrap-or`。
 
 ### 旧方法 helper 的退场条件
 

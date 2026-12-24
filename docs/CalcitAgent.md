@@ -584,7 +584,7 @@ Result 错误类型需要转换时显式使用 `.map-err`。
 
 需要尝试备用来源时使用 `.or-else`；它只在 `none`/`err` 分支调用 fallback。`.unwrap` 只适合已经由原生 `match`、`.some?` 或明确不变量证明为 `some` 的位置；默认值用 `.unwrap-or`，继续转换用 `.map` / `.and-then`。接收者已静态推断为 `Option`/`Result` 时，避免使用 `option:*` / `result:*` 的函数形式，以便接收者类型和类型流保持可见；未类型化 legacy 数据或 core 边界才保留直接 helper。
 
-旧 `option:*` helper 应直接改写为 `.some?` / `.none?` / `.unwrap` / `.unwrap-or` / `.map` / `.and-then` / `.or-else` / `.fold`（旧 `core-option-method-v1` 规则已于 0.79.0 退役，仅 0.78.x 及更早 CLI 提供）；旧 `result:ok?` / `result:err?` / `result:unwrap-or` 可用 `calcit fix --rule core-result-method-v1 --format edn` 预览迁移为 `.ok?` / `.err?` / `.unwrap-or`。规则仅自动改写可证明的同一方法调用；core `%err` / `Result :err` 没有成功值，可用具体 fallback 推断成功类型并保留错误类型；成功值已有具体类型的 core `%ok` 也可凭方法契约迁移。普通 `Result<Dynamic,E>`、`:ok` 中的动态成功值和遮蔽类型不因 fallback 自动收窄，须审阅类型边界。先核对预览与 Snapshot revision，再应用、重复预览并运行测试。
+旧 `option:*` / `result:*` helper 应直接改写为接收者方法（`.some?` / `.none?` / `.unwrap` / `.unwrap-or` / `.map` / `.and-then` / `.or-else` / `.fold` 与 `.ok?` / `.err?` / `.unwrap-or`；旧 `core-option-method-v1` 与 `core-result-method-v1` 规则已于 0.79.0 退役，仅 0.78.x 及更早 CLI 提供）。改写后运行严格类型检查与项目测试。
 
 核心方法约定（详查 `query type '<Type>'` 与 `query def '<ns/def>' --only examples`；历史改名桥接见 [升级手册](run/upgrade.md) 与 [历史迁移记录](run/upgrade-history.md)）：
 
