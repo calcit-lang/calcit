@@ -1,0 +1,11 @@
+options(
+  link: {
+    "js": {
+      "exports": ["run_fib", "run_sum", "run_adt", "run_struct", "run_list", "run_map"],
+      "format": "esm",
+    },
+    "wasm-gc": {
+      "exports": ["run_fib", "run_sum", "run_adt", "run_struct", "run_list", "run_map"],
+    },
+  },
+)
