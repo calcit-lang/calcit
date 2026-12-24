@@ -1,5 +1,7 @@
+///|
 const MOD : Int64 = 1000000007L
 
+///|
 enum Expr {
   Lit(Int64)
   Add(Expr, Expr)
@@ -7,6 +9,7 @@ enum Expr {
   Inc(Expr)
 }
 
+///|
 struct Particle {
   x : Int64
   y : Int64
@@ -16,6 +19,7 @@ struct Particle {
   vz : Int64
 }
 
+///|
 pub fn fib_recursive(n : Int64) -> Int64 {
   if n < 2L {
     n
@@ -24,6 +28,7 @@ pub fn fib_recursive(n : Int64) -> Int64 {
   }
 }
 
+///|
 pub fn sum_loop(n : Int64) -> Int64 {
   let mut acc = 0L
   let mut i = 0L
@@ -34,31 +39,43 @@ pub fn sum_loop(n : Int64) -> Int64 {
   acc
 }
 
+///|
 fn build_expr(depth : Int64, seed : Int64) -> Expr {
   if depth <= 0L {
     Lit(seed % 7L + 1L)
   } else if depth % 3L == 0L {
-    Add(build_expr(depth - 1L, seed * 2L + 1L), build_expr(depth - 1L, seed * 2L + 2L))
+    Add(
+      build_expr(depth - 1L, seed * 2L + 1L),
+      build_expr(depth - 1L, seed * 2L + 2L),
+    )
   } else if depth % 3L == 1L {
-    Inc(Add(build_expr(depth - 1L, seed * 2L + 1L), build_expr(depth - 1L, seed * 2L + 3L)))
+    Inc(
+      Add(
+        build_expr(depth - 1L, seed * 2L + 1L),
+        build_expr(depth - 1L, seed * 2L + 3L),
+      ),
+    )
   } else {
     Mul(build_expr(depth - 1L, seed * 2L + 1L), Lit(seed % 3L + 1L))
   }
 }
 
+///|
 fn eval_expr(e : Expr) -> Int64 {
   match e {
     Lit(v) => v
     Add(a, b) => (eval_expr(a) + eval_expr(b)) % MOD
-    Mul(a, b) => (eval_expr(a) * eval_expr(b)) % MOD
+    Mul(a, b) => eval_expr(a) * eval_expr(b) % MOD
     Inc(a) => (eval_expr(a) + 1L) % MOD
   }
 }
 
+///|
 pub fn adt_eval(depth : Int64) -> Int64 {
   eval_expr(build_expr(depth, 1L))
 }
 
+///|
 fn step_particle(p : Particle, i : Int64) -> Particle {
   {
     x: (p.x + p.vx + i) % MOD,
@@ -70,8 +87,9 @@ fn step_particle(p : Particle, i : Int64) -> Particle {
   }
 }
 
+///|
 pub fn struct_update(n : Int64) -> Int64 {
-  let mut p : Particle = { x: 1L, y: 2L, z: 3L, vx: 4L, vy: 5L, vz: 6L }
+  let mut p : Particle = { x: 1L, y: 2L, z: 3L, vx: 4L, vy: 5L, vz: 6L, }
   let mut i = 0L
   while i < n {
     p = step_particle(p, i)
@@ -80,6 +98,7 @@ pub fn struct_update(n : Int64) -> Int64 {
   (p.x + p.y + p.z) % MOD
 }
 
+///|
 pub fn list_pipeline(n : Int64) -> Int64 {
   let xs : Array[Int64] = []
   let mut i = 0L
@@ -96,8 +115,9 @@ pub fn list_pipeline(n : Int64) -> Int64 {
   acc
 }
 
+///|
 pub fn map_aggregate(n : Int64) -> Int64 {
-  let table : Map[Int64, Int64] = Map::new()
+  let table : Map[Int64, Int64] = {}
   let mut i = 0L
   while i < n {
     let k = i * 17L % 256L
@@ -114,26 +134,12 @@ pub fn map_aggregate(n : Int64) -> Int64 {
   total
 }
 
-pub fn run_fib() -> Double {
-  fib_recursive(32L).to_double()
-}
-
-pub fn run_sum() -> Double {
-  sum_loop(200000L).to_double()
-}
-
-pub fn run_adt() -> Double {
-  adt_eval(14L).to_double()
-}
-
-pub fn run_struct() -> Double {
-  struct_update(50000L).to_double()
-}
-
-pub fn run_list() -> Double {
-  list_pipeline(20000L).to_double()
-}
-
-pub fn run_map() -> Double {
-  map_aggregate(20000L).to_double()
+///|
+fn main {
+  println("fib_recursive=" + fib_recursive(32L).to_string())
+  println("sum_loop=" + sum_loop(200000L).to_string())
+  println("adt_eval=" + adt_eval(14L).to_string())
+  println("struct_update=" + struct_update(50000L).to_string())
+  println("list_pipeline=" + list_pipeline(20000L).to_string())
+  println("map_aggregate=" + map_aggregate(20000L).to_string())
 }

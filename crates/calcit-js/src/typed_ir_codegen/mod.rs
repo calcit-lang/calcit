@@ -32,6 +32,7 @@ mod defs;
 mod expr;
 mod fast_paths;
 mod init_order;
+mod linear_loop;
 mod mangle;
 mod nominal;
 mod preamble;
@@ -814,11 +815,18 @@ fn cleanup_stale_namespace_artifacts(emit_path: &Path, active_files: &HashSet<Pa
 pub(super) struct RecurTarget {
   fixed_params: Vec<(String, bool)>,
   rest_param: Option<String>,
+  linear_slots: Vec<Option<linear_loop::LinearParamSlot>>,
 }
 
 impl RecurTarget {
   fn contains_ident(&self, ident: &str) -> bool {
-    self.fixed_params.iter().any(|(n, _)| n == ident) || self.rest_param.as_deref() == Some(ident)
+    self.fixed_params.iter().any(|(n, _)| n == ident)
+      || self.rest_param.as_deref() == Some(ident)
+      || self.linear_slots.iter().flatten().any(|slot| slot.own_flag_ident == ident)
+  }
+
+  fn has_linear_slots(&self) -> bool {
+    self.linear_slots.iter().any(Option::is_some)
   }
 }
 

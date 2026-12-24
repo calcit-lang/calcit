@@ -4293,3 +4293,81 @@ console.log(JSON.stringify({ total, sameRef, dictSameRef }));
     assert_eq!(stdout, r#"{"total":124,"sameRef":true,"dictSameRef":true}"#);
   }
 }
+
+#[test]
+fn linear_loop_cow_specializes_non_escaping_accumulators_and_preserves_escaping_ones() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.cow/main!) (:mode :js) (:reload-fn 'demo.cow/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.cow
+    %{} 'FileEntry
+      :defs $ {}
+        'grow-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn grow-list (base n)
+              loop ((i 0) (acc base))
+                if (>= i n) acc
+                  recur (+ i 1) (.append acc i)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> (List Number))
+        'escape-history $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn escape-history (n)
+              let
+                  init-a $ []
+                  init-h $ []
+                loop ((i 0) (acc init-a) (hist init-h))
+                  if (>= i n) hist
+                    recur (+ i 1) (.append acc i) (.append hist acc)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> (List (List Number)))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn main! ()
+              let
+                  base ([] 99)
+                  grown (grow-list base 3)
+                  hist (escape-history 3)
+                + (.len base) (.len grown) (.len hist)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.cow
+"#;
+
+  let ir = compile_and_lower_snapshot(snapshot_text, "demo.cow", &["grow-list", "escape-history", "main!"]);
+  let js = emit_typed_program_to_js(&ir).expect("emit linear loop COW typed JS");
+
+  // `grow_list` has a linear non-escaping `acc` parameter -> must emit COW `.slice()` + `.push(...)`
+  let grow_start = js.find("export function grow_list").expect("grow_list emitted");
+  let grow_end = js[grow_start..].find("\n}\n").expect("grow_list end") + grow_start;
+  let grow_fn_js = &js[grow_start..grow_end];
+  assert!(
+    grow_fn_js.contains(".slice()") && grow_fn_js.contains(".push("),
+    "expected COW .slice() + .push() in grow_list:\n{grow_fn_js}"
+  );
+
+  // `escape_history` escapes `acc` into `hist` -> `acc` must fall back to spread `[...(acc), ...]`,
+  // while `hist` itself stays linear and uses `.push(...)`!
+  let esc_start = js.find("export function escape_history").expect("escape_history emitted");
+  let esc_end = js[esc_start..].find("\n}\n").expect("escape_history end") + esc_start;
+  let esc_fn_js = &js[esc_start..esc_end];
+  assert!(
+    esc_fn_js.contains("[...(acc),") && esc_fn_js.contains("hist.push("),
+    "expected escaping `acc` to use spread copy while linear `hist` uses COW .push():\n{esc_fn_js}"
+  );
+
+  let driver = r#"
+const orig = [99];
+const grown = grow_list(orig, 3);
+const hist = escape_history(3);
+console.log(JSON.stringify({ orig, grown, hist }));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(stdout, r#"{"orig":[99],"grown":[99,0,1,2],"hist":[[],[0],[0,1]]}"#);
+  }
+}
