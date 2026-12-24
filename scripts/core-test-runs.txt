@@ -26,3 +26,4 @@ CALCIT_PROOF_AUDIT=1 node scripts/run-core-tests.mjs --snapshot calcit/test-unio
 node scripts/run-core-tests.mjs --snapshot tests/fixtures/def-value-schema.cirru --tag collection-value-contract --backend native,js
 node scripts/run-core-tests.mjs --snapshot tests/fixtures/js-codec-dependency.cirru --backend native,js
 node scripts/run-core-tests.mjs --snapshot tests/fixtures/js-codec-dependency.cirru --target app.main/main! --backend js
+node scripts/run-core-tests.mjs --snapshot calcit/bench-suite.cirru --tag bench --backend native,js,wasm
