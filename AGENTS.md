@@ -72,7 +72,7 @@
 - **拆分总索引**：跨仓库职责和迁移顺序由 [calcit#549](https://github.com/calcit-lang/calcit/issues/549) 追踪；bindgen、caps 和 native ABI 的具体任务使用总索引中的 child Issues，避免重复立项。
 - **生态 Wiki 外置**：生态目录、边界、依赖层次和批量演进说明只维护在独立的 [`calcit-lang/calcit` GitHub Wiki](https://github.com/calcit-lang/calcit/wiki)，不在主仓库保存正文副本或自动镜像脚本。Wiki 用于发现和导航，各模块仓库 README/AGENTS.md、主仓库版本化文档与测试仍是具体契约的 source of truth。
 - **状态必须可发现**：每个拆出或供多个仓库复用的模块，都必须在自己的 README 或 AGENTS.md 说明状态（production / experimental / template / internal）、职责与非职责、上游/下游契约和 source of truth、兼容矩阵、版本与发布策略、迁移/验证命令以及关联 umbrella/child Issues。
-- **README 附带 Calcit Viewer 源码入口**：包含 `calcit.cirru` 的 Calcit 项目在更新或创建 `README.md` 时，在显著位置附上指向本仓库的 Calcit Viewer 在线浏览链接（`https://repo.calcit-lang.org/calcit-viewer/?repo=<owner>/<repo>`），方便用户直接在线动态加载并阅读 `calcit.cirru` 源码。
+- **README 附带 Calcit Viewer 源码入口**：包含 `calcit.cirru` 的 Calcit 项目在更新或创建 `README.md` 时，在显著位置附上指向本仓库的 Calcit Viewer 在线浏览链接（优先使用 `<a href="https://repo.calcit-lang.org/calcit-viewer/?repo=<owner>/<repo>" target="_blank" rel="noopener noreferrer">Calcit Viewer</a>` 以便在支持新标签的阅读器中直接新开标签页），方便用户直接在线动态加载并阅读 `calcit.cirru` 源码。
 - **模板不冒充产品**：workflow/template 仓库必须明确标记用途及“不随业务功能迭代版本”；实验性 benchmark 也必须明确结果可比性和非生产定位。
 - **迁移完成才删除**：只有目标仓库具备文档、Actions、发布或实验运行入口、兼容验证与跨仓库 smoke 后，才能从主仓库删除原实现；迁移期 README 必须同时说明当前入口与目标状态。
 - **Bindgen 契约**：拆分已完成；core 只拥有 `calcit ffi export`、版本化 Interface IR schema、导出语义和最小 conformance tests。确定性 Rust/Calcit/TypeScript/WIT generation、compatibility diff、manifest、stale check、WIT validation 与 capability matrix 以 [`calcit-lang/calcit-bindgen`](https://github.com/calcit-lang/calcit-bindgen) 为准；不得把 generator preview、golden 或 WIT tooling 重新加入 core release。
