@@ -1339,8 +1339,28 @@ function $mapAssoc(m, ...kvs) {
   return next;
 }
 
+function $mapAssocCow(m, owned, ...kvs) {
+  const next = owned ? m : new Map(m);
+  for (let i = 0; i < kvs.length; i += 2) {
+    const k = kvs[i];
+    const v = kvs[i + 1];
+    const hit = $mapFindKey(next, k);
+    next.set(hit.found ? hit.key : k, v);
+  }
+  return next;
+}
+
 function $mapDissoc(m, ...keys) {
   const next = new Map(m);
+  for (const k of keys) {
+    const hit = $mapFindKey(next, k);
+    if (hit.found) next.delete(hit.key);
+  }
+  return next;
+}
+
+function $mapDissocCow(m, owned, ...keys) {
+  const next = owned ? m : new Map(m);
   for (const k of keys) {
     const hit = $mapFindKey(next, k);
     if (hit.found) next.delete(hit.key);
@@ -1393,8 +1413,33 @@ function $setInclude(s, ...xs) {
   return next;
 }
 
+function $setIncludeCow(s, owned, ...xs) {
+  const next = owned ? s : new Set(s);
+  for (const x of xs) {
+    if (!$setHas(next, x)) next.add(x);
+  }
+  return next;
+}
+
 function $setExclude(s, ...xs) {
   const next = new Set(s);
+  for (const x of xs) {
+    if ($isPrimitiveKey(x)) {
+      next.delete(x);
+    } else {
+      for (const item of next) {
+        if ($eq(item, x)) {
+          next.delete(item);
+          break;
+        }
+      }
+    }
+  }
+  return next;
+}
+
+function $setExcludeCow(s, owned, ...xs) {
+  const next = owned ? s : new Set(s);
   for (const x of xs) {
     if ($isPrimitiveKey(x)) {
       next.delete(x);
@@ -2378,20 +2423,36 @@ function $listIncludes(xs, item) {
 }
 
 function $listMap(xs, f) {
-  return xs.map(($item) => f($item));
+  const len = xs.length;
+  const out = new Array(len);
+  for (let i = 0; i < len; i++) out[i] = f(xs[i]);
+  return out;
 }
 
 function $listMapIndexed(xs, f) {
-  return xs.map(($item, $idx) => f($idx, $item));
+  const len = xs.length;
+  const out = new Array(len);
+  for (let i = 0; i < len; i++) out[i] = f(i, xs[i]);
+  return out;
 }
 
 function $listFilter(xs, f) {
-  return xs.filter(($item) => Boolean(f($item)));
+  const len = xs.length;
+  const out = [];
+  for (let i = 0; i < len; i++) {
+    const item = xs[i];
+    if (f(item)) out.push(item);
+  }
+  return out;
 }
 
 function $listFoldl(xs, init, f) {
-  if (Array.isArray(xs)) return xs.reduce(($acc, $item) => f($acc, $item), init);
   let acc = init;
+  if (Array.isArray(xs)) {
+    const len = xs.length;
+    for (let i = 0; i < len; i++) acc = f(acc, xs[i]);
+    return acc;
+  }
   if (xs instanceof Map) {
     for (const [k, v] of xs) acc = f(acc, [k, v]);
     return acc;

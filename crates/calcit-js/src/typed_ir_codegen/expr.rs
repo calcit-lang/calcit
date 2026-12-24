@@ -191,6 +191,10 @@ pub(super) fn emit_stmt_return(
         ));
         return;
       }
+      if target.has_linear_slots() {
+        super::linear_loop::emit_linear_recur(args, &target.fixed_params, &target.linear_slots, indent, ctx, out);
+        return;
+      }
       let emitted_args: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
       let mut lhs_names = Vec::with_capacity(target.fixed_params.len() + usize::from(target.rest_param.is_some()));
       let mut rhs_exprs = Vec::with_capacity(lhs_names.capacity());
@@ -1344,11 +1348,12 @@ pub(super) fn emit_struct_field_update(target: &TypedExpr, updates: &[TypedStruc
 }
 
 pub(super) fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) -> String {
-  let (params_str, param_names, recur_target) = format_fn_params(typed_fn);
+  let (params_str, param_names, mut recur_target) = format_fn_params(typed_fn);
   let has_recur = body_has_recur(&typed_fn.body);
   let prev_recur = ctx.recur_params.take();
   if has_recur {
-    ctx.recur_params = Some(recur_target);
+    recur_target.linear_slots = super::linear_loop::analyze_linear_loop_params(typed_fn, ctx);
+    ctx.recur_params = Some(recur_target.clone());
   }
 
   let mut body_out = String::new();
@@ -1356,6 +1361,7 @@ pub(super) fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) ->
   let mut bound: HashSet<String> = param_names.into_iter().collect();
   ctx.in_scope.extend(bound.iter().cloned());
   if has_recur {
+    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, &mut body_out);
     body_out.push_str("  while (true) {\n");
     emit_body_return(&typed_fn.body, 4, &mut bound, ctx, &mut body_out);
     body_out.push_str("  }\n");

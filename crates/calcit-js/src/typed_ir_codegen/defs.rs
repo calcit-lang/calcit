@@ -213,11 +213,12 @@ pub(super) fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedF
     }
   }
 
-  let (params_str, param_names, recur_target) = format_fn_params(typed_fn);
+  let (params_str, param_names, mut recur_target) = format_fn_params(typed_fn);
   let has_recur = body_has_recur(&typed_fn.body);
   let prev_recur = ctx.recur_params.take();
   if has_recur {
-    ctx.recur_params = Some(recur_target);
+    recur_target.linear_slots = super::linear_loop::analyze_linear_loop_params(typed_fn, ctx);
+    ctx.recur_params = Some(recur_target.clone());
   }
 
   let async_kw = if typed_fn.is_async { "async " } else { "" };
@@ -229,6 +230,7 @@ pub(super) fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedF
   let mut bound: HashSet<String> = param_names.into_iter().collect();
   ctx.in_scope.extend(bound.iter().cloned());
   if has_recur {
+    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, out);
     out.push_str("  while (true) {\n");
     emit_body_return(&typed_fn.body, 4, &mut bound, ctx, out);
     out.push_str("  }\n");
@@ -279,11 +281,12 @@ pub(super) fn format_calcit_defn_source(ns: &str, def_name: &str, typed_fn: &Typ
 }
 
 fn emit_impl_lambda_fn(method_fn_ident: &str, typed_fn: &TypedFn, ctx: &mut EmitContext<'_>, out: &mut String) {
-  let (params_str, param_names, recur_target) = format_fn_params(typed_fn);
+  let (params_str, param_names, mut recur_target) = format_fn_params(typed_fn);
   let has_recur = body_has_recur(&typed_fn.body);
   let prev_recur = ctx.recur_params.take();
   if has_recur {
-    ctx.recur_params = Some(recur_target);
+    recur_target.linear_slots = super::linear_loop::analyze_linear_loop_params(typed_fn, ctx);
+    ctx.recur_params = Some(recur_target.clone());
   }
   let async_kw = if typed_fn.is_async { "async " } else { "" };
   let _ = writeln!(out, "export {async_kw}function {method_fn_ident}({params_str}) {{");
@@ -291,6 +294,7 @@ fn emit_impl_lambda_fn(method_fn_ident: &str, typed_fn: &TypedFn, ctx: &mut Emit
   let mut bound: HashSet<String> = param_names.into_iter().collect();
   ctx.in_scope.extend(bound.iter().cloned());
   if has_recur {
+    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, out);
     out.push_str("  while (true) {\n");
     emit_body_return(&typed_fn.body, 4, &mut bound, ctx, out);
     out.push_str("  }\n");
@@ -484,7 +488,15 @@ pub(super) fn format_fn_params(typed_fn: &TypedFn) -> (String, Vec<String>, Recu
     rest_param = Some(name.clone());
     names.push(name);
   }
-  (parts.join(", "), names, RecurTarget { fixed_params, rest_param })
+  (
+    parts.join(", "),
+    names,
+    RecurTarget {
+      fixed_params,
+      rest_param,
+      linear_slots: Vec::new(),
+    },
+  )
 }
 
 pub(super) fn body_has_recur(exprs: &[TypedExpr]) -> bool {

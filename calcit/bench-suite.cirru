@@ -22,6 +22,40 @@
             :code $ quote $ do
               assert= 1198 $ adt-eval 8
             :tags $ #{} :bench :unit
+        'append-from-base $ %{} 'CodeEntry
+          :code $ quote $ defn append-from-base (base n)
+            loop
+                i 0
+                acc base
+              if (>= i n) acc $ recur (+ i 1)
+                .append acc $ + i 100
+          :schema $ quote $ Fn (List Number) Number
+            -> $ List Number
+          :tests $ [] $ %{} 'TestEntry (:name |caller-immutability)
+            :code $ quote $ let
+                orig $ [] 10 20
+                grown $ append-from-base orig 3
+              assert= ([] 10 20) orig
+              assert= ([] 10 20 100 101 102) grown
+            :tags $ #{} :bench :unit
+        'assoc-from-base $ %{} 'CodeEntry
+          :code $ quote $ defn assoc-from-base (base n)
+            loop
+                i 0
+                acc base
+              if (>= i n) acc $ recur (+ i 1)
+                .assoc acc i $ * i 10
+          :schema $ quote $ Fn (Map Number Number) Number
+            -> $ Map Number Number
+          :tests $ [] $ %{} 'TestEntry (:name |map-caller-immutability)
+            :code $ quote $ let
+                orig $ {} $ 0 999
+                updated $ assoc-from-base orig 3
+              assert= (Some 999) (.get orig 0)
+              assert= None $ .get orig 1
+              assert= (Some 0) (.get updated 0)
+              assert= (Some 20) (.get updated 2)
+            :tags $ #{} :bench :unit
         'bench-all-checksum $ %{} 'CodeEntry
           :code $ quote $ defn bench-all-checksum ()
             let
@@ -66,6 +100,26 @@
                 if (>= i n) acc $ recur (+ i 1) (.append acc i)
           :schema $ quote $ Fn Number
             -> $ List Number
+        'escaping-history $ %{} 'CodeEntry
+          :code $ quote $ defn escaping-history (n)
+            let
+                init-acc $ []
+                init-hist $ []
+              loop
+                  i 0
+                  acc init-acc
+                  hist init-hist
+                if (>= i n) hist $ recur (+ i 1) (.append acc i) (.append hist acc)
+          :schema $ quote $ Fn Number
+            -> $ List $ List Number
+          :tests $ [] $ %{} 'TestEntry (:name |snapshots-stay-distinct)
+            :code $ quote $ let
+                snaps $ escaping-history 3
+                empty-row $ []
+              assert=
+                [] empty-row ([] 0) ([] 0 1)
+                , snaps
+            :tags $ #{} :bench :unit
         'eval-expr $ %{} 'CodeEntry
           :code $ quote $ defn eval-expr (expr)
             match expr
@@ -174,6 +228,20 @@
         'reload! $ %{} 'CodeEntry
           :code $ quote $ defn reload! () &unit
           :schema $ quote $ Fn (-> Unit)
+        'simultaneous-len-sum $ %{} 'CodeEntry
+          :code $ quote $ defn simultaneous-len-sum (n)
+            let
+                init-acc $ []
+              loop
+                  i 0
+                  acc init-acc
+                  total 0
+                if (>= i n) total $ recur (+ i 1) (.append acc i)
+                  + total $ .len acc
+          :schema $ quote $ Fn Number (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |reads-pre-mutation-len)
+            :code $ quote $ assert= 6 (simultaneous-len-sum 4)
+            :tags $ #{} :bench :unit
         'step-particle $ %{} 'CodeEntry
           :code $ quote $ defn step-particle (p i)
             let
