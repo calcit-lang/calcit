@@ -2691,7 +2691,7 @@ fn schema_writer_rejects_legacy_macro_function_schema() {
 #[test]
 fn phase_aware_macro_schema_writes_and_loads_as_macro_signature() {
   let schema = cirru_parser::parse(
-      ":: 'Macro\n  {} (:generics $ [] 'T)\n    :required $ [] 'SyntaxSymbol (:: 'Expr 'T)\n    :optional $ [] 'SyntaxList\n    :rest 'Syntax\n    :expansion $ :: 'Expr 'T\n    :capabilities $ #{} :env-read :fs-read",
+      ":: 'Macro\n  {} (:generics $ [] 'T)\n    :required $ [] 'SyntaxSymbol (:: 'Expr 'T)\n    :optional $ [] 'SyntaxList\n    :rest 'Syntax\n    :expansion $ :: 'Expr 'T\n    :capabilities $ #{} :platform-read :log",
     )
     .expect("strict macro schema should parse")
     .into_iter()
@@ -2705,12 +2705,38 @@ fn phase_aware_macro_schema_writes_and_loads_as_macro_signature() {
   assert_eq!(signature.required_inputs.len(), 2);
   assert_eq!(signature.optional_inputs.len(), 1);
   assert!(signature.rest_input.is_some());
-  assert!(signature.capabilities.contains(&crate::calcit::MacroCapability::EnvRead));
-  assert!(signature.capabilities.contains(&crate::calcit::MacroCapability::FsRead));
+  assert!(signature.capabilities.contains(&crate::calcit::MacroCapability::PlatformRead));
+  assert!(signature.capabilities.contains(&crate::calcit::MacroCapability::Log));
 
   let saved = schema_annotation_to_edn(annotation.as_ref());
   let loaded = parse_loaded_schema_annotation(&saved, "test macro schema").expect("saved strict signature should reload");
   assert_eq!(loaded, annotation);
+}
+
+#[test]
+fn macro_schema_rejects_disallowed_compile_time_capabilities() {
+  for forbidden in [
+    ":env-read",
+    ":fs-read",
+    ":clock-read",
+    ":mutable-state",
+    ":fs-write",
+    ":process",
+    ":host-ffi",
+  ] {
+    let schema = cirru_parser::parse(&format!(
+      ":: 'Macro\n  {{}} (:required $ [])\n    :expansion $ :: 'Expr 'String\n    :capabilities $ #{{}} {forbidden}"
+    ))
+    .expect("schema syntax")
+    .into_iter()
+    .next()
+    .expect("schema node");
+    let error = parse_schema_annotation_for_write(&schema).expect_err("disallowed capability must be rejected on write");
+    assert!(
+      error.contains("not allowed on `Macro` schemas"),
+      "unexpected error for {forbidden}: {error}"
+    );
+  }
 }
 
 #[test]
@@ -4472,4 +4498,36 @@ fn canonicalize_defimpl_keys_is_deterministic_idempotent_and_collision_free() {
 
   // Namespace shadowing `defimpl` with a local macro must be left untouched.
   assert!(snapshot.files["demo.shadow"].defs.contains_key("%keep"));
+}
+
+#[test]
+fn snapshot_loading_definition_revision_is_independent_of_program_code_registry() {
+  let fixture_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../calcit/test-types.cirru");
+  let source = fs::read_to_string(fixture_path).expect("read test-types.cirru");
+  let data = cirru_edn::parse(&source).expect("parse test-types.cirru");
+
+  let clean = {
+    let _guard = crate::program::lock_program_test_state();
+    crate::program::PROGRAM_CODE_DATA.write().unwrap().clear();
+    load_snapshot_data(&data, fixture_path).expect("load clean")
+  };
+
+  let mut session = crate::test_support::InProcessSession::default();
+  let _ = session.check_snippet("defn main! () (+ 1 2)", &crate::test_support::CheckOptions::new());
+  let with_core = load_snapshot_data(&data, fixture_path).expect("load with core in registry");
+
+  for (ns, file) in &clean.files {
+    for (name, entry) in &file.defs {
+      let other = &with_core.files[ns].defs[name];
+      let rev_clean = definition_revision(entry).unwrap();
+      let rev_core = definition_revision(other).unwrap();
+      assert_eq!(
+        rev_clean,
+        rev_core,
+        "definition revision depended on PROGRAM_CODE_DATA for {ns}/{name}:\nclean schema: {}\nwith_core schema: {}",
+        schema_annotation_to_edn(entry.schema.as_ref()),
+        schema_annotation_to_edn(other.schema.as_ref()),
+      );
+    }
+  }
 }

@@ -75,9 +75,6 @@ fn try_capture_project_macro_diagnostic(message: &str) -> bool {
   let Some(context) = runner::macro_capability::current_macro_context() else {
     return false;
   };
-  if !context.compile_time {
-    return false;
-  }
   let Some((macro_ns, _)) = context.macro_name.split_once('/') else {
     return false;
   };

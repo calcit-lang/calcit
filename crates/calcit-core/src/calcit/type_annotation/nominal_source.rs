@@ -631,6 +631,9 @@ pub(super) fn normalized_data_definition_forms(items: &CalcitList) -> Vec<&Calci
 }
 
 pub(super) fn resolve_calcit_value(form: &Calcit) -> Option<Calcit> {
+  if matches!(form, Calcit::Symbol { info, .. } if info.at_ns.is_empty()) {
+    return None;
+  }
   match form {
     Calcit::Import(_) | Calcit::Symbol { .. } => {
       let (namespace, definition) = match form {

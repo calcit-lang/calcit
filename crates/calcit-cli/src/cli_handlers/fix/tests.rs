@@ -455,7 +455,7 @@ fn schema_reference_rewrite_changes_resolved_trait_bounds() {
 fn macro_diagnostic_capture_distinguishes_project_compile_time_logs_and_deduplicates_by_source() {
   use calcit_core::calcit::{Calcit, GENERATED_DEF, NodeLocation};
   use calcit_core::call_stack::CallStackList;
-  use calcit_core::runner::macro_capability::{with_compile_time_macro_context, with_macro_context};
+  use calcit_core::runner::macro_capability::with_compile_time_macro_context;
   use calcit_core::runner::preprocess::set_project_namespaces;
   use std::collections::HashSet;
 
@@ -473,19 +473,13 @@ fn macro_diagnostic_capture_distinguishes_project_compile_time_logs_and_deduplic
   // 1. General program output outside any macro is silenced, not captured.
   crate::injection::stdout_println(vec![Calcit::Str("general-output".into())], &CallStackList::default()).unwrap();
 
-  // 2. Runtime macro fallback (compile_time = false) is not captured.
-  with_macro_context(Arc::from("app.main/m"), declared.clone(), Some(loc_a.clone()), || {
-    crate::injection::stdout_println(vec![Calcit::Str("runtime-macro".into())], &CallStackList::default())
-  })
-  .unwrap();
-
-  // 3. Non-project macro (dependency or core) is not captured.
+  // 2. Non-project macro (dependency or core) is not captured.
   with_compile_time_macro_context(Arc::from("dep.macros/m"), declared.clone(), Some(loc_a.clone()), || {
     crate::injection::stderr_println(vec![Calcit::Str("dep-macro".into())], &CallStackList::default())
   })
   .unwrap();
 
-  // 4. Unlocatable macro (None or GENERATED_DEF) is not captured.
+  // 3. Unlocatable macro (None or GENERATED_DEF) is not captured.
   with_compile_time_macro_context(Arc::from("app.main/m"), declared.clone(), None, || {
     crate::injection::stdout_println(vec![Calcit::Str("no-loc".into())], &CallStackList::default())
   })

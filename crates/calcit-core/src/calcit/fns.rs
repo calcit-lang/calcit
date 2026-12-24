@@ -469,6 +469,35 @@ pub struct CalcitMacro {
   pub args: Arc<Vec<CalcitArgLabel>>,
   pub body: Arc<Vec<Calcit>>,
   pub signature: Arc<crate::calcit::MacroSignature>,
+  /// Precomputed structural digest of `body` (0 when `body` is empty and identity falls back to `macro_id`).
+  pub(crate) body_hash: Option<u64>,
+  /// Precomputed digest of `signature`.
+  pub(crate) signature_hash: u64,
+  /// Precomputed cache bypass reason (`None` when eligible for call-site expansion caching).
+  pub(crate) cache_bypass_reason: Option<&'static str>,
+}
+
+impl CalcitMacro {
+  pub fn new(
+    name: Arc<str>,
+    def_ns: Arc<str>,
+    args: Arc<Vec<CalcitArgLabel>>,
+    body: Arc<Vec<Calcit>>,
+    signature: Arc<crate::calcit::MacroSignature>,
+  ) -> Self {
+    let (body_hash, signature_hash, cache_bypass_reason) =
+      crate::runner::macro_cache::precompute_macro_metadata(body.as_slice(), signature.as_ref());
+    Self {
+      name,
+      def_ns,
+      args,
+      body,
+      signature,
+      body_hash,
+      signature_hash,
+      cache_bypass_reason,
+    }
+  }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

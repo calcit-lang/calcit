@@ -512,62 +512,15 @@ pub fn call_expr(
         run_fn_owned(values, info, call_stack)
       }
     }
-    Calcit::Macro { info, .. } => {
-      eprintln!(
-        "[Warn] macro should already be handled during preprocessing: {}",
-        Calcit::from(xs.to_vec()).lisp_str()
-      );
-
-      let mut current_values: Vec<Calcit> = xs.skip(1).map(|tail| tail.to_vec()).unwrap_or_default();
-      let macro_name = format!("{}/{}", info.def_ns, info.name);
-      macro_metrics::record_expansion(&macro_name, info.signature.as_ref());
-      macro_metrics::record_cache_bypass(&macro_name, "runtime-evaluator");
-
-      let next_stack = if using_stack() {
-        call_stack.extend_owned(
-          Arc::clone(&info.def_ns),
-          Arc::clone(&info.name),
-          StackKind::Macro,
-          Calcit::from(xs.to_vec()),
-          current_values.clone(),
-        )
-      } else {
-        call_stack.to_owned()
-      };
-
-      // TODO moving to preprocess
-      // println!("eval macro: {} {}", x, expr.lisp_str()));
-      // println!("macro... {} {}", x, CrListWrap(current_values.to_owned()));
-
-      let mut body_scope = CalcitScope::default();
-      let frame_checkpoint = body_scope.frame_checkpoint();
-
-      Ok(loop {
-        check_shutdown(&next_stack)?;
-        // need to handle recursion
-        body_scope.restore_frame(frame_checkpoint);
-        bind_marked_args(&mut body_scope, &info.args, &current_values, call_stack)?;
-        let evaluate_body = || {
-          let _timer = macro_metrics::PhaseTimer::start(&macro_name, macro_metrics::MacroMetricPhase::Evaluator);
-          evaluate_lines(info.body.as_ref().as_slice(), &body_scope, &info.def_ns, &next_stack)
-        };
-        let code = macro_capability::with_macro_context(
-          Arc::from(format!("{}/{}", info.def_ns, info.name)),
-          info.signature.capabilities.clone(),
-          xs.first().and_then(Calcit::get_location),
-          evaluate_body,
-        )?;
-        match code {
-          Calcit::Recur(ys) => {
-            current_values = ys;
-          }
-          _ => {
-            // println!("gen code: {} {}", x, &code.lisp_str()));
-            break evaluate_expr(&code, scope, file_ns, &next_stack)?;
-          }
-        }
-      })
-    }
+    Calcit::Macro { info, .. } => Err(CalcitErr::use_msg_stack_location(
+      CalcitErrKind::Unexpected,
+      format!(
+        "macro `{}/{}` cannot be evaluated at runtime; macros must be expanded during preprocessing",
+        info.def_ns, info.name
+      ),
+      call_stack,
+      xs.first().and_then(Calcit::get_location),
+    )),
     Calcit::Tag(k) => {
       if xs.len() == 2 {
         let v = evaluate_expr(&xs[1], scope, file_ns, call_stack)?;
@@ -1221,12 +1174,12 @@ mod tests {
   fn strict_test_macro(name: &str, body: Vec<Calcit>, capabilities: HashSet<MacroCapability>) -> Calcit {
     Calcit::Macro {
       id: Arc::from(format!("tests.runner/{name}")),
-      info: Arc::new(CalcitMacro {
-        name: Arc::from(name),
-        def_ns: Arc::from("tests.runner"),
-        args: Arc::new(vec![]),
-        body: Arc::new(body),
-        signature: Arc::new(MacroSignature {
+      info: Arc::new(CalcitMacro::new(
+        Arc::from(name),
+        Arc::from("tests.runner"),
+        Arc::new(vec![]),
+        Arc::new(body),
+        Arc::new(MacroSignature {
           generics: Arc::new(vec![]),
           where_bounds: Arc::new(vec![]),
           required_inputs: Arc::new(vec![]),
@@ -1236,7 +1189,7 @@ mod tests {
           capabilities: Arc::new(capabilities),
           features: Arc::new(HashSet::new()),
         }),
-      }),
+      )),
     }
   }
 
@@ -1293,24 +1246,14 @@ mod tests {
   }
 
   #[test]
-  fn strict_macro_runtime_path_enforces_declared_env_reads() {
-    on_large_stack(|| {
-      let _guard = load_core_for_env_tests();
-      let body = vec![Calcit::from(vec![
-        Calcit::Proc(CalcitProc::GetEnv),
-        Calcit::new_str("CALCIT_TEST_CAPABILITY_MISSING_ENV"),
-      ])];
-      let pure = strict_test_macro("read-env", body.clone(), HashSet::new());
-      let error = call_zero_arg_macro(&pure).expect_err("undeclared compile-time env read must fail");
-      assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
-
-      let declared = strict_test_macro("read-env", body, HashSet::from([MacroCapability::EnvRead]));
-      assert_option_none(&call_zero_arg_macro(&declared).expect("declared env read"));
-    });
+  fn unexpanded_macro_call_is_rejected_at_runtime() {
+    let m = strict_test_macro("unexpanded", vec![Calcit::new_str("x")], HashSet::new());
+    let err = call_zero_arg_macro(&m).expect_err("unexpanded macro must not execute at runtime");
+    assert!(err.msg.contains("cannot be evaluated at runtime"), "{}", err.msg);
   }
 
   #[test]
-  fn strict_macro_may_emit_runtime_env_read_without_capability() {
+  fn runtime_env_read_retains_nominal_option_impls_after_prewarm() {
     on_large_stack(|| {
       for prewarm in [None, Some("OptionOpsImpl")] {
         let _guard = load_core_for_env_tests();
@@ -1322,12 +1265,9 @@ mod tests {
           Calcit::Proc(CalcitProc::GetEnv),
           Calcit::new_str("CALCIT_TEST_CAPABILITY_MISSING_ENV"),
         ]);
-        let body = vec![Calcit::from(vec![
-          Calcit::Syntax(CalcitSyntax::Quote, Arc::from("tests.runner")),
-          runtime_call,
-        ])];
-        let emitting_macro = strict_test_macro("emit-env", body, HashSet::new());
-        assert_option_none(&call_zero_arg_macro(&emitting_macro).expect("emitting runtime effect stays pure"));
+        let result =
+          evaluate_expr(&runtime_call, &CalcitScope::default(), "tests.runner", &CallStackList::default()).expect("runtime env read");
+        assert_option_none(&result);
       }
     });
   }

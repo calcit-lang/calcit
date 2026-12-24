@@ -167,13 +167,13 @@ pub fn defmacro(expr: &CalcitListView<'_>, _scope: &CalcitScope, def_ns: &str) -
       };
       Ok(Calcit::Macro {
         id: gen_core_id(),
-        info: Arc::new(CalcitMacro {
-          name: s.to_owned(),
-          def_ns: Arc::from(def_ns),
-          args: Arc::new(get_raw_args(xs)?),
-          body: Arc::new(expr.skip(2)?.to_vec()),
+        info: Arc::new(CalcitMacro::new(
+          s.to_owned(),
+          Arc::from(def_ns),
+          Arc::new(get_raw_args(xs)?),
+          Arc::new(expr.skip(2)?.to_vec()),
           signature,
-        }),
+        )),
       })
     }
     (Some(a), Some(b)) => CalcitErr::err_str(
@@ -1430,60 +1430,89 @@ fn print_macroexpand_chain(label: &str, chain: &[Arc<str>]) {
   eprintln!("[{label}] expansion chain: {chain_text}");
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MacroexpandMode {
+  Once,
+  UntilNonRecur,
+  All,
+}
+
+fn run_macroexpand_mode(
+  label: &'static str,
+  expr: &CalcitListView<'_>,
+  scope: &CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+  mode: MacroexpandMode,
+) -> Result<Calcit, CalcitErr> {
+  if expr.len() != 1 {
+    return CalcitErr::err_nodes(
+      CalcitErrKind::Arity,
+      format!("{label} expected 1 argument, but received:"),
+      &expr.to_vec(),
+    );
+  }
+  let quoted_code = runner::evaluate_expr(&expr[0], scope, file_ns, call_stack)?;
+  let Calcit::List(xs) = &quoted_code else {
+    return Ok(quoted_code);
+  };
+  if xs.is_empty() {
+    return Ok(quoted_code);
+  }
+  let head_val = runner::evaluate_expr(&xs[0], scope, file_ns, call_stack)?;
+  let expanded = match head_val {
+    Calcit::Macro { info, .. } => {
+      let mut chain: Vec<Arc<str>> = vec![info.name.to_owned()];
+      let mut rest_nodes: Vec<Calcit> = xs.view_from(1)?.to_vec();
+      let mut body_scope = scope.to_owned();
+      let frame_checkpoint = body_scope.frame_checkpoint();
+      let macro_name = Arc::<str>::from(format!("{}/{}", info.def_ns, info.name));
+      let call_loc = xs.first().and_then(Calcit::get_location);
+      loop {
+        body_scope.restore_frame(frame_checkpoint);
+        runner::bind_marked_args(&mut body_scope, &info.args, &rest_nodes, call_stack)?;
+        let step = runner::macro_capability::with_compile_time_macro_context(
+          macro_name.clone(),
+          info.signature.capabilities.clone(),
+          call_loc.clone(),
+          || runner::evaluate_lines(&info.body, &body_scope, &info.def_ns, call_stack),
+        )?;
+        match step {
+          Calcit::Recur(next_nodes) if mode != MacroexpandMode::Once => {
+            rest_nodes = next_nodes;
+          }
+          out => {
+            if let Some(next_macro) = detect_macro_head_name(&out, scope, file_ns, call_stack) {
+              chain.push(next_macro);
+            }
+            print_macroexpand_chain(label, &chain);
+            break out;
+          }
+        }
+      }
+    }
+    _ => quoted_code,
+  };
+
+  if mode == MacroexpandMode::All {
+    let check_warnings = RefCell::new(vec![]);
+    let mut scope_types = ScopeTypes::new();
+    let resolved =
+      runner::preprocess::preprocess_expr(&expanded, &HashSet::new(), &mut scope_types, file_ns, &check_warnings, call_stack)?;
+    LocatedWarning::print_list(&check_warnings.borrow());
+    Ok(resolved)
+  } else {
+    Ok(expanded)
+  }
+}
+
 pub fn macroexpand(
   expr: &CalcitListView<'_>,
   scope: &CalcitScope,
   file_ns: &str,
   call_stack: &CallStackList,
 ) -> Result<Calcit, CalcitErr> {
-  if expr.len() == 1 {
-    let quoted_code = runner::evaluate_expr(&expr[0], scope, file_ns, call_stack)?;
-
-    match &quoted_code {
-      Calcit::List(xs) => {
-        if xs.is_empty() {
-          return Ok(quoted_code);
-        }
-        let v = runner::evaluate_expr(&xs[0], scope, file_ns, call_stack)?;
-        match v {
-          Calcit::Macro { info, .. } => {
-            let mut chain: Vec<Arc<str>> = vec![info.name.to_owned()];
-            // mutable operation
-            let mut rest_nodes: Vec<Calcit> = xs.view_from(1)?.to_vec();
-            let mut body_scope = scope.to_owned();
-            let frame_checkpoint = body_scope.frame_checkpoint();
-            // println!("macro: {:?} ... {:?}", args, rest_nodes);
-            // keep expanding until return value is not a recur
-            loop {
-              body_scope.restore_frame(frame_checkpoint);
-              runner::bind_marked_args(&mut body_scope, &info.args, &rest_nodes, call_stack)?;
-              let v = runner::evaluate_lines(&info.body, &body_scope, &info.def_ns, call_stack)?;
-              match v {
-                Calcit::Recur(rest_code) => {
-                  rest_nodes = rest_code;
-                }
-                _ => {
-                  if let Some(next_macro) = detect_macro_head_name(&v, scope, file_ns, call_stack) {
-                    chain.push(next_macro);
-                  }
-                  print_macroexpand_chain("macroexpand", &chain);
-                  return Ok(v);
-                }
-              }
-            }
-          }
-          _ => Ok(quoted_code),
-        }
-      }
-      a => Ok(a.to_owned()),
-    }
-  } else {
-    CalcitErr::err_nodes(
-      CalcitErrKind::Arity,
-      "macroexpand expected 1 argument, but received:",
-      &expr.to_vec(),
-    )
-  }
+  run_macroexpand_mode("macroexpand", expr, scope, file_ns, call_stack, MacroexpandMode::UntilNonRecur)
 }
 
 pub fn macroexpand_1(
@@ -1492,40 +1521,7 @@ pub fn macroexpand_1(
   file_ns: &str,
   call_stack: &CallStackList,
 ) -> Result<Calcit, CalcitErr> {
-  if expr.len() == 1 {
-    let quoted_code = runner::evaluate_expr(&expr[0], scope, file_ns, call_stack)?;
-    // println!("quoted: {}", quoted_code);
-    match &quoted_code {
-      Calcit::List(xs) => {
-        if xs.is_empty() {
-          return Ok(quoted_code);
-        }
-        let v = runner::evaluate_expr(&xs[0], scope, file_ns, call_stack)?;
-        match v {
-          Calcit::Macro { info, .. } => {
-            let mut chain: Vec<Arc<str>> = vec![info.name.to_owned()];
-            let mut body_scope = scope.to_owned();
-            let rest_nodes = xs.view_from(1)?.to_vec();
-            runner::bind_marked_args(&mut body_scope, &info.args, &rest_nodes, call_stack)?;
-            let expanded = runner::evaluate_lines(&info.body, &body_scope, &info.def_ns, call_stack)?;
-            if let Some(next_macro) = detect_macro_head_name(&expanded, scope, file_ns, call_stack) {
-              chain.push(next_macro);
-            }
-            print_macroexpand_chain("macroexpand-1", &chain);
-            Ok(expanded)
-          }
-          _ => Ok(quoted_code),
-        }
-      }
-      a => Ok(a.to_owned()),
-    }
-  } else {
-    CalcitErr::err_nodes(
-      CalcitErrKind::Arity,
-      "macroexpand-1 expected 1 argument, but received:",
-      &expr.to_vec(),
-    )
-  }
+  run_macroexpand_mode("macroexpand-1", expr, scope, file_ns, call_stack, MacroexpandMode::Once)
 }
 
 pub fn macroexpand_all(
@@ -1534,74 +1530,7 @@ pub fn macroexpand_all(
   file_ns: &str,
   call_stack: &CallStackList,
 ) -> Result<Calcit, CalcitErr> {
-  if expr.len() == 1 {
-    let quoted_code = runner::evaluate_expr(&expr[0], scope, file_ns, call_stack)?;
-
-    match &quoted_code {
-      Calcit::List(xs) => {
-        if xs.is_empty() {
-          return Ok(quoted_code);
-        }
-        let v = runner::evaluate_expr(&xs[0], scope, file_ns, call_stack)?;
-        match v {
-          Calcit::Macro { info, .. } => {
-            let mut chain: Vec<Arc<str>> = vec![info.name.to_owned()];
-            // mutable operation
-            let mut rest_nodes: Vec<Calcit> = xs.view_from(1)?.to_vec();
-            let check_warnings: &RefCell<Vec<LocatedWarning>> = &RefCell::new(vec![]);
-            let mut body_scope = scope.to_owned();
-            let frame_checkpoint = body_scope.frame_checkpoint();
-            // println!("macro: {:?} ... {:?}", args, rest_nodes);
-            // keep expanding until return value is not a recur
-            loop {
-              body_scope.restore_frame(frame_checkpoint);
-              runner::bind_marked_args(&mut body_scope, &info.args, &rest_nodes, call_stack)?;
-              let v = runner::evaluate_lines(&info.body, &body_scope, &info.def_ns, call_stack)?;
-              match v {
-                Calcit::Recur(rest_code) => {
-                  rest_nodes = rest_code;
-                }
-                _ => {
-                  if let Some(next_macro) = detect_macro_head_name(&v, scope, file_ns, call_stack) {
-                    chain.push(next_macro);
-                  }
-                  print_macroexpand_chain("macroexpand-all", &chain);
-                  let mut scope_types = ScopeTypes::new();
-                  let resolved =
-                    runner::preprocess::preprocess_expr(&v, &HashSet::new(), &mut scope_types, file_ns, check_warnings, call_stack)?;
-                  let warnings = check_warnings.borrow();
-                  LocatedWarning::print_list(&warnings);
-
-                  return Ok(resolved);
-                }
-              }
-            }
-          }
-          _ => {
-            let check_warnings: &RefCell<Vec<LocatedWarning>> = &RefCell::new(vec![]);
-            let mut scope_types = ScopeTypes::new();
-            let resolved = runner::preprocess::preprocess_expr(
-              &quoted_code,
-              &HashSet::new(),
-              &mut scope_types,
-              file_ns,
-              check_warnings,
-              call_stack,
-            )?;
-            LocatedWarning::print_list(&check_warnings.borrow());
-            Ok(resolved)
-          }
-        }
-      }
-      a => Ok(a.to_owned()),
-    }
-  } else {
-    CalcitErr::err_nodes(
-      CalcitErrKind::Arity,
-      "macroexpand-all expected 1 argument, but received:",
-      &expr.to_vec(),
-    )
-  }
+  run_macroexpand_mode("macroexpand-all", expr, scope, file_ns, call_stack, MacroexpandMode::All)
 }
 
 /// inserted automatically when `&` syntax is recognized in calling

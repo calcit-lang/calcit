@@ -826,12 +826,13 @@ impl MacroCapability {
     }
   }
 
-  /// Dangerous host mutations are intentionally unavailable to macro
-  /// expansion. Keeping them in the model gives diagnostics and tooling a
-  /// complete, auditable classification without turning declarations into an
-  /// escape hatch.
+  /// Only deterministic target inspection (`:platform-read`) and compile-time
+  /// diagnostics (`:log`) are permitted during macro expansion. Host IO,
+  /// environment/clock reads, mutable state, dynamic eval, process control,
+  /// and FFI remain in the enum for structured diagnostics (`E_MACRO_CAPABILITY`)
+  /// but cannot be enabled via `:capabilities`.
   pub fn is_allowed(self) -> bool {
-    !matches!(self, Self::FsWrite | Self::Process | Self::HostFfi)
+    matches!(self, Self::PlatformRead | Self::Log)
   }
 
   pub fn is_cache_safe(self) -> bool {
@@ -922,7 +923,7 @@ impl MacroSignature {
       },
       Edn::Enum(view) if view.variant.as_ref() == "Expr" && view.extra.len() == 1 => {
         let semantic = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(
-          &CalcitTypeAnnotation::edn_type_to_calcit(&view.extra[0]),
+          &CalcitTypeAnnotation::edn_type_to_unscoped_calcit(&view.extra[0]),
           generics,
         );
         Some(MacroSyntaxType::Expr(semantic))
@@ -940,7 +941,7 @@ impl MacroSignature {
       Edn::Enum(view) if view.variant.as_ref() == "Declarations" && view.extra.is_empty() => Some(MacroExpansionType::Declarations),
       Edn::Enum(view) if matches!(view.variant.as_ref(), "Expr" | "Definition") && view.extra.len() == 1 => {
         let semantic = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(
-          &CalcitTypeAnnotation::edn_type_to_calcit(&view.extra[0]),
+          &CalcitTypeAnnotation::edn_type_to_unscoped_calcit(&view.extra[0]),
           generics,
         );
         if view.variant.as_ref() == "Expr" {
@@ -1813,7 +1814,7 @@ impl CalcitTypeAnnotation {
     match form {
       Calcit::Symbol { sym, info, .. } => {
         let normalized = Self::normalize_type_ref_name(sym);
-        if normalized.contains('/') {
+        if normalized.contains('/') || info.at_ns.is_empty() {
           Some(normalized)
         } else if lookup_def_code_registered(&info.at_ns, &normalized).is_some() {
           Some(Arc::from(format!("{}/{}", info.at_ns, normalized)))

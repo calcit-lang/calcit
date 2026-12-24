@@ -130,7 +130,7 @@ impl CalcitTypeAnnotation {
         }
         Edn::Tag(tag) => Some(Arc::new(CalcitTrait::new(EdnTag::new(tag.ref_str()), vec![], vec![]))),
         _ => {
-          let parsed = Self::parse_type_annotation_form_inner(&Self::edn_type_to_calcit(value), generics, true);
+          let parsed = Self::parse_type_annotation_form_inner(&Self::edn_type_to_unscoped_calcit(value), generics, true);
           parsed.single_trait().cloned()
         }
       }

@@ -374,18 +374,18 @@ fn cached_macro_recur_rebinds_final_generic_contract() {
     type_info: calcit::DYNAMIC_TYPE.clone(),
   });
   let output = Calcit::new_str("normalized");
-  let info = CalcitMacro {
-    name: Arc::from("normalize"),
-    def_ns: Arc::from("tests.macro-cache-recur"),
-    args: Arc::new(vec![CalcitArgLabel::Idx(idx)]),
-    body: Arc::new(vec![Calcit::from(vec![
+  let info = CalcitMacro::new(
+    Arc::from("normalize"),
+    Arc::from("tests.macro-cache-recur"),
+    Arc::new(vec![CalcitArgLabel::Idx(idx)]),
+    Arc::new(vec![Calcit::from(vec![
       Calcit::Syntax(CalcitSyntax::If, Arc::from("tests.macro-cache-recur")),
       Calcit::from(vec![Calcit::Proc(CalcitProc::NumberQuestion), local]),
       Calcit::from(vec![Calcit::Proc(CalcitProc::Recur), output.clone()]),
       output.clone(),
     ])]),
-    signature: Arc::new(signature),
-  };
+    Arc::new(signature),
+  );
   let inputs = CalcitList::from(&[Calcit::Number(1.0)] as &[Calcit]);
   let id = Arc::from("cached-macro-recur");
   let scope_defs = HashSet::new();
@@ -7338,13 +7338,13 @@ fn rejects_legacy_trait_impl_method_tag_syntax() {
     other => panic!("expected list form, got {other}"),
   };
 
-  let macro_info = CalcitMacro {
-    name: Arc::from("defimpl"),
-    def_ns: Arc::from(calcit::CORE_NS),
-    args: Arc::new(vec![]),
-    body: Arc::new(vec![]),
-    signature: Arc::new(strict_macro_signature(vec![], vec![], None, MacroExpansionType::Dynamic)),
-  };
+  let macro_info = CalcitMacro::new(
+    Arc::from("defimpl"),
+    Arc::from(calcit::CORE_NS),
+    Arc::new(vec![]),
+    Arc::new(vec![]),
+    Arc::new(strict_macro_signature(vec![], vec![], None, MacroExpansionType::Dynamic)),
+  );
 
   let stack = CallStackList::default();
   let error = reject_legacy_trait_method_tag_syntax(&macro_info, &args, "tests.trait", "demo", &stack)
@@ -7374,10 +7374,13 @@ fn rejects_legacy_trait_impl_method_tag_syntax() {
   let Calcit::List(trait_items) = trait_code else {
     panic!("expected list form");
   };
-  let trait_info = CalcitMacro {
-    name: Arc::from("deftrait"),
-    ..macro_info
-  };
+  let trait_info = CalcitMacro::new(
+    Arc::from("deftrait"),
+    macro_info.def_ns,
+    macro_info.args,
+    macro_info.body,
+    macro_info.signature,
+  );
   let trait_error = reject_legacy_trait_method_tag_syntax(&trait_info, &trait_items.drop_left(), "tests.trait", "demo", &stack)
     .expect_err("legacy tag trait method key must be rejected");
   assert_eq!(trait_error.code(), Some("E_LEGACY_SYNTAX"));

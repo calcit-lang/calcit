@@ -24,9 +24,14 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.79.0（开发中）：退役 5 条下游已清零的历史 `calcit fix` 规则（#3793）
+## 0.79.0（开发中）：收敛编译期宏 `:capabilities` 契约与退役 5 条历史 `calcit fix` 规则
 
-- **退役 5 条零命中历史迁移规则与 2 个旧 preset**：经全生态下游扫描确认默认分支源码、附带测试/示例与宏模板均已清零，本版本从 `calcit fix` 移除以下临时迁移桥接规则与 preset，统一给出指向 `0.78.x` 与本手册的退役提示：
+- **编译期 `Macro` `:capabilities` 收敛为仅允许 `:platform-read` 与 `:log`**：
+  - `defmacro` 保持纯编译期确定性语法变换定位，`Macro` schema 中的 `:capabilities` 现仅允许声明 `:platform-read`（`&get-os`、`&get-calcit-backend`、`&get-calcit-running-mode`）与 `:log`（`println`、`eprintln`、`echo`）。
+  - `:fs-read`、`:env-read`、`:clock-read`、`:mutable-state`（含 `ref`、`deref`、`reset!`、`defref`、`BufList`、`generate-id!`）、`:dynamic-eval`、`:fs-write`、`:process` 与 `:host-ffi` 在编译期宏展开（含间接辅助函数调用）及新写入的 `Macro` schema 中统一禁止并报 `E_MACRO_CAPABILITY`。
+  - **迁移命令**：存量 Snapshot 仍可被正常加载以便编辑迁移；编译期静态资源嵌入统一改用 `include-text` / `include-bytes`，并用结构化命令移除残留的 `:capabilities :fs-read` 等标签：
+    `calcit edit schema <ns/macro-def> --input-format cirru --code 'quote $ Macro ...'`
+- **退役 5 条零命中历史迁移规则与 2 个旧 preset（#3793）**：经全生态下游扫描确认默认分支源码、附带测试/示例与宏模板均已清零，本版本从 `calcit fix` 移除以下临时迁移桥接规则与 preset，统一给出指向 `0.78.x` 与本手册的退役提示：
   - `core-option-method-v1`：旧 `option:*` helper 迁移为 `.some?` / `.none?` / `.unwrap` / `.unwrap-or` / `.map` / `.and-then` / `.or-else` / `.fold`（编译期 `E_OPTION_HELPER_CALL` 门禁保留，直接按方法形式改写）。
   - `core-result-method-v1`：旧 `result:ok?` / `result:err?` / `result:unwrap-or` helper 迁移为 `.ok?` / `.err?` / `.unwrap-or`。
   - `core-identity-conversion-v1` 与仅包含它的 `core-api-0.28-v1`、`core-api-0.29-v1` preset：旧 `turn-symbol` → `to-symbol` 改名迁移。

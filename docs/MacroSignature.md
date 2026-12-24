@@ -38,17 +38,17 @@ quote $ Macro SyntaxList (& Syntax)
 
 ## 2. 编译期能力声明（`:capabilities`）
 
-严格宏默认必须**纯函数展开**。若宏在展开求值期间确需读取环境或输出日志，必须在签名中显式声明 `:capabilities`（注意：仅将 `println` 或 `get-env` 放进 `quasiquote` 生成运行期代码属于纯语法构造，无需编译期能力）：
+严格宏默认必须**纯函数展开**。若宏在展开求值期间确需读取目标平台信息或输出编译期调试日志，必须在签名中显式声明 `:capabilities`（注意：仅将 `println` 或 `get-env` 放进 `quasiquote` 生成运行期代码属于纯语法构造，无需编译期能力）：
 
 ```cirru
 quote $ Macro
   -> $ Expr String
-  :capabilities :env-read :fs-read
+  :capabilities :platform-read :log
 ```
 
-- **允许显式开启的编译期能力**：`:env-read`、`:fs-read`、`:platform-read`、`:clock-read`、`:log`、`:mutable-state`、`:dynamic-eval`（开启后不进入纯宏展开缓存）。
-- **严禁在宏展开期执行的能力**：`:fs-write`、`:process`、`:host-ffi`（即使声明也会报 `E_MACRO_CAPABILITY`；未声明越权调用报 `E_MACRO_CAPABILITY`，同样约束宏体调用的辅助函数，包含 `fs-path:read-text`/`read-bytes`/`write-text!`/`write-bytes!` 与 `secure-random-bytes`）。
-- **调用点前置校验与纯宏缓存**：宏调用在求值宏体前先按 `MacroSignature` 与 `defmacro` 参数表校验实参数量（`E_MACRO_CONTRACT`）、`SyntaxSymbol`/`SyntaxList` 形状（`E_MACRO_CONTRACT`）与 `Expr T` 类型（`E_MACRO_CONTRACT`）；未声明 `:capabilities` 且未使用 `gensym`/`read-file`/日志的纯宏自动进入跨调用点展开缓存，并在程序定义变更或重载时自动失效。
+- **允许显式开启的编译期能力**：仅 `:platform-read`（`&get-os`、`&get-calcit-backend`、`&get-calcit-running-mode`）与 `:log`（编译期 `println` / `eprintln` / `echo`）；开启后不进入纯宏展开缓存。
+- **严禁在宏展开期声明或执行的能力**：`:env-read`、`:fs-read`、`:clock-read`、`:mutable-state`、`:dynamic-eval`、`:fs-write`、`:process`、`:host-ffi`（声明或通过辅助函数间接调用均报 `E_MACRO_CAPABILITY`；编译期静态资源统一使用 `include-text` / `include-bytes`）。
+- **调用点前置校验与调用点缓存**：宏调用在求值宏体前先按 `MacroSignature` 与 `defmacro` 参数表校验实参数量（`E_MACRO_CONTRACT`）、`SyntaxSymbol`/`SyntaxList` 形状（`E_MACRO_CONTRACT`）与 `Expr T` 类型（`E_MACRO_CONTRACT`）；`CalcitMacro` 在定义构造期预算纯度与签名摘要，未声明 `:capabilities` 的纯宏在 watch 增量编译下按调用点缓存展开结果，并在定义变更或重载时自动失效。
 
 ## 3. 审计与查询命令
 
