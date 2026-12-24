@@ -2691,7 +2691,7 @@ fn schema_writer_rejects_legacy_macro_function_schema() {
 #[test]
 fn phase_aware_macro_schema_writes_and_loads_as_macro_signature() {
   let schema = cirru_parser::parse(
-      ":: 'Macro\n  {} (:generics $ [] 'T)\n    :required $ [] 'SyntaxSymbol (:: 'Expr 'T)\n    :optional $ [] 'SyntaxList\n    :rest 'Syntax\n    :expansion $ :: 'Expr 'T\n    :capabilities $ #{} :env-read :fs-read",
+      ":: 'Macro\n  {} (:generics $ [] 'T)\n    :required $ [] 'SyntaxSymbol (:: 'Expr 'T)\n    :optional $ [] 'SyntaxList\n    :rest 'Syntax\n    :expansion $ :: 'Expr 'T\n    :capabilities $ #{} :platform-read :log",
     )
     .expect("strict macro schema should parse")
     .into_iter()
@@ -2705,12 +2705,38 @@ fn phase_aware_macro_schema_writes_and_loads_as_macro_signature() {
   assert_eq!(signature.required_inputs.len(), 2);
   assert_eq!(signature.optional_inputs.len(), 1);
   assert!(signature.rest_input.is_some());
-  assert!(signature.capabilities.contains(&crate::calcit::MacroCapability::EnvRead));
-  assert!(signature.capabilities.contains(&crate::calcit::MacroCapability::FsRead));
+  assert!(signature.capabilities.contains(&crate::calcit::MacroCapability::PlatformRead));
+  assert!(signature.capabilities.contains(&crate::calcit::MacroCapability::Log));
 
   let saved = schema_annotation_to_edn(annotation.as_ref());
   let loaded = parse_loaded_schema_annotation(&saved, "test macro schema").expect("saved strict signature should reload");
   assert_eq!(loaded, annotation);
+}
+
+#[test]
+fn macro_schema_rejects_disallowed_compile_time_capabilities() {
+  for forbidden in [
+    ":env-read",
+    ":fs-read",
+    ":clock-read",
+    ":mutable-state",
+    ":fs-write",
+    ":process",
+    ":host-ffi",
+  ] {
+    let schema = cirru_parser::parse(&format!(
+      ":: 'Macro\n  {{}} (:required $ [])\n    :expansion $ :: 'Expr 'String\n    :capabilities $ #{{}} {forbidden}"
+    ))
+    .expect("schema syntax")
+    .into_iter()
+    .next()
+    .expect("schema node");
+    let error = parse_schema_annotation_for_write(&schema).expect_err("disallowed capability must be rejected on write");
+    assert!(
+      error.contains("not allowed on `Macro` schemas"),
+      "unexpected error for {forbidden}: {error}"
+    );
+  }
 }
 
 #[test]

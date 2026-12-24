@@ -780,7 +780,7 @@ fn global_state_policy_checks_defref_untyped_defn_top_level_def_and_allows_local
           :code $ quote $ def snapshot-val (deref *counter)
         |id-macro $ %{} :CodeEntry (:doc |)
           :schema $ quote $ Macro (-> (Expr Number))
-          :code $ quote $ defmacro id-macro () (generate-id!) 1
+          :code $ quote $ defmacro id-macro () (gensym) 1
         |local-only $ %{} :CodeEntry (:doc |)
           :schema $ quote $ Fn (-> Number)
           :code $ quote $ defn local-only ()

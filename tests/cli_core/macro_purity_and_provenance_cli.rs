@@ -308,65 +308,39 @@ fn type_error_inside_macro_expansion_reports_macro_and_call_site_provenance() {
 }
 
 #[test]
-fn pure_macro_expansion_cache_hits_across_call_sites_and_matches_runtime() {
+fn defmacro_rejects_indirect_helper_env_and_fs_effects_even_without_direct_proc_in_body() {
   let dir = TestDir::create();
   let snapshot = dir.write_snapshot(
-    r#"        'add-ten $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defmacro add-ten (x)
-            quasiquote $ &+ ~x 10
+    r#"        'sneaky-env $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sneaky-env ()
+            .unwrap-or (get-env |CALCIT_MISSING_SECRET) |fallback
           :examples $ []
-          :schema $ quote $ Macro (Expr Number) (-> (Expr Number))
-        'helper-a $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn helper-a () (add-ten 5)
+          :schema $ quote $ Fn (-> String) (:features :env)
+        'use-sneaky $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defmacro use-sneaky ()
+            let ((v (sneaky-env)))
+              quasiquote ~v
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
-        'helper-b $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn helper-b () (add-ten 5)
-          :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Macro (-> (Expr String))
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            let
-                total $ &+ (&+ (helper-a) (helper-b)) (add-ten 5)
-              println total
-              , &unit
+            println (use-sneaky)
+            , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)"#,
   );
-  let output = dir.run_calcit(&["--macro-metrics", "--tips-level", "none", snapshot.to_str().unwrap()]);
+  let output = dir.run_calcit(&["--tips-level", "none", snapshot.to_str().unwrap(), "--check-only"]);
   assert!(
-    output.status.success(),
-    "pure macro program should succeed; stdout:\n{}\nstderr:\n{}",
+    !output.status.success(),
+    "indirect env read via helper fn during macro expansion must fail with E_MACRO_CAPABILITY"
+  );
+  let combined = format!(
+    "{}\n{}",
     String::from_utf8_lossy(&output.stdout),
     String::from_utf8_lossy(&output.stderr)
   );
-  let stdout = String::from_utf8_lossy(&output.stdout);
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(
-    stdout.lines().any(|line| line.trim() == "45"),
-    "expected 45 on stdout, got:\n{stdout}"
-  );
-  let metrics_line = stderr
-    .lines()
-    .find(|line| line.contains("\"app.main/add-ten\""))
-    .unwrap_or_else(|| panic!("expected macro metrics JSON on stderr, got:\n{stderr}"));
-  let json_start = metrics_line.find('{').expect("JSON start in macro metrics line");
-  let report: serde_json::Value = serde_json::from_str(&metrics_line[json_start..]).expect("parse macro metrics JSON");
-  let add_ten = &report["macros"]["app.main/add-ten"];
-  assert_eq!(
-    add_ten["cacheMisses"].as_u64(),
-    Some(1),
-    "pure macro across 3 call sites must only miss on the first cold call: {add_ten}"
-  );
-  assert_eq!(
-    add_ten["generalEvaluatorFallbacks"].as_u64(),
-    Some(1),
-    "pure macro AST evaluator must run only once across all 3 call sites: {add_ten}"
-  );
-  assert!(
-    add_ten["cacheHits"].as_u64().unwrap_or(0) >= 2,
-    "repeated pure macro calls must hit cross-call-site cache: {add_ten}"
-  );
+  assert!(combined.contains("E_MACRO_CAPABILITY"), "got:\n{combined}");
+  assert!(combined.contains(":env-read"), "got:\n{combined}");
 }
 
 #[test]

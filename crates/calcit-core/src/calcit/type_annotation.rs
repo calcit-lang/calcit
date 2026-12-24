@@ -826,12 +826,13 @@ impl MacroCapability {
     }
   }
 
-  /// Dangerous host mutations are intentionally unavailable to macro
-  /// expansion. Keeping them in the model gives diagnostics and tooling a
-  /// complete, auditable classification without turning declarations into an
-  /// escape hatch.
+  /// Only deterministic target inspection (`:platform-read`) and compile-time
+  /// diagnostics (`:log`) are permitted during macro expansion. Host IO,
+  /// environment/clock reads, mutable state, dynamic eval, process control,
+  /// and FFI remain in the enum for structured diagnostics (`E_MACRO_CAPABILITY`)
+  /// but cannot be enabled via `:capabilities`.
   pub fn is_allowed(self) -> bool {
-    !matches!(self, Self::FsWrite | Self::Process | Self::HostFfi)
+    matches!(self, Self::PlatformRead | Self::Log)
   }
 
   pub fn is_cache_safe(self) -> bool {

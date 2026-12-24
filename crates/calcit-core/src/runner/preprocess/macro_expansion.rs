@@ -22,10 +22,9 @@ pub(super) fn evaluate_macro_expansion(
   let mut body_scope = CalcitScope::default();
   let frame_checkpoint = body_scope.frame_checkpoint();
   let mut cache_lookup = Some(runner::macro_cache::lookup(
-    macro_name,
+    info,
     macro_id,
-    info.signature.as_ref(),
-    info.body.as_ref(),
+    macro_name,
     &current_values,
     ctx.call_location.as_ref(),
     ctx.file_ns,

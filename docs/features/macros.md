@@ -105,7 +105,7 @@ Calcit 将 `defmacro` 约束为确定性的编译期 AST 改写器，而非任�
 - **区分运行期模板与编译期求值**：`quote` 与 `quasiquote` 中的模板代码用于生成运行期 AST，允许包含 `write-file` 等运行期调用；但 `quasiquote` 内部的 `~` / `~@` 反引用表达式会在宏展开期求值，仍受纯度检查约束。
 - **禁止编译期文件读取（`E_MACRO_CAPABILITY`）**：自 `0.65.0` 起，在非 `calcit.core` / `calcit.internal` 的 `defmacro` 编译期执行体中调用 `read-file`、`fs-path:read-text` 或 `fs-path:read-bytes`（含 `.read-text` / `.read-bytes` 方法形式及 `quasiquote` 内的 `~` / `~@` 反引用表达式）会在预处理期直接报编译错误 `E_MACRO_CAPABILITY`（原 `0.64.x` 的非阻断提示 `W_MACRO_IMPURE_READ_FILE` 已升级退役），请迁移至编译期静态资源加载（`include-text` / `include-bytes`）。
 - **宏展开来源诊断**：当用户宏调用不满足 `MacroSignature` 实参数量或 `Syntax` 形状（`E_MACRO_CONTRACT` / `E_MACRO_CONTRACT` / `E_MACRO_CONTRACT`），或在宏展开求值、展开结果契约校验及静态检查阶段产生错误时，诊断会自动定位到调用点并附带来源信息 `expanded from macro \`<ns>/<macro>\` at <call-site>`。
-- **确定性纯宏展开缓存**：对于通过纯度检查、无 `:capabilities` 声明、且未使用 `gensym`、`read-file` 或编译期日志的 `defmacro`，编译器在单次编译与 watch 模式下自动按 `(macro, signature, namespace, 原始实参 AST 指纹)` 复用展开结果并重定位调用点符号位置；含 `gensym`（包括运行期通过辅助函数推进 `gensym` 计数）、`read-file` 或其他副作用的宏自动旁路跨调用点缓存以保证卫生性与确定性，程序定义重载或变更时自动清空缓存。可通过 `calcit --macro-metrics` 观测缓存命中统计。
+- **确定性调用点宏展开缓存**：`CalcitMacro` 在构造期一次性预算宏体结构摘要、签名摘要与纯度特征；对于未声明 `:capabilities` 且不含非纯调用的 `defmacro`，编译器在 watch 模式下按调用点与实参语法复用展开结果（含 `gensym` 序列位置校验与增量推进），程序定义重载或变更时自动清空缓存。可通过 `calcit --macro-metrics` 观测缓存命中统计。
 
 ## 5. 编译期内容内嵌（`include-text` 与 `include-bytes`）
 

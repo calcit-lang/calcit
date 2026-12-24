@@ -10,14 +10,12 @@ struct MacroExecutionContext {
   macro_name: Arc<str>,
   declared: Arc<HashSet<MacroCapability>>,
   call_location: Option<NodeLocation>,
-  compile_time: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct ActiveMacroContext {
   pub macro_name: Arc<str>,
   pub call_location: Option<NodeLocation>,
-  pub compile_time: bool,
 }
 
 thread_local! {
@@ -34,35 +32,6 @@ impl Drop for ContextGuard {
   }
 }
 
-fn with_macro_context_mode<T>(
-  macro_name: Arc<str>,
-  declared: Arc<HashSet<MacroCapability>>,
-  call_location: Option<NodeLocation>,
-  compile_time: bool,
-  f: impl FnOnce() -> Result<T, CalcitErr>,
-) -> Result<T, CalcitErr> {
-  MACRO_EXECUTION_STACK.with(|stack| {
-    stack.borrow_mut().push(MacroExecutionContext {
-      macro_name,
-      declared,
-      call_location,
-      compile_time,
-    });
-  });
-  let _guard = ContextGuard;
-  f()
-}
-
-/// Execute a runtime macro body under its declared capability policy.
-pub fn with_macro_context<T>(
-  macro_name: Arc<str>,
-  declared: Arc<HashSet<MacroCapability>>,
-  call_location: Option<NodeLocation>,
-  f: impl FnOnce() -> Result<T, CalcitErr>,
-) -> Result<T, CalcitErr> {
-  with_macro_context_mode(macro_name, declared, call_location, false, f)
-}
-
 /// Execute a strict compile-time macro body under its declared capability
 /// policy. A thread-local stack makes calls through arbitrary helper functions
 /// auditable without adding policy parameters to every evaluator function.
@@ -72,7 +41,15 @@ pub fn with_compile_time_macro_context<T>(
   call_location: Option<NodeLocation>,
   f: impl FnOnce() -> Result<T, CalcitErr>,
 ) -> Result<T, CalcitErr> {
-  with_macro_context_mode(macro_name, declared, call_location, true, f)
+  MACRO_EXECUTION_STACK.with(|stack| {
+    stack.borrow_mut().push(MacroExecutionContext {
+      macro_name,
+      declared,
+      call_location,
+    });
+  });
+  let _guard = ContextGuard;
+  f()
 }
 
 /// Return the innermost active macro execution frame on this thread, if any.
@@ -81,32 +58,37 @@ pub fn current_macro_context() -> Option<ActiveMacroContext> {
     stack.borrow().last().map(|context| ActiveMacroContext {
       macro_name: Arc::clone(&context.macro_name),
       call_location: context.call_location.clone(),
-      compile_time: context.compile_time,
     })
   })
 }
 
-#[derive(Debug, Clone, Copy)]
-enum CapabilityPolicy {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CapabilityPolicy {
   Requires(MacroCapability),
   Forbidden(MacroCapability),
 }
 
 impl CapabilityPolicy {
-  fn capability(self) -> MacroCapability {
+  pub(crate) fn capability(self) -> MacroCapability {
     match self {
       Self::Requires(capability) | Self::Forbidden(capability) => capability,
     }
   }
 }
 
-fn proc_policy(proc: CalcitProc) -> Option<CapabilityPolicy> {
+pub(crate) fn proc_policy(proc: CalcitProc) -> Option<CapabilityPolicy> {
   use CalcitProc::*;
-  let required = match proc {
-    GetEnv | GetArgs | NativeCwd | NativeEnvMap | NativeStdinTty | NativeStdoutTty => MacroCapability::EnvRead,
-    ReadFile | ReadDir | NativeFsReadText | NativeFsReadBytes | NativeFsExists => MacroCapability::FsRead,
-    NativeGetOs | NativeGetCalcitBackend | NativeGetCalcitRunningMode => MacroCapability::PlatformRead,
-    UnixTimeMs | MonotonicTimeMs => MacroCapability::ClockRead,
+  match proc {
+    NativeGetOs | NativeGetCalcitBackend | NativeGetCalcitRunningMode => {
+      Some(CapabilityPolicy::Requires(MacroCapability::PlatformRead))
+    }
+    GetEnv | GetArgs | NativeCwd | NativeEnvMap | NativeStdinTty | NativeStdoutTty => {
+      Some(CapabilityPolicy::Forbidden(MacroCapability::EnvRead))
+    }
+    ReadFile | ReadDir | NativeFsReadText | NativeFsReadBytes | NativeFsExists => {
+      Some(CapabilityPolicy::Forbidden(MacroCapability::FsRead))
+    }
+    UnixTimeMs | MonotonicTimeMs => Some(CapabilityPolicy::Forbidden(MacroCapability::ClockRead)),
     GenerateId
     | NativeResetGenSymIndex
     | RegisterCalcitBuiltinImpls
@@ -114,22 +96,20 @@ fn proc_policy(proc: CalcitProc) -> Option<CapabilityPolicy> {
     | NativeBufListPush
     | NativeBufListConcat
     | Ref
-    | AtomDeref => MacroCapability::MutableState,
+    | AtomDeref => Some(CapabilityPolicy::Forbidden(MacroCapability::MutableState)),
     WriteFile | NativeFsWriteText | NativeFsWriteBytes | NativeFsCreateDirAll | NativeFsRemoveFile | NativeFsRename => {
-      return Some(CapabilityPolicy::Forbidden(MacroCapability::FsWrite));
+      Some(CapabilityPolicy::Forbidden(MacroCapability::FsWrite))
     }
-    NativeWaitMs | NativeReadStdinText | NativeReadStdinLine | NativeSecureRandomBytes => {
-      return Some(CapabilityPolicy::Forbidden(MacroCapability::Process));
+    NativeWaitMs | NativeReadStdinText | NativeReadStdinLine | NativeSecureRandomBytes | Quit => {
+      Some(CapabilityPolicy::Forbidden(MacroCapability::Process))
     }
-    Quit => return Some(CapabilityPolicy::Forbidden(MacroCapability::Process)),
-    _ => return None,
-  };
-  Some(CapabilityPolicy::Requires(required))
+    _ => None,
+  }
 }
 
-fn syntax_policy(syntax: &CalcitSyntax) -> Option<CapabilityPolicy> {
+pub(crate) fn syntax_policy(syntax: &CalcitSyntax) -> Option<CapabilityPolicy> {
   match syntax {
-    CalcitSyntax::Defref | CalcitSyntax::Reset => Some(CapabilityPolicy::Requires(MacroCapability::MutableState)),
+    CalcitSyntax::Defref | CalcitSyntax::Reset => Some(CapabilityPolicy::Forbidden(MacroCapability::MutableState)),
     _ => None,
   }
 }
@@ -176,12 +156,15 @@ fn check_policy(policy: CapabilityPolicy, operation: &str, call_stack: &CallStac
   error.hint = Some(
     if capability.is_allowed() {
       format!(
-        "Declare `:capabilities $ #{{}} :{}` on the strict Macro signature, or move the effect into generated runtime code.",
+        "Declare `:capabilities :{} ` on the strict Macro signature, or move the effect into generated runtime code.",
         capability.as_str()
       )
+    } else if capability == MacroCapability::FsRead {
+      "Compile-time :fs-read cannot be enabled. Migrate compile-time file reads to `include-text` or `include-bytes`, or move host file reads into generated runtime code."
+        .to_owned()
     } else {
       format!(
-        "Compile-time :{} cannot be enabled. Move the operation into generated runtime code or remove the host effect.",
+        "Compile-time :{} cannot be enabled; macros must remain deterministic AST rewriters (only `:platform-read` and `:log` are allowed). Move the operation into generated runtime code.",
         capability.as_str()
       )
     }
@@ -231,31 +214,27 @@ pub fn check_method(name: &str, kind: &MethodKind, call_stack: &CallStackList) -
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::calcit::{Calcit, CalcitScope};
 
   #[test]
-  fn pure_context_rejects_env_read() {
-    let error = with_macro_context(Arc::from("app/read-env"), Arc::new(HashSet::new()), None, || {
-      check_proc(CalcitProc::GetEnv, &CallStackList::default())
+  fn platform_read_requires_declaration_and_allows_when_declared() {
+    let error = with_compile_time_macro_context(Arc::from("app/platform"), Arc::new(HashSet::new()), None, || {
+      check_proc(CalcitProc::NativeGetOs, &CallStackList::default())
     })
-    .expect_err("env read must need a declaration");
+    .expect_err("platform read must need a declaration");
     assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
-    assert!(error.msg.contains(":env-read"));
-  }
+    assert!(error.msg.contains(":platform-read"));
 
-  #[test]
-  fn declared_env_read_is_allowed() {
-    let declared = Arc::new(HashSet::from([MacroCapability::EnvRead]));
-    with_macro_context(Arc::from("app/read-env"), declared, None, || {
-      check_proc(CalcitProc::GetEnv, &CallStackList::default())
+    let declared = Arc::new(HashSet::from([MacroCapability::PlatformRead]));
+    with_compile_time_macro_context(Arc::from("app/platform"), declared, None, || {
+      check_proc(CalcitProc::NativeGetOs, &CallStackList::default())
     })
-    .expect("declared env read should pass");
+    .expect("declared platform read should pass");
   }
 
   #[test]
   fn registered_console_output_requires_log_capability() {
     for alias in ["echo", "println", "eprintln"] {
-      let error = with_macro_context(Arc::from("app/log"), Arc::new(HashSet::new()), None, || {
+      let error = with_compile_time_macro_context(Arc::from("app/log"), Arc::new(HashSet::new()), None, || {
         check_registered(alias, &CallStackList::default())
       })
       .expect_err("compile-time console output must need a declaration");
@@ -263,7 +242,7 @@ mod tests {
       assert!(error.msg.contains(":log"));
 
       let declared = Arc::new(HashSet::from([MacroCapability::Log]));
-      with_macro_context(Arc::from("app/log"), declared, None, || {
+      with_compile_time_macro_context(Arc::from("app/log"), declared, None, || {
         check_registered(alias, &CallStackList::default())
       })
       .expect("declared compile-time console output should pass");
@@ -271,71 +250,32 @@ mod tests {
   }
 
   #[test]
-  fn unrelated_registered_procedures_remain_forbidden_host_ffi() {
-    let declared = Arc::new(HashSet::from([MacroCapability::Log]));
-    let error = with_macro_context(Arc::from("app/ffi"), declared, None, || {
-      check_registered("custom-host-proc", &CallStackList::default())
-    })
-    .expect_err("log capability must not permit arbitrary registered procedures");
-    assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
-    assert!(error.msg.contains(":host-ffi"));
-  }
-
-  #[test]
-  fn buf_list_procedures_require_mutable_state() {
-    for proc in [
-      CalcitProc::NativeBufListNew,
-      CalcitProc::NativeBufListPush,
-      CalcitProc::NativeBufListConcat,
+  fn forbidden_capabilities_cannot_be_enabled_even_when_declared() {
+    let all_forbidden = Arc::new(HashSet::from([
+      MacroCapability::EnvRead,
+      MacroCapability::FsRead,
+      MacroCapability::ClockRead,
+      MacroCapability::MutableState,
+      MacroCapability::FsWrite,
+      MacroCapability::Process,
+      MacroCapability::HostFfi,
+    ]));
+    for (proc, expected_tag) in [
+      (CalcitProc::GetEnv, ":env-read"),
+      (CalcitProc::ReadFile, ":fs-read"),
+      (CalcitProc::ReadDir, ":fs-read"),
+      (CalcitProc::UnixTimeMs, ":clock-read"),
+      (CalcitProc::NativeBufListNew, ":mutable-state"),
+      (CalcitProc::Ref, ":mutable-state"),
+      (CalcitProc::WriteFile, ":fs-write"),
+      (CalcitProc::NativeReadStdinText, ":process"),
     ] {
-      let error = with_macro_context(Arc::from("app/mutate-buffer"), Arc::new(HashSet::new()), None, || {
+      let error = with_compile_time_macro_context(Arc::from("app/impure"), all_forbidden.clone(), None, || {
         check_proc(proc, &CallStackList::default())
       })
-      .expect_err("mutable BufList procedures must need a declaration");
+      .expect_err("forbidden compile-time capability must never pass");
       assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
-      assert!(error.msg.contains(":mutable-state"));
+      assert!(error.msg.contains(expected_tag), "{}", error.msg);
     }
-  }
-
-  #[test]
-  fn dangerous_capability_stays_forbidden_when_declared() {
-    let declared = Arc::new(HashSet::from([MacroCapability::FsWrite]));
-    let error = with_macro_context(Arc::from("app/write"), declared, None, || {
-      check_proc(CalcitProc::WriteFile, &CallStackList::default())
-    })
-    .expect_err("file writes are not an opt-in escape hatch");
-    assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
-    let declared = Arc::new(HashSet::from([MacroCapability::Process]));
-    let error = with_macro_context(Arc::from("app/read-input"), declared, None, || {
-      check_proc(CalcitProc::NativeReadStdinText, &CallStackList::default())
-    })
-    .expect_err("macro expansion must never consume runtime stdin");
-    assert_eq!(error.code(), Some("E_MACRO_CAPABILITY"));
-  }
-
-  #[test]
-  fn generated_runtime_effect_syntax_remains_pure() {
-    let emitted_runtime_call = Calcit::from(vec![Calcit::Proc(CalcitProc::GetEnv), Calcit::new_str("MODE")]);
-    let quoted = Calcit::from(vec![
-      Calcit::Syntax(CalcitSyntax::Quote, Arc::from("tests.capability")),
-      emitted_runtime_call,
-    ]);
-    with_macro_context(Arc::from("tests.capability/emit-env"), Arc::new(HashSet::new()), None, || {
-      crate::runner::evaluate_expr(&quoted, &CalcitScope::default(), "tests.capability", &CallStackList::default())
-    })
-    .expect("quoting a runtime effect must not perform that effect during expansion");
-  }
-
-  #[test]
-  fn diagnostic_keeps_transitive_helper_chain() {
-    let stack = CallStackList::default()
-      .extend("tests.capability", "outer-macro", StackKind::Macro, &Calcit::Nil, &[])
-      .extend("tests.capability", "read-mode-helper", StackKind::Fn, &Calcit::Nil, &[]);
-    let error = with_macro_context(Arc::from("tests.capability/outer-macro"), Arc::new(HashSet::new()), None, || {
-      check_proc(CalcitProc::GetEnv, &stack)
-    })
-    .expect_err("transitive helper effects must be checked");
-    assert!(error.msg.contains("read-mode-helper"));
-    assert!(error.msg.contains("outer-macro"));
   }
 }

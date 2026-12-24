@@ -1008,10 +1008,10 @@ fn validate_schema_for_write_inner(schema: &Cirru, allow_legacy_nil: bool) -> Re
 
   if let Some(capabilities_val) = capabilities_node {
     let Cirru::List(items) = capabilities_val else {
-      return Err("`:capabilities` must be a hashset like `(#{} :env-read :fs-read)`".to_owned());
+      return Err("`:capabilities` must be a hashset like `(#{} :platform-read :log)`".to_owned());
     };
     if !matches!(items.first(), Some(Cirru::Leaf(first)) if first.as_ref() == "#{}") {
-      return Err("`:capabilities` must be a hashset like `(#{} :env-read :fs-read)`".to_owned());
+      return Err("`:capabilities` must be a hashset like `(#{} :platform-read :log)`".to_owned());
     }
     for item in items.iter().skip(1) {
       let Cirru::Leaf(name) = item else {
@@ -1020,9 +1020,20 @@ fn validate_schema_for_write_inner(schema: &Cirru, allow_legacy_nil: bool) -> Re
       if !name.starts_with(':') {
         return Err(format!("Macro capability `{name}` must be a colon-prefixed tag"));
       }
-      if crate::calcit::MacroCapability::parse(name).is_none() {
+      let Some(cap) = crate::calcit::MacroCapability::parse(name) else {
         return Err(format!(
-          "Unknown macro capability `{name}`. Expected one of: :env-read, :fs-read, :platform-read, :clock-read, :log, :mutable-state, :dynamic-eval, :fs-write, :process, :host-ffi"
+          "Unknown macro capability `{name}`. Allowed compile-time macro capabilities are `:platform-read` and `:log`"
+        ));
+      };
+      if !allow_legacy_nil && !cap.is_allowed() {
+        let hint = if cap == crate::calcit::MacroCapability::FsRead {
+          "use compile-time `include-text` or `include-bytes` instead of `:fs-read`"
+        } else {
+          "macros must remain deterministic AST rewriters; only `:platform-read` and `:log` may be declared"
+        };
+        return Err(format!(
+          "Macro capability `:{}` is not allowed on `Macro` schemas ({hint})",
+          cap.as_str()
         ));
       }
     }
@@ -1139,6 +1150,12 @@ pub fn reject_legacy_schema_input(schema: &Cirru) -> Result<(), String> {
 /// directly into EDN before type parsing.
 pub fn parse_schema_annotation_for_write(schema: &Cirru) -> Result<Arc<CalcitTypeAnnotation>, String> {
   parse_schema_annotation_for_write_inner(schema, false)
+}
+
+/// Parse an existing Snapshot schema while allowing untouched retired capability tags
+/// so source-editing tools can open and migrate the Snapshot and `--check-only` reports `E_MACRO_CAPABILITY`.
+pub(super) fn parse_schema_annotation_for_load(schema: &Cirru) -> Result<Arc<CalcitTypeAnnotation>, String> {
+  parse_schema_annotation_for_write_inner(schema, true)
 }
 
 fn parse_schema_annotation_for_write_inner(schema: &Cirru, allow_legacy_nil: bool) -> Result<Arc<CalcitTypeAnnotation>, String> {

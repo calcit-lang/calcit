@@ -1245,7 +1245,7 @@ fn parse_loaded_schema_annotation_form(value: &Edn, owner: &str) -> Result<Arc<C
         "{owner} quotes a non-compact schema; write it as `quote $ Fn ...` or `quote $ Macro ...`"
       ));
     }
-    return parse_schema_annotation_for_write(payload).map_err(|e| format!("failed to parse {owner}: {e}"));
+    return self::schema_validation::parse_schema_annotation_for_load(payload).map_err(|e| format!("failed to parse {owner}: {e}"));
   }
 
   if let Edn::Quote(leaf @ Cirru::Leaf(symbol)) = value {
@@ -1258,7 +1258,7 @@ fn parse_loaded_schema_annotation_form(value: &Edn, owner: &str) -> Result<Arc<C
     }
     // `quote app.main/Person` names a nominal type in compact storage.
     if let Ok(quoted) = crate::calcit::type_expr::desugar_type_expr(leaf) {
-      return parse_schema_annotation_for_write(&quoted).map_err(|e| format!("failed to parse {owner}: {e}"));
+      return self::schema_validation::parse_schema_annotation_for_load(&quoted).map_err(|e| format!("failed to parse {owner}: {e}"));
     }
   }
 
