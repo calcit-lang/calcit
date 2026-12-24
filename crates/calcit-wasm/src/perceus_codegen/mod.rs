@@ -60,12 +60,13 @@ use types_layout::*;
 pub(crate) use types_layout::{
   ANY_KIND_AND_SIZE, BOXED_EXISTENTIAL_BYTES, DESC_ANY, DESC_BUFFER, DESC_CIRRU_QUOTE, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_MAP_HH,
   DESC_MAP_SS, DESC_REF_HEAP, DESC_REF_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, DESC_STRING, DESC_SYMBOL, DYN_TAG_COUNT_ADDR,
-  DYN_TAG_HEAD_ADDR, EnumLayout, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_F64_TO_STR, FN_FREE, FN_LIST_PREPARE_APPEND,
-  FN_MAP_PREPARE_INSERT, FN_MAP_PREPARE_OVERWRITE, FN_RC_DROP, FN_RC_DUP, FN_STR_EQ_BORROW, FN_STR_FROM_RODATA, FREE_LIST_MAX_BYTES,
-  GLOBAL_LIVE_ALLOCS, HEAP_BASE, LARGE_BLOCK_SIZE_TAG, LocalEffTypeMap, MIN_ALLOC_BYTES, StructLayout, TypeRegistry, UserFnInfo,
-  classify_ownership, compute_header_size_tag, effective_ownership, extract_applied_type_args, extract_list_elem_type,
-  extract_map_kv_types, extract_set_elem_type, map_desc_id, mem_f64, mem_i32, mem_u8, resolve_effective_expr_type,
-  resolve_enum_variant_payload_type, resolve_union_def, unwrap_schema_alias, wasm_val_type,
+  DYN_TAG_HEAD_ADDR, EnumLayout, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_F64_TO_STR, FN_FREE, FN_HASHED_COLL_BYTES,
+  FN_HASHED_COLL_INIT_TRAILER, FN_HASHED_COLL_TRAILER, FN_LIST_PREPARE_APPEND, FN_MAP_PREPARE_INSERT, FN_MAP_PREPARE_OVERWRITE,
+  FN_RC_DROP, FN_RC_DUP, FN_STR_EQ_BORROW, FN_STR_FROM_RODATA, FREE_LIST_MAX_BYTES, GLOBAL_LIVE_ALLOCS, HASH_INDEX_COOKIE_XOR,
+  HASH_INDEX_THRESHOLD, HEAP_BASE, LARGE_BLOCK_SIZE_TAG, LocalEffTypeMap, MIN_ALLOC_BYTES, StructLayout, TypeRegistry, UserFnInfo,
+  classify_ownership, collection_hashed_total_bytes, compute_header_size_tag, effective_ownership, extract_applied_type_args,
+  extract_list_elem_type, extract_map_kv_types, extract_set_elem_type, map_desc_id, mem_f64, mem_i32, mem_u8,
+  resolve_effective_expr_type, resolve_enum_variant_payload_type, resolve_union_def, unwrap_schema_alias, wasm_val_type,
 };
 
 // ---------------------------------------------------------------------------
@@ -394,6 +395,9 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     (vec![ValType::F64], vec![ValType::F64]),                                           // $sin_f64
     (vec![ValType::F64], vec![ValType::F64]),                                           // $cos_f64
     (vec![], vec![]),                                                                   // $list_bounds_trap
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $hashed_coll_bytes
+    (vec![ValType::I32, ValType::I32, ValType::I32], vec![]),                           // $hashed_coll_init_trailer
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $hashed_coll_trailer
   ];
   for (params, results) in rt_sigs {
     let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, params, results);
@@ -630,6 +634,9 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     trap_fn.instruction(&Instruction::End);
     code_sec.function(&trap_fn);
   }
+  code_sec.function(&build_rt_hashed_coll_bytes());
+  code_sec.function(&build_rt_hashed_coll_init_trailer());
+  code_sec.function(&build_rt_hashed_coll_trailer());
 
   // Emit user function bodies (including Perceus RC / Canonical ABI wrappers for `defwasm-import`).
   for (ns, def_name, perceus_fn) in &fn_entries {

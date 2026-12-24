@@ -440,12 +440,17 @@ impl<'a> FnCodegen<'a> {
   }
 
   pub(in crate::perceus_codegen) fn emit_hash_f64_local(&mut self, val_local: u32) {
-    // Normalize -0.0 to +0.0 before bit-reinterpreting IEEE-754 f64.
+    // Normalize -0.0 to +0.0 and canonicalize all NaN bit patterns so hash matches `emit_f64_eq_locals`.
     let bits = self.alloc_local(ValType::I64);
+    self.emit(Instruction::I64Const(0x7ff8_0000_0000_0000u64 as i64));
     self.emit(Instruction::LocalGet(val_local));
     self.emit(Instruction::F64Const(Ieee64::from(0.0)));
     self.emit(Instruction::F64Add);
     self.emit(Instruction::I64ReinterpretF64);
+    self.emit(Instruction::LocalGet(val_local));
+    self.emit(Instruction::LocalGet(val_local));
+    self.emit(Instruction::F64Ne);
+    self.emit(Instruction::Select);
     self.emit(Instruction::LocalTee(bits));
     self.emit(Instruction::I32WrapI64);
     self.emit(Instruction::LocalGet(bits));

@@ -3524,3 +3524,86 @@ fn perceus_cirru_quote_lisp_format_and_turn_tag_zero_leaks() {
     "zero leaks across CirruQuote, format-to-lisp/to-lispy-string, and dynamic tag interning"
   );
 }
+
+#[test]
+fn perceus_large_map_and_set_hash_index_cow_and_zero_leak() {
+  let snapshot_cirru = r#"
+{} (:about "|Large Map and Set open-addressed hash trailer + fused get/unwrap-or") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hashcoll/main!) (:mode :native) (:reload-fn 'demo.hashcoll/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.hashcoll
+    %{} 'FileEntry
+      :defs $ {}
+        'build-num-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn build-num-map (n)
+            loop ((i 0) (acc ({})))
+              if (>= i n) acc
+                recur (+ i 1) (.assoc acc (* i 64) (+ i 10))
+          :examples $ []
+          :schema $ quote $ Fn Number (-> (Map Number Number))
+        'build-str-set $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn build-str-set (n)
+            loop ((i 0) (acc (#{})))
+              if (>= i n) acc
+                recur (+ i 1) (.include acc (str |k- i))
+          :examples $ []
+          :schema $ quote $ Fn Number (-> (Set String))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                ; 120 keys spaced by *64 to exercise bucket collisions across mask=255
+                m0 $ build-num-map 120
+                ; Shared persistent fork (`rc > 1`) + overwrite + dissoc + re-insert
+                m1 $ .assoc (.dissoc m0 (* 15 64) (* 77 64)) (* 15 64) 9999 (* 30 64) 8888
+                orig-ok $ and
+                  &= (.unwrap-or (.get m0 (* 15 64)) -1) 25
+                  &= (.unwrap-or (.get m0 (* 77 64)) -1) 87
+                  &= (.unwrap-or (.get m0 (* 30 64)) -1) 40
+                  &= (.unwrap-or (.get m0 999999) -1) -1
+                fork-ok $ and
+                  &= (.unwrap-or (.get m1 (* 15 64)) -1) 9999
+                  &= (.unwrap-or (.get m1 (* 77 64)) -1) -1
+                  &= (.unwrap-or (.get m1 (* 30 64)) -1) 8888
+                  &= (.unwrap-or (.get m1 (* 119 64)) -1) 129
+                  &= (count m0) 120
+                  &= (count m1) 119
+                s0 $ build-str-set 90
+                s1 $ .include (.exclude s0 |k-18 |k-65) |k-18 |k-extra
+                set-ok $ and
+                  .includes? s0 |k-18
+                  .includes? s0 |k-65
+                  not (.includes? s0 |k-extra)
+                  .includes? s1 |k-18
+                  not (.includes? s1 |k-65)
+                  .includes? s1 |k-extra
+                  &= (count s0) 90
+                  &= (count s1) 90
+              +
+                if orig-ok 1 0
+                if fork-ok 2 0
+                if set-ok 4 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hashcoll
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot_cirru, "demo.hashcoll", &["build-num-map", "build-str-set", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.hashcoll".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit large hash collection wasm");
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(
+    metrics.result, 7.0,
+    "large Map & Set hash index, collisions, dissoc, and rc>1 COW must pass"
+  );
+  assert_eq!(metrics.live_allocs, 0, "zero leaks across large Map & Set hash index operations");
+  assert!(metrics.reuse_hits > 100, "in-place capacity reuse must trigger across loop builds");
+}

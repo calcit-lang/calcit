@@ -801,6 +801,12 @@ function $numberRem(a, b) {
   if (b === 0) throw new Error("&number:rem divisor must not be zero");
   return (a % b) + 0;
 }
+function $numberRemConst(a, b) {
+  if (!Number.isSafeInteger(a)) {
+    throw new Error(`&number:rem requires safe integers, but received: ${$formatNumber(a)} ${$formatNumber(b)}`);
+  }
+  return (a % b) + 0;
+}
 function $numberFormat(a, n) {
   if (!Number.isInteger(n) || n < 0 || n > 100) {
     throw new Error(`&number:format expected 0 to 100 digits, but received: ${n}`);
@@ -1223,6 +1229,15 @@ function $listAssoc(xs, idx, val) {
   return next;
 }
 
+function $listAssocCow(xs, owned, idx, val) {
+  if (!Number.isInteger(idx) || idx < 0 || idx >= xs.length) {
+    throw new RangeError(`&list:assoc index ${idx} out of bounds for length ${xs.length}`);
+  }
+  const next = owned ? xs : xs.slice();
+  next[idx] = val;
+  return next;
+}
+
 function $listDissoc(xs, idx) {
   if (!Number.isInteger(idx) || idx < 0 || idx >= xs.length) {
     throw new RangeError(`&list:dissoc index ${idx} out of bounds for length ${xs.length}`);
@@ -1388,6 +1403,27 @@ function $mapMerge(base, ...others) {
     return $cloneStruct(base, patch);
   }
   const next = new Map(base);
+  for (const m of others) {
+    for (const [k, v] of m) {
+      const hit = $mapFindKey(next, k);
+      next.set(hit.found ? hit.key : k, v);
+    }
+  }
+  return next;
+}
+
+function $mapMergePrimCow(base, owned, ...others) {
+  const next = owned ? base : new Map(base);
+  for (const m of others) {
+    for (const [k, v] of m) {
+      next.set(k, v);
+    }
+  }
+  return next;
+}
+
+function $mapMergeCow(base, owned, ...others) {
+  const next = owned ? base : new Map(base);
   for (const m of others) {
     for (const [k, v] of m) {
       const hit = $mapFindKey(next, k);

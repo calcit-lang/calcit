@@ -35,10 +35,13 @@ pub(super) struct LinearParamSlot {
 
 pub(super) enum LinearUpdateOp<'a> {
   ListAppend(&'a TypedExpr),
+  ListAssoc(&'a [TypedExpr]),
   PrimMapAssoc(&'a [TypedExpr]),
   GenMapAssoc(&'a [TypedExpr]),
   PrimMapDissoc(&'a [TypedExpr]),
   GenMapDissoc(&'a [TypedExpr]),
+  PrimMapMerge(&'a [TypedExpr]),
+  GenMapMerge(&'a [TypedExpr]),
   PrimSetInclude(&'a [TypedExpr]),
   GenSetInclude(&'a [TypedExpr]),
   PrimSetExclude(&'a [TypedExpr]),
@@ -49,10 +52,13 @@ impl<'a> LinearUpdateOp<'a> {
   fn operands(&self) -> &'a [TypedExpr] {
     match self {
       Self::ListAppend(v) => std::slice::from_ref(v),
-      Self::PrimMapAssoc(xs)
+      Self::ListAssoc(xs)
+      | Self::PrimMapAssoc(xs)
       | Self::GenMapAssoc(xs)
       | Self::PrimMapDissoc(xs)
       | Self::GenMapDissoc(xs)
+      | Self::PrimMapMerge(xs)
+      | Self::GenMapMerge(xs)
       | Self::PrimSetInclude(xs)
       | Self::GenSetInclude(xs)
       | Self::PrimSetExclude(xs)
@@ -290,6 +296,18 @@ pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, k
       },
       LinearCollKind::List,
     ) if args.len() == 2 && is_local_param(&args[0], param) => Some(LinearUpdateOp::ListAppend(&args[1])),
+    (TypedExprKind::CallMethod { receiver, method, args }, LinearCollKind::List)
+      if is_local_param(receiver, param) && method.as_ref() == "assoc" && args.len() == 2 =>
+    {
+      Some(LinearUpdateOp::ListAssoc(args))
+    }
+    (
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeListAssoc,
+        args,
+      },
+      LinearCollKind::List,
+    ) if args.len() == 3 && is_local_param(&args[0], param) => Some(LinearUpdateOp::ListAssoc(&args[1..])),
     (TypedExprKind::CallMethod { receiver, method, args }, LinearCollKind::PrimMap | LinearCollKind::GenMap)
       if is_local_param(receiver, param) && method.as_ref() == "assoc" && args.len() >= 2 && args.len().is_multiple_of(2) =>
     {
@@ -338,6 +356,31 @@ pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, k
         LinearUpdateOp::PrimMapDissoc(ks)
       } else {
         LinearUpdateOp::GenMapDissoc(ks)
+      })
+    }
+    (TypedExprKind::CallMethod { receiver, method, args }, LinearCollKind::PrimMap | LinearCollKind::GenMap)
+      if is_local_param(receiver, param) && method.as_ref() == "merge" && !args.is_empty() =>
+    {
+      let all_prim = kind == LinearCollKind::PrimMap && args.iter().all(|m| classify_coll_type(&m.ty) == Some(LinearCollKind::PrimMap));
+      Some(if all_prim {
+        LinearUpdateOp::PrimMapMerge(args)
+      } else {
+        LinearUpdateOp::GenMapMerge(args)
+      })
+    }
+    (
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeMerge,
+        args,
+      },
+      LinearCollKind::PrimMap | LinearCollKind::GenMap,
+    ) if args.len() == 2 && is_local_param(&args[0], param) => {
+      let others = &args[1..];
+      let all_prim = kind == LinearCollKind::PrimMap && classify_coll_type(&args[1].ty) == Some(LinearCollKind::PrimMap);
+      Some(if all_prim {
+        LinearUpdateOp::PrimMapMerge(others)
+      } else {
+        LinearUpdateOp::GenMapMerge(others)
       })
     }
     (TypedExprKind::CallMethod { receiver, method, args }, LinearCollKind::PrimSet | LinearCollKind::GenSet)
@@ -523,6 +566,12 @@ pub(super) fn emit_linear_recur(
       own: String,
       val_tmp: String,
     },
+    ListAssoc {
+      lhs: String,
+      own: String,
+      idx_tmp: String,
+      val_tmp: String,
+    },
     PrimMapAssoc {
       lhs: String,
       own: String,
@@ -542,6 +591,16 @@ pub(super) fn emit_linear_recur(
       lhs: String,
       own: String,
       k_tmps: Vec<String>,
+    },
+    PrimMapMerge {
+      lhs: String,
+      own: String,
+      m_tmps: Vec<String>,
+    },
+    GenMapMerge {
+      lhs: String,
+      own: String,
+      m_tmps: Vec<String>,
     },
     PrimSetInclude {
       lhs: String,
@@ -587,6 +646,20 @@ pub(super) fn emit_linear_recur(
                 lhs: lhs_name.clone(),
                 own: slot.own_flag_ident.clone(),
                 val_tmp: v_tmp,
+              });
+            }
+            LinearUpdateOp::ListAssoc(iv) => {
+              let idx_js = emit_expr(&iv[0], ctx);
+              let val_js = emit_expr(&iv[1], ctx);
+              let idx_tmp = ctx.fresh_tmp("li");
+              let val_tmp = ctx.fresh_tmp("lv");
+              let _ = writeln!(out, "{pad}const {idx_tmp} = {idx_js};");
+              let _ = writeln!(out, "{pad}const {val_tmp} = {val_js};");
+              plans.push(PlannedSlot::ListAssoc {
+                lhs: lhs_name.clone(),
+                own: slot.own_flag_ident.clone(),
+                idx_tmp,
+                val_tmp,
               });
             }
             LinearUpdateOp::PrimMapAssoc(kvs) => {
@@ -646,6 +719,34 @@ pub(super) fn emit_linear_recur(
                 lhs: lhs_name.clone(),
                 own: slot.own_flag_ident.clone(),
                 k_tmps,
+              });
+            }
+            LinearUpdateOp::PrimMapMerge(ms) => {
+              let mut m_tmps = Vec::with_capacity(ms.len());
+              for m in ms {
+                let m_js = emit_expr(m, ctx);
+                let tmp = ctx.fresh_tmp("mm");
+                let _ = writeln!(out, "{pad}const {tmp} = {m_js};");
+                m_tmps.push(tmp);
+              }
+              plans.push(PlannedSlot::PrimMapMerge {
+                lhs: lhs_name.clone(),
+                own: slot.own_flag_ident.clone(),
+                m_tmps,
+              });
+            }
+            LinearUpdateOp::GenMapMerge(ms) => {
+              let mut m_tmps = Vec::with_capacity(ms.len());
+              for m in ms {
+                let m_js = emit_expr(m, ctx);
+                let tmp = ctx.fresh_tmp("mm");
+                let _ = writeln!(out, "{pad}const {tmp} = {m_js};");
+                m_tmps.push(tmp);
+              }
+              plans.push(PlannedSlot::GenMapMerge {
+                lhs: lhs_name.clone(),
+                own: slot.own_flag_ident.clone(),
+                m_tmps,
               });
             }
             LinearUpdateOp::PrimSetInclude(xs) => {
@@ -746,6 +847,15 @@ pub(super) fn emit_linear_recur(
         let _ = writeln!(out, "{pad}if (!{own}) {{ {lhs} = {lhs}.slice(); {own} = true; }}");
         let _ = writeln!(out, "{pad}{lhs}.push({val_tmp});");
       }
+      PlannedSlot::ListAssoc {
+        lhs,
+        own,
+        idx_tmp,
+        val_tmp,
+      } => {
+        let _ = writeln!(out, "{pad}{lhs} = $listAssocCow({lhs}, {own}, {idx_tmp}, {val_tmp});");
+        let _ = writeln!(out, "{pad}{own} = true;");
+      }
       PlannedSlot::PrimMapAssoc { lhs, own, kv_tmps } => {
         let _ = writeln!(out, "{pad}if (!{own}) {{ {lhs} = new Map({lhs}); {own} = true; }}");
         for (k, v) in kv_tmps {
@@ -764,6 +874,14 @@ pub(super) fn emit_linear_recur(
       }
       PlannedSlot::GenMapDissoc { lhs, own, k_tmps } => {
         let _ = writeln!(out, "{pad}{lhs} = $mapDissocCow({lhs}, {own}, {});", k_tmps.join(", "));
+        let _ = writeln!(out, "{pad}{own} = true;");
+      }
+      PlannedSlot::PrimMapMerge { lhs, own, m_tmps } => {
+        let _ = writeln!(out, "{pad}{lhs} = $mapMergePrimCow({lhs}, {own}, {});", m_tmps.join(", "));
+        let _ = writeln!(out, "{pad}{own} = true;");
+      }
+      PlannedSlot::GenMapMerge { lhs, own, m_tmps } => {
+        let _ = writeln!(out, "{pad}{lhs} = $mapMergeCow({lhs}, {own}, {});", m_tmps.join(", "));
         let _ = writeln!(out, "{pad}{own} = true;");
       }
       PlannedSlot::PrimSetInclude { lhs, own, x_tmps } => {

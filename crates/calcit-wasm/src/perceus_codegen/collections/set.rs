@@ -44,7 +44,7 @@ impl<'a> FnCodegen<'a> {
     };
     let desc_id = if is_heap { DESC_SET_HEAP } else { DESC_SET_SCALAR };
     let cap = elements.len() as i32;
-    let total_bytes = (16 + cap * 8).max(MIN_ALLOC_BYTES);
+    let total_bytes = collection_hashed_total_bytes(cap, 3);
     let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
 
@@ -62,6 +62,13 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalGet(ptr));
     self.emit(Instruction::I32Const(cap));
     self.emit(Instruction::I32Store(mem_i32(12)));
+
+    if cap > HASH_INDEX_THRESHOLD {
+      self.emit(Instruction::LocalGet(ptr));
+      self.emit(Instruction::I32Const(cap));
+      self.emit(Instruction::I32Const(3));
+      self.emit(Instruction::Call(FN_HASHED_COLL_INIT_TRAILER));
+    }
 
     for (elem_tmp, v_ty) in evaluated {
       self.emit_set_find_index_with_depth(ptr, elem_tmp, elem_acc.as_ref(), 0)?;

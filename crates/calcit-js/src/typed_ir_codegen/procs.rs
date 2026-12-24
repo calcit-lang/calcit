@@ -776,7 +776,7 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
       if !check_arity(2, ctx) {
         return "undefined".to_owned();
       }
-      format!("$numberRem({}, {})", emitted[0], emitted[1])
+      super::fast_paths::emit_number_rem_expr(&args[0], &args[1], &emitted[0], &emitted[1])
     }
     NativeNumberFract => check_unary(proc, &emitted, ctx, |a| format!("$fract({a})")),
     NativeNumberFormat => check_binary(proc, &emitted, ctx, |a, n| format!("$numberFormat({a}, {n})")),

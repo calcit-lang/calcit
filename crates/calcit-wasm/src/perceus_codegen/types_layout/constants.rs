@@ -21,6 +21,23 @@ pub(crate) const DYN_TAG_HEAD_ADDR: i32 = 648;
 pub(crate) const DYN_TAG_COUNT_ADDR: i32 = 652;
 pub(crate) const HEAP_BASE: i32 = 1024;
 pub(crate) const MIN_ALLOC_BYTES: i32 = 16;
+pub(crate) const HASH_INDEX_THRESHOLD: i32 = 16;
+pub(crate) const HASH_INDEX_COOKIE_XOR: i32 = 0x4849_4458;
+
+pub(crate) fn collection_hash_nbuckets(cap: i32) -> i32 {
+  debug_assert!(cap > HASH_INDEX_THRESHOLD);
+  (((cap as u32) << 1).next_power_of_two()) as i32
+}
+
+pub(crate) fn collection_hashed_total_bytes(cap: i32, stride_shift: u32) -> i32 {
+  let entries_bytes = (16 + (cap << stride_shift)).max(MIN_ALLOC_BYTES);
+  if cap <= HASH_INDEX_THRESHOLD {
+    entries_bytes
+  } else {
+    let nbuckets = collection_hash_nbuckets(cap);
+    entries_bytes + 8 + (nbuckets << 2)
+  }
+}
 
 pub(crate) fn compute_header_size_tag(total_bytes: i32) -> i32 {
   if total_bytes < FREE_LIST_MAX_BYTES {
@@ -107,7 +124,10 @@ pub(crate) const FN_SIN_F64: u32 = 28;
 pub(in crate::perceus_codegen) const BUFFER_UTF8_ERROR: &[u8] = b"invalid UTF-8 bytes";
 pub(crate) const FN_COS_F64: u32 = 29;
 pub(crate) const FN_LIST_BOUNDS_TRAP: u32 = 30;
-pub(crate) const RUNTIME_FN_COUNT: u32 = 31;
+pub(crate) const FN_HASHED_COLL_BYTES: u32 = 31;
+pub(crate) const FN_HASHED_COLL_INIT_TRAILER: u32 = 32;
+pub(crate) const FN_HASHED_COLL_TRAILER: u32 = 33;
+pub(crate) const RUNTIME_FN_COUNT: u32 = 34;
 
 pub(crate) fn mem_u8(offset: u64) -> MemArg {
   MemArg {

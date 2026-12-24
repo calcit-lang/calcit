@@ -323,6 +323,21 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::LocalGet(out_len));
       self.emit(Instruction::I32Store(mem_i32(8)));
 
+      if is_set {
+        let trailer_tmp = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalGet(xs_tmp));
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::Call(FN_HASHED_COLL_TRAILER));
+        self.emit(Instruction::LocalTee(trailer_tmp));
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        self.emit(Instruction::LocalGet(trailer_tmp));
+        self.emit(Instruction::I32Const(0));
+        self.emit(Instruction::I32Store(mem_i32(0)));
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+      }
+
       self.emit_rc_drop(fn_tmp);
 
       self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
@@ -335,11 +350,17 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::Else);
     {
       let total_bytes = self.alloc_local(ValType::I32);
-      self.emit(Instruction::LocalGet(len_tmp));
-      self.emit(Instruction::I32Const(3));
-      self.emit(Instruction::I32Shl);
-      self.emit(Instruction::I32Const(16));
-      self.emit(Instruction::I32Add);
+      if is_set {
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::Call(FN_HASHED_COLL_BYTES));
+      } else {
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Const(16));
+        self.emit(Instruction::I32Add);
+      }
       self.emit(Instruction::LocalTee(total_bytes));
 
       let dst_tmp = self.alloc_local(ValType::I32);
@@ -365,6 +386,13 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::LocalGet(dst_tmp));
       self.emit(Instruction::LocalGet(len_tmp));
       self.emit(Instruction::I32Store(mem_i32(12)));
+
+      if is_set {
+        self.emit(Instruction::LocalGet(dst_tmp));
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::Call(FN_HASHED_COLL_INIT_TRAILER));
+      }
 
       let i_tmp = self.alloc_local(ValType::I32);
       let out_len = self.alloc_local(ValType::I32);

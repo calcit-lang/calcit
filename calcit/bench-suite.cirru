@@ -148,6 +148,50 @@
               assert= 55 $ fib-recursive 10
               assert= 6765 $ fib-recursive 20
             :tags $ #{} :bench :unit
+        'large-map-shared-fork $ %{} 'CodeEntry
+          :code $ quote $ defn large-map-shared-fork (n)
+            let
+                init-map $ {}
+                m0 $ loop
+                    i 0
+                    acc init-map
+                  if (>= i n) acc $ recur (+ i 1)
+                    .assoc acc (str |item- i) (* i 10)
+                m1 $ .assoc (.dissoc m0 |item-5 |item-42) |item-5 7777 |item-extra 8888
+              +
+                .unwrap-or (.get m0 |item-5) -1
+                .unwrap-or (.get m0 |item-42) -1
+                .unwrap-or (.get m1 |item-5) -1
+                .unwrap-or (.get m1 |item-42) -100
+                .unwrap-or (.get m1 |item-extra) -1
+                .len m0
+                .len m1
+          :schema $ quote $ Fn Number (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |shared-persistence)
+            :code $ quote $ assert= 17195 (large-map-shared-fork 80)
+            :tags $ #{} :bench :unit
+        'large-set-ops $ %{} 'CodeEntry
+          :code $ quote $ defn large-set-ops (n)
+            let
+                init-set $ #{}
+                s0 $ loop
+                    i 0
+                    acc init-set
+                  if (>= i n) acc $ recur (+ i 1)
+                    .include acc $ str |el- i
+                s1 $ .include (.exclude s0 |el-3 |el-55) |el-3 |el-extra
+                inter $ .intersection s0 s1
+                diff $ .difference s0 s1
+              +
+                if (.includes? s0 |el-55) 1000 0
+                if (.includes? s1 |el-55) 2000 0
+                if (.includes? s1 |el-extra) 400 0
+                .len inter
+                * (.len diff) 10
+          :schema $ quote $ Fn Number (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |hash-set-persistence)
+            :code $ quote $ assert= 1489 (large-set-ops 80)
+            :tags $ #{} :bench :unit
         'list-pipeline $ %{} 'CodeEntry
           :code $ quote $ defn list-pipeline (n)
             let
@@ -197,6 +241,31 @@
             :code $ quote $ do
               assert= 500500 $ map-aggregate 1000
             :tags $ #{} :bench :unit
+        'map-large $ %{} 'CodeEntry
+          :code $ quote $ defn map-large (n buckets)
+            let
+                init-map $ {}
+                table $ loop
+                    i 0
+                    acc init-map
+                  if (>= i n) acc $ let
+                      k $ .rem (* i 4099) buckets
+                      prev $ .unwrap-or (.get acc k) 0
+                      next-val $ .rem (+ prev i 1) 1000000007
+                    recur (+ i 1) (.assoc acc k next-val)
+              loop
+                  k 0
+                  total 0
+                if (>= k buckets) total $ recur (+ k 1)
+                  .rem
+                    + total $ .unwrap-or (.get table k) 0
+                    , 1000000007
+          :schema $ quote $ Fn Number Number (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |large-buckets)
+            :code $ quote $ do
+              assert= 180300 $ map-large 600 128
+              assert= 500500 $ map-large 1000 512
+            :tags $ #{} :bench :unit
         'measure-one $ %{} 'CodeEntry
           :code $ quote $ defn measure-one (name expected work)
             let
@@ -225,6 +294,37 @@
             Fn $ -> Number
             -> Unit
             :features :io
+        'patch-and-merge-loop $ %{} 'CodeEntry
+          :code $ quote $ defn patch-and-merge-loop (base-xs base-m)
+            let
+                patched $ loop
+                    i 0
+                    xs base-xs
+                  if
+                    >= i $ .len xs
+                    , xs $ recur (+ i 1)
+                      .assoc xs i $ * (+ i 1) 100
+                merged $ loop
+                    i 0
+                    m base-m
+                  if (>= i 4) m $ recur (+ i 1)
+                    .merge m $ {} $ i (+ i 10)
+              +
+                .unwrap-or (.get patched 0) 0
+                .unwrap-or (.get patched 2) 0
+                .unwrap-or (.get merged 0) 0
+                .unwrap-or (.get merged 3) 0
+          :schema $ quote $ Fn (List Number) (Map Number Number) (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |cow-caller-immutability)
+            :code $ quote $ let
+                orig-xs $ [] 1 2 3
+                orig-m $ {} $ 0 999
+                res $ patch-and-merge-loop orig-xs orig-m
+              assert= ([] 1 2 3) orig-xs
+              assert= (Some 999) (.get orig-m 0)
+              assert= None $ .get orig-m 3
+              assert= 423 res
+            :tags $ #{} :bench :unit
         'reload! $ %{} 'CodeEntry
           :code $ quote $ defn reload! () &unit
           :schema $ quote $ Fn (-> Unit)
