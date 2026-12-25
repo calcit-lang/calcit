@@ -223,7 +223,8 @@ fn emits_and_executes_let_if_recur_and_refs() {
 
   assert!(js.contains("export function sum_to(n, acc)"));
   assert!(js.contains("while (true)"));
-  assert!(js.contains("[n, acc] = [next_n, next_acc];"));
+  assert!(!js.contains("[n, acc] ="), "recur should avoid array destructuring:\n{js}");
+  assert!(js.contains("= next_n;") && js.contains("= next_acc;"));
   assert!(js.contains("continue;"));
   assert!(js.contains("$resetRef("));
 
@@ -3319,11 +3320,15 @@ fn emits_monomorphic_struct_field_reads_and_updates_matching_native_semantics() 
   );
   let js = emit_typed_program_to_js(&ir).expect("emit struct-optimized typed JS");
 
-  // Single-field update on local emits monomorphic `Object.freeze({ __struct: ..., x: ..., y: (p).y, z: (p).z })`.
+  // Single-field update on local emits monomorphic `({ __struct: ..., x: ..., y: (p).y, z: (p).z })` without `Object.freeze`.
   let bump_x_js = extract_js_function_block(&js, "export function bump_x(");
   assert!(
-    bump_x_js.contains("Object.freeze({ __struct: \"demo.structopt/Point\","),
+    bump_x_js.contains("({ __struct: \"demo.structopt/Point\","),
     "expected monomorphic struct literal in bump_x:\n{bump_x_js}"
+  );
+  assert!(
+    !bump_x_js.contains("Object.freeze("),
+    "unexpected Object.freeze on runtime struct literal in bump_x:\n{bump_x_js}"
   );
   assert!(
     !bump_x_js.contains("$cloneStruct(") && !bump_x_js.contains("$structAssoc(") && !bump_x_js.contains("$structGet("),
@@ -3333,7 +3338,7 @@ fn emits_monomorphic_struct_field_reads_and_updates_matching_native_semantics() 
   // Ordered multi-field update on local emits monomorphic literal.
   let bump_ordered_js = extract_js_function_block(&js, "export function bump_ordered(");
   assert!(
-    bump_ordered_js.contains("Object.freeze({ __struct: \"demo.structopt/Point\","),
+    bump_ordered_js.contains("({ __struct: \"demo.structopt/Point\","),
     "expected monomorphic struct literal in bump_ordered:\n{bump_ordered_js}"
   );
   assert!(
@@ -3344,7 +3349,7 @@ fn emits_monomorphic_struct_field_reads_and_updates_matching_native_semantics() 
   // Out-of-order multi-field update preserves exact left-to-right evaluation order via inline spread.
   let bump_reordered_js = extract_js_function_block(&js, "export function bump_reordered$bang(");
   assert!(
-    bump_reordered_js.contains("Object.freeze({ ...p, z: next_seq$bang(), x: next_seq$bang() })"),
+    bump_reordered_js.contains("({ ...p, z: next_seq$bang(), x: next_seq$bang() })"),
     "expected order-preserving inline spread in bump_reordered!:\n{bump_reordered_js}"
   );
   assert!(
@@ -3355,7 +3360,7 @@ fn emits_monomorphic_struct_field_reads_and_updates_matching_native_semantics() 
   // Non-local expression target evaluates target once via inline spread without `$cloneStruct`.
   let bump_expr_js = extract_js_function_block(&js, "export function bump_expr_target(");
   assert!(
-    bump_expr_js.contains("Object.freeze({ ...(make_point(1, 2, 3)), x: dx })"),
+    bump_expr_js.contains("({ ...(make_point(1, 2, 3)), x: dx })"),
     "expected single-eval inline spread in bump_expr_target:\n{bump_expr_js}"
   );
   assert!(
@@ -4447,5 +4452,103 @@ console.log(JSON.stringify({
       stdout,
       r#"{"origList":[1,2,3],"patched":[10,20,30],"origMap0":99,"origMapSize":1,"mergedEntries":[[0,0],[1,2],[2,4],[3,1]]}"#
     );
+  }
+}
+
+#[test]
+fn tail_loop_iife_inlines_without_closure_and_preserves_shadowing_and_struct_immutability() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hotloop/main!) (:mode :js) (:reload-fn 'demo.hotloop/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.hotloop
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'shadow-sum $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn shadow-sum (n)
+              loop ((n n) (acc 0))
+                if (<= n 0) acc
+                  recur (- n 1) (+ acc n)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'step-points $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn step-points (start steps)
+              loop ((i 0) (p start))
+                if (>= i steps) p
+                  recur (+ i 1) (assoc (assoc p :x (+ (:x p) 2)) :y (+ (:y p) 3))
+          :examples $ []
+          :schema $ quote $ Fn Point Number (-> Point)
+        'nested-grid-sum $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn nested-grid-sum (rows cols)
+              loop ((r 0) (total 0))
+                if (>= r rows) total
+                  let
+                      row-sum $ loop ((c 0) (acc 0))
+                        if (>= c cols) acc
+                          recur (+ c 1) (+ acc (* (+ r 1) (+ c 1)))
+                    recur (+ r 1) (+ total row-sum)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn main! ()
+              let
+                  p0 $ Point :x 10 :y 20
+                  p1 $ step-points p0 5
+                + (shadow-sum 10) (:x p0) (:y p0) (:x p1) (:y p1) (nested-grid-sum 3 4)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hotloop
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.hotloop",
+    &["Point", "shadow-sum", "step-points", "nested-grid-sum", "main!"],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit hotloop typed JS");
+
+  let shadow_fn = extract_js_function_block(&js, "export function shadow_sum(");
+  assert!(
+    shadow_fn.contains("while (true)") && !shadow_fn.contains("=>") && !shadow_fn.contains("function("),
+    "tail-position `loop` in shadow_sum must inline directly into `while (true)` without an IIFE closure:\n{shadow_fn}"
+  );
+  assert!(
+    !shadow_fn.contains("] = ["),
+    "multi-param `recur` must use scalar temporary locals rather than temporary array destructuring:\n{shadow_fn}"
+  );
+
+  let step_fn = extract_js_function_block(&js, "export function step_points(");
+  assert!(
+    step_fn.contains("while (true)") && !step_fn.contains("Object.freeze("),
+    "struct field update inside tail `loop` must avoid `Object.freeze` per iteration:\n{step_fn}"
+  );
+
+  let driver = r#"
+const p0 = { __struct: Point, x: 10, y: 20 };
+const p1 = step_points(p0, 5);
+console.log(JSON.stringify({
+  shadow: shadow_sum(10),
+  p0x: p0.x,
+  p0y: p0.y,
+  p1x: p1.x,
+  p1y: p1.y,
+  grid: nested_grid_sum(3, 4),
+  total: main$bang(),
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(stdout, r#"{"shadow":55,"p0x":10,"p0y":20,"p1x":20,"p1y":35,"grid":60,"total":200}"#);
   }
 }

@@ -934,9 +934,12 @@ impl<'a> CompileEnv<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct ReuseSlot {
-  reuse_ptr_local: u32,
-  src_local: u32,
+pub(super) struct ReuseSlot {
+  pub(super) reuse_ptr_local: u32,
+  pub(super) src_local: u32,
+  pub(super) src_total_bytes: Option<i32>,
+  pub(super) src_kind_and_size: Option<i32>,
+  pub(super) src_has_heap_children: Option<bool>,
 }
 
 pub(crate) type PerceusWasmCtx<'a> = FnCodegen<'a>;
@@ -964,6 +967,7 @@ pub(crate) struct FnCodegen<'a> {
   local_eff_types: LocalEffTypeMap,
   native_local_scopes: HashMap<PerceusLocal, Vec<Option<(u32, NativeNumericKind)>>>,
   recur_native_params: Vec<Option<(u32, NativeNumericKind)>>,
+  pub(super) promote_number_lets_to_i64: bool,
   reuse_slots: HashMap<ReuseToken, ReuseSlot>,
   instrs: Vec<Instruction<'static>>,
   pub(crate) block_depth: u32,
@@ -1016,6 +1020,7 @@ impl<'a> FnCodegen<'a> {
       local_eff_types,
       native_local_scopes,
       recur_native_params,
+      promote_number_lets_to_i64: false,
       reuse_slots: HashMap::new(),
       instrs: Vec::new(),
       block_depth: 0,
@@ -1033,7 +1038,12 @@ impl<'a> FnCodegen<'a> {
     idx
   }
 
-  fn bind_local_typed(&mut self, local: PerceusLocal, ty: ValType, eff_ty: Arc<CalcitTypeAnnotation>) -> u32 {
+  pub(in crate::perceus_codegen) fn bind_local_typed(
+    &mut self,
+    local: PerceusLocal,
+    ty: ValType,
+    eff_ty: Arc<CalcitTypeAnnotation>,
+  ) -> u32 {
     let idx = self.alloc_local(ty);
     self.local_scopes.entry(local.clone()).or_default().push(idx);
     self.local_eff_types.entry(local.clone()).or_default().push(eff_ty);
@@ -1049,7 +1059,7 @@ impl<'a> FnCodegen<'a> {
     idx
   }
 
-  fn unbind_local(&mut self, local: &PerceusLocal) {
+  pub(in crate::perceus_codegen) fn unbind_local(&mut self, local: &PerceusLocal) {
     if let Some(stack) = self.local_scopes.get_mut(local) {
       stack.pop();
     }
@@ -1059,6 +1069,10 @@ impl<'a> FnCodegen<'a> {
     if let Some(stack) = self.native_local_scopes.get_mut(local) {
       stack.pop();
     }
+  }
+
+  pub(in crate::perceus_codegen) fn lookup_local_eff_type(&self, local: &PerceusLocal) -> Option<Arc<CalcitTypeAnnotation>> {
+    self.local_eff_types.get(local).and_then(|stack| stack.last().cloned())
   }
 
   fn lookup_native_local(&self, local: &PerceusLocal) -> Option<(u32, NativeNumericKind)> {
@@ -1123,7 +1137,7 @@ impl<'a> FnCodegen<'a> {
     self.instrs.push(instr);
   }
 
-  fn emit_sequence(&mut self, exprs: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+  pub(in crate::perceus_codegen) fn emit_sequence(&mut self, exprs: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
     if exprs.is_empty() {
       self.emit(Instruction::I32Const(0));
       return Ok(());
@@ -1197,14 +1211,95 @@ fn compile_perceus_fn(
   let mut cg = FnCodegen::new(owner, perceus_fn, false, env, type_sec, sig_cache);
   let has_recur = perceus_fn.body.iter().any(expr_contains_recur);
   if has_recur {
-    cg.init_recur_native_params(&perceus_fn.params);
     let ret_ty = wasm_val_type(perceus_fn.return_ty.as_ref());
-    cg.emit(Instruction::Loop(BlockType::Result(ret_ty)));
-    cg.block_depth += 1;
-    cg.recur_loop_depth = Some(cg.block_depth);
-    cg.emit_sequence(&perceus_fn.body)?;
-    cg.emit(Instruction::End);
-    cg.block_depth -= 1;
+    if let Some(num_param_indices) = numeric::analyze_bounded_i64_recur_fn(perceus_fn) {
+      let i32_tmp = cg.alloc_local(ValType::I32);
+      let mut fast_i64_locals: Vec<(usize, u32)> = Vec::with_capacity(num_param_indices.len());
+      for &k in &num_param_indices {
+        fast_i64_locals.push((k, cg.alloc_local(ValType::I64)));
+      }
+      for (pos, &(k, fast_local)) in fast_i64_locals.iter().enumerate() {
+        let f64_idx = cg.param_base + (k as u32);
+        cg.emit(Instruction::LocalGet(f64_idx));
+        cg.emit(Instruction::I32TruncSatF64S);
+        cg.emit(Instruction::LocalTee(i32_tmp));
+        cg.emit(Instruction::I64ExtendI32S);
+        cg.emit(Instruction::LocalSet(fast_local));
+
+        cg.emit(Instruction::LocalGet(i32_tmp));
+        cg.emit(Instruction::F64ConvertI32S);
+        cg.emit(Instruction::LocalGet(f64_idx));
+        cg.emit(Instruction::F64Eq);
+
+        cg.emit(Instruction::LocalGet(i32_tmp));
+        cg.emit(Instruction::I32Const(33_554_431));
+        cg.emit(Instruction::I32Add);
+        cg.emit(Instruction::I32Const(67_108_862));
+        cg.emit(Instruction::I32LeU);
+        cg.emit(Instruction::I32And);
+
+        cg.emit(Instruction::LocalGet(f64_idx));
+        cg.emit(Instruction::I64ReinterpretF64);
+        cg.emit(Instruction::I64Const(i64::MIN));
+        cg.emit(Instruction::I64Ne);
+        cg.emit(Instruction::I32And);
+
+        if pos > 0 {
+          cg.emit(Instruction::I32And);
+        }
+      }
+
+      cg.emit(Instruction::If(BlockType::Result(ret_ty)));
+      cg.block_depth += 1;
+      {
+        cg.init_recur_native_params(&perceus_fn.params);
+        cg.promote_number_lets_to_i64 = true;
+        for &(k, fast_local) in &fast_i64_locals {
+          cg.recur_native_params[k] = Some((fast_local, NativeNumericKind::I64S));
+          if let Some(stack) = cg.native_local_scopes.get_mut(&perceus_fn.params[k].local())
+            && let Some(slot) = stack.last_mut()
+          {
+            *slot = Some((fast_local, NativeNumericKind::I64S));
+          }
+        }
+        cg.emit(Instruction::Loop(BlockType::Result(ret_ty)));
+        cg.block_depth += 1;
+        cg.recur_loop_depth = Some(cg.block_depth);
+        cg.emit_sequence(&perceus_fn.body)?;
+        cg.emit(Instruction::End);
+        cg.block_depth -= 1;
+
+        cg.promote_number_lets_to_i64 = false;
+        cg.recur_native_params.fill(None);
+        for param in &perceus_fn.params {
+          if let Some(stack) = cg.native_local_scopes.get_mut(&param.local())
+            && let Some(slot) = stack.last_mut()
+          {
+            *slot = None;
+          }
+        }
+      }
+      cg.emit(Instruction::Else);
+      {
+        cg.init_recur_native_params(&perceus_fn.params);
+        cg.emit(Instruction::Loop(BlockType::Result(ret_ty)));
+        cg.block_depth += 1;
+        cg.recur_loop_depth = Some(cg.block_depth);
+        cg.emit_sequence(&perceus_fn.body)?;
+        cg.emit(Instruction::End);
+        cg.block_depth -= 1;
+      }
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+    } else {
+      cg.init_recur_native_params(&perceus_fn.params);
+      cg.emit(Instruction::Loop(BlockType::Result(ret_ty)));
+      cg.block_depth += 1;
+      cg.recur_loop_depth = Some(cg.block_depth);
+      cg.emit_sequence(&perceus_fn.body)?;
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+    }
   } else {
     cg.emit_sequence(&perceus_fn.body)?;
   }
@@ -1305,7 +1400,7 @@ fn compile_lambda_fn(
   Ok(cg.finish())
 }
 
-fn expr_contains_recur(expr: &PerceusExpr) -> bool {
+pub(in crate::perceus_codegen) fn expr_contains_recur(expr: &PerceusExpr) -> bool {
   match &expr.kind {
     PerceusExprKind::Recur(_) => true,
     PerceusExprKind::Dup { body, .. } | PerceusExprKind::Drop { body, .. } | PerceusExprKind::DropReuse { body, .. } => {

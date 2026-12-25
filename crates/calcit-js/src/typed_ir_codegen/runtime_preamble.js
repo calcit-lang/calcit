@@ -1,8 +1,8 @@
 // Calcit Typed Core IR — minimal static-core JS runtime preamble
 const $none = Object.freeze({ __enum: "calcit.core/Option", tag: "none", fields: [] });
-const $some = (v) => Object.freeze({ __enum: "calcit.core/Option", tag: "some", fields: [v] });
-const $ok = (v) => Object.freeze({ __enum: "calcit.core/Result", tag: "ok", fields: [v] });
-const $err = (e) => Object.freeze({ __enum: "calcit.core/Result", tag: "err", fields: [e] });
+const $some = (v) => ({ __enum: "calcit.core/Option", tag: "some", fields: [v] });
+const $ok = (v) => ({ __enum: "calcit.core/Result", tag: "ok", fields: [v] });
+const $err = (e) => ({ __enum: "calcit.core/Result", tag: "err", fields: [e] });
 const $sym = (s) => Object.freeze({ __kind: "symbol", value: String(s) });
 const $CIRRU_QUOTES = (globalThis[Symbol.for("calcit.typed_ir.cirru_quotes")] ??= new WeakSet());
 const $CIRRU_QUOTE_SYM = Symbol.for("calcit.typed_ir.cirru_quote");
@@ -47,14 +47,14 @@ function $regStructDef(def) {
 }
 function $withStructDef(obj, def) {
   Object.defineProperty(obj, $STRUCT_DEF_SYM, { value: def, enumerable: false });
-  return Object.freeze(obj);
+  return obj;
 }
 function $cloneStruct(base, patch) {
   const next = { ...base, ...patch };
   if (base && base[$STRUCT_DEF_SYM]) {
     Object.defineProperty(next, $STRUCT_DEF_SYM, { value: base[$STRUCT_DEF_SYM], enumerable: false });
   }
-  return Object.freeze(next);
+  return next;
 }
 function $makeImplDef(name, origin, fields, cmpKey, methodsObj) {
   const out = {};

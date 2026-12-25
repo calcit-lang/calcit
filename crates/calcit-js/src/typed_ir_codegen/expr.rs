@@ -168,6 +168,75 @@ pub(super) fn emit_stmt_return(
       );
       let _ = writeln!(out, "{pad}}}");
     }
+    TypedExprKind::CallDynamic { callee, args }
+      if matches!(
+        &callee.kind,
+        TypedExprKind::Lambda(f)
+          if !f.is_async
+            && f.rest_param.is_none()
+            && f.params.len() == args.len()
+            && body_has_recur(&f.body)
+      ) =>
+    {
+      let TypedExprKind::Lambda(f) = &callee.kind else {
+        unreachable!();
+      };
+      let emitted_inits: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+      let prev_scope = ctx.in_scope.clone();
+      let prev_renames = ctx.local_renames.clone();
+      let prev_recur = ctx.recur_params.take();
+
+      let _ = writeln!(out, "{pad}{{");
+      let inner_pad = " ".repeat(indent + 2);
+      let mut inner_bound = bound.clone();
+      let mut seen_params = HashSet::with_capacity(f.params.len());
+      let mut fixed_params = Vec::with_capacity(f.params.len());
+
+      for (param, init_js) in f.params.iter().zip(emitted_inits) {
+        let bind_name = if param.sym.as_ref() == "_" {
+          ctx.fresh_tmp("discard")
+        } else {
+          let raw_name = mangle_local(param);
+          let top_level_collision = ctx
+            .program
+            .modules
+            .get(&ctx.current_ns)
+            .is_some_and(|m| m.defs.keys().any(|d| mangle_ident(d) == raw_name));
+          if inner_bound.contains(&raw_name)
+            || ctx.in_scope.contains(&raw_name)
+            || top_level_collision
+            || !seen_params.insert(raw_name.clone())
+          {
+            let fresh = ctx.fresh_tmp(&raw_name);
+            ctx.local_renames.insert((param.sym.clone(), param.idx), fresh.clone());
+            fresh
+          } else {
+            ctx.local_renames.remove(&(param.sym.clone(), param.idx));
+            raw_name
+          }
+        };
+        let _ = writeln!(out, "{inner_pad}let {bind_name} = {init_js};");
+        inner_bound.insert(bind_name.clone());
+        ctx.in_scope.insert(bind_name.clone());
+        fixed_params.push((bind_name, super::defs::is_core_option_param_type(&param.ty)));
+      }
+
+      let linear_slots = super::linear_loop::analyze_linear_loop_params(f, ctx);
+      ctx.recur_params = Some(super::RecurTarget {
+        fixed_params,
+        rest_param: None,
+        linear_slots: linear_slots.clone(),
+      });
+      super::linear_loop::emit_own_flag_decls(&linear_slots, indent + 2, out);
+      let _ = writeln!(out, "{inner_pad}while (true) {{");
+      emit_body_return(&f.body, indent + 4, &mut inner_bound, ctx, out);
+      let _ = writeln!(out, "{inner_pad}}}");
+      let _ = writeln!(out, "{pad}}}");
+
+      ctx.in_scope = prev_scope;
+      ctx.local_renames = prev_renames;
+      ctx.recur_params = prev_recur;
+    }
     TypedExprKind::Recur(args) => {
       let Some(target) = ctx.recur_params.clone() else {
         ctx.push_error("`recur` encountered outside of a tail-recursive function body");
@@ -213,7 +282,15 @@ pub(super) fn emit_stmt_return(
         let _ = writeln!(out, "{pad}{} = {};", lhs_names[0], rhs_exprs[0]);
         let _ = writeln!(out, "{pad}continue;");
       } else {
-        let _ = writeln!(out, "{pad}[{}] = [{}];", lhs_names.join(", "), rhs_exprs.join(", "));
+        let mut tmps = Vec::with_capacity(lhs_names.len());
+        for (lhs, rhs) in lhs_names.iter().zip(rhs_exprs.iter()) {
+          let tmp = ctx.fresh_tmp("rn");
+          let _ = writeln!(out, "{pad}const {tmp} = {rhs};");
+          tmps.push((lhs, tmp));
+        }
+        for (lhs, tmp) in tmps {
+          let _ = writeln!(out, "{pad}{lhs} = {tmp};");
+        }
         let _ = writeln!(out, "{pad}continue;");
       }
     }
@@ -623,7 +700,7 @@ pub(super) fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
           emit_struct_def_js(s, None, None, false)
         )
       } else {
-        format!("Object.freeze({{ {} }})", entries.join(", "))
+        format!("({{ {} }})", entries.join(", "))
       }
     }
     TypedExprKind::StructFieldGet { target, field, .. } => {
@@ -652,7 +729,7 @@ pub(super) fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
       ctx.note_type_owner_module(&id);
       let payload_js: Vec<String> = payloads.iter().map(|p| emit_expr(p, ctx)).collect();
       format!(
-        "Object.freeze({{ __enum: {}, tag: {}, fields: [{}] }})",
+        "({{ __enum: {}, tag: {}, fields: [{}] }})",
         js_string(&id),
         js_string(variant.ref_str()),
         payload_js.join(", ")
@@ -1314,7 +1391,7 @@ pub(super) fn emit_struct_field_update(target: &TypedExpr, updates: &[TypedStruc
               };
               entries.push(format!("{key}: {val}"));
             }
-            return format!("Object.freeze({{ {} }})", entries.join(", "));
+            return format!("({{ {} }})", entries.join(", "));
           }
         }
       }
@@ -1333,7 +1410,7 @@ pub(super) fn emit_struct_field_update(target: &TypedExpr, updates: &[TypedStruc
         let val = emit_expr(&update.value, ctx);
         parts.push(format!("{key}: {val}"));
       }
-      return format!("Object.freeze({{ {} }})", parts.join(", "));
+      return format!("({{ {} }})", parts.join(", "));
     }
   }
 

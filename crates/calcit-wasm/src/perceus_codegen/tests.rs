@@ -59,6 +59,55 @@ fn compile_snapshot_to_perceus(snapshot_text: &str, ns: &str, defs: &[&str]) -> 
   perceus
 }
 
+fn compile_snapshot_to_full_perceus_wasm(snapshot_text: &str, ns: &str, defs: &[&str]) -> Vec<u8> {
+  let _guard = program::lock_program_test_state();
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from([ns.to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for def in defs {
+    preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess {ns}/{def} failed: {e}"));
+  }
+  let project_warnings: Vec<_> = warnings
+    .borrow()
+    .iter()
+    .filter(|w| w.location().ns.as_ref() == ns)
+    .cloned()
+    .collect();
+  assert!(
+    project_warnings.is_empty(),
+    "unexpected preprocess warnings in {ns}: {project_warnings:?}"
+  );
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let typed = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to Typed Core IR");
+  emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some((ns.to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit full perceus wasm module")
+}
+
 fn run_wasm_main_f64(wasm_bytes: &[u8]) -> RunMetrics {
   let engine = Engine::default();
   let module = WasmModule::new(&engine, wasm_bytes).expect("compile wasm module in wasmtime");
@@ -3760,4 +3809,235 @@ fn perceus_decode_map_as_static_incompatible_traps_and_zero_leaks() {
     live_allocs <= 1,
     "trapping and non-trapping decode-map-as calls must drop temporary heap inputs before trapping, got live_allocs={live_allocs}"
   );
+}
+
+#[test]
+fn perceus_loop_lift_and_bounded_i64_fast_loop_parity_and_fallbacks() {
+  let snapshot_cirru = r#"
+{} (:about "|Lifted loop IIFEs + bounded I64S fast-loop parity and f64 fallbacks") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.looplift/main!) (:mode :native) (:reload-fn 'demo.looplift/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.looplift
+    %{} 'FileEntry
+      :defs $ {}
+        'sum-mod $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-mod (n)
+            loop ((i 0) (acc 0))
+              if (>= i n) acc
+                recur (+ i 1) (.rem (+ acc (* i 3) 1) 1000000007)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'echo-acc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn echo-acc (n init-acc)
+            loop ((i 0) (acc init-acc))
+              if (>= i n) acc
+                recur (+ i 1) (+ acc 1)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'countdown-span $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn countdown-span (hi lo)
+            loop ((cur hi) (steps 0))
+              if (<= cur lo) steps
+                recur (- cur 1) (+ steps 1)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'sum-captured-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-captured-list (xs scale)
+            loop ((i 0) (acc 0))
+              if (>= i (count xs)) acc
+                recur (+ i 1) (+ acc (* (count xs) scale))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                ok-int $ &= (sum-mod 1000) 1499500
+                ok-zero-neg $ and (&= (sum-mod 0) 0) (&= (sum-mod -5) 0)
+                neg-z $ echo-acc 0 (- 0.0)
+                ok-neg-zero $ < (/ 1.0 neg-z) 0.0
+                ok-frac $ &= (sum-mod 3.5) 22
+                ok-large $ &= (countdown-span 33554440 33554435) 5
+                xs $ [] 10 20 30 40
+                ok-cap $ and (&= (sum-captured-list xs 3) 48) (&= (count xs) 4)
+              +
+                if ok-int 1 0
+                if ok-zero-neg 2 0
+                if ok-neg-zero 4 0
+                if ok-frac 8 0
+                if ok-large 16 0
+                if ok-cap 32 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.looplift
+"#;
+  let wasm = compile_snapshot_to_full_perceus_wasm(
+    snapshot_cirru,
+    "demo.looplift",
+    &["sum-mod", "echo-acc", "countdown-span", "sum-captured-list", "main!"],
+  );
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(
+    metrics.result, 63.0,
+    "integer fast-path, zero/negative, -0.0 preservation, fractional bound, >2^25 fallback, and borrowed-capture loop lift must all pass"
+  );
+  assert_eq!(metrics.live_allocs, 0, "zero leaks across lifted loops");
+  assert_eq!(
+    metrics.total_allocs, 1,
+    "lifted loops must allocate zero heap closures (only the 1 test list `xs` may allocate)"
+  );
+}
+
+#[test]
+fn perceus_inline_small_struct_reuse_unique_and_shared_alias_zero_leaks() {
+  let snapshot_cirru = r#"
+{} (:about "|Inline small-struct DropReuse/ReuseAlloc for scalar & heap fields under rc==1 and rc>1") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.reuse_inline/main!) (:mode :native) (:reload-fn 'demo.reuse_inline/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.reuse_inline
+    %{} 'FileEntry
+      :defs $ {}
+        'Vec3 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Vec3 (:x Number) (:y Number) (:z Number)
+          :examples $ []
+          :schema nil
+        'LabeledBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct LabeledBox
+            :label String
+            :items $ List Number
+            :score Number
+          :examples $ []
+          :schema nil
+        'step-vec $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn step-vec (v delta)
+            Vec3 :x (+ (:x v) delta) :y (+ (:y v) (* delta 2)) :z (+ (:z v) 1)
+          :examples $ []
+          :schema $ quote $ Fn Vec3 Number (-> Vec3)
+        'rebuild-box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rebuild-box (b next-label next-score)
+            let
+                prev-n $ count (:items b)
+              LabeledBox :label next-label :items ([] next-score (+ next-score prev-n)) :score next-score
+          :examples $ []
+          :schema $ quote $ Fn LabeledBox String Number (-> LabeledBox)
+        'bump-box-score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump-box-score (b delta)
+            let
+                next-sc $ + (:score b) delta
+                next-lbl $ str (:label b) |!
+              assoc (assoc b :score next-sc) :label next-lbl
+          :examples $ []
+          :schema $ quote $ Fn LabeledBox Number (-> LabeledBox)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                ; 1. Unique rc==1 loop reuse on scalar struct
+                v-loop $ loop ((i 0) (v (Vec3 :x 1 :y 2 :z 3)))
+                  if (>= i 20) v
+                    recur (+ i 1) (step-vec v 5)
+                ok-v-loop $ and (&= (:x v-loop) 101) (&= (:y v-loop) 202) (&= (:z v-loop) 23)
+                ; 2. Shared rc>1 alias on scalar struct must NOT mutate v-orig
+                v-orig $ Vec3 :x 10 :y 20 :z 30
+                v-next $ step-vec v-orig 7
+                ok-v-shared $ and (&= (:x v-orig) 10) (&= (:y v-orig) 20) (&= (:z v-orig) 30) (&= (:x v-next) 17) (&= (:y v-next) 34) (&= (:z v-next) 31)
+                ; 3. Unique rc==1 loop reuse on heap-bearing struct (both StructConstruct and StructUpdate)
+                b-loop $ loop ((i 0) (b (LabeledBox :label (str |seed- 0) :items ([] 1 2 3) :score 0)))
+                  if (>= i 8) b
+                    recur (+ i 1) (bump-box-score (rebuild-box b (str |iter- i) (* i 10)) 1)
+                ok-b-loop $ and (&= (:label b-loop) |iter-7!) (&= (:score b-loop) 71) (&= (count (:items b-loop)) 2)
+                ; 4. Shared rc>1 alias on heap-bearing struct must keep original heap fields intact
+                b-orig $ LabeledBox :label (str |orig-box) :items ([] 9 8 7) :score 42
+                b-rebuilt $ rebuild-box b-orig (str |cloned-box) 99
+                b-bumped $ bump-box-score b-orig 8
+                ok-b-shared $ and
+                  &= (:label b-orig) |orig-box
+                  &= (count (:items b-orig)) 3
+                  &= (:score b-orig) 42
+                  &= (:label b-rebuilt) |cloned-box
+                  &= (:score b-rebuilt) 99
+                  &= (:label b-bumped) |orig-box!
+                  &= (count (:items b-bumped)) 3
+                  &= (:score b-bumped) 50
+              +
+                if ok-v-loop 1 0
+                if ok-v-shared 2 0
+                if ok-b-loop 4 0
+                if ok-b-shared 8 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.reuse_inline
+"#;
+  let wasm = compile_snapshot_to_full_perceus_wasm(
+    snapshot_cirru,
+    "demo.reuse_inline",
+    &["Vec3", "LabeledBox", "step-vec", "rebuild-box", "bump-box-score", "main!"],
+  );
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(
+    metrics.result, 15.0,
+    "scalar and heap-field struct reuse under both rc==1 and shared rc>1 aliases must preserve values"
+  );
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "zero leaks when overwriting heap fields in place (rc==1) and cloning unchanged heap fields (rc>1)"
+  );
+  assert!(
+    metrics.reuse_hits >= 30,
+    "expected >= 30 in-place small-struct reuse hits across scalar and heap-field loops, got {}",
+    metrics.reuse_hits
+  );
+}
+
+#[test]
+fn perceus_list_filter_map_fold_inline_lambda_pipeline_unique_and_shared() {
+  let snapshot_cirru = r#"
+{} (:about "|Inline non-capturing lambdas in List .filter / .map / .fold under rc==1 and rc>1") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hof_inline/main!) (:mode :native) (:reload-fn 'demo.hof_inline/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.hof_inline
+    %{} 'FileEntry
+      :defs $ {}
+        'run-pipeline $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-pipeline (xs)
+            let
+                evens $ .filter xs $ fn (x) (&= (.rem x 2) 0)
+                mapped $ .map evens $ fn (x) (+ (* x 3) 1)
+              .fold mapped 0 $ fn (acc x) (+ acc x)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                ; Unique rc==1 input list
+                r1 $ run-pipeline ([] 0 1 2 3 4 5)
+                ; Shared rc>1 input list (retained and inspected afterwards)
+                shared $ [] 2 3 4 5 6
+                r2 $ run-pipeline shared
+                still-ok $ and (&= (count shared) 5) (&= (.unwrap-or (.get shared 0) -1) 2) (&= (.unwrap-or (.get shared 4) -1) 6)
+              +
+                if (&= r1 21) 1 0
+                if (&= r2 39) 2 0
+                if still-ok 4 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hof_inline
+"#;
+  let wasm = compile_snapshot_to_full_perceus_wasm(snapshot_cirru, "demo.hof_inline", &["run-pipeline", "main!"]);
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(
+    metrics.result, 7.0,
+    "inline .filter/.map/.fold pipeline must match on unique and shared lists"
+  );
+  assert_eq!(metrics.live_allocs, 0, "zero leaks across inline .filter/.map/.fold pipeline");
 }

@@ -3,6 +3,48 @@
 use super::*;
 
 impl<'a> FnCodegen<'a> {
+  fn extract_inlineable_hof_lambda(
+    &self,
+    fn_expr: &PerceusExpr,
+    expected_params: &[ValType],
+    expected_ret: ValType,
+  ) -> Option<&'a PerceusFn> {
+    let PerceusExprKind::Lambda { captures, func } = &fn_expr.kind else {
+      return None;
+    };
+    let func_ptr = std::ptr::from_ref(func.as_ref()) as usize;
+    let &lambda_idx = self.registry.lambda_by_ptr.get(&func_ptr)?;
+    let reg_func = &self.registry.lambdas[lambda_idx].func;
+    if !captures.is_empty()
+      || reg_func.rest_param.is_some()
+      || reg_func.params.len() != expected_params.len()
+      || reg_func.body.is_empty()
+      || reg_func.body.iter().any(super::super::expr_contains_recur)
+      || wasm_val_type(reg_func.return_ty.as_ref()) != expected_ret
+    {
+      return None;
+    }
+    for (p, &exp_vt) in reg_func.params.iter().zip(expected_params.iter()) {
+      if wasm_val_type(p.ty.as_ref()) != exp_vt {
+        return None;
+      }
+    }
+    Some(reg_func)
+  }
+
+  fn emit_inlined_hof_lambda_call(&mut self, func: &PerceusFn, arg_locals: &[(u32, ValType)]) -> Result<(), PerceusCodegenError> {
+    for (param, &(src_local, vt)) in func.params.iter().zip(arg_locals.iter()) {
+      let bound_idx = self.bind_local_typed(param.local(), vt, param.ty.clone());
+      self.emit(Instruction::LocalGet(src_local));
+      self.emit(Instruction::LocalSet(bound_idx));
+    }
+    let res = self.emit_sequence(&func.body);
+    for param in func.params.iter().rev() {
+      self.unbind_local(&param.local());
+    }
+    res
+  }
+
   pub(in crate::perceus_codegen) fn emit_list_map(
     &mut self,
     expr_ty: &CalcitTypeAnnotation,
@@ -38,13 +80,23 @@ impl<'a> FnCodegen<'a> {
     let xs_tmp = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(xs_tmp));
 
-    self.emit_expr(fn_expr)?;
-    let fn_tmp = self.alloc_local(ValType::I32);
-    self.emit(Instruction::LocalSet(fn_tmp));
+    let inline_fn = self.extract_inlineable_hof_lambda(fn_expr, &[in_val_ty], out_val_ty);
+    let fn_tmp = if inline_fn.is_none() {
+      self.emit_expr(fn_expr)?;
+      let tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalSet(tmp));
+      Some(tmp)
+    } else {
+      None
+    };
 
     let len_tmp = self.emit_load_collection_len(xs_tmp);
 
-    let sig_idx = self.intern_sig(vec![ValType::I32, in_val_ty], vec![out_val_ty]);
+    let sig_idx = if fn_tmp.is_some() {
+      Some(self.intern_sig(vec![ValType::I32, in_val_ty], vec![out_val_ty]))
+    } else {
+      None
+    };
 
     // When `xs.rc == 1`, map uniform 8-byte slots in place and update descriptor kind.
     self.emit(Instruction::LocalGet(xs_tmp));
@@ -72,18 +124,22 @@ impl<'a> FnCodegen<'a> {
         self.emit_load_slot(16, in_val_ty);
         self.emit(Instruction::LocalSet(elem_tmp));
 
-        // Transfer xs[i]'s 1 owned reference directly into `fn_tmp(elem_tmp)` without $rc_dup,
-        // enabling in-place reuse inside `fn_tmp` when the element itself has rc == 1.
-        self.emit_rc_dup(fn_tmp);
-
-        self.emit(Instruction::LocalGet(fn_tmp));
-        self.emit(Instruction::LocalGet(elem_tmp));
-        self.emit(Instruction::LocalGet(fn_tmp));
-        self.emit(Instruction::I32Load(mem_i32(8)));
-        self.emit(Instruction::CallIndirect {
-          type_index: sig_idx,
-          table_index: 0,
-        });
+        // Transfer xs[i]'s 1 owned reference directly into callback without $rc_dup,
+        // enabling in-place reuse inside callback when the element itself has rc == 1.
+        if let Some(func) = inline_fn {
+          self.emit_inlined_hof_lambda_call(func, &[(elem_tmp, in_val_ty)])?;
+        } else {
+          let fn_tmp = fn_tmp.expect("closure local");
+          self.emit_rc_dup(fn_tmp);
+          self.emit(Instruction::LocalGet(fn_tmp));
+          self.emit(Instruction::LocalGet(elem_tmp));
+          self.emit(Instruction::LocalGet(fn_tmp));
+          self.emit(Instruction::I32Load(mem_i32(8)));
+          self.emit(Instruction::CallIndirect {
+            type_index: sig_idx.expect("sig_idx"),
+            table_index: 0,
+          });
+        }
         let mapped_tmp = self.alloc_local(out_val_ty);
         self.emit(Instruction::LocalSet(mapped_tmp));
 
@@ -108,7 +164,9 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::I32Or);
       self.emit(Instruction::I32Store(mem_i32(4)));
 
-      self.emit_rc_drop(fn_tmp);
+      if let Some(fn_tmp) = fn_tmp {
+        self.emit_rc_drop(fn_tmp);
+      }
 
       self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
       self.emit(Instruction::I32Const(1));
@@ -172,16 +230,20 @@ impl<'a> FnCodegen<'a> {
         if in_is_heap {
           self.emit_rc_dup(elem_tmp);
         }
-        self.emit_rc_dup(fn_tmp);
-
-        self.emit(Instruction::LocalGet(fn_tmp));
-        self.emit(Instruction::LocalGet(elem_tmp));
-        self.emit(Instruction::LocalGet(fn_tmp));
-        self.emit(Instruction::I32Load(mem_i32(8)));
-        self.emit(Instruction::CallIndirect {
-          type_index: sig_idx,
-          table_index: 0,
-        });
+        if let Some(func) = inline_fn {
+          self.emit_inlined_hof_lambda_call(func, &[(elem_tmp, in_val_ty)])?;
+        } else {
+          let fn_tmp = fn_tmp.expect("closure local");
+          self.emit_rc_dup(fn_tmp);
+          self.emit(Instruction::LocalGet(fn_tmp));
+          self.emit(Instruction::LocalGet(elem_tmp));
+          self.emit(Instruction::LocalGet(fn_tmp));
+          self.emit(Instruction::I32Load(mem_i32(8)));
+          self.emit(Instruction::CallIndirect {
+            type_index: sig_idx.expect("sig_idx"),
+            table_index: 0,
+          });
+        }
         let mapped_tmp = self.alloc_local(out_val_ty);
         self.emit(Instruction::LocalSet(mapped_tmp));
 
@@ -196,7 +258,9 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::End);
       self.block_depth -= 2;
 
-      self.emit_rc_drop(fn_tmp);
+      if let Some(fn_tmp) = fn_tmp {
+        self.emit_rc_drop(fn_tmp);
+      }
       self.emit_rc_drop(xs_tmp);
       self.emit(Instruction::LocalGet(dst_tmp));
     }
@@ -243,13 +307,23 @@ impl<'a> FnCodegen<'a> {
     let xs_tmp = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(xs_tmp));
 
-    self.emit_expr(fn_expr)?;
-    let fn_tmp = self.alloc_local(ValType::I32);
-    self.emit(Instruction::LocalSet(fn_tmp));
+    let inline_fn = self.extract_inlineable_hof_lambda(fn_expr, &[elem_val_ty], ValType::I32);
+    let fn_tmp = if inline_fn.is_none() {
+      self.emit_expr(fn_expr)?;
+      let tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalSet(tmp));
+      Some(tmp)
+    } else {
+      None
+    };
 
     let len_tmp = self.emit_load_collection_len(xs_tmp);
 
-    let sig_idx = self.intern_sig(vec![ValType::I32, elem_val_ty], vec![ValType::I32]);
+    let sig_idx = if fn_tmp.is_some() {
+      Some(self.intern_sig(vec![ValType::I32, elem_val_ty], vec![ValType::I32]))
+    } else {
+      None
+    };
 
     // When `xs.rc == 1`, compact kept elements in place using a write cursor and `$rc_drop` rejected heap items.
     self.emit(Instruction::LocalGet(xs_tmp));
@@ -283,16 +357,20 @@ impl<'a> FnCodegen<'a> {
         if elem_is_heap {
           self.emit_rc_dup(elem_tmp);
         }
-        self.emit_rc_dup(fn_tmp);
-
-        self.emit(Instruction::LocalGet(fn_tmp));
-        self.emit(Instruction::LocalGet(elem_tmp));
-        self.emit(Instruction::LocalGet(fn_tmp));
-        self.emit(Instruction::I32Load(mem_i32(8)));
-        self.emit(Instruction::CallIndirect {
-          type_index: sig_idx,
-          table_index: 0,
-        });
+        if let Some(func) = inline_fn {
+          self.emit_inlined_hof_lambda_call(func, &[(elem_tmp, elem_val_ty)])?;
+        } else {
+          let fn_tmp = fn_tmp.expect("closure local");
+          self.emit_rc_dup(fn_tmp);
+          self.emit(Instruction::LocalGet(fn_tmp));
+          self.emit(Instruction::LocalGet(elem_tmp));
+          self.emit(Instruction::LocalGet(fn_tmp));
+          self.emit(Instruction::I32Load(mem_i32(8)));
+          self.emit(Instruction::CallIndirect {
+            type_index: sig_idx.expect("sig_idx"),
+            table_index: 0,
+          });
+        }
 
         self.emit(Instruction::If(BlockType::Empty));
         self.block_depth += 1;
@@ -338,7 +416,9 @@ impl<'a> FnCodegen<'a> {
         self.block_depth -= 1;
       }
 
-      self.emit_rc_drop(fn_tmp);
+      if let Some(fn_tmp) = fn_tmp {
+        self.emit_rc_drop(fn_tmp);
+      }
 
       self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
       self.emit(Instruction::I32Const(1));
@@ -418,16 +498,20 @@ impl<'a> FnCodegen<'a> {
         if elem_is_heap {
           self.emit_rc_dup(elem_tmp);
         }
-        self.emit_rc_dup(fn_tmp);
-
-        self.emit(Instruction::LocalGet(fn_tmp));
-        self.emit(Instruction::LocalGet(elem_tmp));
-        self.emit(Instruction::LocalGet(fn_tmp));
-        self.emit(Instruction::I32Load(mem_i32(8)));
-        self.emit(Instruction::CallIndirect {
-          type_index: sig_idx,
-          table_index: 0,
-        });
+        if let Some(func) = inline_fn {
+          self.emit_inlined_hof_lambda_call(func, &[(elem_tmp, elem_val_ty)])?;
+        } else {
+          let fn_tmp = fn_tmp.expect("closure local");
+          self.emit_rc_dup(fn_tmp);
+          self.emit(Instruction::LocalGet(fn_tmp));
+          self.emit(Instruction::LocalGet(elem_tmp));
+          self.emit(Instruction::LocalGet(fn_tmp));
+          self.emit(Instruction::I32Load(mem_i32(8)));
+          self.emit(Instruction::CallIndirect {
+            type_index: sig_idx.expect("sig_idx"),
+            table_index: 0,
+          });
+        }
 
         self.emit(Instruction::If(BlockType::Empty));
         self.block_depth += 1;
@@ -455,7 +539,9 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::LocalGet(out_len));
       self.emit(Instruction::I32Store(mem_i32(8)));
 
-      self.emit_rc_drop(fn_tmp);
+      if let Some(fn_tmp) = fn_tmp {
+        self.emit_rc_drop(fn_tmp);
+      }
       self.emit_rc_drop(xs_tmp);
       self.emit(Instruction::LocalGet(dst_tmp));
     }
@@ -507,13 +593,23 @@ impl<'a> FnCodegen<'a> {
     let acc_tmp = self.alloc_local(acc_val_ty);
     self.emit(Instruction::LocalSet(acc_tmp));
 
-    self.emit_expr(fn_expr)?;
-    let fn_tmp = self.alloc_local(ValType::I32);
-    self.emit(Instruction::LocalSet(fn_tmp));
+    let inline_fn = self.extract_inlineable_hof_lambda(fn_expr, &[acc_val_ty, elem_val_ty], acc_val_ty);
+    let fn_tmp = if inline_fn.is_none() {
+      self.emit_expr(fn_expr)?;
+      let tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalSet(tmp));
+      Some(tmp)
+    } else {
+      None
+    };
 
     let len_tmp = self.emit_load_collection_len(xs_tmp);
 
-    let sig_idx = self.intern_sig(vec![ValType::I32, acc_val_ty, elem_val_ty], vec![acc_val_ty]);
+    let sig_idx = if fn_tmp.is_some() {
+      Some(self.intern_sig(vec![ValType::I32, acc_val_ty, elem_val_ty], vec![acc_val_ty]))
+    } else {
+      None
+    };
     let i_tmp = self.alloc_local(ValType::I32);
     self.emit(Instruction::I32Const(0));
     self.emit(Instruction::LocalSet(i_tmp));
@@ -535,17 +631,21 @@ impl<'a> FnCodegen<'a> {
       if elem_is_heap {
         self.emit_rc_dup(elem_tmp);
       }
-      self.emit_rc_dup(fn_tmp);
-
-      self.emit(Instruction::LocalGet(fn_tmp));
-      self.emit(Instruction::LocalGet(acc_tmp));
-      self.emit(Instruction::LocalGet(elem_tmp));
-      self.emit(Instruction::LocalGet(fn_tmp));
-      self.emit(Instruction::I32Load(mem_i32(8)));
-      self.emit(Instruction::CallIndirect {
-        type_index: sig_idx,
-        table_index: 0,
-      });
+      if let Some(func) = inline_fn {
+        self.emit_inlined_hof_lambda_call(func, &[(acc_tmp, acc_val_ty), (elem_tmp, elem_val_ty)])?;
+      } else {
+        let fn_tmp = fn_tmp.expect("closure local");
+        self.emit_rc_dup(fn_tmp);
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::LocalGet(acc_tmp));
+        self.emit(Instruction::LocalGet(elem_tmp));
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::CallIndirect {
+          type_index: sig_idx.expect("sig_idx"),
+          table_index: 0,
+        });
+      }
       self.emit(Instruction::LocalSet(acc_tmp));
 
       self.emit_inc_i32(i_tmp);
@@ -555,7 +655,9 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::End);
     self.block_depth -= 2;
 
-    self.emit_rc_drop(fn_tmp);
+    if let Some(fn_tmp) = fn_tmp {
+      self.emit_rc_drop(fn_tmp);
+    }
     self.emit_rc_drop(xs_tmp);
     self.emit(Instruction::LocalGet(acc_tmp));
     Ok(())

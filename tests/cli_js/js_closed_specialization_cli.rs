@@ -113,12 +113,12 @@ await generated.main_$x_();
     fs::read_to_string(&main_module_path).unwrap_or_else(|e| panic!("failed to read {}: {e}", main_module_path.display()));
 
   let struct_fn = slice_exported_fn(&emitted_js, "closed_struct_ops");
-  assert!(struct_fn.contains("Object.freeze({ __struct: \"js-closed-spec.main/Point\""));
+  assert!(struct_fn.contains("({ __struct: \"js-closed-spec.main/Point\""));
   assert!(!struct_fn.contains("_$n__PCT__$M_"));
   assert!(!struct_fn.contains("_$n_struct_$o_count"));
 
   let enum_fn = slice_exported_fn(&emitted_js, "closed_enum_ops");
-  assert!(enum_fn.contains("Object.freeze({ __enum: \"js-closed-spec.main/Status\""));
+  assert!(enum_fn.contains("({ __enum: \"js-closed-spec.main/Status\""));
   assert!(enum_fn.contains("switch ("));
   assert!(!enum_fn.contains("instanceof $clt.CalcitEnumValue"));
 
