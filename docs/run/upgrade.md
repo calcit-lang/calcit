@@ -24,7 +24,13 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.79.0（开发中）：收敛编译期宏 `:capabilities` 契约与退役 5 条历史 `calcit fix` 规则
+## 0.79.0：收敛编译期宏 `:capabilities`、JS/WASM Perceus 提速与退役 5 条历史 `calcit fix` 规则
+
+升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.79.0`（npm 正式渠道 `latest`）。本版本在收敛编译期宏能力并裁剪 758 行冗余实现的同时，补齐 JS/WASM 高频集合与循环快路径、修复 WASM `$edn_fmt` 对函数载荷的编译期阻断与 `run-core-tests.mjs` native trap trace 噪声，并正式退役 5 条零命中历史迁移规则：
+
+- **JS / WASM Perceus 高频性能与跨后端测试修复（#3796–#3798、#3801）**：
+  - WASM Perceus 为 Map/Set 增加 O(1) hash trailer 与融合 `get`/`unwrap-or` 快路径，JS 与 WASM 补齐线性循环累加器 COW 与取模快路径。
+  - WASM Perceus `$edn_fmt` 遇到 `Fn(...)` 类型时不再报编译期错误，改为与 native 一致仅在运行期真正格式化函数值时 trap；`run-core-tests.mjs` 在 native `:expect-trap` 用例中按标记剥离 CLI 启动横幅。
 
 - **编译期 `Macro` `:capabilities` 收敛为仅允许 `:platform-read` 与 `:log`**：
   - `defmacro` 保持纯编译期确定性语法变换定位，`Macro` schema 中的 `:capabilities` 现仅允许声明 `:platform-read`（`&get-os`、`&get-calcit-backend`、`&get-calcit-running-mode`）与 `:log`（`println`、`eprintln`、`echo`）。
