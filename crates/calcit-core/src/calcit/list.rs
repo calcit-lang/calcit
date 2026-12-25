@@ -406,14 +406,6 @@ impl CalcitList {
     }
   }
 
-  pub fn into_list(self) -> Self {
-    match self {
-      CalcitList::Vector(xs) => CalcitList::List(FingerVec::from(xs)),
-      CalcitList::Call(xs, _) => CalcitList::List(FingerVec::from(xs)),
-      CalcitList::List(_) => self.to_owned(),
-    }
-  }
-
   pub fn to_vec(&self) -> Vec<Calcit> {
     match self {
       CalcitList::Vector(xs) => xs.to_owned(),

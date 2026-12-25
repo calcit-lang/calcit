@@ -101,12 +101,6 @@ pub fn calcit_running_mode(_xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
 }
 
-/// is evaluating in Rust, not for js
-pub fn is_rust_eval() -> bool {
-  let mode = CLI_RUNNING_MODE.read().expect("read mode").to_owned();
-  matches!(mode, CliRunningMode::Eval)
-}
-
 pub fn call_get_calcit_backend(_xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   Ok(Calcit::tag("rust"))
 }

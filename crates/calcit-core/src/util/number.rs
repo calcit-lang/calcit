@@ -1,7 +1,3 @@
-#[allow(dead_code)]
-pub fn is_odd(x: usize) -> bool {
-  x & 1 == 1
-}
 pub fn is_even(x: usize) -> bool {
   x & 1 == 0
 }
@@ -37,12 +33,8 @@ pub fn format_calcit_number(value: f64) -> String {
   }
 }
 
-fn is_float_integer(f: f64) -> bool {
-  f.fract().abs() <= f64::EPSILON
-}
-
 pub fn f64_to_usize(f: f64) -> Result<usize, String> {
-  if is_float_integer(f) {
+  if is_integer(f) {
     if f >= 0.0 {
       Ok(f as usize)
     } else {

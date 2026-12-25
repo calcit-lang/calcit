@@ -793,7 +793,6 @@ impl TypeRegistry {
     }
   }
 
-  #[allow(dead_code)]
   pub(crate) fn lookup_any_id_by_canonical_key(&self, key: &str) -> Option<i32> {
     self.any_type_ids.get(key).copied()
   }

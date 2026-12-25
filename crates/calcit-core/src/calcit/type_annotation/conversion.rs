@@ -542,20 +542,6 @@ impl CalcitTypeAnnotation {
     }
   }
 
-  pub fn as_enum(&self) -> Option<&CalcitEnumDef> {
-    match self {
-      Self::Enum(enum_def, _) => Some(enum_def),
-      _ => None,
-    }
-  }
-
-  pub fn as_struct(&self) -> Option<&CalcitStructDef> {
-    match self {
-      Self::Struct(struct_def, _) => Some(struct_def),
-      _ => None,
-    }
-  }
-
   pub fn as_function(&self) -> Option<&CalcitFnTypeAnnotation> {
     match self {
       Self::Fn(signature) => Some(signature.as_ref()),

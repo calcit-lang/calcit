@@ -65,11 +65,6 @@ struct StaticCoreGuardState {
   saved_mode: bool,
 }
 
-/// Enable or disable target-aware portable Static Core validation globally.
-pub fn set_static_core_mode(enabled: bool) {
-  STATIC_CORE_MODE.store(enabled, Ordering::SeqCst);
-}
-
 /// Whether portable Static Core validation is active.
 pub fn static_core_mode() -> bool {
   STATIC_CORE_MODE.load(Ordering::Relaxed)

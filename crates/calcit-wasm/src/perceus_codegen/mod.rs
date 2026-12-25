@@ -587,7 +587,6 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     import_offset,
     wasi: options.wasi,
     boundary: options.boundary,
-    world: options.world,
     codecs: &codec_plan,
     component: &comp_plan,
     io_log_line_idx,
@@ -919,8 +918,6 @@ pub(crate) struct CompileEnv<'a> {
   pub(crate) import_offset: u32,
   pub(crate) wasi: bool,
   pub(crate) boundary: crate::WasmBoundary,
-  #[allow(dead_code)]
-  pub(crate) world: crate::WasiWorld,
   pub(crate) codecs: &'a crate::perceus_codecs::CodecModulePlan,
   pub(crate) component: &'a crate::perceus_component::ComponentModulePlan,
   io_log_line_idx: Option<u32>,
@@ -952,8 +949,6 @@ pub(crate) struct FnCodegen<'a> {
   pub(crate) import_offset: u32,
   pub(crate) wasi: bool,
   pub(crate) boundary: crate::WasmBoundary,
-  #[allow(dead_code)]
-  pub(crate) world: crate::WasiWorld,
   pub(crate) codecs: &'a crate::perceus_codecs::CodecModulePlan,
   pub(crate) component: &'a crate::perceus_component::ComponentModulePlan,
   io_log_line_idx: Option<u32>,
@@ -1006,7 +1001,6 @@ impl<'a> FnCodegen<'a> {
       import_offset: env.import_offset,
       wasi: env.wasi,
       boundary: env.boundary,
-      world: env.world,
       codecs: env.codecs,
       component: env.component,
       io_log_line_idx: env.io_log_line_idx,

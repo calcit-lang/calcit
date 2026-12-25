@@ -40,10 +40,6 @@ impl TypedIrOptStats {
     self.eliminated_branches += other.eliminated_branches;
     self.eliminated_pure_lets += other.eliminated_pure_lets;
   }
-
-  pub fn total_optimizations(self) -> usize {
-    self.folded_constants + self.eliminated_branches + self.eliminated_pure_lets
-  }
 }
 
 struct OptPurityContext {
@@ -736,13 +732,6 @@ fn is_pure_expr_with_program(
 ) -> bool {
   let mut resolver = ProgramPurityResolver { program, memo, visiting };
   is_pure_expr_with(expr, &mut resolver)
-}
-
-/// Returns `true` only when `expr` is provably pure and total (safe to discard
-/// if its result is unused).
-pub fn is_pure_expr(expr: &TypedExpr, pure_fns: &HashSet<(Arc<str>, Arc<str>)>) -> bool {
-  static EMPTY_IMPURE_CONSTS: std::sync::LazyLock<HashSet<(Arc<str>, Arc<str>)>> = std::sync::LazyLock::new(HashSet::new);
-  is_pure_expr_with_impure_consts(expr, pure_fns, &EMPTY_IMPURE_CONSTS)
 }
 
 fn is_pure_expr_with_impure_consts(

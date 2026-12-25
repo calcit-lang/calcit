@@ -160,13 +160,6 @@ fn lower_perceus_impl(
   }
 }
 
-/// Lower a single [`TypedFn`] (with optional captured outer locals) into [`PerceusFn`].
-pub fn lower_perceus_fn(typed_fn: &TypedFn, captures: &[PerceusParam]) -> PerceusFn {
-  let empty_defs = HashSet::new();
-  let empty_sigs = BorrowSigMap::new();
-  lower_perceus_fn_with_defs(typed_fn, captures, &empty_defs, &empty_sigs, &[])
-}
-
 pub(super) fn lower_perceus_fn_with_defs(
   typed_fn: &TypedFn,
   captures: &[PerceusParam],

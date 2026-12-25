@@ -1044,16 +1044,6 @@ pub fn evaluate_view_lines(
   Ok(ret)
 }
 
-/// quick path evaluate symbols before calling a function, not need to check `&` for spreading
-pub fn evaluate_args(
-  items: CalcitList,
-  scope: &CalcitScope,
-  file_ns: &str,
-  call_stack: &CallStackList,
-) -> Result<Vec<Calcit>, CalcitErr> {
-  evaluate_args_from(&items.view(), 0, scope, file_ns, call_stack)
-}
-
 pub fn evaluate_args_from(
   items: &CalcitListView<'_>,
   start: usize,
@@ -1080,15 +1070,6 @@ pub fn evaluate_args_from(
 
 // evaluate symbols before calling a function
 /// notice that `&` is used to spread a list
-pub fn evaluate_spreaded_args(
-  items: CalcitList,
-  scope: &CalcitScope,
-  file_ns: &str,
-  call_stack: &CallStackList,
-) -> Result<Vec<Calcit>, CalcitErr> {
-  evaluate_spreaded_args_from(&items.view(), 0, scope, file_ns, call_stack)
-}
-
 pub fn evaluate_spreaded_args_from(
   items: &CalcitListView<'_>,
   start: usize,

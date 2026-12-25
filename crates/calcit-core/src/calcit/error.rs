@@ -133,18 +133,6 @@ impl CalcitErr {
     })
   }
 
-  pub fn err_str_location<T: Into<String>>(kind: CalcitErrKind, msg: T, location: Option<Arc<NodeLocation>>) -> Result<Calcit, Self> {
-    Err(CalcitErr {
-      kind,
-      msg: msg.into(),
-      code: None,
-      warnings: Box::default(),
-      stack: CallStackList::default(),
-      location,
-      hint: None,
-      provenance: Box::default(),
-    })
-  }
   pub fn use_msg_stack<T: Into<String>>(kind: CalcitErrKind, msg: T, stack: &CallStackList) -> Self {
     CalcitErr {
       kind,
