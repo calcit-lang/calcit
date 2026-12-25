@@ -1305,7 +1305,13 @@ fn edit_format_with_update_flag_accepts_matching_or_absent_deps_and_keeps_deps_u
   use crate::cli_args::{CALCIT_VERSION, EditCommand, EditSubcommand};
 
   let matching_deps = format!("{{}} (:calcit-version |{CALCIT_VERSION})\n");
-  for deps in [Some(matching_deps.as_str()), Some("{} (:dependencies $ {})\n"), None] {
+  let semver_range_deps = format!("{{}} (:calcit-version |>={CALCIT_VERSION})\n");
+  for deps in [
+    Some(matching_deps.as_str()),
+    Some(semver_range_deps.as_str()),
+    Some("{} (:dependencies $ {})\n"),
+    None,
+  ] {
     let fixture = TestSnapshot::from_fixture();
     let deps_path = fixture.directory.join("deps.cirru");
     if let Some(content) = deps {

@@ -135,13 +135,13 @@ fn observe_tool_version(tool: &str) -> Result<String, String> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum CalcitVersionConstraint {
+pub(crate) enum CalcitVersionConstraint {
   Exact(semver::Version),
   Req(semver::VersionReq),
 }
 
 impl CalcitVersionConstraint {
-  fn parse(declared: &str) -> Result<Self, semver::Error> {
+  pub(crate) fn parse(declared: &str) -> Result<Self, semver::Error> {
     if let Ok(exact) = semver::Version::parse(declared) {
       Ok(Self::Exact(exact))
     } else {
@@ -149,7 +149,7 @@ impl CalcitVersionConstraint {
     }
   }
 
-  fn matches(&self, current: &semver::Version) -> bool {
+  pub(crate) fn matches(&self, current: &semver::Version) -> bool {
     match self {
       Self::Exact(expected) => expected == current,
       Self::Req(req) => req.matches(current),
