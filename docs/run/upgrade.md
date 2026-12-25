@@ -24,6 +24,10 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.80.1：修复 `edit` / `tree` 写入守卫对 SemVer `:calcit-version` 的解析
+
+补丁版本修复 `calcit edit format`、`calcit edit` 与 `calcit tree` 在项目 `deps.cirru` 声明 SemVer 范围约束（如 `:calcit-version |>=0.80.0`）时因 `guard_snapshot_mutation_toolchain` 仍按精确版本号解析而误报 `Invalid :calcit-version` 的问题，同时让 `edit format --update-calcit-version` 正确识别已满足的 SemVer 范围且不覆写范围声明。使用 SemVer `:calcit-version` 的类库仓库可直接升级至 `0.80.1`（`>=0.80.1` 或 `>=0.80.0` 自动解析至 `0.80.1`）。
+
 ## 0.80.0：WASI Component 静态组合、Native 零体积宿主钩子、SemVer 工具链与热路径大幅提速
 
 升级时将 Calcit CLI 固定或约束为 `0.80.0`（纯 Typed Core JS 项目配合 `caps 0.3.0` 已可移除不再需要的 `@calcit/procs`；仍显式保留 `@calcit/procs` 的项目同步升级至 `0.80.0`）。本版本聚焦开发者体验、WASM/JS 热路径性能以及模块化/WASI Component 扩展基础设施（#3803–#3810）：

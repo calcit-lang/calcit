@@ -398,14 +398,25 @@ fn prepare_deps_calcit_version_update(snapshot_file: &str) -> Result<Option<Pend
     value => return Err(format!("Invalid :calcit-version in {deps_path}: expected a string, got {value}")),
   };
 
-  let declared_ver =
-    semver::Version::parse(&declared).map_err(|error| format!("Invalid :calcit-version '{declared}' in {deps_path}: {error}"))?;
+  let constraint = crate::verification::CalcitVersionConstraint::parse(&declared)
+    .map_err(|error| format!("Invalid :calcit-version '{declared}' in {deps_path}: {error}"))?;
   let running = crate::cli_args::CALCIT_VERSION;
   let running_ver = semver::Version::parse(running).map_err(|error| format!("Invalid running CLI version '{running}': {error}"))?;
 
-  if declared == running {
+  if constraint.matches(&running_ver) {
     return Ok(None);
   }
+  let declared_ver = match constraint {
+    crate::verification::CalcitVersionConstraint::Exact(ver) => ver,
+    crate::verification::CalcitVersionConstraint::Req(_) => {
+      let quoted_deps_path = shell_quote(&deps_path);
+      return Err(format!(
+        "Snapshot mutation blocked: {deps_path} requires Calcit {declared}, which does not match running CLI {running} (`--update-calcit-version` only bumps exact version pins).\n\
+         Re-run with a matching Calcit version, or explicitly update {quoted_deps_path}.\n\
+         No changes were written to {deps_path} or {snapshot_file}."
+      ));
+    }
+  };
   if declared_ver > running_ver {
     let quoted_deps_path = shell_quote(&deps_path);
     return Err(format!(

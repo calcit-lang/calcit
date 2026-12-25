@@ -319,15 +319,21 @@ pub fn guard_snapshot_mutation_toolchain(snapshot_path: &str) -> Result<(), Stri
     Edn::Str(_) | Edn::Nil => return Ok(()),
     value => return Err(format!("Invalid :calcit-version in {deps_path}: expected a string, got {value}")),
   };
-  semver::Version::parse(&declared).map_err(|error| format!("Invalid :calcit-version '{declared}' in {deps_path}: {error}"))?;
+  let constraint = crate::verification::CalcitVersionConstraint::parse(&declared)
+    .map_err(|error| format!("Invalid :calcit-version '{declared}' in {deps_path}: {error}"))?;
   let running = env!("CARGO_PKG_VERSION");
-  if declared == running {
+  let running_ver = semver::Version::parse(running).map_err(|error| format!("Invalid running CLI version '{running}': {error}"))?;
+  if constraint.matches(&running_ver) {
     return Ok(());
   }
+  let relation = match constraint {
+    crate::verification::CalcitVersionConstraint::Exact(_) => "pins",
+    crate::verification::CalcitVersionConstraint::Req(_) => "requires",
+  };
   let quoted_deps_path = shell_quote(&deps_path);
 
   Err(format!(
-    "Snapshot mutation blocked: {deps_path} pins Calcit {declared}, but the running CLI is {running}.\n\
+    "Snapshot mutation blocked: {deps_path} {relation} Calcit {declared}, but the running CLI is {running}.\n\
      Re-run this edit with Calcit {declared}, or explicitly upgrade the project first with `caps {quoted_deps_path} upgrade --all`.\n\
      No changes were written to {snapshot_path}."
   ))
@@ -829,11 +835,28 @@ mod tests {
   #[test]
   fn snapshot_mutation_guard_accepts_matching_or_unpinned_projects() {
     let matching = format!("{{}} (:calcit-version |{})\n", env!("CARGO_PKG_VERSION"));
-    for deps in [Some(matching.as_str()), Some("{} (:dependencies $ {})\n"), None] {
+    let gte_range = format!("{{}} (:calcit-version |>={})\n", env!("CARGO_PKG_VERSION"));
+    let caret_range = format!("{{}} (:calcit-version |^{})\n", env!("CARGO_PKG_VERSION"));
+    for deps in [
+      Some(matching.as_str()),
+      Some(gte_range.as_str()),
+      Some(caret_range.as_str()),
+      Some("{} (:dependencies $ {})\n"),
+      None,
+    ] {
       let (dir, snapshot) = mutation_guard_fixture(deps);
       guard_snapshot_mutation_toolchain(snapshot.to_str().unwrap()).unwrap();
       fs::remove_dir_all(dir).unwrap();
     }
+  }
+
+  #[test]
+  fn snapshot_mutation_guard_rejects_unsatisfied_semver_range() {
+    let (dir, snapshot) = mutation_guard_fixture(Some("{} (:calcit-version |>=99.0.0)\n"));
+    let error = guard_snapshot_mutation_toolchain(snapshot.to_str().unwrap()).unwrap_err();
+    assert!(error.contains("Snapshot mutation blocked"), "error: {error}");
+    assert!(error.contains("requires Calcit >=99.0.0"), "error: {error}");
+    fs::remove_dir_all(dir).unwrap();
   }
 
   #[test]
