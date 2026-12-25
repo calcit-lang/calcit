@@ -24,6 +24,24 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.80.0：WASI Component 静态组合、Native 零体积宿主钩子、SemVer 工具链与热路径大幅提速
+
+升级时将 Calcit CLI 固定或约束为 `0.80.0`（纯 Typed Core JS 项目配合 `caps 0.3.0` 已可移除不再需要的 `@calcit/procs`；仍显式保留 `@calcit/procs` 的项目同步升级至 `0.80.0`）。本版本聚焦开发者体验、WASM/JS 热路径性能以及模块化/WASI Component 扩展基础设施（#3803–#3810）：
+
+- **WASI Component 通用静态组合与 Native 零体积宿主钩子（#3810）**：
+  - `calcit wasi` 现支持在 `WasiWorld::Command`（`wasi:cli/command@0.3.1`）中使用自定义 `defwasm-import` WIT 接口，自动发现已加载模块 `deps.cirru` 中的 `:wasi-components` 并支持 `--compose <iface>=<path.wasm>`，通过 `wasm-compose` 静态组合成单一自包含 Component。
+  - `calcit` Native 解释器保持**零 `wasmtime` 常规依赖**，为 `defwasm-import` 提供轻量 `WasmImportHostBridge` 钩子；未挂载外部宿主插件（如 `calcit-lang/calcit_wasmtime`）时清晰报错 `E_WASM_IMPORT_UNBOUND`。
+- **模块工具链减负与 `:ffi :js` `Buffer <-> Uint8Array` 零拷贝（#3809）**：
+  - `deps.cirru` `:calcit-version` 现支持 SemVer 范围约束（如 `>=0.80.0`、`^0.80.0`），裸版本号继续保持精确匹配。
+  - `:ffi :js` 边界直接支持 `Buffer`（标准 JS `Uint8Array` 零拷贝透传 + `$assertBuffer` 返回校验，覆盖 `JsNullish Buffer` 与 `JsPromise Buffer`）。
+- **Perceus WASM 与 Typed JS 循环/结构体/高阶流水线热路径优化（#3808）**：
+  - Typed JS 移除值实例分配热路径的 `Object.freeze` 与尾位置 `loop` IIFE 闭包包装（`struct_update` 提速 ~2.7x、`adt_eval` 提速 ~1.7x）；
+  - Perceus WASM 新增尾递归 `loop` 闭包提升、有界安全整数 `i64` 快速循环、小结构体 `rc == 1` 原地复用内联及无捕获 `.filter`/`.map`/`.fold` 回调内联（`sum_loop` 提速 ~2.1x、`list_pipeline` 提速 ~1.5x、`struct_update` 提速 ~1.2x）。
+- **CLI 默认降噪、高频诊断因果链与三端测试一致性（#3803–#3807）**：
+  - 默认静默 `loading: <path>` 与 `registered platform APIs` 日志（改由 `--verbose` / `CALCIT_VERBOSE=1` 开启）；
+  - 为 `E_CODEC_DERIVE`、`E_IO_FEATURE_REQUIRED`/`E_STATE_FEATURE_REQUIRED` 与 `E_FN_ARG_TYPE_MISMATCH`/`E_FN_RETURN_TYPE_MISMATCH` 补充来源路径与一行修复提示；
+  - 修复 Perceus WASM `decode-map-as` 静态不兼容输入回退路径与堆释放，并将核心 `try` 异常测试迁移至 `:expect-trap`（`calcit.core` WASM 通过用例升至 884/884）；净裁剪编译器死代码 356 行。
+
 ## 0.79.0：收敛编译期宏 `:capabilities`、JS/WASM Perceus 提速与退役 5 条历史 `calcit fix` 规则
 
 升级时将 Calcit CLI 与 `@calcit/procs` 同步固定为 `0.79.0`（npm 正式渠道 `latest`）。本版本在收敛编译期宏能力并裁剪 758 行冗余实现的同时，补齐 JS/WASM 高频集合与循环快路径、修复 WASM `$edn_fmt` 对函数载荷的编译期阻断与 `run-core-tests.mjs` native trap trace 噪声，并正式退役 5 条零命中历史迁移规则：
