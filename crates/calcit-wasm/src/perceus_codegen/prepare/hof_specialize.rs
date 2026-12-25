@@ -767,7 +767,7 @@ pub(in crate::perceus_codegen) fn specialize_hof_lambdas_in_expr(
             specialize_lambda_with_arg_types(&mut args[0], &[e0], fn_param_sigs, local_env);
           }
         }
-        "foldl" | "reduce" if args.len() == 2 => {
+        "fold" | "foldl" | "reduce" if args.len() == 2 => {
           if let Some(et) = extract_list_elem_type(receiver.ty.as_ref()) {
             let init_ty = args[0].ty.clone();
             specialize_lambda_with_arg_types(&mut args[1], &[init_ty, et], fn_param_sigs, local_env);

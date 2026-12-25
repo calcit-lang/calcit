@@ -2,6 +2,27 @@
 
 use super::*;
 
+fn type_has_unresolved_generic(ty: &CalcitTypeAnnotation) -> bool {
+  match ty {
+    CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never => true,
+    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Nullable(inner) => {
+      type_has_unresolved_generic(inner)
+    }
+    CalcitTypeAnnotation::Map(k, v) => type_has_unresolved_generic(k) || type_has_unresolved_generic(v),
+    CalcitTypeAnnotation::Tuple(items) => items.iter().any(|it| type_has_unresolved_generic(it)),
+    CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
+      args.iter().any(|a| type_has_unresolved_generic(a))
+    }
+    CalcitTypeAnnotation::AssocType(base, _, args) => {
+      type_has_unresolved_generic(base) || args.iter().any(|a| type_has_unresolved_generic(a))
+    }
+    CalcitTypeAnnotation::Fn(f) => {
+      f.arg_types.iter().any(|a| type_has_unresolved_generic(a)) || type_has_unresolved_generic(&f.return_type)
+    }
+    _ => false,
+  }
+}
+
 impl<'a> FnCodegen<'a> {
   pub(in crate::perceus_codegen) fn static_bool_condition(&mut self, cond: &PerceusExpr) -> Option<bool> {
     match &cond.kind {
@@ -319,18 +340,89 @@ impl<'a> FnCodegen<'a> {
         self.emit_expr(body)
       }
 
-      PerceusExprKind::DropReuse { local, token, body, .. } => {
+      PerceusExprKind::DropReuse {
+        local,
+        ty: drop_ty,
+        token,
+        body,
+      } => {
         let src_local = self.lookup_local(local)?;
+        let raw_eff = self.lookup_local_eff_type(local).unwrap_or_else(|| drop_ty.clone());
+        let src_eff = unwrap_schema_alias(raw_eff.as_ref()).unwrap_or(raw_eff);
+        let (src_total_bytes, src_kind_and_size, src_has_heap_children) =
+          if !is_anonymous_enum_type_or_def(None, src_eff.as_ref()) && resolve_union_def(src_eff.as_ref()).is_none() {
+            if let Ok(s_layout) = self.resolve_struct_layout(None, src_eff.as_ref(), None)
+              && s_layout.total_bytes < FREE_LIST_MAX_BYTES
+              && !s_layout.fields.iter().any(|f| type_has_unresolved_generic(&f.ty))
+            {
+              (
+                Some(s_layout.total_bytes),
+                Some(s_layout.kind_and_size),
+                Some(s_layout.has_heap_fields()),
+              )
+            } else if let Ok(e_layout) = self.resolve_enum_layout(None, src_eff.as_ref(), None)
+              && e_layout.total_bytes < FREE_LIST_MAX_BYTES
+              && !e_layout
+                .variants
+                .iter()
+                .any(|v| v.payload_types.iter().any(|pt| type_has_unresolved_generic(pt)))
+            {
+              (
+                Some(e_layout.total_bytes),
+                Some(e_layout.kind_and_size),
+                Some(e_layout.has_heap_payloads()),
+              )
+            } else {
+              (None, None, None)
+            }
+          } else {
+            (None, None, None)
+          };
+
         let reuse_ptr_local = self.alloc_local(ValType::I32);
-        self.emit(Instruction::LocalGet(src_local));
-        self.emit(Instruction::Call(FN_RC_DROP_REUSE));
-        self.emit(Instruction::LocalSet(reuse_ptr_local));
+        if src_total_bytes.is_some() {
+          let rc_tmp = self.alloc_local(ValType::I32);
+          self.emit(Instruction::LocalGet(src_local));
+          self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+          self.block_depth += 1;
+          {
+            self.emit(Instruction::LocalGet(src_local));
+            self.emit(Instruction::I32Load(mem_i32(0)));
+            self.emit(Instruction::LocalTee(rc_tmp));
+            self.emit(Instruction::I32Const(1));
+            self.emit(Instruction::I32Eq);
+            self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+            self.block_depth += 1;
+            self.emit(Instruction::LocalGet(src_local));
+            self.emit(Instruction::Else);
+            self.emit(Instruction::LocalGet(src_local));
+            self.emit(Instruction::LocalGet(rc_tmp));
+            self.emit(Instruction::I32Const(1));
+            self.emit(Instruction::I32Sub);
+            self.emit(Instruction::I32Store(mem_i32(0)));
+            self.emit(Instruction::I32Const(0));
+            self.emit(Instruction::End);
+            self.block_depth -= 1;
+          }
+          self.emit(Instruction::Else);
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+          self.emit(Instruction::LocalSet(reuse_ptr_local));
+        } else {
+          self.emit(Instruction::LocalGet(src_local));
+          self.emit(Instruction::Call(FN_RC_DROP_REUSE));
+          self.emit(Instruction::LocalSet(reuse_ptr_local));
+        }
 
         let prev = self.reuse_slots.insert(
           *token,
           ReuseSlot {
             reuse_ptr_local,
             src_local,
+            src_total_bytes,
+            src_kind_and_size,
+            src_has_heap_children,
           },
         );
         let res = self.emit_expr(body);
@@ -350,9 +442,16 @@ impl<'a> FnCodegen<'a> {
         let init_val_ty = wasm_val_type(init_eff.as_ref());
         let val_ty = wasm_val_type(bind_eff.as_ref());
         let local = binding.local();
+        let promoted_kind = NativeNumericKind::from_type(bind_eff.as_ref()).or_else(|| {
+          if self.promote_number_lets_to_i64 && matches!(bind_eff.as_ref(), CalcitTypeAnnotation::Number) {
+            Some(NativeNumericKind::I64S)
+          } else {
+            None
+          }
+        });
         if init_val_ty == ValType::F64
           && val_ty == ValType::F64
-          && let Some(kind) = NativeNumericKind::from_type(bind_eff.as_ref())
+          && let Some(kind) = promoted_kind
         {
           self.emit_native_numeric_expr(init, kind)?;
           let native_idx = self.bind_native_local(local.clone(), kind, bind_eff);
@@ -1004,16 +1103,31 @@ impl<'a> FnCodegen<'a> {
         }
 
         let dst_ptr = self.alloc_local(ValType::I32);
+        let exact_small_match = s_layout.total_bytes < FREE_LIST_MAX_BYTES && slot.src_total_bytes == Some(s_layout.total_bytes);
 
         // Fast path: reuse_ptr != 0 -> mutate in-place without allocating!
         self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
         self.emit(Instruction::If(BlockType::Result(ValType::I32)));
         self.block_depth += 1;
         {
-          self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
-          self.emit(Instruction::I32Const(s_layout.total_bytes));
-          self.emit(Instruction::Call(FN_ALLOC_REUSE));
-          self.emit(Instruction::LocalSet(dst_ptr));
+          if exact_small_match {
+            self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+            self.emit(Instruction::LocalSet(dst_ptr));
+            if slot.src_kind_and_size != Some(s_layout.kind_and_size) {
+              self.emit(Instruction::LocalGet(dst_ptr));
+              self.emit(Instruction::I32Const(s_layout.kind_and_size));
+              self.emit(Instruction::I32Store(mem_i32(4)));
+            }
+            self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
+            self.emit(Instruction::I32Const(1));
+            self.emit(Instruction::I32Add);
+            self.emit(Instruction::GlobalSet(GLOBAL_REUSE_HITS));
+          } else {
+            self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+            self.emit(Instruction::I32Const(s_layout.total_bytes));
+            self.emit(Instruction::Call(FN_ALLOC_REUSE));
+            self.emit(Instruction::LocalSet(dst_ptr));
+          }
 
           // Drop overwritten heap fields before writing new values.
           let mut sorted_updates: Vec<(usize, u32)> = upd_map.iter().map(|(&i, &v)| (i, v)).collect();
@@ -1036,12 +1150,18 @@ impl<'a> FnCodegen<'a> {
         {
           // Shared fallback (rc was > 1, already decremented by DropReuse):
           // allocate fresh struct and copy unchanged fields from `slot.src_local`.
-          self.emit(Instruction::I32Const(0));
-          self.emit(Instruction::I32Const(s_layout.total_bytes));
-          self.emit(Instruction::Call(FN_ALLOC_REUSE));
-          self.emit(Instruction::LocalTee(dst_ptr));
-          self.emit(Instruction::I32Const(s_layout.kind_and_size));
-          self.emit(Instruction::I32Store(mem_i32(4)));
+          if s_layout.total_bytes < FREE_LIST_MAX_BYTES {
+            let fresh_ptr = self.emit_alloc_header(s_layout.total_bytes, s_layout.kind_and_size);
+            self.emit(Instruction::LocalGet(fresh_ptr));
+            self.emit(Instruction::LocalSet(dst_ptr));
+          } else {
+            self.emit(Instruction::I32Const(0));
+            self.emit(Instruction::I32Const(s_layout.total_bytes));
+            self.emit(Instruction::Call(FN_ALLOC_REUSE));
+            self.emit(Instruction::LocalTee(dst_ptr));
+            self.emit(Instruction::I32Const(s_layout.kind_and_size));
+            self.emit(Instruction::I32Store(mem_i32(4)));
+          }
 
           for (i, field) in s_layout.fields.iter().enumerate() {
             let offset = s_layout.field_offset(i);
@@ -1098,21 +1218,49 @@ impl<'a> FnCodegen<'a> {
         }
 
         // Drop old object's heap children before overwriting the reused cell.
-        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
-        self.emit(Instruction::If(BlockType::Empty));
-        self.block_depth += 1;
-        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
-        self.emit(Instruction::Call(FN_RC_DROP_CHILDREN));
-        self.emit(Instruction::End);
-        self.block_depth -= 1;
+        if slot.src_has_heap_children != Some(false) {
+          self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+          self.emit(Instruction::If(BlockType::Empty));
+          self.block_depth += 1;
+          self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+          self.emit(Instruction::Call(FN_RC_DROP_CHILDREN));
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+        }
 
         let dst_ptr = self.alloc_local(ValType::I32);
-        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
-        self.emit(Instruction::I32Const(s_layout.total_bytes));
-        self.emit(Instruction::Call(FN_ALLOC_REUSE));
-        self.emit(Instruction::LocalTee(dst_ptr));
-        self.emit(Instruction::I32Const(s_layout.kind_and_size));
-        self.emit(Instruction::I32Store(mem_i32(4)));
+        if s_layout.total_bytes < FREE_LIST_MAX_BYTES && slot.src_total_bytes == Some(s_layout.total_bytes) {
+          self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+          self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+          self.block_depth += 1;
+          {
+            if slot.src_kind_and_size != Some(s_layout.kind_and_size) {
+              self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+              self.emit(Instruction::I32Const(s_layout.kind_and_size));
+              self.emit(Instruction::I32Store(mem_i32(4)));
+            }
+            self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
+            self.emit(Instruction::I32Const(1));
+            self.emit(Instruction::I32Add);
+            self.emit(Instruction::GlobalSet(GLOBAL_REUSE_HITS));
+            self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+          }
+          self.emit(Instruction::Else);
+          {
+            let fresh_ptr = self.emit_alloc_header(s_layout.total_bytes, s_layout.kind_and_size);
+            self.emit(Instruction::LocalGet(fresh_ptr));
+          }
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+          self.emit(Instruction::LocalSet(dst_ptr));
+        } else {
+          self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+          self.emit(Instruction::I32Const(s_layout.total_bytes));
+          self.emit(Instruction::Call(FN_ALLOC_REUSE));
+          self.emit(Instruction::LocalTee(dst_ptr));
+          self.emit(Instruction::I32Const(s_layout.kind_and_size));
+          self.emit(Instruction::I32Store(mem_i32(4)));
+        }
 
         for (field_idx, tmp, f_ty) in evaluated {
           self.emit(Instruction::LocalGet(dst_ptr));
@@ -1173,21 +1321,49 @@ impl<'a> FnCodegen<'a> {
         }
 
         // Drop old variant's heap children before overwriting the reused cell.
-        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
-        self.emit(Instruction::If(BlockType::Empty));
-        self.block_depth += 1;
-        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
-        self.emit(Instruction::Call(FN_RC_DROP_CHILDREN));
-        self.emit(Instruction::End);
-        self.block_depth -= 1;
+        if slot.src_has_heap_children != Some(false) {
+          self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+          self.emit(Instruction::If(BlockType::Empty));
+          self.block_depth += 1;
+          self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+          self.emit(Instruction::Call(FN_RC_DROP_CHILDREN));
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+        }
 
         let dst_ptr = self.alloc_local(ValType::I32);
-        self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
-        self.emit(Instruction::I32Const(e_layout.total_bytes));
-        self.emit(Instruction::Call(FN_ALLOC_REUSE));
-        self.emit(Instruction::LocalTee(dst_ptr));
-        self.emit(Instruction::I32Const(e_layout.kind_and_size));
-        self.emit(Instruction::I32Store(mem_i32(4)));
+        if e_layout.total_bytes < FREE_LIST_MAX_BYTES && slot.src_total_bytes == Some(e_layout.total_bytes) {
+          self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+          self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+          self.block_depth += 1;
+          {
+            if slot.src_kind_and_size != Some(e_layout.kind_and_size) {
+              self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+              self.emit(Instruction::I32Const(e_layout.kind_and_size));
+              self.emit(Instruction::I32Store(mem_i32(4)));
+            }
+            self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
+            self.emit(Instruction::I32Const(1));
+            self.emit(Instruction::I32Add);
+            self.emit(Instruction::GlobalSet(GLOBAL_REUSE_HITS));
+            self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+          }
+          self.emit(Instruction::Else);
+          {
+            let fresh_ptr = self.emit_alloc_header(e_layout.total_bytes, e_layout.kind_and_size);
+            self.emit(Instruction::LocalGet(fresh_ptr));
+          }
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+          self.emit(Instruction::LocalSet(dst_ptr));
+        } else {
+          self.emit(Instruction::LocalGet(slot.reuse_ptr_local));
+          self.emit(Instruction::I32Const(e_layout.total_bytes));
+          self.emit(Instruction::Call(FN_ALLOC_REUSE));
+          self.emit(Instruction::LocalTee(dst_ptr));
+          self.emit(Instruction::I32Const(e_layout.kind_and_size));
+          self.emit(Instruction::I32Store(mem_i32(4)));
+        }
 
         self.emit(Instruction::LocalGet(dst_ptr));
         self.emit(Instruction::I32Const(v_idx as i32));

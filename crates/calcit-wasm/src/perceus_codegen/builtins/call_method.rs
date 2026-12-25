@@ -493,7 +493,7 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".each", args, 1)?;
           self.emit_list_each(receiver, &args[0])
         }
-        "foldl" | "reduce" => {
+        "fold" | "foldl" | "reduce" => {
           self.expect_arity(".foldl", args, 2)?;
           self.emit_list_foldl(expr_ty, receiver, &args[0], &args[1])
         }
