@@ -809,7 +809,16 @@ pub(crate) fn package_perceus_component(
     return Ok(bytes);
   }
   match options.world {
-    WasiWorld::Command => calcit_bindgen::package_wasi_command(&bytes).map_err(|e| PerceusCodegenError::new("package_wasi_command", e)),
+    WasiWorld::Command => {
+      if plan.import_adapters.is_empty() {
+        calcit_bindgen::package_wasi_command(&bytes).map_err(|e| PerceusCodegenError::new("package_wasi_command", e))
+      } else {
+        let mut custom_imports: Vec<&CabiImportAdapter> = plan.import_adapters.values().collect();
+        custom_imports.sort_by(|a, b| (&a.module, &a.symbol).cmp(&(&b.module, &b.symbol)));
+        crate::wit_world::package_wasi_command_with_custom_imports(bytes, &custom_imports)
+          .map_err(|e| PerceusCodegenError::new("package_wasi_command", e))
+      }
+    }
     WasiWorld::Http => {
       let mut custom_imports: Vec<&CabiImportAdapter> = plan.import_adapters.values().collect();
       custom_imports.sort_by(|a, b| (&a.module, &a.symbol).cmp(&(&b.module, &b.symbol)));

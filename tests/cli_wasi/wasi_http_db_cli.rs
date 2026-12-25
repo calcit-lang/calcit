@@ -202,13 +202,41 @@ fn http_db_validator_rejects_disallowed_worlds_unknown_symbols_async_and_shape_d
     dest
   };
 
-  // DB imports on `--world command` must still fail with E_WASM_CAPABILITY.
-  let cmd_res = calcit(
+  // Valid WIT DB imports on `--world command --boundary component` are now accepted via automatic WIT assembly,
+  // while `--world command --boundary native` (Preview 1) still rejects reachable custom imports with E_WASM_CAPABILITY.
+  let cmd_component_res = calcit(
     &[
       "tests/fixtures/wasi-http-db.cirru",
       "wasi",
       "--world",
       "command",
+      "--init-fn",
+      "app.main/reload!",
+      "--check-only",
+    ],
+    out.path(),
+  );
+  assert!(
+    cmd_component_res.status.success(),
+    "valid WIT imports on --world command --boundary component should succeed:\n{}",
+    String::from_utf8_lossy(&cmd_component_res.stderr)
+  );
+
+  let cmd_native_fixture = copy_entry("cmd-native-db.cirru");
+  edit_def(
+    &cmd_native_fixture,
+    "app.main/reload!",
+    "quote $ defn reload! () (do (kv-get |k) &unit)",
+    "quote $ Fn (-> Unit)",
+  );
+  let cmd_res = calcit(
+    &[
+      cmd_native_fixture.to_str().unwrap(),
+      "wasi",
+      "--world",
+      "command",
+      "--boundary",
+      "native",
       "--init-fn",
       "app.main/reload!",
       "--check-only",

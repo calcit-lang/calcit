@@ -1149,6 +1149,40 @@ pub(crate) fn build_standalone_component_world(
   Ok((resolve, world_id))
 }
 
+/// Package a WASI 0.3.1 `wasi:cli/command@0.3.1` core module together with
+/// automatically assembled custom `defwasm-import` WIT interfaces.
+pub(crate) fn package_wasi_command_with_custom_imports(
+  mut core: Vec<u8>,
+  custom_imports: &[&CabiImportAdapter],
+) -> Result<Vec<u8>, String> {
+  let raw = include_bytes!("wasi-command.section");
+  let decoded = wit_component::decode(raw).map_err(|e| format!("failed to decode embedded WASI command WIT metadata: {e:#}"))?;
+  let (mut resolve, world) = match decoded {
+    wit_component::DecodedWasm::Component(resolve, world) => (resolve, world),
+    wit_component::DecodedWasm::WitPackage(resolve, pkg_id) => {
+      let world = resolve
+        .select_world(&[pkg_id], Some("command"))
+        .map_err(|e| format!("failed to select embedded WASI command world: {e:#}"))?;
+      (resolve, world)
+    }
+  };
+  assemble_custom_imports_into_world(&mut resolve, world, custom_imports)?;
+  let metadata = wit_component::metadata::encode(&resolve, world, wit_component::StringEncoding::UTF8, None)
+    .map_err(|e| format!("failed to re-encode WASI command WIT metadata with custom imports: {e:#}"))?;
+  wasm_encoder::CustomSection {
+    name: "component-type".into(),
+    data: metadata.into(),
+  }
+  .append_to(&mut core);
+  let err = |e| format!("core module does not implement the WASI 0.3 command Canonical ABI: {e:#}");
+  wit_component::ComponentEncoder::default()
+    .module(&core)
+    .map_err(err)?
+    .validate(true)
+    .encode()
+    .map_err(err)
+}
+
 /// Package a Canonical ABI core module directly into a validated WASI Component
 /// using an automatically assembled WIT world from `defwasm-import` and `defwasm-export`.
 pub(crate) fn package_standalone_component(
@@ -1709,5 +1743,26 @@ mod tests {
     );
     let owner_err = build_standalone_component_world(&[], &[&bad_owner]).expect_err("must reject guest-owned resource");
     assert!(owner_err.contains("cannot own resource `item`"), "{owner_err}");
+  }
+
+  #[test]
+  fn embedded_wasi_command_section_decodes_and_accepts_custom_imports() {
+    let decoded = wit_component::decode(include_bytes!("wasi-command.section")).expect("decode embedded WASI command WIT");
+    let (mut resolve, world) = match decoded {
+      wit_component::DecodedWasm::Component(resolve, world) => (resolve, world),
+      wit_component::DecodedWasm::WitPackage(resolve, pkg_id) => {
+        let world = resolve.select_world(&[pkg_id], Some("command")).expect("select command world");
+        (resolve, world)
+      }
+    };
+    let custom = mk_adapter(
+      "acme:math/ops@0.1.0",
+      "add",
+      &["a", "b"],
+      vec![CabiType::Number, CabiType::Number],
+      CabiType::Number,
+    );
+    assemble_custom_imports_into_world(&mut resolve, world, &[&custom]).expect("assemble custom import into WASI command world");
+    resolve.assert_valid();
   }
 }

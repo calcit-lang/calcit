@@ -126,6 +126,28 @@ pub fn defn(expr: &CalcitListView<'_>, scope: &CalcitScope, file_ns: &str) -> Re
   }
 }
 
+pub fn defwasm_import(expr: &CalcitListView<'_>, scope: &CalcitScope, file_ns: &str) -> Result<Calcit, CalcitErr> {
+  let value = defn(expr, scope, file_ns)?;
+  let Calcit::Fn { id, info } = value else {
+    return Ok(value);
+  };
+  let [Calcit::Str(interface), Calcit::Str(symbol)] = info.body.as_slice() else {
+    return CalcitErr::err_str(
+      CalcitErrKind::Syntax,
+      format!(
+        "defwasm-import `{}/{}` expects two string literals: `<wit-interface>` and `<symbol>`",
+        info.def_ns, info.name
+      ),
+    );
+  };
+  let mut updated = (*info).clone();
+  updated.usage.wasm_import = Some((interface.clone(), symbol.clone()));
+  Ok(Calcit::Fn {
+    id,
+    info: Arc::new(updated),
+  })
+}
+
 /// A one-argument `hint-fn` form describes the surrounding function. Its
 /// information is copied into `CalcitFn` above and is not executable body code.
 /// Two-argument forms still target an expression and must retain runtime behavior.

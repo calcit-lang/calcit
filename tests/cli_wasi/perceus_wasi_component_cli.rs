@@ -1880,8 +1880,40 @@ fn cli_wasi_command_perceus_prunes_unreachable_entry_defs_and_rejects_exports_an
   let export_err = String::from_utf8_lossy(&export_out.stderr);
   assert!(export_err.contains("E_WASI_COMMAND"), "{export_err}");
 
-  // 3. `--world command --perceus` must reject custom `defwasm-import` without `--emit-core` (`E_WASM_CAPABILITY`).
-  let import_snap = work.path().join("cmd-with-import.cirru");
+  // 3. `--world command` accepts valid WIT `defwasm-import`, while rejecting non-WIT custom imports without `--emit-core` (`E_WASM_CAPABILITY`).
+  let valid_import_snap = work.path().join("cmd-with-wit-import.cirru");
+  fs::write(
+    &valid_import_snap,
+    r#"{} (:package |cmd-import-wit)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'custom-ping $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import custom-ping (x) |acme:custom/api@0.1.0 |ping
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write valid_import_snap");
+  let valid_import_out = run_calcit(home.path(), &["wasi", valid_import_snap.to_str().unwrap(), "--check-only"]);
+  assert!(
+    valid_import_out.status.success(),
+    "valid WIT defwasm-import on --world command should succeed, got:\n{}",
+    String::from_utf8_lossy(&valid_import_out.stderr)
+  );
+
+  let import_snap = work.path().join("cmd-with-non-wit-import.cirru");
   fs::write(
     &import_snap,
     r#"{} (:package |cmd-import-neg)
@@ -1894,7 +1926,7 @@ fn cli_wasi_command_perceus_prunes_unreachable_entry_defs_and_rejects_exports_an
     'app.main $ %{} 'FileEntry
       :defs $ {}
         'bad-import $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defwasm-import bad-import (x) |acme:custom/api@0.1.0 |ping
+          :code $ quote $ defwasm-import bad-import (x) |raw_host |ping
           :examples $ []
           :schema $ quote $ Fn String (-> String)
         'main! $ %{} 'CodeEntry (:doc |)

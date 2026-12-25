@@ -6626,7 +6626,10 @@ fn anonymous_nominal_impl_method_gets_a_stable_direct_callable() {
         is_defn: true,
         is_macro_gen: true,
       }),
-      usage: CalcitFnUsageMeta { used_in_impl: true },
+      usage: CalcitFnUsageMeta {
+        used_in_impl: true,
+        ..Default::default()
+      },
       scope: Arc::new(CalcitScope::default()),
       args: Arc::new(CalcitFnArgs::Args(vec![receiver_idx])),
       call_shape: CalcitFnCallShape::fixed(1),
@@ -6894,7 +6897,10 @@ fn capture_free_non_nominal_impl_method_stays_on_runtime_dispatch() {
       name: Arc::from("f%"),
       def_ns: Arc::from("tests.non-nominal-impl"),
       def_ref: None,
-      usage: CalcitFnUsageMeta { used_in_impl: true },
+      usage: CalcitFnUsageMeta {
+        used_in_impl: true,
+        ..Default::default()
+      },
       scope: Arc::new(CalcitScope::default()),
       args: Arc::new(CalcitFnArgs::Args(vec![])),
       call_shape: CalcitFnCallShape::fixed(0),
@@ -6940,7 +6946,10 @@ fn captured_impl_closure_stays_on_runtime_dispatch() {
       name: Arc::from("f%"),
       def_ns: Arc::from("tests.captured-impl"),
       def_ref: None,
-      usage: CalcitFnUsageMeta { used_in_impl: true },
+      usage: CalcitFnUsageMeta {
+        used_in_impl: true,
+        ..Default::default()
+      },
       scope: Arc::new(captured_scope),
       args: Arc::new(CalcitFnArgs::Args(vec![])),
       call_shape: CalcitFnCallShape::fixed(0),

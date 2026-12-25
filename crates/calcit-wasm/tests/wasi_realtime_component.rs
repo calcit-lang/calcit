@@ -184,6 +184,7 @@ fn wasi_realtime_world_packages_valid_component_and_executes_roundtrip() {
     world: WasiWorld::Realtime,
     wasi_version: None,
     emit_core: false,
+    compose: std::collections::BTreeMap::new(),
   };
   run_isolated_wasi(&check_options).expect("--check-only succeeds for --world realtime");
   assert!(!emit_dir.join("program.wasm").exists(), "--check-only must not write program.wasm");
@@ -294,6 +295,7 @@ fn wasi_realtime_world_rejects_invalid_boundary_imports_extra_exports_and_io() {
       world: WasiWorld::Realtime,
       wasi_version: None,
       emit_core,
+      compose: std::collections::BTreeMap::new(),
     })
   };
 

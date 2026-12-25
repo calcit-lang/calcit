@@ -25,6 +25,10 @@ pub use wasm::ffi_abi;
 #[cfg(not(target_arch = "wasm32"))]
 pub use wasm::ffi_async;
 pub use wasm::ffi_interface_ir;
+pub use wasm::host_bridge::{
+  WASM_IMPORT_UNBOUND_ERROR, WasmImportHostBridge, WasmImportHostBridgeGuard, clear_wasm_import_host_bridge,
+  register_wasm_import_host_bridge,
+};
 
 use calcit::{CalcitErrKind, LocatedWarning};
 use call_stack::CallStackList;

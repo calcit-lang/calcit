@@ -18,6 +18,10 @@ pub use calcit_core::ffi_abi;
 #[cfg(not(target_arch = "wasm32"))]
 pub use calcit_core::ffi_async;
 pub use calcit_core::ffi_interface_ir;
+pub use calcit_core::{
+  WASM_IMPORT_UNBOUND_ERROR, WasmImportHostBridge, WasmImportHostBridgeGuard, clear_wasm_import_host_bridge,
+  register_wasm_import_host_bridge,
+};
 #[cfg(feature = "wasm")]
 pub use calcit_wasm::wasm_cli;
 
@@ -33,10 +37,15 @@ pub mod wasm {
   #[cfg(not(target_arch = "wasm32"))]
   pub use calcit_core::wasm::ffi_async;
   pub use calcit_core::wasm::ffi_interface_ir;
+  pub use calcit_core::wasm::host_bridge::{
+    self, WASM_IMPORT_UNBOUND_ERROR, WasmImportHostBridge, WasmImportHostBridgeGuard, clear_wasm_import_host_bridge,
+    register_wasm_import_host_bridge,
+  };
 
   #[cfg(feature = "wasm")]
   pub use calcit_wasm::{
-    PerceusCodegenError, PerceusWasmOptions, WasiWorld, WasmBoundary, WasmCliOptions, WasmTarget, emit_perceus_program_to_wasm,
-    emit_perceus_wasm_module, run, validate_perceus_target_in_program, wasm_cli,
+    PerceusCodegenError, PerceusWasmOptions, WasiWorld, WasmBoundary, WasmCliOptions, WasmTarget, compose_wasi_components,
+    discover_wasi_components_from_deps, emit_perceus_program_to_wasm, emit_perceus_wasm_module, parse_compose_cli_arg, run,
+    validate_perceus_target_in_program, wasm_cli,
   };
 }

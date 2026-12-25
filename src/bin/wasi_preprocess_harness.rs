@@ -64,6 +64,7 @@ fn main() -> Result<(), String> {
       world: WasiWorld::Command,
       wasi_version: None,
       emit_core: false,
+      compose: std::collections::BTreeMap::new(),
     },
     target,
   )

@@ -87,6 +87,7 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
     world: WasiWorld::Command,
     wasi_version: None,
     emit_core: false,
+    compose: std::collections::BTreeMap::new(),
   };
   wasm_cli::run(&options, WasmTarget::Core).expect("compile snapshot to core WASM");
   let wasm_bytes = fs::read(emit_dir.join("program.wasm")).expect("read compiled program.wasm");
@@ -192,6 +193,7 @@ fn wasm_component_exports_named_wit_interface_symbols_without_conflict() {
     world: WasiWorld::Command,
     wasi_version: None,
     emit_core: false,
+    compose: std::collections::BTreeMap::new(),
   };
   wasm_cli::run(&options, WasmTarget::Core).expect("compile named-interface component core module");
   let wasm_bytes = fs::read(emit_dir.join("program.wasm")).expect("read compiled program.wasm");

@@ -91,6 +91,7 @@ async fn wasi_http_world_encodes_utf8_bytes_and_round_trips() {
     world: WasiWorld::Http,
     wasi_version: None,
     emit_core: false,
+    compose: std::collections::BTreeMap::new(),
   };
   wasm_cli::run(&options, WasmTarget::Wasi).expect("compile snapshot to WASI HTTP component");
   let component_bytes = fs::read(emit_dir.join("program.wasm")).expect("read compiled program.wasm");
