@@ -4,8 +4,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use calcit_core::calcit::CORE_NS;
-use calcit_core::js_ffi_source::JsFfiSource;
+use calcit_core::calcit::{CORE_NS, CalcitTypeAnnotation};
 use calcit_core::typed_ir::{
   TypedDef, TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedImplDef, TypedJsHostOp, TypedModule, TypedParam,
   TypedProgram, audit_typed_def_for_js,
@@ -207,8 +206,8 @@ pub(super) fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedF
       ctx.push_error(format!("unsupported WasmImport `{module}#{symbol}` in typed-ir JS codegen"));
       return;
     }
-    TypedExportKind::JsFfi { source, modules, target } => {
-      emit_js_ffi_function_def(def, js_name, source, modules, *target, ctx, out);
+    TypedExportKind::JsFfi { .. } => {
+      emit_js_ffi_function_def(def, js_name, typed_fn, ctx, out);
       return;
     }
   }
@@ -653,16 +652,28 @@ pub(super) fn expr_has_recur(expr: &TypedExpr) -> bool {
   }
 }
 
-pub(super) fn emit_js_ffi_function_def(
-  def: &TypedDef,
-  js_name: &str,
-  source: &JsFfiSource,
-  modules: &[(String, String)],
-  target: Option<calcit_core::snapshot::SnapshotTarget>,
-  ctx: &mut EmitContext<'_>,
-  out: &mut String,
-) {
-  if let (Some(expected), Some(active)) = (target, calcit_core::program::active_entry_target())
+fn js_ffi_return_check_expr(return_ty: &CalcitTypeAnnotation, value_expr: &str, context: &str) -> Option<String> {
+  match return_ty {
+    CalcitTypeAnnotation::Buffer => Some(format!("$assertBuffer({value_expr}, {})", js_string(context))),
+    CalcitTypeAnnotation::Nullable(inner) => {
+      let inner_check = js_ffi_return_check_expr(inner, "$v", context)?;
+      Some(format!(
+        "(($v) => ($v === null || $v === undefined ? $v : {inner_check}))({value_expr})"
+      ))
+    }
+    CalcitTypeAnnotation::JsPromise(inner) => {
+      let inner_check = js_ffi_return_check_expr(inner, "$v", context)?;
+      Some(format!("Promise.resolve({value_expr}).then(($v) => {inner_check})"))
+    }
+    _ => None,
+  }
+}
+
+pub(super) fn emit_js_ffi_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedFn, ctx: &mut EmitContext<'_>, out: &mut String) {
+  let TypedExportKind::JsFfi { source, modules, target } = &typed_fn.export_kind else {
+    return;
+  };
+  if let (Some(expected), Some(active)) = (*target, calcit_core::program::active_entry_target())
     && expected != active
   {
     return;
@@ -688,11 +699,20 @@ pub(super) fn emit_js_ffi_function_def(
     bindings.push(binding);
   }
 
+  let context = format!("{}/{}", def.ns, def.name);
+  let return_check = js_ffi_return_check_expr(&typed_fn.return_ty, "$r", &context);
+  let impl_binding = format!("$ffi_impl_{js_name}");
+
   let _ = writeln!(out, "// JS FFI: {}/{} ({})", def.ns, def.name, expr.source_name);
-  if modules.is_empty() {
-    let _ = writeln!(out, "export const {js_name} = (");
+  let decl_head = if return_check.is_some() {
+    format!("const {impl_binding}")
   } else {
-    let _ = writeln!(out, "export const {js_name} = (({}) => (", aliases.join(", "));
+    format!("export const {js_name}")
+  };
+  if modules.is_empty() {
+    let _ = writeln!(out, "{decl_head} = (");
+  } else {
+    let _ = writeln!(out, "{decl_head} = (({}) => (", aliases.join(", "));
   }
   let generated_line = ctx.current_generated_line(out);
   ctx.ffi_line_mappings.push(crate::emit_js::source_map::FfiLineMapping {
@@ -710,6 +730,12 @@ pub(super) fn emit_js_ffi_function_def(
     let _ = writeln!(out, ");");
   } else {
     let _ = writeln!(out, "))({});", bindings.join(", "));
+  }
+  if let Some(checked_return) = return_check {
+    let _ = writeln!(
+      out,
+      "export const {js_name} = (...$args) => {{ const $r = {impl_binding}(...$args); return {checked_return}; }};"
+    );
   }
 }
 

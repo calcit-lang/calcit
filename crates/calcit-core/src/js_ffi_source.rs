@@ -348,6 +348,7 @@ fn supported_abi_type(
     | CalcitTypeAnnotation::Number
     | CalcitTypeAnnotation::String
     | CalcitTypeAnnotation::Unit
+    | CalcitTypeAnnotation::Buffer
     | CalcitTypeAnnotation::JsObject => true,
     CalcitTypeAnnotation::Nullable(inner) | CalcitTypeAnnotation::JsPromise(inner) => {
       supported_abi_type(inner, target, position, external_object)
@@ -576,6 +577,44 @@ mod tests {
       validate_js_source_with(&source, &qualified, &|ty, _, _| {
         is_core_js_callable_type_in(ty, "app.main", &imports, |ns, def| ns == "app.main" && def == "JsCallable")
       })
+      .unwrap()
+      .is_some()
+    );
+  }
+
+  #[test]
+  fn buffer_abi_is_supported_in_input_and_output_positions() {
+    let source = ffi(Edn::map_from_iter([(Edn::tag("inline"), Edn::str("(buf) => buf"))]));
+    let features = HashSet::from([EdnTag::new("js-ffi")]);
+    let make_sig = |arg: CalcitTypeAnnotation, ret: CalcitTypeAnnotation| {
+      CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+        open_reason: Default::default(),
+        cases: Default::default(),
+        guard: None,
+        runtime_arity: None,
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        arg_types: vec![Arc::new(arg)],
+        return_type: Arc::new(ret),
+        fn_kind: SchemaKind::Fn,
+        rest_type: None,
+        features: Arc::new(features.clone()),
+      }))
+    };
+
+    assert!(
+      validate_js_source(&source, &make_sig(CalcitTypeAnnotation::Buffer, CalcitTypeAnnotation::Buffer))
+        .unwrap()
+        .is_some()
+    );
+    assert!(
+      validate_js_source(
+        &source,
+        &make_sig(
+          CalcitTypeAnnotation::Nullable(Arc::new(CalcitTypeAnnotation::Buffer)),
+          CalcitTypeAnnotation::JsPromise(Arc::new(CalcitTypeAnnotation::Buffer))
+        )
+      )
       .unwrap()
       .is_some()
     );
