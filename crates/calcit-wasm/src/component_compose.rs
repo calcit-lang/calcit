@@ -57,10 +57,19 @@ fn resolve_safe_relative_component_path(module_root: &Path, rel_path: &str, deps
       }
     }
   }
-  let joined = module_root.join(candidate);
+  let effective_root = if module_root.as_os_str().is_empty() {
+    Path::new(".")
+  } else {
+    module_root
+  };
+  let joined = effective_root.join(candidate);
   if joined.exists() {
-    let canon_root = fs::canonicalize(module_root)
-      .map_err(|e| format!("E_WASI_COMPOSE: failed to canonicalize module root {}: {e}", module_root.display()))?;
+    let canon_root = fs::canonicalize(effective_root).map_err(|e| {
+      format!(
+        "E_WASI_COMPOSE: failed to canonicalize module root {}: {e}",
+        effective_root.display()
+      )
+    })?;
     let canon_target =
       fs::canonicalize(&joined).map_err(|e| format!("E_WASI_COMPOSE: failed to canonicalize component {}: {e}", joined.display()))?;
     if !canon_target.starts_with(&canon_root) {
@@ -191,7 +200,7 @@ pub fn compose_wasi_components(guest_bytes: Vec<u8>, providers: &BTreeMap<String
   }
 
   let err = |e| format!("E_WASI_COMPOSE: {e:#}");
-  let mut validator = wasmparser::Validator::new();
+  let mut validator = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all());
   let guest = Component::from_bytes(&mut validator, "guest", guest_bytes.clone()).map_err(err)?;
 
   let mut matched: Vec<(&str, wasm_compose::graph::ImportIndex, &PathBuf)> = Vec::new();
@@ -265,13 +274,19 @@ pub fn compose_wasi_components(guest_bytes: Vec<u8>, providers: &BTreeMap<String
       })?;
   }
 
-  graph
+  let composed = graph
     .encode(EncodeOptions {
       define_components: true,
       export: Some(client_inst_id),
-      validate: true,
+      // Validate below with WASI 0.3 features enabled because wasm-compose's
+      // internal validator defaults to pre-async component model features.
+      validate: false,
     })
-    .map_err(err)
+    .map_err(err)?;
+  wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+    .validate_all(&composed)
+    .map_err(|e| format!("E_WASI_COMPOSE: composed component failed validation: {e}"))?;
+  Ok(composed)
 }
 
 #[cfg(test)]
@@ -340,5 +355,17 @@ mod tests {
     .expect("write absolute deps.cirru");
     let abs_err = discover_wasi_components_from_deps(tmp.path()).expect_err("must reject absolute path");
     assert!(abs_err.contains("E_WASI_COMPOSE"), "{abs_err}");
+  }
+
+  #[test]
+  fn resolve_safe_relative_component_path_accepts_empty_module_root() {
+    let resolved = resolve_safe_relative_component_path(Path::new(""), "Cargo.toml", Path::new("deps.cirru"))
+      .expect("empty module_root should normalize to current directory");
+    assert!(
+      resolved.is_absolute(),
+      "resolved path should be canonicalized: {}",
+      resolved.display()
+    );
+    assert!(resolved.ends_with("Cargo.toml"), "unexpected path: {}", resolved.display());
   }
 }
