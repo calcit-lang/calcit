@@ -24,6 +24,10 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.80.2：修复 WASI 0.3 `wasm-compose` 校验与空 `module_root` 并补充 WIT 组合文档
+
+补丁版本包含 PR #3813 的 WASI 0.3 Component 静态组合修复（支持含 `println` 等 async 标准流的 `WasiWorld::Command` 自动组合，并规范化裸文件名 `calcit calcit.cirru wasi` 产生的空 `module_root`），同时在 `docs/targets-js-wasi.md` 补充 `calcit-bindgen import-wit` + `caps :wasi-components` + `calcit wasi` + `wasmtime -S p3` 完整端到端流程说明。使用 `:calcit-version |>=0.80.1` 的类库无需修改 `deps.cirru`。
+
 ## 0.80.1：修复 `edit` / `tree` 写入守卫对 SemVer `:calcit-version` 的解析
 
 补丁版本修复 `calcit edit format`、`calcit edit` 与 `calcit tree` 在项目 `deps.cirru` 声明 SemVer 范围约束（如 `:calcit-version |>=0.80.0`）时因 `guard_snapshot_mutation_toolchain` 仍按精确版本号解析而误报 `Invalid :calcit-version` 的问题，同时让 `edit format --update-calcit-version` 正确识别已满足的 SemVer 范围且不覆写范围声明。使用 SemVer `:calcit-version` 的类库仓库可直接升级至 `0.80.1`（`>=0.80.1` 或 `>=0.80.0` 自动解析至 `0.80.1`）。

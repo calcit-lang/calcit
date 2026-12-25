@@ -241,7 +241,9 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y -W component-model-a
 
 ### 4.4 自定义 WIT 组件与 `calcit-bindgen` 封装
 
-需要对接自定义 SQL/KV 或第三方 WIT 接口时，使用 `--boundary component` 导出 Interface IR v4 并由 `calcit-bindgen` 校验与打包：
+需要对接自定义 SQL/KV 或第三方 WIT 接口时，存在两个方向：
+
+1. **导出 Calcit 组件**：使用 `--boundary component` 导出 Interface IR v4 并由 `calcit-bindgen` 校验与打包：
 
 ```bash
 calcit calcit.cirru wasm --boundary component --emit-path target/core
@@ -249,6 +251,22 @@ calcit calcit.cirru ffi export --boundary component > target/interface.cirru
 calcit-bindgen validate target/interface.cirru --wit ./wit
 calcit-bindgen generate target/interface.cirru --core-module target/core/program.wasm --out target/component
 ```
+
+2. **导入第三方便携 WIT 组件并静态组合（`import-wit` + `wasm-compose`）**：用 `calcit-bindgen import-wit` 直接从 `.wit` 生成强类型 `defstruct` / `defenum` / `defwasm-import` Snapshot，在 `deps.cirru` 的 `:wasi-components` 声明组件路径与 `:sha256`（由 `caps 0.3.0` 校验完整性），随后 `calcit wasi` 会自动发现并通过 `wasm-compose` 静态组合成单一自包含 WASI 0.3 Component（也可通过 `--compose <wit-interface>=<path.wasm>` 显式覆盖）：
+
+```bash
+# 1. 从外部 WIT 接口生成强类型 Calcit 绑定 Snapshot
+calcit-bindgen import-wit wit/calc.wit --interface demo:math/calc@0.1.0 --ns demo.math --out generated
+
+# 2. 核对 deps.cirru 中的 :wasi-components 摘要与 Component 格式
+caps verify
+
+# 3. 自动发现 :wasi-components 并静态组合成单一 WASI 0.3 Component
+calcit calcit.cirru wasi -o out/program.wasm
+wasmtime run -S p3 -W component-model-more-async-builtins=y -W component-model-async-stackful=y out/program.wasm
+```
+
+在 Native 解释器中，`calcit` 主程序不内置 `wasmtime` 依赖；未挂载外部宿主插件时调用 `defwasm-import` 会清晰报错 `E_WASM_IMPORT_UNBOUND`，如需在 Native 侧直接调用便携 WIT Component 可按需引入 `calcit-lang/calcit_wasmtime`（`wasmtime.core/call-component`）。
 
 ### 4.5 零 Rust WASI Realtime 状态组件（`--world realtime`）
 
