@@ -1987,6 +1987,11 @@ pub(super) fn build_fn_edn_formatter(
         f.instruction(&Instruction::LocalGet(0));
         f.instruction(&Instruction::I32Const(b'|' as i32));
         f.instruction(&Instruction::Call(plan.fn_sb_push_u8));
+      } else if matches!(ty, CalcitTypeAnnotation::Fn(_)) {
+        // Functions cannot be serialized to Cirru EDN at runtime; trap only if
+        // formatting actually reaches a function value so dead/generic paths
+        // (such as `assert=` on `Option (Fn ...)`) compile cleanly with native parity.
+        f.instruction(&Instruction::Unreachable);
       } else {
         return Err(PerceusCodegenError::new(
           "$edn_fmt",

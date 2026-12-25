@@ -189,3 +189,10 @@ test("exclusions are removable only after execution and native parity pass", () 
   assert.equal(hasNativeParity({ status: "pass", trace: ["expected"] }, native, "js"), true);
   assert.equal(hasNativeParity(native, native, "native"), true);
 });
+
+test("marked trap stdout ignores runner banner lines and trailing newline", () => {
+  const quietTrap = "registered platform APIs\nrunning entry: default\n@@core-test:0\n";
+  assert.deepEqual(parseMarkers(quietTrap.replace(/\r?\n$/, "")).traces.get(0), []);
+  const loudTrap = "running entry: default\n@@core-test:0\nbefore-trap\n";
+  assert.deepEqual(parseMarkers(loudTrap.replace(/\r?\n$/, "")).traces.get(0), ["before-trap"]);
+});
