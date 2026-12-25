@@ -245,7 +245,7 @@ fn p7_part7_calcit_core_attached_tests() {
     ("fn-type", "generic-call-proof", 1),
     ("fn-type", "hint-value-boundary", 3),
     ("fn-type", "async-return-boundary", 1),
-    ("fn-type", "checked-exit-proof", 1),
+    ("fn-type", "checked-exit-proof", 2),
     ("quote", "quote-return-boundary", 3),
     ("try-decode-map-as", "ref-alias-boundary", 2),
     ("foldl-compare", "tail-return-proof", 3),
