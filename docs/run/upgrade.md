@@ -24,6 +24,10 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.80.3：打通 Native `defwasm-import` 与 `calcit_wasmtime` 自动宿主桥接
+
+补丁版本交付 PR #3815：在 `calcit` 主二进制保持**零 `wasmtime` 常规依赖**的前提下，Native 入口与 `calcit test` 会自动发现项目及已安装模块 `deps.cirru` 中的 `:wasi-components`，并按 `CALCIT_WASI_HOST_DYLIB` → `.calcit/modules/calcit_wasmtime` → `~/.config/calcit/modules/calcit_wasmtime` 查找可选宿主插件。挂载插件后，同一份含 `defwasm-import` 的源码无需改动即可同时在 `calcit` Native 与 `calcit wasi` 透明执行；未挂载插件时继续报 `E_WASM_IMPORT_UNBOUND`。已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`。
+
 ## 0.80.2：修复 WASI 0.3 `wasm-compose` 校验与空 `module_root` 并补充 WIT 组合文档
 
 补丁版本包含 PR #3813 的 WASI 0.3 Component 静态组合修复（支持含 `println` 等 async 标准流的 `WasiWorld::Command` 自动组合，并规范化裸文件名 `calcit calcit.cirru wasi` 产生的空 `module_root`），同时在 `docs/targets-js-wasi.md` 补充 `calcit-bindgen import-wit` + `caps :wasi-components` + `calcit wasi` + `wasmtime -S p3` 完整端到端流程说明。使用 `:calcit-version |>=0.80.1` 的类库无需修改 `deps.cirru`。
