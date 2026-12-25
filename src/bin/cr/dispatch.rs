@@ -520,9 +520,12 @@ pub(crate) fn run_cli() -> Result<(), String> {
 
   // Query/analyze commands may run preprocessing before the normal program-loading path.
   // Strict diagnostics are always on; `--strict-types` only restates them.
+  let quiet_mode = cli_args.quiet || cli_args.script;
   runner::preprocess::set_strict_types(true);
-  runner::preprocess::set_verbose_preprocess(cli_args.verbose);
-  cli_handlers::set_verbose_mutation_output(cli_args.verbose);
+  runner::preprocess::set_verbose_preprocess(cli_args.verbose && !quiet_mode);
+  cli_handlers::set_verbose_mutation_output(cli_args.verbose && !quiet_mode);
+  let verbose_env = std::env::var("CALCIT_VERBOSE").is_ok_and(|value| value == "1");
+  calcit::set_verbose_tool_output(cli_args.verbose || verbose_env);
   let _macro_metrics_report = runner::macro_metrics::ReportOnDrop::new(cli_args.macro_metrics);
   #[cfg(not(target_arch = "wasm32"))]
   let _ffi_metrics_report = injection::FfiMetricsReportOnDrop::new(cli_args.ffi_metrics);

@@ -252,7 +252,7 @@ pub fn inject_platform_apis() {
     },
   );
 
-  if !calcit_core::quiet_tool_output() {
+  if calcit_core::verbose_tool_output() {
     eprintln!("{}", "registered platform APIs".dimmed());
   }
 }
