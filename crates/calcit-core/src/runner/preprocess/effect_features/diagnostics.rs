@@ -108,14 +108,21 @@ impl Checker<'_> {
         scope.owner
       ),
     };
+    let hint = match &scope.target {
+      ScopeTarget::Top => format!(
+        "add `(:features :{feature})` to `{}/{}` schema (or run `calcit fix --rule effect-features-v1`); `:state` / `:io` propagate to callers; set `:feature-policy` `:{feature}` on the entry to control this check",
+        self.ns, self.def
+      ),
+      ScopeTarget::LocalFnType(_) | ScopeTarget::UneditableLambda => format!(
+        "add `(:features :{feature})` to the local `fn-type` (or run `calcit fix --rule effect-features-v1`); `:state` / `:io` propagate to callers; set `:feature-policy` `:{feature}` on the entry to control this check"
+      ),
+    };
     let location = near.cloned().unwrap_or_else(|| self.fallback_location());
     self.advisories.push(LocatedWarning::new_with_detail(
       message,
       location,
       Some(code.to_owned()),
-      Some(format!(
-        "`:state` / `:io` propagate to callers; `calcit fix --rule effect-features-v1` adds every missing one at once; set `:feature-policy` `:{feature}` on the entry to control this check"
-      )),
+      Some(hint),
     ));
   }
 

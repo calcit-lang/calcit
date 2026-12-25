@@ -161,6 +161,21 @@ fn prepare_data_shape_target(
   Ok((source_type_form, type_form, target))
 }
 
+fn codec_derive_error(
+  head: &CalcitSyntax,
+  action: &str,
+  error: crate::calcit::data_shape::DataShapeError,
+  call_stack: &CallStackList,
+  location: Option<NodeLocation>,
+) -> CalcitErr {
+  let mut err = CalcitErr::use_msg_stack_location(CalcitErrKind::Type, format!("{head} {action}: {error}"), call_stack, location)
+    .with_code("E_CODEC_DERIVE");
+  if let Some(hint) = error.hint() {
+    err.hint = Some(hint.into());
+  }
+  err
+}
+
 fn decoder_derive_location(source_type_form: &Calcit, args: &CalcitList, ctx: &PreprocessContext) -> Option<NodeLocation> {
   source_type_form
     .get_location()
@@ -211,13 +226,13 @@ pub fn preprocess_parse_cirru_edn_as(
   }
   let (source_type_form, type_form, target) = prepare_data_shape_target(head, args, ctx)?;
   let decoder = crate::calcit::data_shape::DataShapeGraph::build_for_edn_decode(target.as_ref(), ctx.file_ns).map_err(|error| {
-    CalcitErr::use_msg_stack_location(
-      CalcitErrKind::Type,
-      format!("{head} cannot derive a decoder: {error}"),
+    codec_derive_error(
+      head,
+      "cannot derive a decoder",
+      error,
       ctx.call_stack,
       decoder_derive_location(&source_type_form, args, ctx),
     )
-    .with_code("E_CODEC_DERIVE")
   })?;
 
   Ok(Calcit::from(vec![
@@ -272,13 +287,13 @@ pub fn preprocess_decode_map_as(
   }
   let (source_type_form, type_form, target) = prepare_data_shape_target(head, args, ctx)?;
   let decoder = crate::calcit::data_shape::DataShapeGraph::build_open(target.as_ref(), ctx.file_ns).map_err(|error| {
-    CalcitErr::use_msg_stack_location(
-      CalcitErrKind::Type,
-      format!("{head} cannot derive a runtime map decoder: {error}"),
+    codec_derive_error(
+      head,
+      "cannot derive a runtime map decoder",
+      error,
       ctx.call_stack,
       decoder_derive_location(&source_type_form, args, ctx),
     )
-    .with_code("E_CODEC_DERIVE")
   })?;
   Ok(Calcit::from(vec![
     Calcit::Syntax(head.to_owned(), Arc::from(head_ns)),
@@ -335,13 +350,13 @@ pub fn preprocess_encode_map_as(
     ));
   }
   let encoder = crate::calcit::data_shape::DataShapeGraph::build_for_encode(target.as_ref(), ctx.file_ns).map_err(|error| {
-    CalcitErr::use_msg_stack_location(
-      CalcitErrKind::Type,
-      format!("{head} cannot derive a runtime map encoder: {error}"),
+    codec_derive_error(
+      head,
+      "cannot derive a runtime map encoder",
+      error,
       ctx.call_stack,
       source_type_form.get_location(),
     )
-    .with_code("E_CODEC_DERIVE")
   })?;
   Ok(Calcit::from(vec![
     Calcit::Syntax(head.to_owned(), Arc::from(head_ns)),
@@ -393,13 +408,13 @@ pub fn preprocess_try_parse_json_as(
   }
   let (source_type_form, type_form, target) = prepare_data_shape_target(head, args, ctx)?;
   let decoder = crate::calcit::data_shape::DataShapeGraph::build_for_json(target.as_ref(), ctx.file_ns).map_err(|error| {
-    CalcitErr::use_msg_stack_location(
-      CalcitErrKind::Type,
-      format!("{head} cannot derive a JSON decoder: {error}"),
+    codec_derive_error(
+      head,
+      "cannot derive a JSON decoder",
+      error,
       ctx.call_stack,
       decoder_derive_location(&source_type_form, args, ctx),
     )
-    .with_code("E_CODEC_DERIVE")
   })?;
 
   Ok(Calcit::from(vec![
@@ -456,13 +471,13 @@ pub fn preprocess_format_cirru_edn_as(
     ));
   }
   let encoder = crate::calcit::data_shape::DataShapeGraph::build_for_edn_encode(target.as_ref(), ctx.file_ns).map_err(|error| {
-    CalcitErr::use_msg_stack_location(
-      CalcitErrKind::Type,
-      format!("{head} cannot derive a Cirru EDN encoder: {error}"),
+    codec_derive_error(
+      head,
+      "cannot derive a Cirru EDN encoder",
+      error,
       ctx.call_stack,
       decoder_derive_location(&source_type_form, args, ctx),
     )
-    .with_code("E_CODEC_DERIVE")
   })?;
 
   Ok(Calcit::from(vec![
@@ -519,13 +534,13 @@ pub fn preprocess_format_json_as(
     ));
   }
   let encoder = crate::calcit::data_shape::DataShapeGraph::build_for_json(target.as_ref(), ctx.file_ns).map_err(|error| {
-    CalcitErr::use_msg_stack_location(
-      CalcitErrKind::Type,
-      format!("{head} cannot derive a JSON encoder: {error}"),
+    codec_derive_error(
+      head,
+      "cannot derive a JSON encoder",
+      error,
       ctx.call_stack,
       decoder_derive_location(&source_type_form, args, ctx),
     )
-    .with_code("E_CODEC_DERIVE")
   })?;
 
   Ok(Calcit::from(vec![

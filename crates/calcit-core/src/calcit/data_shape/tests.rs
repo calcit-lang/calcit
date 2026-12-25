@@ -795,3 +795,180 @@ fn build_for_edn_encode_rejects_nil_admitting_option_and_ambiguous_union_arms() 
     .validate_edn_encode_representable()
     .expect("Option Number + zero-payload Enum must remain allowed");
 }
+
+#[test]
+fn codec_derive_errors_include_nested_field_variant_path_and_fix_hints() {
+  // 1. Nested Ref inside Struct field -> Map<value> in Cirru EDN encoder.
+  let app_state = Arc::new(CalcitStructDef {
+    name: EdnTag::new("AppState"),
+    fields: Arc::new(vec![EdnTag::new("cache")]),
+    declaration_fields: None,
+    field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::String),
+      Arc::new(CalcitTypeAnnotation::Ref(
+        Arc::new(CalcitTypeAnnotation::Number),
+        crate::calcit::FnOpenReasonNote(None),
+      )),
+    ))]),
+    field_defaults: Default::default(),
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    definition_ref: Some(Arc::from("app.codec/AppState")),
+    impls: vec![],
+  });
+  let ref_err = DataShapeGraph::build_for_edn_encode(&CalcitTypeAnnotation::Struct(app_state, Arc::new(vec![])), "app.codec")
+    .expect_err("Ref inside struct field map value must be rejected");
+  assert!(
+    ref_err.to_string().contains("(at AppState.:cache -> Map<value>)"),
+    "expected nested field/map path, got: {ref_err}"
+  );
+  assert!(
+    ref_err.hint().is_some_and(|h| h.contains("deref Ref<T>")),
+    "expected actionable Ref hint, got: {:?}",
+    ref_err.hint()
+  );
+
+  // 2. Nested Dynamic inside Enum variant payload in Cirru EDN decoder.
+  let payload_prototype = CalcitStructValue::from_values(
+    Arc::new(CalcitStructDef::from_fields(
+      EdnTag::new("Payload"),
+      vec![EdnTag::new("ok"), EdnTag::new("raw")],
+    )),
+    vec![
+      Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::Tag(EdnTag::new("string"))]))),
+      Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::Tag(EdnTag::new("dynamic"))]))),
+    ],
+  );
+  let payload_enum = Arc::new(CalcitEnumDef::from_struct(payload_prototype).expect("Payload enum"));
+  let dyn_err = DataShapeGraph::build_for_edn_decode(&CalcitTypeAnnotation::Enum(payload_enum, Arc::new(vec![])), "app.codec")
+    .expect_err("Dynamic inside enum variant must be rejected");
+  assert!(
+    dyn_err.to_string().contains("(at Payload:::raw)"),
+    "expected enum variant path, got: {dyn_err}"
+  );
+  assert!(
+    dyn_err
+      .hint()
+      .is_some_and(|h| h.contains("narrow Dynamic") && h.contains("EdnValue")),
+    "expected actionable Dynamic hint, got: {:?}",
+    dyn_err.hint()
+  );
+
+  // 3. Nested Unit and FfiResource inside Struct fields.
+  let unit_struct = Arc::new(CalcitStructDef {
+    name: EdnTag::new("Wrapper"),
+    fields: Arc::new(vec![EdnTag::new("flag")]),
+    declaration_fields: None,
+    field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Unit)]),
+    field_defaults: Default::default(),
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    definition_ref: Some(Arc::from("app.codec/Wrapper")),
+    impls: vec![],
+  });
+  let unit_err = DataShapeGraph::build_for_edn_encode(&CalcitTypeAnnotation::Struct(unit_struct, Arc::new(vec![])), "app.codec")
+    .expect_err("Unit inside struct field must be rejected");
+  assert!(
+    unit_err.to_string().contains("(at Wrapper.:flag)"),
+    "expected struct field path, got: {unit_err}"
+  );
+  assert!(
+    unit_err.hint().is_some_and(|h| h.contains("replace Unit (&unit)")),
+    "expected actionable Unit hint, got: {:?}",
+    unit_err.hint()
+  );
+
+  let res_struct = Arc::new(CalcitStructDef {
+    name: EdnTag::new("Holder"),
+    fields: Arc::new(vec![EdnTag::new("handle")]),
+    declaration_fields: None,
+    field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::FfiResource)]),
+    field_defaults: Default::default(),
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    definition_ref: Some(Arc::from("app.codec/Holder")),
+    impls: vec![],
+  });
+  let res_err = DataShapeGraph::build_for_edn_encode(&CalcitTypeAnnotation::Struct(res_struct, Arc::new(vec![])), "app.codec")
+    .expect_err("FfiResource inside struct field must be rejected");
+  assert!(
+    res_err.to_string().contains("(at Holder.:handle)"),
+    "expected struct field path, got: {res_err}"
+  );
+  assert!(
+    res_err.hint().is_some_and(|h| h.contains("FfiResource")),
+    "expected actionable FfiResource hint, got: {:?}",
+    res_err.hint()
+  );
+
+  // 4. Colliding Union nested inside Struct field reports path and Enum hint.
+  let env_struct = Arc::new(CalcitStructDef {
+    name: EdnTag::new("Envelope"),
+    fields: Arc::new(vec![EdnTag::new("body")]),
+    declaration_fields: None,
+    field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Dynamic)]),
+    field_defaults: Default::default(),
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    definition_ref: Some(Arc::from("app.codec/Envelope")),
+    impls: vec![],
+  });
+  let nested_collision = DataShapeGraph::from_nodes(
+    0,
+    vec![
+      DataShapeNode::Struct {
+        nominal: env_struct,
+        nominal_path: Some((Arc::from("app.codec"), Arc::from("Envelope"))),
+        type_args: vec![].into(),
+        fields: vec![(EdnTag::new("body"), 1)],
+      },
+      DataShapeNode::Union {
+        name: Arc::from("Ambiguous"),
+        nominal_path: None,
+        members: vec![2, 3],
+      },
+      DataShapeNode::Number,
+      DataShapeNode::Number,
+    ],
+  )
+  .expect("Envelope graph");
+  let union_err = nested_collision
+    .validate_edn_encode_representable()
+    .expect_err("colliding nested union must be rejected");
+  assert!(
+    union_err.to_string().contains("(at Envelope.:body)"),
+    "expected nested union field path, got: {union_err}"
+  );
+  assert!(
+    union_err.hint().is_some_and(|h| h.contains("tagged nominal Enum")),
+    "expected actionable union hint, got: {:?}",
+    union_err.hint()
+  );
+
+  // 5. Non-String/Tag Map key inside Struct field in JSON codec.
+  let json_doc = Arc::new(CalcitStructDef {
+    name: EdnTag::new("JsonDoc"),
+    fields: Arc::new(vec![EdnTag::new("index")]),
+    declaration_fields: None,
+    field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::Number),
+      Arc::new(CalcitTypeAnnotation::String),
+    ))]),
+    field_defaults: Default::default(),
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    definition_ref: Some(Arc::from("app.codec/JsonDoc")),
+    impls: vec![],
+  });
+  let json_err = DataShapeGraph::build_for_json(&CalcitTypeAnnotation::Struct(json_doc, Arc::new(vec![])), "app.codec")
+    .expect_err("Number-keyed Map inside JSON struct must be rejected");
+  assert!(
+    json_err.to_string().contains("(at JsonDoc.:index)"),
+    "expected JSON struct field path, got: {json_err}"
+  );
+  assert!(
+    json_err.hint().is_some_and(|h| h.contains("String or Tag keys")),
+    "expected actionable JSON map key hint, got: {:?}",
+    json_err.hint()
+  );
+}

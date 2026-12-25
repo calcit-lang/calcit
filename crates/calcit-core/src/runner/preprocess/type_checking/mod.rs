@@ -24,7 +24,7 @@ mod tests;
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use crate::calcit::{Calcit, CalcitGenericBound, CalcitList, CalcitTypeAnnotation, LocatedWarning, NodeLocation};
+use crate::calcit::{Calcit, CalcitFnArgs, CalcitGenericBound, CalcitList, CalcitTypeAnnotation, LocatedWarning, NodeLocation};
 
 use super::{ScopeTypes, gen_check_warning_code_at_with_types_and_hint};
 
@@ -71,6 +71,7 @@ struct CheckContext<'a> {
   is_core_nth: bool,
   args: &'a CalcitList,
   expected_types: &'a [Arc<CalcitTypeAnnotation>],
+  param_names: Option<&'a CalcitFnArgs>,
   generics: &'a [Arc<str>],
   where_bounds: &'a [CalcitGenericBound],
   scope_types: &'a ScopeTypes,
@@ -240,6 +241,68 @@ pub(in super::super) fn append_callback_effect_mismatch_message(message: &mut St
   }
 }
 
+fn is_core_result_type(ty: &CalcitTypeAnnotation) -> bool {
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(ty.clone()));
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::Enum(def, _) => def.definition_ref().map(AsRef::as_ref) == Some("calcit.core/Result"),
+    CalcitTypeAnnotation::TypeRef(name, _) => matches!(name.trim_start_matches('\''), "Result" | "calcit.core/Result"),
+    _ => false,
+  }
+}
+
+/// Produce a concise, actionable 1-line provenance/fix hint for a type mismatch.
+pub(super) fn type_mismatch_hint(
+  expected_type: &CalcitTypeAnnotation,
+  actual_type: &CalcitTypeAnnotation,
+  context: Option<&str>,
+) -> Option<String> {
+  let expected_expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(expected_type.clone()));
+  let actual_expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(actual_type.clone()));
+  let expected_str = diagnostic_type_string(expected_type);
+  let actual_str = diagnostic_type_string(actual_type);
+
+  let specific = if expected_expanded.is_option_type()
+    && !actual_expanded.is_option_type()
+    && !matches!(actual_expanded.as_ref(), CalcitTypeAnnotation::Dynamic)
+  {
+    Some(format!(
+      "wrap the value in `Option :some <val>` (or pass `Option :none`) to match `{expected_str}`"
+    ))
+  } else if is_core_result_type(actual_expanded.as_ref()) && !is_core_result_type(expected_expanded.as_ref()) {
+    Some(format!(
+      "unwrap the `Result` with `let?`, `match`, or `.unwrap-or` before using it as `{expected_str}`"
+    ))
+  } else if is_core_result_type(expected_expanded.as_ref())
+    && !is_core_result_type(actual_expanded.as_ref())
+    && !matches!(actual_expanded.as_ref(), CalcitTypeAnnotation::Dynamic)
+  {
+    Some(format!(
+      "wrap the value in `Result :ok <val>` (or `Result :err <err>`) to match `{expected_str}`"
+    ))
+  } else if let CalcitTypeAnnotation::Ref(inner, _) = actual_expanded.as_ref()
+    && !matches!(expected_expanded.as_ref(), CalcitTypeAnnotation::Ref(_, _))
+  {
+    Some(format!(
+      "deref the `Ref` with `@<ref>` to read its `{}` value",
+      diagnostic_type_string(inner.as_ref())
+    ))
+  } else if matches!(expected_expanded.as_ref(), CalcitTypeAnnotation::Ref(_, _))
+    && !matches!(actual_expanded.as_ref(), CalcitTypeAnnotation::Ref(_, _))
+    && !matches!(actual_expanded.as_ref(), CalcitTypeAnnotation::Dynamic)
+  {
+    Some(format!("wrap the value in `ref <val>` or pass an existing `{expected_str}` handle"))
+  } else {
+    None
+  };
+
+  match (context, specific) {
+    (Some(ctx), Some(action)) => Some(format!("{ctx} expects `{expected_str}`; {action}")),
+    (Some(ctx), None) => Some(format!("{ctx} is declared as `{expected_str}` (got `{actual_str}`)")),
+    (None, Some(action)) => Some(action),
+    (None, None) => None,
+  }
+}
+
 pub(crate) struct CallTypeCheckInfo<'a> {
   pub file_ns: &'a str,
   pub def_name: &'a str,
@@ -279,6 +342,16 @@ impl<'a> CheckContext<'a> {
     if let Some(mismatch) = &effect_mismatch {
       append_callback_effect_mismatch_message(&mut message, mismatch);
     }
+    let hint = effect_mismatch.map(|mismatch| mismatch.hint).or_else(|| {
+      let param_context = self
+        .param_names
+        .and_then(|params| params.param_name_at(arg_idx.saturating_sub(1)))
+        .map(|param_name| match format_callee_name(self.head_form) {
+          Some(callee) => format!("parameter `{param_name}` of `{callee}`"),
+          None => format!("parameter `{param_name}`"),
+        });
+      type_mismatch_hint(expected_type, actual_type, param_context.as_deref())
+    });
     gen_check_warning_code_at_with_types_and_hint(
       message,
       self.warning_code,
@@ -286,7 +359,7 @@ impl<'a> CheckContext<'a> {
       warning_location,
       expected_str,
       actual_str,
-      effect_mismatch.map(|mismatch| mismatch.hint),
+      hint,
       self.check_warnings,
     );
   }

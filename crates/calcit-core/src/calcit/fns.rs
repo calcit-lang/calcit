@@ -274,6 +274,21 @@ impl CalcitFnArgs {
     }
   }
 
+  /// Returns the source name of the parameter at 0-based `index`, ignoring `&` rest markers.
+  pub fn param_name_at(&self, index: usize) -> Option<String> {
+    match self {
+      CalcitFnArgs::Args(xs) => xs.get(index).map(|idx| CalcitLocal::read_name(*idx)),
+      CalcitFnArgs::MarkedArgs(xs) => xs
+        .iter()
+        .filter_map(|label| match label {
+          CalcitArgLabel::Idx(idx) => Some(*idx),
+          CalcitArgLabel::RestMark => None,
+        })
+        .nth(index)
+        .map(CalcitLocal::read_name),
+    }
+  }
+
   /// Counts the trailing parameters made optional by a legacy `?` marker (always 0 since 0.48.0).
   pub fn marked_optional_count(&self) -> usize {
     0

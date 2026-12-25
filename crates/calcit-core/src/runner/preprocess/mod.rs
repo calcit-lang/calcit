@@ -85,8 +85,8 @@ pub use self::method_resolution::{
 };
 pub use self::nominal_checks::{PerceusRefSafeModeGuard, perceus_ref_safe_mode};
 pub(crate) use self::nominal_checks::{
-  check_enum_construction, gen_check_warning_code, gen_check_warning_code_at, gen_check_warning_code_at_with_types,
-  gen_check_warning_code_at_with_types_and_hint, lift_option_field_payload,
+  check_enum_construction, gen_check_warning_code, gen_check_warning_code_at, gen_check_warning_code_at_with_types_and_hint,
+  lift_option_field_payload,
 };
 pub use self::retired_apis::{RemovedDataApiMigration, removed_data_api_migration};
 pub(super) use self::schema_validation::find_schema_annotation_with;

@@ -24,18 +24,6 @@ pub(crate) fn gen_check_warning_code_at(
   }
 }
 
-pub(crate) fn gen_check_warning_code_at_with_types(
-  message: String,
-  code: &'static str,
-  file_ns: &str,
-  location: Option<NodeLocation>,
-  expected: String,
-  actual: String,
-  check_warnings: &RefCell<Vec<LocatedWarning>>,
-) {
-  gen_check_warning_code_at_with_types_and_hint(message, code, file_ns, location, expected, actual, None, check_warnings);
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gen_check_warning_code_at_with_types_and_hint(
   message: String,

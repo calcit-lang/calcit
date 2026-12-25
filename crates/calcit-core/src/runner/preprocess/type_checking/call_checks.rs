@@ -418,6 +418,7 @@ pub(crate) fn check_proc_arg_types(
         is_core_nth: false,
         args,
         expected_types: bound_expected.as_ref(),
+        param_names: None,
         generics: &active_fn.generics,
         where_bounds: &active_fn.where_bounds,
         scope_types,
@@ -676,6 +677,7 @@ pub(in super::super::super) fn check_reset_arg_types(
     is_core_nth: false,
     args,
     expected_types: &expected_types,
+    param_names: None,
     generics: &[],
     where_bounds: &[],
     scope_types,
@@ -779,6 +781,7 @@ pub(crate) fn check_resolved_fn_call_arg_types(
     is_core_nth: false,
     args,
     expected_types: expected_types.as_ref(),
+    param_names: None,
     generics: &fn_annot.generics,
     where_bounds: fn_annot.where_bounds.as_ref(),
     scope_types,
@@ -893,6 +896,7 @@ pub(in super::super::super) fn check_method_call_arg_types_with_declared(
       is_core_nth: false,
       args,
       expected_types: &expected_types,
+      param_names: None,
       generics: &signature.generics,
       where_bounds: &signature.where_bounds,
       scope_types,
@@ -1004,6 +1008,7 @@ pub(crate) fn check_user_fn_arg_types(
     is_core_nth: fn_def_ns.as_ref() == calcit::CORE_NS && fn_name.as_ref() == "nth",
     args,
     expected_types: expected_types.as_ref(),
+    param_names: Some(&fn_info.args),
     generics: if let Some(case) = selected_case.as_deref() {
       case.generics.as_slice()
     } else if fn_info.generics.is_empty() {
@@ -1061,6 +1066,7 @@ pub(crate) fn check_recur_arg_types(
     is_core_nth: false,
     args: &args,
     expected_types,
+    param_names: None,
     generics: &[],
     where_bounds: &[],
     scope_types,
