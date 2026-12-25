@@ -655,6 +655,18 @@ pub(super) fn guidance_for_stem(stem: &str) -> Option<DiagnosticGuidance> {
       "Make types statically concrete and check supported WASM constructs in `docs/installation/wasm-support.md`.",
       "installation/wasm-support.md",
     ),
+    "WASI_COMPOSE" => g(
+      "Static WASI Component composition failed while wiring a `defwasm-import` provider.",
+      "Invalid `--compose <iface>=<path.wasm>` argument, missing/corrupt provider `.wasm` Component, or mismatched WIT interface export.",
+      "Verify the provider file is a valid WebAssembly Component exporting the exact `<ns>:<pkg>/<iface>@<ver>` interface declared in `defwasm-import` or `:wasi-components`.",
+      "installation/wasm-support.md",
+    ),
+    "WASM_IMPORT_UNBOUND" => g(
+      "A `defwasm-import` function was invoked on the Native interpreter without a registered WASI Component host bridge.",
+      "Running a Snapshot that calls `defwasm-import` directly on `calcit` Native without loading a host plugin.",
+      "Compile and run with `calcit wasi`, or attach a Native WASI Component host plugin (such as `calcit-lang/calcit_wasmtime`).",
+      "installation/wasm-support.md",
+    ),
 
     // ── cli ─────────────────────────────────────────────────────────────────
     "APPLY_IO_ERROR" => g(
