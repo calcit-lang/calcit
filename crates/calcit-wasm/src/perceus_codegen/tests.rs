@@ -3607,3 +3607,157 @@ fn perceus_large_map_and_set_hash_index_cow_and_zero_leak() {
   assert_eq!(metrics.live_allocs, 0, "zero leaks across large Map & Set hash index operations");
   assert!(metrics.reuse_hits > 100, "in-place capacity reuse must trigger across loop builds");
 }
+
+#[test]
+fn perceus_decode_map_as_static_incompatible_traps_and_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_cirru = r#"
+{} (:about "|Perceus decode-map-as and try-decode-map-as runtime parity on statically incompatible inputs") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.decparity/main!) (:mode :native) (:reload-fn 'demo.decparity/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.decparity
+    %{} 'FileEntry
+      :defs $ {}
+        '*effects $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *effects 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'bump! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump! ()
+            reset! *effects (&+ (deref *effects) 1)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'read-effects $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export read-effects () (deref *effects)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'trap-num-to-unit $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export trap-num-to-unit ()
+            decode-map-as (bump!) 'Unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'trap-str-to-unit $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export trap-str-to-unit ()
+            decode-map-as (do (bump!) (str |wrong- |unit)) 'Unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'trap-str-to-num $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export trap-str-to-num ()
+            decode-map-as (do (bump!) (str |wrong- |num)) 'Number
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'trap-tuple-to-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export trap-tuple-to-list ()
+            count $ decode-map-as ([] (bump!) (str |wrong- |elem)) (List Number)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'trap-num-overflow-int8 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export trap-num-overflow-int8 ()
+            decode-map-as (do (bump!) 200) 'Int8
+          :examples $ []
+          :schema $ quote $ Fn (-> Int8)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                e1 $ try-decode-map-as (bump!) 'Unit
+                e2 $ try-decode-map-as (do (bump!) (str |wrong- |unit)) 'Unit
+                e3 $ try-decode-map-as (do (bump!) (str |wrong- |num)) 'Number
+                e4 $ try-decode-map-as ([] (bump!) (str |wrong- |elem)) (List Number)
+                ok-opt $ decode-map-as (Some 9) (Option Number)
+                ok-wrap $ decode-map-as 9 (Option Number)
+                ok-i8 $ decode-map-as 42 'Int8
+              +
+                if (&= e1 (Result :err "|decode-map-as failed at $: expected &unit, got number")) 1 0
+                if (&= e2 (Result :err "|decode-map-as failed at $: expected &unit, got string")) 2 0
+                if (&= e3 (Result :err "|decode-map-as failed at $: expected number, got string")) 4 0
+                if (&= e4 (Result :err "|decode-map-as failed at $[1]: expected number, got string")) 8 0
+                if (and (&= ok-opt (Some 9)) (&= ok-wrap (Some 9)) (&= ok-i8 42)) 16 0
+                if (&= (deref *effects) 4) 32 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.decparity
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot_cirru,
+    "demo.decparity",
+    &[
+      "*effects",
+      "bump!",
+      "read-effects",
+      "trap-num-to-unit",
+      "trap-str-to-unit",
+      "trap-str-to-num",
+      "trap-tuple-to-list",
+      "trap-num-overflow-int8",
+      "main!",
+    ],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.decparity".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit decode-map-as static incompatible parity wasm");
+
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, &wasm).expect("compile wasm module in wasmtime");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate wasm module");
+
+  let main_res = instance
+    .get_typed_func::<(), f64>(&mut store, "main")
+    .expect("get main")
+    .call(&mut store, ())
+    .expect("run main");
+  assert_eq!(main_res, 63.0, "all try-decode-map-as & valid decode-map-as checks must pass");
+
+  let mut expected_effects = 4.0;
+  for (export_name, is_i32_ret) in [
+    ("trap-num-to-unit", true),
+    ("trap-str-to-unit", true),
+    ("trap-str-to-num", false),
+    ("trap-tuple-to-list", false),
+    ("trap-num-overflow-int8", false),
+  ] {
+    if is_i32_ret {
+      instance
+        .get_typed_func::<(), i32>(&mut store, export_name)
+        .unwrap_or_else(|e| panic!("get {export_name}: {e}"))
+        .call(&mut store, ())
+        .expect_err(&format!("{export_name} must trap at runtime"));
+    } else {
+      instance
+        .get_typed_func::<(), f64>(&mut store, export_name)
+        .unwrap_or_else(|e| panic!("get {export_name}: {e}"))
+        .call(&mut store, ())
+        .expect_err(&format!("{export_name} must trap at runtime"));
+    }
+    expected_effects += 1.0;
+    let effects = instance
+      .get_typed_func::<(), f64>(&mut store, "read-effects")
+      .expect("get read-effects")
+      .call(&mut store, ())
+      .expect("call read-effects");
+    assert_eq!(
+      effects, expected_effects,
+      "{export_name} must evaluate its input expression before trapping"
+    );
+  }
+
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("get __perceus_live_allocs")
+    .call(&mut store, ())
+    .expect("call __perceus_live_allocs");
+  // Only the global `*effects` Ref cell remains allocated in module globals (0 heap payload leaks).
+  assert!(
+    live_allocs <= 1,
+    "trapping and non-trapping decode-map-as calls must drop temporary heap inputs before trapping, got live_allocs={live_allocs}"
+  );
+}

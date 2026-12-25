@@ -83,81 +83,82 @@ fn emit_static_try_decode_map_as(
 ) -> Result<(), PerceusCodegenError> {
   let graph = parse_shape_graph_json(shape_json).map_err(|msg| PerceusCodegenError::new(cg.owner, msg))?;
   let check_res = static_check_typed_value_against_shape(in_eff, &graph, graph.root, "$");
-  if unwrap_or_trap {
-    match check_res {
-      Ok(()) => {
-        cg.emit_expr(input_arg)?;
-        return Ok(());
-      }
-      Err(_) => {
-        cg.emit_expr(input_arg)?;
-        if effective_ownership(input_arg.ownership, in_eff).is_heap_managed() && wasm_val_type(in_eff) == ValType::I32 {
-          cg.emit(Instruction::Call(FN_RC_DROP));
-        } else {
-          cg.emit(Instruction::Drop);
-        }
-        cg.emit(Instruction::Unreachable);
-        return Ok(());
-      }
-    }
-  }
-  let r_layout = cg.resolve_enum_layout(None, expr_ty, None)?.clone();
-  let ok_idx = r_layout
-    .resolve_variant_index(&EdnTag::new("ok"), None)
-    .ok_or_else(|| PerceusCodegenError::new(cg.owner, "Result layout missing `:ok`"))?;
-  let err_idx = r_layout
-    .resolve_variant_index(&EdnTag::new("err"), None)
-    .ok_or_else(|| PerceusCodegenError::new(cg.owner, "Result layout missing `:err`"))?;
+  let res_layout_info = if unwrap_or_trap {
+    None
+  } else {
+    let r_layout = cg.resolve_enum_layout(None, expr_ty, None)?.clone();
+    let ok_idx = r_layout
+      .resolve_variant_index(&EdnTag::new("ok"), None)
+      .ok_or_else(|| PerceusCodegenError::new(cg.owner, "Result layout missing `:ok`"))?;
+    let err_idx = r_layout
+      .resolve_variant_index(&EdnTag::new("err"), None)
+      .ok_or_else(|| PerceusCodegenError::new(cg.owner, "Result layout missing `:err`"))?;
+    Some((r_layout, ok_idx, err_idx))
+  };
   match check_res {
     Ok(()) => {
-      let ok_ty = extract_applied_type_args(expr_ty).into_iter().next();
+      let ok_ty = if unwrap_or_trap {
+        Some(Arc::new(expr_ty.clone()))
+      } else {
+        extract_applied_type_args(expr_ty).into_iter().next()
+      };
       if let ShapeNode::Numeric(kind) = &graph.nodes[graph.root] {
         let num_tmp = cg.alloc_local(ValType::F64);
         cg.emit_expr(input_arg)?;
         cg.emit(Instruction::LocalSet(num_tmp));
         emit_cg_numeric_refinement_fits(cg, *kind, num_tmp);
-        cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
-        cg.block_depth += 1;
-        {
-          let ptr = cg.alloc_local(ValType::I32);
-          cg.emit(Instruction::I32Const(r_layout.total_bytes));
-          cg.emit(Instruction::Call(FN_ALLOC));
-          cg.emit(Instruction::LocalTee(ptr));
-          cg.emit(Instruction::I32Const(r_layout.kind_and_size));
-          cg.emit(Instruction::I32Store(mem_i32(4)));
-          cg.emit(Instruction::LocalGet(ptr));
-          cg.emit(Instruction::I32Const(ok_idx as i32));
-          cg.emit(Instruction::I32Store(mem_i32(8)));
-          cg.emit(Instruction::LocalGet(ptr));
+        if let Some((r_layout, ok_idx, err_idx)) = res_layout_info {
+          cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
+          cg.block_depth += 1;
+          {
+            let ptr = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::I32Const(r_layout.total_bytes));
+            cg.emit(Instruction::Call(FN_ALLOC));
+            cg.emit(Instruction::LocalTee(ptr));
+            cg.emit(Instruction::I32Const(r_layout.kind_and_size));
+            cg.emit(Instruction::I32Store(mem_i32(4)));
+            cg.emit(Instruction::LocalGet(ptr));
+            cg.emit(Instruction::I32Const(ok_idx as i32));
+            cg.emit(Instruction::I32Store(mem_i32(8)));
+            cg.emit(Instruction::LocalGet(ptr));
+            cg.emit(Instruction::LocalGet(num_tmp));
+            cg.emit_store_slot(EnumLayout::payload_offset(0), ValType::F64);
+            cg.emit(Instruction::LocalGet(ptr));
+          }
+          cg.emit(Instruction::Else);
+          {
+            let msg = format!("decode-map-as failed at $: number does not fit {}", kind.tag_name());
+            let (addr, len) = cg.registry.lookup_string(msg.as_bytes());
+            let msg_tmp = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::I32Const(addr));
+            cg.emit(Instruction::I32Const(len));
+            cg.emit(Instruction::Call(FN_STR_FROM_RODATA));
+            cg.emit(Instruction::LocalSet(msg_tmp));
+            let ptr = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::I32Const(r_layout.total_bytes));
+            cg.emit(Instruction::Call(FN_ALLOC));
+            cg.emit(Instruction::LocalTee(ptr));
+            cg.emit(Instruction::I32Const(r_layout.kind_and_size));
+            cg.emit(Instruction::I32Store(mem_i32(4)));
+            cg.emit(Instruction::LocalGet(ptr));
+            cg.emit(Instruction::I32Const(err_idx as i32));
+            cg.emit(Instruction::I32Store(mem_i32(8)));
+            cg.emit(Instruction::LocalGet(ptr));
+            cg.emit(Instruction::LocalGet(msg_tmp));
+            cg.emit_store_slot(EnumLayout::payload_offset(0), ValType::I32);
+            cg.emit(Instruction::LocalGet(ptr));
+          }
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+        } else {
+          cg.emit(Instruction::I32Eqz);
+          cg.emit(Instruction::If(BlockType::Empty));
+          cg.block_depth += 1;
+          cg.emit(Instruction::Unreachable);
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
           cg.emit(Instruction::LocalGet(num_tmp));
-          cg.emit_store_slot(EnumLayout::payload_offset(0), ValType::F64);
-          cg.emit(Instruction::LocalGet(ptr));
         }
-        cg.emit(Instruction::Else);
-        {
-          let msg = format!("decode-map-as failed at $: number does not fit {}", kind.tag_name());
-          let (addr, len) = cg.registry.lookup_string(msg.as_bytes());
-          let msg_tmp = cg.alloc_local(ValType::I32);
-          cg.emit(Instruction::I32Const(addr));
-          cg.emit(Instruction::I32Const(len));
-          cg.emit(Instruction::Call(FN_STR_FROM_RODATA));
-          cg.emit(Instruction::LocalSet(msg_tmp));
-          let ptr = cg.alloc_local(ValType::I32);
-          cg.emit(Instruction::I32Const(r_layout.total_bytes));
-          cg.emit(Instruction::Call(FN_ALLOC));
-          cg.emit(Instruction::LocalTee(ptr));
-          cg.emit(Instruction::I32Const(r_layout.kind_and_size));
-          cg.emit(Instruction::I32Store(mem_i32(4)));
-          cg.emit(Instruction::LocalGet(ptr));
-          cg.emit(Instruction::I32Const(err_idx as i32));
-          cg.emit(Instruction::I32Store(mem_i32(8)));
-          cg.emit(Instruction::LocalGet(ptr));
-          cg.emit(Instruction::LocalGet(msg_tmp));
-          cg.emit_store_slot(EnumLayout::payload_offset(0), ValType::I32);
-          cg.emit(Instruction::LocalGet(ptr));
-        }
-        cg.emit(Instruction::End);
-        cg.block_depth -= 1;
         return Ok(());
       }
       let wraps_list_to_option = if let (Some(in_elem), Some(out_elem)) = (
@@ -178,11 +179,15 @@ fn emit_static_try_decode_map_as(
       } else {
         None
       };
-      let ok_vt = r_layout
-        .variants
-        .get(ok_idx)
-        .and_then(|v| v.payloads.first().map(|(vt, _)| *vt))
-        .unwrap_or_else(|| wasm_val_type(in_eff));
+      let ok_vt = if let Some((ref r_layout, ok_idx, _)) = res_layout_info {
+        r_layout
+          .variants
+          .get(ok_idx)
+          .and_then(|v| v.payloads.first().map(|(vt, _)| *vt))
+          .unwrap_or_else(|| wasm_val_type(in_eff))
+      } else {
+        wasm_val_type(expr_ty)
+      };
       let val_tmp = cg.alloc_local(ok_vt);
       if let Some((in_elem, out_elem)) = wraps_list_to_option {
         let opt_layout = cg.resolve_enum_layout(None, out_elem.as_ref(), None)?.clone();
@@ -275,6 +280,10 @@ fn emit_static_try_decode_map_as(
         if matches!(in_eff, CalcitTypeAnnotation::Nullable(_)) {
           cg.emit_expr(input_arg)?;
           cg.emit(Instruction::LocalSet(val_tmp));
+          if input_arg.borrowed {
+            cg.emit(Instruction::LocalGet(val_tmp));
+            cg.emit(Instruction::Call(FN_RC_DUP));
+          }
         } else {
           let opt_layout = cg.resolve_enum_layout(None, out_opt_ty.as_ref(), None)?.clone();
           let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(0) as i32;
@@ -296,6 +305,10 @@ fn emit_static_try_decode_map_as(
             cg.emit(Instruction::I32Const(none_idx));
             cg.emit(Instruction::I32Store(mem_i32(8)));
           } else {
+            if input_arg.borrowed && effective_ownership(input_arg.ownership, in_eff).is_heap_managed() && in_vt == ValType::I32 {
+              cg.emit(Instruction::LocalGet(raw_tmp));
+              cg.emit(Instruction::Call(FN_RC_DUP));
+            }
             cg.emit(Instruction::LocalGet(opt_ptr));
             cg.emit(Instruction::I32Const(some_idx));
             cg.emit(Instruction::I32Store(mem_i32(8)));
@@ -315,48 +328,63 @@ fn emit_static_try_decode_map_as(
       } else {
         cg.emit_expr(input_arg)?;
         cg.emit(Instruction::LocalSet(val_tmp));
+        if input_arg.borrowed && effective_ownership(input_arg.ownership, in_eff).is_heap_managed() && ok_vt == ValType::I32 {
+          cg.emit(Instruction::LocalGet(val_tmp));
+          cg.emit(Instruction::Call(FN_RC_DUP));
+        }
       }
-      let ptr = cg.alloc_local(ValType::I32);
-      cg.emit(Instruction::I32Const(r_layout.total_bytes));
-      cg.emit(Instruction::Call(FN_ALLOC));
-      cg.emit(Instruction::LocalTee(ptr));
-      cg.emit(Instruction::I32Const(r_layout.kind_and_size));
-      cg.emit(Instruction::I32Store(mem_i32(4)));
-      cg.emit(Instruction::LocalGet(ptr));
-      cg.emit(Instruction::I32Const(ok_idx as i32));
-      cg.emit(Instruction::I32Store(mem_i32(8)));
-      cg.emit(Instruction::LocalGet(ptr));
-      cg.emit(Instruction::LocalGet(val_tmp));
-      cg.emit_store_slot(EnumLayout::payload_offset(0), ok_vt);
-      cg.emit(Instruction::LocalGet(ptr));
+      if let Some((r_layout, ok_idx, _)) = res_layout_info {
+        let ptr = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::I32Const(r_layout.total_bytes));
+        cg.emit(Instruction::Call(FN_ALLOC));
+        cg.emit(Instruction::LocalTee(ptr));
+        cg.emit(Instruction::I32Const(r_layout.kind_and_size));
+        cg.emit(Instruction::I32Store(mem_i32(4)));
+        cg.emit(Instruction::LocalGet(ptr));
+        cg.emit(Instruction::I32Const(ok_idx as i32));
+        cg.emit(Instruction::I32Store(mem_i32(8)));
+        cg.emit(Instruction::LocalGet(ptr));
+        cg.emit(Instruction::LocalGet(val_tmp));
+        cg.emit_store_slot(EnumLayout::payload_offset(0), ok_vt);
+        cg.emit(Instruction::LocalGet(ptr));
+      } else {
+        cg.emit(Instruction::LocalGet(val_tmp));
+      }
       Ok(())
     }
     Err(msg) => {
       cg.emit_expr(input_arg)?;
-      if effective_ownership(input_arg.ownership, in_eff).is_heap_managed() && wasm_val_type(in_eff) == ValType::I32 {
+      if effective_ownership(input_arg.ownership, in_eff).is_heap_managed()
+        && wasm_val_type(in_eff) == ValType::I32
+        && !input_arg.borrowed
+      {
         cg.emit(Instruction::Call(FN_RC_DROP));
       } else {
         cg.emit(Instruction::Drop);
       }
-      let (addr, len) = cg.registry.lookup_string(msg.as_bytes());
-      let msg_tmp = cg.alloc_local(ValType::I32);
-      cg.emit(Instruction::I32Const(addr));
-      cg.emit(Instruction::I32Const(len));
-      cg.emit(Instruction::Call(FN_STR_FROM_RODATA));
-      cg.emit(Instruction::LocalSet(msg_tmp));
-      let ptr = cg.alloc_local(ValType::I32);
-      cg.emit(Instruction::I32Const(r_layout.total_bytes));
-      cg.emit(Instruction::Call(FN_ALLOC));
-      cg.emit(Instruction::LocalTee(ptr));
-      cg.emit(Instruction::I32Const(r_layout.kind_and_size));
-      cg.emit(Instruction::I32Store(mem_i32(4)));
-      cg.emit(Instruction::LocalGet(ptr));
-      cg.emit(Instruction::I32Const(err_idx as i32));
-      cg.emit(Instruction::I32Store(mem_i32(8)));
-      cg.emit(Instruction::LocalGet(ptr));
-      cg.emit(Instruction::LocalGet(msg_tmp));
-      cg.emit_store_slot(EnumLayout::payload_offset(0), ValType::I32);
-      cg.emit(Instruction::LocalGet(ptr));
+      if let Some((r_layout, _, err_idx)) = res_layout_info {
+        let (addr, len) = cg.registry.lookup_string(msg.as_bytes());
+        let msg_tmp = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::I32Const(addr));
+        cg.emit(Instruction::I32Const(len));
+        cg.emit(Instruction::Call(FN_STR_FROM_RODATA));
+        cg.emit(Instruction::LocalSet(msg_tmp));
+        let ptr = cg.alloc_local(ValType::I32);
+        cg.emit(Instruction::I32Const(r_layout.total_bytes));
+        cg.emit(Instruction::Call(FN_ALLOC));
+        cg.emit(Instruction::LocalTee(ptr));
+        cg.emit(Instruction::I32Const(r_layout.kind_and_size));
+        cg.emit(Instruction::I32Store(mem_i32(4)));
+        cg.emit(Instruction::LocalGet(ptr));
+        cg.emit(Instruction::I32Const(err_idx as i32));
+        cg.emit(Instruction::I32Store(mem_i32(8)));
+        cg.emit(Instruction::LocalGet(ptr));
+        cg.emit(Instruction::LocalGet(msg_tmp));
+        cg.emit_store_slot(EnumLayout::payload_offset(0), ValType::I32);
+        cg.emit(Instruction::LocalGet(ptr));
+      } else {
+        cg.emit(Instruction::Unreachable);
+      }
       Ok(())
     }
   }
@@ -843,13 +871,12 @@ pub(crate) fn try_emit_codec_core_call(
         ));
       };
       let in_eff = cg.effective_type(&args[0]);
-      let (in_tag, _) = match classify_map_decode_input(cg.owner, in_eff.as_ref()) {
-        Ok(pair) => pair,
-        Err(_) if unwrap => return Ok(false),
-        Err(_) => {
-          emit_static_try_decode_map_as(cg, expr_ty, &args[0], in_eff.as_ref(), shape_json.as_ref(), false)?;
-          return Ok(true);
-        }
+      if unwrap && matches!(in_eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic) {
+        return Ok(false);
+      }
+      let Ok((in_tag, _)) = classify_map_decode_input(cg.owner, in_eff.as_ref()) else {
+        emit_static_try_decode_map_as(cg, expr_ty, &args[0], in_eff.as_ref(), shape_json.as_ref(), unwrap)?;
+        return Ok(true);
       };
       let key = format!("{in_tag}::{shape_json}");
       let spec = cg
