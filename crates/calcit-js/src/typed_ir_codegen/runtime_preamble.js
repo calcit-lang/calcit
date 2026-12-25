@@ -18,6 +18,16 @@ function $assertBool(v) {
   }
   return v;
 }
+function $assertBuffer(v, context) {
+  if (v instanceof Uint8Array) return v;
+  if ($isUint8ArrayView(v)) {
+    const out = new Uint8Array(v.byteLength);
+    out.set(v);
+    return out;
+  }
+  const label = context ? `${context}: ` : "";
+  throw new TypeError(`${label}expected a Buffer (Uint8Array), got ${$typeLabel(v)}`);
+}
 const $implsByType = (globalThis[Symbol.for("calcit.typed_ir.impls")] ??= new Map());
 const $enumDefs = (globalThis[Symbol.for("calcit.typed_ir.enum_defs")] ??= new Map());
 const $structDefs = (globalThis[Symbol.for("calcit.typed_ir.struct_defs")] ??= new Map());

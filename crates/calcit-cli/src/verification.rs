@@ -134,7 +134,30 @@ fn observe_tool_version(tool: &str) -> Result<String, String> {
   })
 }
 
-fn read_declared_calcit_version(base_dir: &Path) -> Result<Option<(String, String)>, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CalcitVersionConstraint {
+  Exact(semver::Version),
+  Req(semver::VersionReq),
+}
+
+impl CalcitVersionConstraint {
+  fn parse(declared: &str) -> Result<Self, semver::Error> {
+    if let Ok(exact) = semver::Version::parse(declared) {
+      Ok(Self::Exact(exact))
+    } else {
+      semver::VersionReq::parse(declared).map(Self::Req)
+    }
+  }
+
+  fn matches(&self, current: &semver::Version) -> bool {
+    match self {
+      Self::Exact(expected) => expected == current,
+      Self::Req(req) => req.matches(current),
+    }
+  }
+}
+
+fn read_declared_calcit_version(base_dir: &Path) -> Result<Option<(String, CalcitVersionConstraint, String)>, String> {
   let path = base_dir.join("deps.cirru");
   if !path.is_file() {
     return Ok(None);
@@ -157,9 +180,9 @@ fn read_declared_calcit_version(base_dir: &Path) -> Result<Option<(String, Strin
       ));
     }
   };
-  semver::Version::parse(&declared)
+  let constraint = CalcitVersionConstraint::parse(&declared)
     .map_err(|error| format!("Invalid :calcit-version '{declared}' in '{}': {error}", path.display()))?;
-  Ok(Some((declared, path.display().to_string())))
+  Ok(Some((declared, constraint, path.display().to_string())))
 }
 
 fn is_procs_specifier(raw: &str) -> bool {
@@ -489,9 +512,12 @@ pub(crate) fn collect_preflight(
 
   let declared_calcit = read_declared_calcit_version(base_dir)?;
   let current_calcit = env!("CARGO_PKG_VERSION").to_owned();
-  let calcit_matches = declared_calcit.as_ref().is_none_or(|(declared, _)| declared == &current_calcit);
+  let current_version = semver::Version::parse(&current_calcit).expect("crate version should be semantic");
+  let calcit_matches = declared_calcit
+    .as_ref()
+    .is_none_or(|(_, constraint, _)| constraint.matches(&current_version));
   if !calcit_matches {
-    let (declared, source) = declared_calcit.as_ref().expect("mismatched declaration should exist");
+    let (declared, _, source) = declared_calcit.as_ref().expect("mismatched declaration should exist");
     diagnostics.push(preflight_diagnostic(
       "E_PREFLIGHT_MISMATCH",
       format!("Declared Calcit {declared} does not match the running Calcit {current_calcit}."),
@@ -500,9 +526,9 @@ pub(crate) fn collect_preflight(
   }
   tools.push(PreflightToolEvidence {
     tool: "calcit".to_owned(),
-    declared: declared_calcit.as_ref().map(|(version, _)| version.clone()),
+    declared: declared_calcit.as_ref().map(|(version, _, _)| version.clone()),
     observed: Some(current_calcit.clone()),
-    sources: declared_calcit.iter().map(|(_, path)| path.clone()).collect(),
+    sources: declared_calcit.iter().map(|(_, _, path)| path.clone()).collect(),
     status: if declared_calcit.is_none() {
       "observed"
     } else if calcit_matches {
@@ -995,5 +1021,87 @@ pub fn run(options: &VerifyCommand, snapshot_file: &str) -> Result<(), String> {
       }
       Err(message)
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use tempfile::tempdir;
+
+  #[test]
+  fn calcit_version_constraint_preserves_exact_bare_version_and_supports_semver_reqs() {
+    let v0790 = semver::Version::parse("0.79.0").unwrap();
+    let v0791 = semver::Version::parse("0.79.1").unwrap();
+    let v0800 = semver::Version::parse("0.80.0").unwrap();
+    let v0789 = semver::Version::parse("0.78.9").unwrap();
+
+    // Bare version string preserves exact-match semantics (does not widen to caret).
+    let exact = CalcitVersionConstraint::parse("0.79.0").unwrap();
+    assert!(exact.matches(&v0790));
+    assert!(!exact.matches(&v0791));
+    assert!(!exact.matches(&v0800));
+
+    // SemVer comparator ranges work via semver::VersionReq.
+    let gte = CalcitVersionConstraint::parse(">=0.79.0").unwrap();
+    assert!(gte.matches(&v0790));
+    assert!(gte.matches(&v0791));
+    assert!(gte.matches(&v0800));
+    assert!(!gte.matches(&v0789));
+
+    let caret = CalcitVersionConstraint::parse("^0.79.0").unwrap();
+    assert!(caret.matches(&v0790));
+    assert!(caret.matches(&v0791));
+    assert!(!caret.matches(&v0800));
+
+    let bounded = CalcitVersionConstraint::parse(">=0.78.0, <0.81.0").unwrap();
+    assert!(bounded.matches(&v0789));
+    assert!(bounded.matches(&v0790));
+    assert!(bounded.matches(&v0800));
+    assert!(!bounded.matches(&semver::Version::parse("0.81.0").unwrap()));
+
+    assert!(CalcitVersionConstraint::parse("not-a-version").is_err());
+    assert!(CalcitVersionConstraint::parse("latest").is_err());
+  }
+
+  fn preflight_for_deps(deps_content: &str) -> Result<PreflightReport, String> {
+    let dir = tempdir().expect("create temp dir");
+    fs::write(dir.path().join("deps.cirru"), deps_content).expect("write deps.cirru");
+    let snapshot_path = dir.path().join("calcit.cirru");
+    let snapshot = snapshot::Snapshot::default();
+    collect_preflight(&snapshot, snapshot_path.to_str().unwrap(), "rev0", &[])
+  }
+
+  #[test]
+  fn collect_preflight_accepts_exact_and_semver_calcit_version_and_reports_mismatch_or_invalid() {
+    let current = env!("CARGO_PKG_VERSION");
+
+    // Exact bare version matching current release.
+    let exact = preflight_for_deps(&format!("{{}} (:calcit-version |{current})\n")).expect("exact version should parse");
+    assert!(!exact.is_failed(), "expected exact version to pass: {exact:?}");
+    assert_eq!(exact.tools[0].status, "matched");
+
+    // SemVer comparator >= current release.
+    let gte = preflight_for_deps(&format!("{{}} (:calcit-version |>={current})\n")).expect(">= req should parse");
+    assert!(!gte.is_failed(), "expected >= req to pass: {gte:?}");
+    assert_eq!(gte.tools[0].status, "matched");
+
+    // SemVer caret ^ current release.
+    let caret = preflight_for_deps(&format!("{{}} (:calcit-version |^{current})\n")).expect("^ req should parse");
+    assert!(!caret.is_failed(), "expected ^ req to pass: {caret:?}");
+    assert_eq!(caret.tools[0].status, "matched");
+
+    // SemVer requirement mismatch produces E_PREFLIGHT_MISMATCH.
+    let mismatch = preflight_for_deps("{} (:calcit-version |>=99.0.0)\n").expect("valid req should parse");
+    assert!(mismatch.is_failed());
+    assert_eq!(mismatch.tools[0].status, "mismatch");
+    assert!(mismatch.diagnostics.iter().any(|d| d.code == "E_PREFLIGHT_MISMATCH"));
+
+    // Invalid version string fails with Invalid :calcit-version error.
+    let invalid = preflight_for_deps("{} (:calcit-version |not-a-version)\n").unwrap_err();
+    assert!(
+      invalid.contains("Invalid :calcit-version 'not-a-version'"),
+      "unexpected error: {invalid}"
+    );
   }
 }

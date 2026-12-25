@@ -4552,3 +4552,159 @@ console.log(JSON.stringify({
     assert_eq!(stdout, r#"{"shadow":55,"p0x":10,"p0y":20,"p1x":20,"p1y":35,"grid":60,"total":200}"#);
   }
 }
+
+#[test]
+fn js_ffi_buffer_passes_uint8array_zero_copy_and_validates_returns() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.buf/main!) (:mode :js) (:reload-fn 'demo.buf/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.buf
+    %{} 'FileEntry
+      :defs $ {}
+        'is-uint8array $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn is-uint8array (buf) false
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|(buf) => buf instanceof Uint8Array")
+          :schema $ quote $ Fn Buffer (-> Bool) (:features :js-ffi)
+        'identity-buf $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn identity-buf (buf) buf
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|(buf) => buf")
+          :schema $ quote $ Fn Buffer (-> Buffer) (:features :js-ffi)
+        'xor-buf $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn xor-buf (buf key) buf
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|(buf, key) => { const out = new Uint8Array(buf.length); for (let i = 0; i < buf.length; i++) out[i] = buf[i] ^ key; return out; }")
+          :schema $ quote $ Fn Buffer Number (-> Buffer) (:features :js-ffi)
+        'maybe-buf $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn maybe-buf (flag) nil
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|(flag) => (flag ? new Uint8Array([7, 8]) : null)")
+          :schema $ quote $ Fn Bool (-> (JsNullish Buffer)) (:features :js-ffi)
+        'bad-buf $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn bad-buf (kind) (&buffer)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|(kind) => kind === 0 ? [1, 2, 3] : kind === 1 ? new ArrayBuffer(4) : kind === 2 ? new Float32Array(2) : kind === 3 ? 'not-a-buf' : null")
+          :schema $ quote $ Fn Number (-> Buffer) (:features :js-ffi)
+        'bad-nullable-buf $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn bad-nullable-buf () nil
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => 'invalid'")
+          :schema $ quote $ Fn (-> (JsNullish Buffer)) (:features :js-ffi)
+        'async-buf $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn async-buf (ok) (unsafe-coerce nil (JsPromise Buffer))
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|(ok) => Promise.resolve(ok ? new Uint8Array([9, 10]) : 'bad')")
+          :schema $ quote $ Fn Bool (-> (JsPromise Buffer)) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn main! ()
+              let
+                  src $ &buffer 1 2 3
+                  ok $ is-uint8array src
+                  same $ identity-buf src
+                  xored $ xor-buf src 255
+                if ok (+ (&buffer:count same) (&buffer:count xored)) 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.buf
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.buf",
+    &[
+      "is-uint8array",
+      "identity-buf",
+      "xor-buf",
+      "maybe-buf",
+      "bad-buf",
+      "bad-nullable-buf",
+      "async-buf",
+      "main!",
+    ],
+  );
+  assert!(
+    audit_typed_js_target_ir(&ir).is_clean_static_core(),
+    "typed JS target audit must accept Buffer at :ffi :js boundaries"
+  );
+
+  let js = emit_typed_program_to_js(&ir).expect("emit Buffer JS FFI typed JS");
+  assert!(
+    js.contains("$assertBuffer("),
+    "Buffer-returning :ffi :js wrappers must emit $assertBuffer runtime checks:\n{js}"
+  );
+
+  let driver = r#"
+(async () => {
+  const input = new Uint8Array([10, 20, 30]);
+  const echoed = identity_buf(input);
+  const sameRef = echoed === input;
+  const xored = xor_buf(input, 0xff);
+  const maybeSome = maybe_buf(true);
+  const maybeNull = maybe_buf(false);
+
+  const rejects = [];
+  for (const kind of [0, 1, 2, 3, 4]) {
+    try {
+      bad_buf(kind);
+      rejects.push(false);
+    } catch (e) {
+      rejects.push(e instanceof TypeError && e.message.includes("demo.buf/bad-buf") && e.message.includes("expected a Buffer (Uint8Array)"));
+    }
+  }
+  let nullableReject = false;
+  try {
+    bad_nullable_buf();
+  } catch (e) {
+    nullableReject = e instanceof TypeError && e.message.includes("demo.buf/bad-nullable-buf");
+  }
+
+  const asyncOk = await async_buf(true);
+  let asyncReject = false;
+  try {
+    await async_buf(false);
+  } catch (e) {
+    asyncReject = e instanceof TypeError && e.message.includes("demo.buf/async-buf");
+  }
+
+  console.log(JSON.stringify({
+    main: main$bang(),
+    isU8: is_uint8array(input),
+    sameRef,
+    xored: Array.from(xored),
+    maybeSome: Array.from(maybeSome),
+    maybeNull,
+    rejects,
+    nullableReject,
+    asyncOk: Array.from(asyncOk),
+    asyncReject,
+  }));
+})();
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(
+      stdout,
+      r#"{"main":6,"isU8":true,"sameRef":true,"xored":[245,235,225],"maybeSome":[7,8],"maybeNull":null,"rejects":[true,true,true,true,true],"nullableReject":true,"asyncOk":[9,10],"asyncReject":true}"#
+    );
+  }
+}
