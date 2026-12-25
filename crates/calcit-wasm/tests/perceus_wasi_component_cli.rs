@@ -3885,3 +3885,99 @@ fn perceus_wasm_schema_directed_format_cirru_edn_as_and_compact_buf_zero_leaks()
     "schema-directed format-cirru-edn-as on nested EdnValue Infinity must trap in WASM"
   );
 }
+
+#[test]
+fn perceus_wasm_edn_fmt_fn_payload_compiles_and_traps_at_runtime() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot_text = r#"
+{} (:about |) (:package |app.fn-edn) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.fn-edn/main!) (:mode :native) (:reload-fn 'app.fn-edn/main!)
+  :files $ {}
+    |app.fn-edn $ %{} 'FileEntry
+      :defs $ {}
+        'add1 $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :schema $ quote $ Fn Number $ -> Number
+          :code $ quote $ defn add1 (x)
+            &+ x 1
+        'run-none $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :schema $ quote $ Fn $ -> Number
+          :code $ quote $ defwasm-export run-none ()
+            let
+                v $ assert-type None $ Option $ Fn Number $ -> Number
+                s $ format-cirru-edn v
+              if (> (.len s) 0) 1 0
+        'trap-some-fn! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :schema $ quote $ Fn $ -> Number
+          :code $ quote $ defwasm-export trap-some-fn! ()
+            let
+                v $ assert-type (Some add1) $ Option $ Fn Number $ -> Number
+                s $ format-cirru-edn v
+              .len s
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :schema $ quote $ Fn $ -> Unit
+          :code $ quote $ defn main! ()
+            do (run-none) &unit
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.fn-edn
+"#;
+
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot edn");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "test.cirru").expect("load snapshot");
+  let core_snap = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core_snap.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["app.fn-edn".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  drop(preprocess::take_advisories());
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(Vec::new());
+  for def in ["add1", "run-none", "trap-some-fn!", "main!"] {
+    preprocess::ensure_ns_def_compiled("app.fn-edn", def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess app.fn-edn/{def} failed: {e}"));
+  }
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let typed = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to TypedProgram");
+  let wasm_bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("app.fn-edn".to_owned(), "main!".to_owned())),
+      wasi: false,
+      boundary: WasmBoundary::Component,
+      world: WasiWorld::Command,
+      emit_core: true,
+      ..Default::default()
+    },
+  )
+  .expect("emit Perceus WASM module for Option (Fn ...) EDN formatting");
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile WASM module");
+  let mut store = Store::new(&engine, ());
+  let linker = Linker::new(&engine);
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate WASM module");
+  let run_none = instance
+    .get_typed_func::<(), f64>(&mut store, "run-none")
+    .expect("get run-none export");
+  let trap_some_fn = instance
+    .get_typed_func::<(), f64>(&mut store, "trap-some-fn!")
+    .expect("get trap-some-fn! export");
+
+  assert_eq!(run_none.call(&mut store, ()).expect("call run-none"), 1.0);
+  assert!(
+    trap_some_fn.call(&mut store, ()).is_err(),
+    "format-cirru-edn on Some (Fn ...) must trap at runtime in WASM"
+  );
+}

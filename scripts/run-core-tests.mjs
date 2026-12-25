@@ -339,7 +339,7 @@ const replayRequires = (tests) => {
 // Guarded namespace writes add replay definitions in batches without depending
 // on a serialized namespace layout. With owner: false, tests live in the replay
 // namespace instead (see the WASM runner).
-const buildSnapshot = async (tests, { withMain, dispatchByArg = false, head = "defwasm-export", owner = true }) => {
+const buildSnapshot = async (tests, { withMain, dispatchByArg = false, markEach = false, head = "defwasm-export", owner = true }) => {
   const snapshot = join(fixture, `replay-${snapshotCounter++}.cirru`);
   await copyFile(corePath, snapshot);
   const home = (test) => owner ? test.ns : REPLAY_NS;
@@ -358,7 +358,12 @@ const buildSnapshot = async (tests, { withMain, dispatchByArg = false, head = "d
     namespaces.set(REPLAY_NS, ["%{}", "'FileEntry", [":defs", ["{}"]],
       [":ns", ["%{}", "'NsEntry", [":doc", "|"], [":code", ["quote", nsCode]]]]]);
   }
-  for (const test of tests) addDefinition(home(test), test.fn, [head, test.fn, [], test.code, "&unit"]);
+  for (const test of tests) {
+    const body = markEach
+      ? [["println", `|@@core-test:${test.index}`], test.code, ["println", `|@@core-test-end:${test.index}`], "&unit"]
+      : [test.code, "&unit"];
+    addDefinition(home(test), test.fn, [head, test.fn, [], ...body]);
+  }
   let entry = `${home(tests[0])}/${tests[0].fn}`;
   if (dispatchByArg) {
     entry = `${REPLAY_NS}/main!`;
@@ -522,7 +527,7 @@ const runNative = async (tests) => {
   if (trapTests.length > 0) {
     const rejected = new Map();
     const groups = await buildBisect(trapTests, async (subset) => {
-      const built = await buildSnapshot(subset, { withMain: true, head: "defwasm-export" });
+      const built = await buildSnapshot(subset, { withMain: true, markEach: true, head: "defwasm-export" });
       const check = attempt(built.snapshot, ...built.entry, "--check-only");
       return check.status === 0 ? { ok: true, artifact: built } : { ok: false, error: tail(`${check.stdout}\n${check.stderr}`) };
     }, rejected);
@@ -532,7 +537,8 @@ const runNative = async (tests) => {
         const entry = `${test.ns}/${test.fn}`;
         const output = attempt(snapshot, "--init-fn", entry, "--reload-fn", entry);
         const stdout = output.stdout ?? "";
-        const trace = stdout === "" ? [] : stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+        const { traces } = parseMarkers(stdout.replace(/\r?\n$/, ""));
+        const trace = traces.get(test.index) ?? [];
         if (output.status === 0) {
           record(test, "native", "fail", `expected runtime trap${expectTrapSuffix(test.expectTrap)}, but test returned normally`, trace);
         } else {
