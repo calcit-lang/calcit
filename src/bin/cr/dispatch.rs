@@ -656,6 +656,8 @@ pub(crate) fn run_cli() -> Result<(), String> {
   let _native_typed_ir_eval_wrapper = is_eval_mode.then(calcit::typed_ir_eval::NativeTypedIrEvalWrapperGuard::enabled);
   let _native_typed_ir = (cli_args.strict_typed_ir || calcit::typed_ir_eval::native_typed_ir_mode_enabled())
     .then(calcit::typed_ir_eval::NativeTypedIrGuard::enabled);
+  #[cfg(not(target_arch = "wasm32"))]
+  let _wasm_host_bridge_guard = injection::install_wasi_component_host_bridge_for_snapshot(&cli_args.input);
 
   let task = run_loaded_task(
     &cli_args,
