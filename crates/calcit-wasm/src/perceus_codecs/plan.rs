@@ -1732,119 +1732,262 @@ fn scan_combinator_core_callback(
   Ok(())
 }
 
+fn static_value_kind_label(ty: &CalcitTypeAnnotation) -> std::borrow::Cow<'static, str> {
+  if let Some(expanded) = unwrap_schema_alias(ty) {
+    return static_value_kind_label(expanded.as_ref());
+  }
+  match ty {
+    CalcitTypeAnnotation::Nil => "nil".into(),
+    CalcitTypeAnnotation::Unit => "&unit".into(),
+    CalcitTypeAnnotation::Bool => "bool".into(),
+    CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => "number".into(),
+    CalcitTypeAnnotation::String => "string".into(),
+    CalcitTypeAnnotation::Symbol => "symbol".into(),
+    CalcitTypeAnnotation::Tag => "tag".into(),
+    CalcitTypeAnnotation::Buffer => "buffer".into(),
+    CalcitTypeAnnotation::CirruQuote => "cirru-quote".into(),
+    CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_) => "list".into(),
+    CalcitTypeAnnotation::Map(_, _) => "map".into(),
+    CalcitTypeAnnotation::Set(_) => "set".into(),
+    CalcitTypeAnnotation::Ref(_, _) => "ref".into(),
+    CalcitTypeAnnotation::Struct(_, _) => "struct".into(),
+    CalcitTypeAnnotation::Enum(_, _) => "enum".into(),
+    CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn => "fn".into(),
+    other => other.to_string().into(),
+  }
+}
+
 pub(super) fn static_check_typed_value_against_shape(
   input_ty: &CalcitTypeAnnotation,
   graph: &ShapeGraph,
   node_idx: usize,
   path: &str,
 ) -> Result<(), String> {
-  if let Some(expanded) = unwrap_schema_alias(input_ty) {
-    return static_check_typed_value_against_shape(expanded.as_ref(), graph, node_idx, path);
+  static_check_typed_value_against_shape_at_depth(input_ty, graph, node_idx, path, 0)
+}
+
+fn static_check_typed_value_against_shape_at_depth(
+  input_ty: &CalcitTypeAnnotation,
+  graph: &ShapeGraph,
+  node_idx: usize,
+  path: &str,
+  depth: usize,
+) -> Result<(), String> {
+  if depth > 48 {
+    return Ok(());
   }
+  if let Some(expanded) = unwrap_schema_alias(input_ty) {
+    return static_check_typed_value_against_shape_at_depth(expanded.as_ref(), graph, node_idx, path, depth);
+  }
+  if matches!(input_ty, CalcitTypeAnnotation::Never) {
+    return Ok(());
+  }
+  let got = static_value_kind_label(input_ty);
   match &graph.nodes[node_idx] {
-    ShapeNode::Ref(inner) => static_check_typed_value_against_shape(input_ty, graph, *inner, path),
+    ShapeNode::Ref(inner) => {
+      if let CalcitTypeAnnotation::Ref(inner_ty, _) = input_ty {
+        static_check_typed_value_against_shape_at_depth(inner_ty.as_ref(), graph, *inner, &format!("{path}.value"), depth + 1)
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected ref, got {got}"))
+      }
+    }
     ShapeNode::Dynamic => Ok(()),
     ShapeNode::Nil => {
       if matches!(input_ty, CalcitTypeAnnotation::Nil) {
         Ok(())
       } else {
-        Err(format!("decode-map-as failed at {path}: expected nil, got {input_ty}"))
+        Err(format!("decode-map-as failed at {path}: expected nil, got {got}"))
       }
     }
     ShapeNode::Unit => {
       if matches!(input_ty, CalcitTypeAnnotation::Unit) {
         Ok(())
       } else {
-        Err(format!("decode-map-as failed at {path}: expected unit, got {input_ty}"))
+        Err(format!("decode-map-as failed at {path}: expected &unit, got {got}"))
       }
     }
     ShapeNode::Bool => {
       if matches!(input_ty, CalcitTypeAnnotation::Bool) {
         Ok(())
       } else {
-        Err(format!("decode-map-as failed at {path}: expected bool, got {input_ty}"))
+        Err(format!("decode-map-as failed at {path}: expected bool, got {got}"))
       }
     }
-    ShapeNode::Number | ShapeNode::Numeric(_) => {
+    ShapeNode::Number => {
       if matches!(input_ty, CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)) {
         Ok(())
       } else {
-        Err(format!("decode-map-as failed at {path}: expected number, got {input_ty}"))
+        Err(format!("decode-map-as failed at {path}: expected number, got {got}"))
+      }
+    }
+    ShapeNode::Numeric(kind) => {
+      if matches!(input_ty, CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)) {
+        Ok(())
+      } else {
+        Err(format!(
+          "decode-map-as failed at {path}: expected {}, got {got}",
+          kind.canonical_name()
+        ))
       }
     }
     ShapeNode::String => {
       if matches!(input_ty, CalcitTypeAnnotation::String) {
         Ok(())
       } else {
-        Err(format!("decode-map-as failed at {path}: expected string, got {input_ty}"))
+        Err(format!("decode-map-as failed at {path}: expected string, got {got}"))
       }
     }
     ShapeNode::Tag => {
       if matches!(input_ty, CalcitTypeAnnotation::Tag) {
         Ok(())
       } else {
-        Err(format!("decode-map-as failed at {path}: expected tag, got {input_ty}"))
+        Err(format!("decode-map-as failed at {path}: expected tag, got {got}"))
       }
     }
     ShapeNode::Symbol => {
       if matches!(input_ty, CalcitTypeAnnotation::Symbol) {
         Ok(())
       } else {
-        Err(format!("decode-map-as failed at {path}: expected symbol, got {input_ty}"))
+        Err(format!("decode-map-as failed at {path}: expected symbol, got {got}"))
       }
     }
     ShapeNode::Buffer => {
       if matches!(input_ty, CalcitTypeAnnotation::Buffer) {
         Ok(())
       } else {
-        Err(format!("decode-map-as failed at {path}: expected buffer, got {input_ty}"))
+        Err(format!("decode-map-as failed at {path}: expected buffer, got {got}"))
+      }
+    }
+    ShapeNode::CirruQuote => {
+      if matches!(input_ty, CalcitTypeAnnotation::CirruQuote) {
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected cirru-quote, got {got}"))
       }
     }
     ShapeNode::Set(elem_node) => {
       if let Some(elem_ty) = extract_set_elem_type(input_ty) {
-        if matches!(elem_ty.as_ref(), CalcitTypeAnnotation::Never) {
-          Ok(())
-        } else {
-          static_check_typed_value_against_shape(elem_ty.as_ref(), graph, *elem_node, &format!("{path}.item"))
-        }
+        static_check_typed_value_against_shape_at_depth(elem_ty.as_ref(), graph, *elem_node, &format!("{path}.item"), depth + 1)
       } else {
-        Err(format!("decode-map-as failed at {path}: expected set, got {input_ty}"))
+        Err(format!("decode-map-as failed at {path}: expected set, got {got}"))
       }
     }
-    ShapeNode::Enum { id, name, .. } => {
+    ShapeNode::Map { key, value } => {
+      if let Some((kt, vt)) = extract_map_kv_types(input_ty) {
+        static_check_typed_value_against_shape_at_depth(kt.as_ref(), graph, *key, &format!("{path}.key"), depth + 1)?;
+        static_check_typed_value_against_shape_at_depth(vt.as_ref(), graph, *value, &format!("{path}.value"), depth + 1)
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected map, got {got}"))
+      }
+    }
+    ShapeNode::Struct { id, name, fields, .. } => {
       let short_name = name.rsplit_once('/').map(|(_, s)| s).unwrap_or(name.as_str());
       let id_short = id.rsplit_once('/').map(|(_, s)| s).unwrap_or(id.as_str());
-      let matched = is_nominal_named(input_ty, short_name)
-        || is_nominal_named(input_ty, id_short)
-        || matches!(input_ty, CalcitTypeAnnotation::TypeRef(r, _) if r.trim_start_matches('\'') == id.as_str() || r.trim_start_matches('\'') == name.as_str())
-        || matches!(input_ty, CalcitTypeAnnotation::Enum(e, _) if e.definition_ref().map(|r| r.as_ref()) == Some(id.as_str()) || e.name().ref_str() == short_name);
+      let is_core_target = id.is_empty() || id.starts_with("calcit.core/");
+      let matched = match input_ty {
+        CalcitTypeAnnotation::Struct(s, applied) => {
+          let base_ok = s.definition_ref.as_deref() == Some(id.as_str())
+            || (id.is_empty() && s.name.ref_str() == short_name)
+            || (s.definition_ref.is_none() && (s.name.ref_str() == short_name || s.name.ref_str() == id_short));
+          if base_ok && !s.generics.is_empty() && s.generics.len() == applied.len() {
+            let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> =
+              s.generics.iter().cloned().zip(applied.iter().cloned()).collect();
+            for (fi, ftag) in s.fields.iter().enumerate() {
+              if let Some(fty) = s.field_types.get(fi)
+                && let Some((_, fnode)) = fields.iter().find(|(n, _)| n == ftag.ref_str())
+              {
+                let sub = fty.substitute_type_vars(&bindings);
+                static_check_typed_value_against_shape_at_depth(
+                  sub.as_ref(),
+                  graph,
+                  *fnode,
+                  &format!("{path}.{}", ftag.ref_str()),
+                  depth + 1,
+                )?;
+              }
+            }
+          }
+          base_ok
+        }
+        CalcitTypeAnnotation::TypeRef(r, _) => {
+          let stripped = r.trim_start_matches('\'');
+          stripped == id.as_str() || stripped == name.as_str() || (is_core_target && (stripped == short_name || stripped == id_short))
+        }
+        _ => false,
+      };
       if matched {
         Ok(())
       } else {
-        Err(format!("decode-map-as failed at {path}: expected enum :{name}, got {input_ty}"))
+        Err(format!(
+          "decode-map-as failed at {path}: expected map for struct :{short_name}, got {got}"
+        ))
+      }
+    }
+    ShapeNode::Enum { id, name, variants } => {
+      let short_name = name.rsplit_once('/').map(|(_, s)| s).unwrap_or(name.as_str());
+      let id_short = id.rsplit_once('/').map(|(_, s)| s).unwrap_or(id.as_str());
+      let is_core_target = id.is_empty() || id.starts_with("calcit.core/");
+      let matched = (is_core_target && (is_nominal_named(input_ty, short_name) || is_nominal_named(input_ty, id_short)))
+        || matches!(input_ty, CalcitTypeAnnotation::TypeRef(r, _) if r.trim_start_matches('\'') == id.as_str() || r.trim_start_matches('\'') == name.as_str())
+        || matches!(
+          input_ty,
+          CalcitTypeAnnotation::Enum(e, _)
+            if e.definition_ref().map(|r| r.as_ref()) == Some(id.as_str())
+              || (id.is_empty() && e.name().ref_str() == short_name)
+              || (e.definition_ref().is_none() && (e.name().ref_str() == short_name || e.name().ref_str() == id_short))
+        );
+      if matched {
+        if let CalcitTypeAnnotation::Enum(e, applied) = input_ty
+          && !e.generics().is_empty()
+          && e.generics().len() == applied.len()
+        {
+          let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> =
+            e.generics().iter().cloned().zip(applied.iter().cloned()).collect();
+          for ev in e.variants() {
+            if let Some((vname, pnodes)) = variants.iter().find(|(vn, _)| vn == ev.tag.ref_str()) {
+              for (pi, (pty, &pnode)) in ev.payload_types.iter().zip(pnodes.iter()).enumerate() {
+                let sub = pty.substitute_type_vars(&bindings);
+                static_check_typed_value_against_shape_at_depth(
+                  sub.as_ref(),
+                  graph,
+                  pnode,
+                  &format!("{path}:{vname}[{pi}]"),
+                  depth + 1,
+                )?;
+              }
+            }
+          }
+        }
+        Ok(())
+      } else {
+        Err(format!("decode-map-as failed at {path}: expected enum :{name}, got {got}"))
       }
     }
     ShapeNode::MapOption { inner, .. } => {
       if matches!(input_ty, CalcitTypeAnnotation::Nil) {
         Ok(())
+      } else if input_ty.is_option_type() {
+        if let Some(opt_arg) = extract_applied_type_args(input_ty).into_iter().next() {
+          static_check_typed_value_against_shape_at_depth(opt_arg.as_ref(), graph, *inner, path, depth + 1)
+        } else {
+          Ok(())
+        }
+      } else if let CalcitTypeAnnotation::Nullable(opt_arg) = input_ty {
+        static_check_typed_value_against_shape_at_depth(opt_arg.as_ref(), graph, *inner, path, depth + 1)
       } else {
-        static_check_typed_value_against_shape(input_ty, graph, *inner, path)
+        static_check_typed_value_against_shape_at_depth(input_ty, graph, *inner, path, depth + 1)
       }
     }
     ShapeNode::List(elem_node) => {
       if let Some(elem_ty) = extract_list_elem_type(input_ty) {
-        if matches!(elem_ty.as_ref(), CalcitTypeAnnotation::Never) {
-          Ok(())
-        } else {
-          static_check_typed_value_against_shape(elem_ty.as_ref(), graph, *elem_node, &format!("{path}[0]"))
-        }
+        static_check_typed_value_against_shape_at_depth(elem_ty.as_ref(), graph, *elem_node, &format!("{path}[0]"), depth + 1)
       } else if let CalcitTypeAnnotation::Tuple(slots) = input_ty {
         for (idx, slot_ty) in slots.iter().enumerate() {
-          static_check_typed_value_against_shape(slot_ty.as_ref(), graph, *elem_node, &format!("{path}[{idx}]"))?;
+          static_check_typed_value_against_shape_at_depth(slot_ty.as_ref(), graph, *elem_node, &format!("{path}[{idx}]"), depth + 1)?;
         }
         Ok(())
       } else {
-        Err(format!("decode-map-as failed at {path}: expected list, got {input_ty}"))
+        Err(format!("decode-map-as failed at {path}: expected list, got {got}"))
       }
     }
     ShapeNode::Tuple(expected_slots) => {
@@ -1857,11 +2000,11 @@ pub(super) fn static_check_typed_value_against_shape(
           ));
         }
         for (idx, (a, e)) in actual_slots.iter().zip(expected_slots.iter()).enumerate() {
-          static_check_typed_value_against_shape(a.as_ref(), graph, *e, &format!("{path}[{idx}]"))?;
+          static_check_typed_value_against_shape_at_depth(a.as_ref(), graph, *e, &format!("{path}[{idx}]"), depth + 1)?;
         }
         Ok(())
       } else {
-        Err(format!("decode-map-as failed at {path}: expected tuple, got {input_ty}"))
+        Err(format!("decode-map-as failed at {path}: expected tuple, got {got}"))
       }
     }
     ShapeNode::Union { name, members, .. } => {
@@ -1876,25 +2019,26 @@ pub(super) fn static_check_typed_value_against_shape(
         && let Ok(in_members) = in_union.checked_members()
       {
         for in_m in in_members {
-          if !members
-            .iter()
-            .any(|&m_idx| static_check_typed_value_against_shape(in_m.annotation.as_ref(), graph, m_idx, path).is_ok())
-          {
-            return Err(format!("decode-map-as failed at {path}: expected {name}, got {}", in_m.annotation));
+          if !members.iter().any(|&m_idx| {
+            static_check_typed_value_against_shape_at_depth(in_m.annotation.as_ref(), graph, m_idx, path, depth + 1).is_ok()
+          }) {
+            return Err(format!(
+              "decode-map-as failed at {path}: expected {name}, got {}",
+              static_value_kind_label(in_m.annotation.as_ref())
+            ));
           }
         }
         return Ok(());
       }
       if members
         .iter()
-        .any(|&m_idx| static_check_typed_value_against_shape(input_ty, graph, m_idx, path).is_ok())
+        .any(|&m_idx| static_check_typed_value_against_shape_at_depth(input_ty, graph, m_idx, path, depth + 1).is_ok())
       {
         Ok(())
       } else {
-        Err(format!("decode-map-as failed at {path}: expected {name}, got {input_ty}"))
+        Err(format!("decode-map-as failed at {path}: expected {name}, got {got}"))
       }
     }
-    _ => Err(format!("decode-map-as failed at {path}: incompatible input type `{input_ty}`")),
   }
 }
 
@@ -2071,25 +2215,41 @@ fn scan_core_codec_op(
         ));
       };
       let in_eff = resolve_effective_expr_type(input_arg, local_types);
+      if name == "decode-map-as" && matches!(in_eff.as_ref(), CalcitTypeAnnotation::Any | CalcitTypeAnnotation::Dynamic) {
+        return Ok(());
+      }
       if classify_map_decode_input(owner, in_eff.as_ref()).is_err() {
-        if name == "decode-map-as" {
-          return Ok(());
-        }
         let graph = parse_shape_graph_json(shape_json.as_ref()).map_err(|msg| PerceusCodegenError::new(owner, msg))?;
-        registry.register_enum_spec(None, expr_ty.as_ref(), None);
-        if let Some(ok_t) = extract_applied_type_args(expr_ty.as_ref()).into_iter().next() {
+        let target_ty = if name == "decode-map-as" {
+          Some(expr_ty.clone())
+        } else {
+          registry.register_enum_spec(None, expr_ty.as_ref(), None);
+          extract_applied_type_args(expr_ty.as_ref()).into_iter().next()
+        };
+        if let Some(ok_t) = target_ty {
           registry.collect_type(ok_t.as_ref());
+          if ok_t.is_option_type() {
+            registry.register_enum_spec(None, ok_t.as_ref(), None);
+          }
+          if let Some(out_elem) = extract_list_elem_type(ok_t.as_ref())
+            && out_elem.is_option_type()
+          {
+            registry.uses_heap_list = true;
+            registry.register_enum_spec(None, out_elem.as_ref(), None);
+          }
           if ok_t.resolve_to_union().is_some() && in_eff.resolve_to_union().is_none() && classify_ownership(in_eff.as_ref()).is_scalar()
           {
             registry.register_union_scalar_any_box(in_eff.as_ref());
           }
         }
-        if let ShapeNode::Numeric(kind) = &graph.nodes[graph.root] {
-          let msg = format!("decode-map-as failed at $: number does not fit {}", kind.tag_name());
-          registry.intern_string(msg.as_bytes());
-        }
-        if let Err(msg) = static_check_typed_value_against_shape(in_eff.as_ref(), &graph, graph.root, "$") {
-          registry.intern_string(msg.as_bytes());
+        if name == "try-decode-map-as" {
+          if let ShapeNode::Numeric(kind) = &graph.nodes[graph.root] {
+            let msg = format!("decode-map-as failed at $: number does not fit {}", kind.tag_name());
+            registry.intern_string(msg.as_bytes());
+          }
+          if let Err(msg) = static_check_typed_value_against_shape(in_eff.as_ref(), &graph, graph.root, "$") {
+            registry.intern_string(msg.as_bytes());
+          }
         }
         return Ok(());
       }

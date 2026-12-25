@@ -8894,38 +8894,17 @@
                   first $ decode-map-as ([] |abc) (List String)
                   , |
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |decodes-bare-compound-type)
-              :code $ quote $ do
-                assert= |abc $ option:unwrap-or
-                  first $ decode-map-as ([] |abc) (List String)
-                  , |
-                assert= "|decode-map-as failed at $[1]: expected number, got string" $ try
-                  do
-                    decode-map-as ([] 1 |wrong) (List Number)
-                    , |unexpected-success
-                  fn (message)
-                    fn-type $ Fn String $ -> String
-                    , message
+            %{} 'TestEntry
+              :expect-trap "|decode-map-as failed at $[1]: expected number, got string"
+              :name |decodes-bare-compound-type
+              :code $ quote $ decode-map-as ([] 1 |wrong) (List Number)
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |preserves-operation-and-nested-error-path)
-              :code $ quote $ do
-                assert= "|decode-map-as failed at $: expected nil, got number" $ try
-                  do (decode-map-as 1 'Nil) |unexpected-success
-                  fn (message)
-                    fn-type $ Fn String $ -> String
-                    , message
-                assert= "|decode-map-as failed at $: expected number, got string" $ try
-                  do (decode-map-as |wrong 'Number) |unexpected-success
-                  fn (message)
-                    fn-type $ Fn String $ -> String
-                    , message
-                assert= "|decode-map-as failed at $[1]: expected number, got string" $ try
-                  do
-                    decode-map-as ([] 1 |wrong) (List Number)
-                    , |unexpected-success
-                  fn (message)
-                    fn-type $ Fn String $ -> String
-                    , message
+            %{} 'TestEntry
+              :expect-trap "|decode-map-as failed at $: expected nil, got number"
+              :name |preserves-operation-and-nested-error-path
+              :code $ quote $ decode-map-as
+                do (println |decode-map-as-input-evaluated) 1
+                , 'Nil
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |preserves-validated-enum-identity)
               :code $ quote $ do
@@ -9018,6 +8997,16 @@
                     assert= |wire $ :key entry
                     assert= 7 $ :value entry
                 (:err msg) (raise msg)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry
+              :expect-trap "|decode-map-as failed at $: expected number, got string"
+              :name |preserves-operation-error-string-to-number
+              :code $ quote $ decode-map-as |wrong 'Number
+              :tags $ #{} :core :unit
+            %{} 'TestEntry
+              :expect-trap "|decode-map-as failed at $[1]: expected number, got string"
+              :name |preserves-nested-list-error-path
+              :code $ quote $ decode-map-as ([] 1 |wrong) (List Number)
               :tags $ #{} :core :unit
         'def $ %{} 'CodeEntry (:doc "|special macro to expose value to definition")
           :code $ quote $ defmacro def (_name x) x
@@ -10797,29 +10786,20 @@
             %{} 'TestEntry (:name |checked-unit-preserves-actual-value)
               :code $ quote $ assert= &unit (decode-map-as &unit 'Unit)
               :tags $ #{} :cancel-proof :core :unit
-            %{} 'TestEntry (:name |checked-unit-rejects-nil)
-              :code $ quote $ assert= true
-                try
-                  do (decode-map-as nil 'Unit) false
-                  fn (message)
-                    fn-type $ Fn String $ -> Bool
-                    .includes? message "|decode-map-as failed at $: expected &unit, got nil"
+            %{} 'TestEntry
+              :expect-trap "|decode-map-as failed at $: expected &unit, got nil"
+              :name |checked-unit-rejects-nil
+              :code $ quote $ decode-map-as nil 'Unit
               :tags $ #{} :cancel-proof :core :unit
-            %{} 'TestEntry (:name |checked-unit-rejects-number)
-              :code $ quote $ assert= true
-                try
-                  do (decode-map-as 1 'Unit) false
-                  fn (message)
-                    fn-type $ Fn String $ -> Bool
-                    .includes? message "|decode-map-as failed at $: expected &unit, got number"
+            %{} 'TestEntry
+              :expect-trap "|decode-map-as failed at $: expected &unit, got number"
+              :name |checked-unit-rejects-number
+              :code $ quote $ decode-map-as 1 'Unit
               :tags $ #{} :cancel-proof :core :unit
-            %{} 'TestEntry (:name |checked-unit-rejects-string)
-              :code $ quote $ assert= true
-                try
-                  do (decode-map-as |wrong 'Unit) false
-                  fn (message)
-                    fn-type $ Fn String $ -> Bool
-                    .includes? message "|decode-map-as failed at $: expected &unit"
+            %{} 'TestEntry
+              :expect-trap "|decode-map-as failed at $: expected &unit, got string"
+              :name |checked-unit-rejects-string
+              :code $ quote $ decode-map-as |wrong 'Unit
               :tags $ #{} :cancel-proof :core :unit
             %{} 'TestEntry (:name |default-method-preserves-capability-error)
               :code $ quote $ assert= true
@@ -18442,6 +18422,28 @@
                   (:ok jv)
                     assert= true $ .err? $ try-decode-map-as jv (MapEntry String Number)
                   (:err msg) (raise msg)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry
+              :name |static-incompatible-preserves-side-effects-and-error-messages
+              :code $ quote $ do
+                assert=
+                  Result :err "|decode-map-as failed at $: expected &unit, got number"
+                  try-decode-map-as
+                    do (println |try-decode-unit-num) 1
+                    , 'Unit
+                assert=
+                  Result :err "|decode-map-as failed at $: expected &unit, got string"
+                  try-decode-map-as
+                    do (println |try-decode-unit-str) |wrong
+                    , 'Unit
+                assert=
+                  Result :err "|decode-map-as failed at $: expected number, got string"
+                  try-decode-map-as
+                    do (println |try-decode-num-str) |wrong
+                    , 'Number
+                assert=
+                  Result :err "|decode-map-as failed at $[1]: expected number, got string"
+                  try-decode-map-as ([] 1 |wrong) (List Number)
               :tags $ #{} :core :unit
         'try-js $ %{} 'CodeEntry
           :doc "|Capture JavaScript host exceptions (synchronous throws, host property getter throws, and async `calcit.js/js-await` Promise rejections) inside a `:js-ffi` adapter and return `Result<T, String>`. Syntax: (try-js body). Unavailable on Native, WASM/WASI, and `--static-core`."
