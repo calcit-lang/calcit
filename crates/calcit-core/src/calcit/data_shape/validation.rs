@@ -5,24 +5,117 @@ use crate::calcit::Calcit;
 use crate::calcit::type_annotation::is_native_ffi_resource_value;
 
 impl DataShapeGraph {
-  pub(super) fn validate_edn_decode_representable(&self) -> Result<(), DataShapeError> {
-    for node in &self.nodes {
+  /// Depth-first traversal from `self.root` carrying the human-readable field/variant path.
+  fn visit_nodes_with_path(
+    &self,
+    check: &mut impl FnMut(&DataShapeNode, &str) -> Result<(), DataShapeError>,
+  ) -> Result<(), DataShapeError> {
+    fn walk(
+      graph: &DataShapeGraph,
+      idx: usize,
+      path: &mut Vec<String>,
+      visited: &mut std::collections::HashSet<usize>,
+      check: &mut impl FnMut(&DataShapeNode, &str) -> Result<(), DataShapeError>,
+    ) -> Result<(), DataShapeError> {
+      if !visited.insert(idx) {
+        return Ok(());
+      }
+      let Some(node) = graph.nodes.get(idx) else {
+        return Ok(());
+      };
+      let joined = path.join(" -> ");
+      check(node, &joined)?;
       match node {
-        DataShapeNode::Dynamic => {
-          return Err(DataShapeError::new("Dynamic is not supported by typed Cirru EDN codecs"));
+        DataShapeNode::List(inner) => {
+          path.push("List<item>".to_owned());
+          walk(graph, *inner, path, visited, check)?;
+          path.pop();
         }
-        DataShapeNode::FfiResource => {
-          return Err(DataShapeError::new("FfiResource cannot be represented in Cirru EDN"));
+        DataShapeNode::Set(inner) => {
+          path.push("Set<item>".to_owned());
+          walk(graph, *inner, path, visited, check)?;
+          path.pop();
         }
-        DataShapeNode::Ref(_) => {
-          return Err(DataShapeError::new(
-            "Ref (atom) is mutable runtime state and is not supported by typed Cirru EDN codecs",
-          ));
+        DataShapeNode::MapOption { inner, .. } => {
+          path.push("Option<some>".to_owned());
+          walk(graph, *inner, path, visited, check)?;
+          path.pop();
+        }
+        DataShapeNode::Ref(inner) => {
+          path.push("Ref<inner>".to_owned());
+          walk(graph, *inner, path, visited, check)?;
+          path.pop();
+        }
+        DataShapeNode::Tuple(items) => {
+          for (i, item) in items.iter().enumerate() {
+            path.push(format!("Tuple[{i}]"));
+            walk(graph, *item, path, visited, check)?;
+            path.pop();
+          }
+        }
+        DataShapeNode::Map { key, value } => {
+          path.push("Map<key>".to_owned());
+          walk(graph, *key, path, visited, check)?;
+          path.pop();
+          path.push("Map<value>".to_owned());
+          walk(graph, *value, path, visited, check)?;
+          path.pop();
+        }
+        DataShapeNode::Struct { nominal, fields, .. } => {
+          for (field, field_idx) in fields {
+            path.push(format!("{}.:{field}", nominal.name));
+            walk(graph, *field_idx, path, visited, check)?;
+            path.pop();
+          }
+        }
+        DataShapeNode::Enum { nominal, variants, .. } => {
+          for (tag, payloads) in variants {
+            let payload_count = payloads.len();
+            for (i, payload_idx) in payloads.iter().enumerate() {
+              let seg = if payload_count > 1 {
+                format!("{}:::{tag}[{i}]", nominal.name())
+              } else {
+                format!("{}:::{tag}", nominal.name())
+              };
+              path.push(seg);
+              walk(graph, *payload_idx, path, visited, check)?;
+              path.pop();
+            }
+          }
+        }
+        DataShapeNode::Union { name, members, .. } => {
+          for (i, member_idx) in members.iter().enumerate() {
+            path.push(format!("Union:{name}[{i}]"));
+            walk(graph, *member_idx, path, visited, check)?;
+            path.pop();
+          }
         }
         _ => {}
       }
+      Ok(())
     }
-    Ok(())
+    walk(self, self.root, &mut Vec::new(), &mut std::collections::HashSet::new(), check)
+  }
+
+  pub(super) fn validate_edn_decode_representable(&self) -> Result<(), DataShapeError> {
+    self.visit_nodes_with_path(&mut |node, path| match node {
+      DataShapeNode::Dynamic => Err(
+        DataShapeError::new("Dynamic is not supported by typed Cirru EDN codecs")
+          .with_path(path)
+          .with_hint("narrow Dynamic to a concrete type, or decode/encode via EdnValue"),
+      ),
+      DataShapeNode::FfiResource => Err(
+        DataShapeError::new("FfiResource cannot be represented in Cirru EDN")
+          .with_path(path)
+          .with_hint("extract serializable fields from the FfiResource handle before serialization"),
+      ),
+      DataShapeNode::Ref(_) => Err(
+        DataShapeError::new("Ref (atom) is mutable runtime state and is not supported by typed Cirru EDN codecs")
+          .with_path(path)
+          .with_hint("deref Ref<T> to a pure value T before serialization, or store pure data in the schema"),
+      ),
+      _ => Ok(()),
+    })
   }
 
   pub(crate) fn node_admits_edn_nil(&self, root: usize) -> bool {
@@ -48,26 +141,30 @@ impl DataShapeGraph {
 
   pub(super) fn validate_edn_encode_representable(&self) -> Result<(), DataShapeError> {
     self.validate_edn_decode_representable()?;
-    for node in &self.nodes {
-      match node {
-        DataShapeNode::Unit => {
-          return Err(DataShapeError::new("Unit (&unit) cannot be represented in Cirru EDN"));
-        }
-        DataShapeNode::MapOption { inner, .. } => {
-          if self.node_admits_edn_nil(*inner) {
-            let inner_label = self.nodes.get(*inner).map(DataShapeNode::expected_kind).unwrap_or("nil");
-            return Err(DataShapeError::new(format!(
+    self.visit_nodes_with_path(&mut |node, path| match node {
+      DataShapeNode::Unit => Err(
+        DataShapeError::new("Unit (&unit) cannot be represented in Cirru EDN")
+          .with_path(path)
+          .with_hint("replace Unit (&unit) with a serializable type such as Nil, Bool, or a nominal Enum"),
+      ),
+      DataShapeNode::MapOption { inner, .. } => {
+        if self.node_admits_edn_nil(*inner) {
+          let inner_label = self.nodes.get(*inner).map(DataShapeNode::expected_kind).unwrap_or("nil");
+          return Err(
+            DataShapeError::new(format!(
               "Option<{inner_label}> is not supported by format-cirru-edn-as because nil is ambiguous between :none and :some"
-            )));
-          }
+            ))
+            .with_path(path)
+            .with_hint("wrap the inner type in a nominal Enum or Struct so :none and :some have distinct wire forms"),
+          );
         }
-        DataShapeNode::Union { name, members, .. } => {
-          self.validate_edn_encode_union(name.as_ref(), members)?;
-        }
-        _ => {}
+        Ok(())
       }
-    }
-    Ok(())
+      DataShapeNode::Union { name, members, .. } => self
+        .validate_edn_encode_union(name.as_ref(), members)
+        .map_err(|err| err.with_path(path)),
+      _ => Ok(()),
+    })
   }
 
   fn validate_edn_encode_union(&self, union_name: &str, members: &[usize]) -> Result<(), DataShapeError> {
@@ -109,13 +206,17 @@ impl DataShapeGraph {
     let mut seen_enum_variants: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     let mut zero_arity_enum: Option<&str> = None;
 
+    const UNION_COLLISION_HINT: &str = "wrap colliding union arms in a tagged nominal Enum so each variant has a distinct wire tag";
     let mut record_kind = |arm_idx: usize, kind: WireKind, label: &str| -> Result<(), DataShapeError> {
       if let Some(prev_arm) = seen_kinds.insert(kind, arm_idx)
         && prev_arm != arm_idx
       {
-        return Err(DataShapeError::new(format!(
-          "Union :{union_name} has overlapping {label} wire representations across arms in format-cirru-edn-as"
-        )));
+        return Err(
+          DataShapeError::new(format!(
+            "Union :{union_name} has overlapping {label} wire representations across arms in format-cirru-edn-as"
+          ))
+          .with_hint(UNION_COLLISION_HINT),
+        );
       }
       Ok(())
     };
@@ -226,20 +327,26 @@ impl DataShapeGraph {
             .is_some_and(|(ns, def)| ns.as_ref() == "calcit.core" && def.as_ref() == "EdnValue")
             || nominal.definition_ref().map(AsRef::as_ref) == Some("calcit.core/EdnValue");
           if is_ev && members.len() > 1 {
-            return Err(DataShapeError::new(format!(
-              "Union :{union_name} cannot unambiguously combine EdnValue with other arms in format-cirru-edn-as"
-            )));
+            return Err(
+              DataShapeError::new(format!(
+                "Union :{union_name} cannot unambiguously combine EdnValue with other arms in format-cirru-edn-as"
+              ))
+              .with_hint(UNION_COLLISION_HINT),
+            );
           }
           for (v_tag, payloads) in variants {
             if payloads.is_empty() {
               zero_arity_enum.get_or_insert_with(|| nominal.name().ref_str());
             }
             if let Some(prev_enum) = seen_enum_variants.insert(v_tag.ref_str(), nominal.name().ref_str()) {
-              return Err(DataShapeError::new(format!(
-                "Union :{union_name} has enums :{prev_enum} and :{} sharing variant :{} in format-cirru-edn-as",
-                nominal.name(),
-                v_tag
-              )));
+              return Err(
+                DataShapeError::new(format!(
+                  "Union :{union_name} has enums :{prev_enum} and :{} sharing variant :{} in format-cirru-edn-as",
+                  nominal.name(),
+                  v_tag
+                ))
+                .with_hint(UNION_COLLISION_HINT),
+              );
             }
           }
         }
@@ -248,33 +355,48 @@ impl DataShapeGraph {
     }
 
     if has_list && has_option_tuple {
-      return Err(DataShapeError::new(format!(
-        "Union :{union_name} cannot unambiguously combine List and Option<Tuple> in format-cirru-edn-as"
-      )));
+      return Err(
+        DataShapeError::new(format!(
+          "Union :{union_name} cannot unambiguously combine List and Option<Tuple> in format-cirru-edn-as"
+        ))
+        .with_hint(UNION_COLLISION_HINT),
+      );
     }
     if has_tag && let Some(ename) = zero_arity_enum {
-      return Err(DataShapeError::new(format!(
-        "Union :{union_name} cannot unambiguously combine Tag and zero-payload variants of enum :{ename} in format-cirru-edn-as"
-      )));
+      return Err(
+        DataShapeError::new(format!(
+          "Union :{union_name} cannot unambiguously combine Tag and zero-payload variants of enum :{ename} in format-cirru-edn-as"
+        ))
+        .with_hint(UNION_COLLISION_HINT),
+      );
     }
     if has_tag_or_str_map && let Some((sname, _, _, _)) = structs.first() {
-      return Err(DataShapeError::new(format!(
-        "Union :{union_name} cannot unambiguously combine Map and Struct :{sname} in format-cirru-edn-as"
-      )));
+      return Err(
+        DataShapeError::new(format!(
+          "Union :{union_name} cannot unambiguously combine Map and Struct :{sname} in format-cirru-edn-as"
+        ))
+        .with_hint(UNION_COLLISION_HINT),
+      );
     }
     if has_any_map && let Some((sname, _, _, _)) = structs.iter().find(|(_, _, _, can_empty)| *can_empty) {
-      return Err(DataShapeError::new(format!(
-        "Union :{union_name} cannot unambiguously combine Map and empty-map-emitting Struct :{sname} in format-cirru-edn-as"
-      )));
+      return Err(
+        DataShapeError::new(format!(
+          "Union :{union_name} cannot unambiguously combine Map and empty-map-emitting Struct :{sname} in format-cirru-edn-as"
+        ))
+        .with_hint(UNION_COLLISION_HINT),
+      );
     }
     for i in 0..structs.len() {
       for j in (i + 1)..structs.len() {
         let (name_a, req_a, all_a, _) = &structs[i];
         let (name_b, req_b, all_b, _) = &structs[j];
         if req_a.is_subset(all_b) && req_b.is_subset(all_a) {
-          return Err(DataShapeError::new(format!(
-            "Union :{union_name} has overlapping structs :{name_a} and :{name_b} that share one map shape in format-cirru-edn-as"
-          )));
+          return Err(
+            DataShapeError::new(format!(
+              "Union :{union_name} has overlapping structs :{name_a} and :{name_b} that share one map shape in format-cirru-edn-as"
+            ))
+            .with_hint(UNION_COLLISION_HINT),
+          );
         }
       }
     }
@@ -282,47 +404,68 @@ impl DataShapeGraph {
   }
 
   pub(super) fn validate_json_representable(&self) -> Result<(), DataShapeError> {
-    for node in &self.nodes {
-      match node {
-        DataShapeNode::Dynamic => {
-          return Err(DataShapeError::new("Dynamic is not supported by typed JSON codecs"));
+    self.visit_nodes_with_path(&mut |node, path| match node {
+      DataShapeNode::Dynamic => Err(
+        DataShapeError::new("Dynamic is not supported by typed JSON codecs")
+          .with_path(path)
+          .with_hint("narrow Dynamic to a concrete type before JSON serialization"),
+      ),
+      DataShapeNode::Unit => Err(
+        DataShapeError::new("Unit (&unit) cannot be represented in JSON")
+          .with_path(path)
+          .with_hint("replace Unit (&unit) with a serializable type such as Nil, Bool, or a nominal Enum"),
+      ),
+      DataShapeNode::Symbol => Err(
+        DataShapeError::new("Symbol cannot be represented in JSON")
+          .with_path(path)
+          .with_hint("convert Symbol to String before JSON serialization, or use Cirru EDN codecs"),
+      ),
+      DataShapeNode::Buffer => Err(
+        DataShapeError::new("Buffer cannot be represented in JSON")
+          .with_path(path)
+          .with_hint("encode Buffer as a String (e.g. base64/hex) before JSON serialization, or use Cirru EDN codecs"),
+      ),
+      DataShapeNode::CirruQuote => Err(
+        DataShapeError::new("CirruQuote cannot be represented in JSON")
+          .with_path(path)
+          .with_hint("convert CirruQuote to String before JSON serialization, or use Cirru EDN codecs"),
+      ),
+      DataShapeNode::Ref(_) => Err(
+        DataShapeError::new("Ref cannot be represented in JSON")
+          .with_path(path)
+          .with_hint("deref Ref<T> to a pure value T before serialization, or store pure data in the schema"),
+      ),
+      DataShapeNode::FfiResource => Err(
+        DataShapeError::new("FfiResource cannot be represented in JSON")
+          .with_path(path)
+          .with_hint("extract serializable fields from the FfiResource handle before serialization"),
+      ),
+      DataShapeNode::Map { key, .. } => {
+        let key_node = self.nodes.get(*key);
+        if !matches!(key_node, Some(DataShapeNode::String | DataShapeNode::Tag)) {
+          let got = key_node.map(DataShapeNode::expected_kind).unwrap_or("unknown");
+          return Err(
+            DataShapeError::new(format!("JSON object keys must be String or Tag, got {got}"))
+              .with_path(path)
+              .with_hint("use String or Tag keys for JSON maps, or represent entries as List<Tuple<K, V>>"),
+          );
         }
-        DataShapeNode::Unit => {
-          return Err(DataShapeError::new("Unit (&unit) cannot be represented in JSON"));
-        }
-        DataShapeNode::Symbol => {
-          return Err(DataShapeError::new("Symbol cannot be represented in JSON"));
-        }
-        DataShapeNode::Buffer => {
-          return Err(DataShapeError::new("Buffer cannot be represented in JSON"));
-        }
-        DataShapeNode::CirruQuote => {
-          return Err(DataShapeError::new("CirruQuote cannot be represented in JSON"));
-        }
-        DataShapeNode::Ref(_) => {
-          return Err(DataShapeError::new("Ref cannot be represented in JSON"));
-        }
-        DataShapeNode::FfiResource => {
-          return Err(DataShapeError::new("FfiResource cannot be represented in JSON"));
-        }
-        DataShapeNode::Map { key, .. } => {
-          let key_node = self.nodes.get(*key);
-          if !matches!(key_node, Some(DataShapeNode::String | DataShapeNode::Tag)) {
-            let got = key_node.map(DataShapeNode::expected_kind).unwrap_or("unknown");
-            return Err(DataShapeError::new(format!("JSON object keys must be String or Tag, got {got}")));
-          }
-        }
-        DataShapeNode::MapOption { inner, .. } => {
-          if matches!(self.nodes.get(*inner), Some(DataShapeNode::Nil)) {
-            return Err(DataShapeError::new(
-              "Option<Nil> is not supported by typed JSON codecs because null is ambiguous between :none and :some nil",
-            ));
-          }
-        }
-        _ => {}
+        Ok(())
       }
-    }
-    Ok(())
+      DataShapeNode::MapOption { inner, .. } => {
+        if matches!(self.nodes.get(*inner), Some(DataShapeNode::Nil)) {
+          return Err(
+            DataShapeError::new(
+              "Option<Nil> is not supported by typed JSON codecs because null is ambiguous between :none and :some nil",
+            )
+            .with_path(path)
+            .with_hint("wrap the inner type in a nominal Enum or Struct so :none and :some have distinct wire forms"),
+          );
+        }
+        Ok(())
+      }
+      _ => Ok(()),
+    })
   }
 
   pub(crate) fn validate_value(&self, value: &Calcit) -> Result<(), DataShapeValueError> {

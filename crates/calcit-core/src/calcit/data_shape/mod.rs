@@ -90,6 +90,7 @@ pub enum DataShapeNode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataShapeError {
   message: String,
+  hint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +101,26 @@ pub(crate) struct DataShapeValueError {
 
 impl DataShapeError {
   pub(super) fn new(message: impl Into<String>) -> Self {
-    Self { message: message.into() }
+    Self {
+      message: message.into(),
+      hint: None,
+    }
+  }
+
+  pub(super) fn with_hint(mut self, hint: impl Into<String>) -> Self {
+    self.hint = Some(hint.into());
+    self
+  }
+
+  pub(super) fn with_path(mut self, path: &str) -> Self {
+    if !path.is_empty() && !self.message.contains(" (at ") {
+      self.message.push_str(&format!(" (at {path})"));
+    }
+    self
+  }
+
+  pub fn hint(&self) -> Option<&str> {
+    self.hint.as_deref()
   }
 }
 

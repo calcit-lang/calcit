@@ -14,6 +14,7 @@ struct GraphBuilder {
   resolving_aliases: HashSet<String>,
   alias_arguments: Vec<(usize, HashSet<String>, String)>,
   resolving_slots: HashSet<String>,
+  path: Vec<String>,
   allow_dynamic: bool,
   allow_ffi_resource: bool,
   use_map_option: bool,
@@ -48,6 +49,7 @@ impl DataShapeGraph {
       resolving_aliases: HashSet::new(),
       alias_arguments: Vec::new(),
       resolving_slots: HashSet::new(),
+      path: Vec::new(),
       allow_dynamic,
       allow_ffi_resource,
       use_map_option,
@@ -69,6 +71,30 @@ impl GraphBuilder {
     let id = self.nodes.len();
     self.nodes.push(Some(node));
     id
+  }
+
+  fn current_path(&self) -> String {
+    self.path.join(" -> ")
+  }
+
+  fn attach_path(&self, err: DataShapeError) -> DataShapeError {
+    if self.path.is_empty() {
+      err
+    } else {
+      err.with_path(&self.current_path())
+    }
+  }
+
+  fn build_child_type(
+    &mut self,
+    segment: impl Into<String>,
+    target: &CalcitTypeAnnotation,
+    default_ns: &str,
+  ) -> Result<usize, DataShapeError> {
+    self.path.push(segment.into());
+    let result = self.build_type(target, default_ns);
+    self.path.pop();
+    result
   }
 
   fn build_type(&mut self, target: &CalcitTypeAnnotation, default_ns: &str) -> Result<usize, DataShapeError> {
@@ -97,31 +123,33 @@ impl GraphBuilder {
       CalcitTypeAnnotation::String => Ok(self.push(DataShapeNode::String)),
       CalcitTypeAnnotation::Symbol => Ok(self.push(DataShapeNode::Symbol)),
       CalcitTypeAnnotation::Tag => Ok(self.push(DataShapeNode::Tag)),
-      CalcitTypeAnnotation::BufList(_) => Err(unsupported_type("BufList is mutable runtime storage")),
+      CalcitTypeAnnotation::BufList(_) => Err(self.attach_path(
+        unsupported_type("BufList is mutable runtime storage").with_hint("convert BufList to an immutable List before serialization"),
+      )),
       CalcitTypeAnnotation::Buffer => Ok(self.push(DataShapeNode::Buffer)),
       CalcitTypeAnnotation::CirruQuote => Ok(self.push(DataShapeNode::CirruQuote)),
       CalcitTypeAnnotation::List(inner) => {
-        let inner = self.build_type(inner, default_ns)?;
+        let inner = self.build_child_type("List<item>", inner, default_ns)?;
         Ok(self.push(DataShapeNode::List(inner)))
       }
       CalcitTypeAnnotation::Set(inner) => {
-        let inner = self.build_type(inner, default_ns)?;
+        let inner = self.build_child_type("Set<item>", inner, default_ns)?;
         Ok(self.push(DataShapeNode::Set(inner)))
       }
       CalcitTypeAnnotation::Tuple(slots) => {
         let mut items = Vec::with_capacity(slots.len());
-        for slot in slots.iter() {
-          items.push(self.build_type(slot, default_ns)?);
+        for (idx, slot) in slots.iter().enumerate() {
+          items.push(self.build_child_type(format!("Tuple[{idx}]"), slot, default_ns)?);
         }
         Ok(self.push(DataShapeNode::Tuple(items)))
       }
       CalcitTypeAnnotation::Map(key, value) => {
-        let key = self.build_type(key, default_ns)?;
-        let value = self.build_type(value, default_ns)?;
+        let key = self.build_child_type("Map<key>", key, default_ns)?;
+        let value = self.build_child_type("Map<value>", value, default_ns)?;
         Ok(self.push(DataShapeNode::Map { key, value }))
       }
       CalcitTypeAnnotation::Ref(inner, _) => {
-        let inner = self.build_type(inner, default_ns)?;
+        let inner = self.build_child_type("Ref<inner>", inner, default_ns)?;
         Ok(self.push(DataShapeNode::Ref(inner)))
       }
       CalcitTypeAnnotation::Struct(nominal, args) => {
@@ -138,9 +166,14 @@ impl GraphBuilder {
         }
         let inner = &args[0];
         if inner.is_option_type() && !self.allow_legacy_nested_option {
-          return Err(DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as"));
+          return Err(
+            self.attach_path(
+              DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as")
+                .with_hint("wrap the inner Option in a nominal Struct or Enum so nested :none/:some values stay unambiguous"),
+            ),
+          );
         }
-        let inner_id = self.build_type(inner, default_ns)?;
+        let inner_id = self.build_child_type("Option<some>", inner, default_ns)?;
         if matches!(self.nodes.get(inner_id), Some(Some(node)) if is_option_shape_node(node)) {
           if self.allow_legacy_nested_option {
             return Ok(self.push(DataShapeNode::Enum {
@@ -150,7 +183,12 @@ impl GraphBuilder {
               variants: vec![(EdnTag::new("none"), vec![]), (EdnTag::new("some"), vec![inner_id])],
             }));
           }
-          return Err(DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as"));
+          return Err(
+            self.attach_path(
+              DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as")
+                .with_hint("wrap the inner Option in a nominal Struct or Enum so nested :none/:some values stay unambiguous"),
+            ),
+          );
         }
         Ok(self.push(DataShapeNode::MapOption {
           nominal: nominal.clone(),
@@ -183,9 +221,14 @@ impl GraphBuilder {
           return Err(DataShapeError::new("Option must resolve to calcit.core/Option"));
         };
         if inner.is_option_type() && !self.allow_legacy_nested_option {
-          return Err(DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as"));
+          return Err(
+            self.attach_path(
+              DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as")
+                .with_hint("wrap the inner Option in a nominal Struct or Enum so nested :none/:some values stay unambiguous"),
+            ),
+          );
         }
-        let inner_id = self.build_type(inner, default_ns)?;
+        let inner_id = self.build_child_type("Option<some>", inner, default_ns)?;
         if matches!(self.nodes.get(inner_id), Some(Some(node)) if is_option_shape_node(node)) {
           if self.allow_legacy_nested_option {
             return Ok(self.push(DataShapeNode::Enum {
@@ -195,7 +238,12 @@ impl GraphBuilder {
               variants: vec![(EdnTag::new("none"), vec![]), (EdnTag::new("some"), vec![inner_id])],
             }));
           }
-          return Err(DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as"));
+          return Err(
+            self.attach_path(
+              DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as")
+                .with_hint("wrap the inner Option in a nominal Struct or Enum so nested :none/:some values stay unambiguous"),
+            ),
+          );
         }
         Ok(self.push(DataShapeNode::MapOption {
           nominal: Arc::new(nominal),
@@ -217,41 +265,72 @@ impl GraphBuilder {
         None => Err(DataShapeError::new(format!("unbound type slot `*{name}`"))),
       },
       CalcitTypeAnnotation::Dynamic if self.allow_dynamic => Ok(self.push(DataShapeNode::Dynamic)),
-      CalcitTypeAnnotation::Dynamic => Err(unsupported_type("Dynamic is forbidden in a closed data shape")),
-      CalcitTypeAnnotation::TypeVar(name) => Err(unsupported_type(&format!("generic variable '{name} is not bound"))),
+      CalcitTypeAnnotation::Dynamic => Err(
+        self.attach_path(
+          unsupported_type("Dynamic is forbidden in a closed data shape")
+            .with_hint("narrow Dynamic to a concrete type, or decode/encode via EdnValue"),
+        ),
+      ),
+      CalcitTypeAnnotation::TypeVar(name) => Err(self.attach_path(unsupported_type(&format!("generic variable '{name} is not bound")))),
       CalcitTypeAnnotation::AssocType(base, assoc, args) => {
         let projected = CalcitTypeAnnotation::project_associated_type_with_args(base.clone(), assoc.clone(), args.clone());
         if projected.as_ref() == target {
-          Err(unsupported_type(&format!(
+          Err(self.attach_path(unsupported_type(&format!(
             "associated type `{}::{}` is not bound",
             base.to_brief_string(),
             assoc.ref_str()
-          )))
+          ))))
         } else {
           self.build_type(&projected, default_ns)
         }
       }
-      CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Fn(_) => Err(unsupported_type("function values are not closed data")),
-      CalcitTypeAnnotation::Method => Err(unsupported_type("method selectors are not closed data")),
+      CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Fn(_) => Err(
+        self.attach_path(
+          unsupported_type("function values are not closed data")
+            .with_hint("functions cannot be serialized; omit them or represent behavior as a serializable data Enum"),
+        ),
+      ),
+      CalcitTypeAnnotation::Method => Err(self.attach_path(unsupported_type("method selectors are not closed data"))),
       CalcitTypeAnnotation::Macro(_) | CalcitTypeAnnotation::Syntax(_) => {
-        Err(unsupported_type("compile-time macro syntax contracts are not application data"))
+        Err(self.attach_path(unsupported_type("compile-time macro syntax contracts are not application data")))
       }
       CalcitTypeAnnotation::TraitSet(_) | CalcitTypeAnnotation::DynTrait(_) => {
-        Err(unsupported_type("trait constraints are not data shapes"))
+        Err(self.attach_path(unsupported_type("trait constraints are not data shapes")))
       }
       CalcitTypeAnnotation::FfiResource if self.allow_ffi_resource => Ok(self.push(DataShapeNode::FfiResource)),
       CalcitTypeAnnotation::JsObject | CalcitTypeAnnotation::FfiResource => match target.host_target() {
-        Some(crate::ffi_boundary::HostTarget::Js) => Err(unsupported_type("JsObject is an opaque host value")),
-        Some(crate::ffi_boundary::HostTarget::Native) => {
-          Err(unsupported_type("FfiResource is an opaque non-serializable native resource"))
-        }
+        Some(crate::ffi_boundary::HostTarget::Js) => Err(
+          self.attach_path(
+            unsupported_type("JsObject is an opaque host value")
+              .with_hint("narrow or convert opaque JS host values to Calcit data at the :js-ffi boundary first"),
+          ),
+        ),
+        Some(crate::ffi_boundary::HostTarget::Native) => Err(
+          self.attach_path(
+            unsupported_type("FfiResource is an opaque non-serializable native resource")
+              .with_hint("extract serializable fields from the FfiResource handle before serialization"),
+          ),
+        ),
         Some(crate::ffi_boundary::HostTarget::Wasm) | None => unreachable!("host-target partition covers JsObject and FfiResource"),
       },
-      CalcitTypeAnnotation::Any => Err(unsupported_type(
-        "closed Any carries arbitrary typed payloads and cannot be decoded or encoded via DataShape",
-      )),
-      CalcitTypeAnnotation::Nullable(_) => Err(unsupported_type("JsNullish is an opaque JavaScript boundary value")),
-      CalcitTypeAnnotation::JsPromise(_) => Err(unsupported_type("JsPromise is an opaque JavaScript host Promise handle")),
+      CalcitTypeAnnotation::Any => Err(
+        self.attach_path(
+          unsupported_type("closed Any carries arbitrary typed payloads and cannot be decoded or encoded via DataShape")
+            .with_hint("replace closed Any with a concrete type, nominal Enum, or defunion before serialization"),
+        ),
+      ),
+      CalcitTypeAnnotation::Nullable(_) => Err(
+        self.attach_path(
+          unsupported_type("JsNullish is an opaque JavaScript boundary value")
+            .with_hint("narrow or convert opaque JS host values to Calcit data at the :js-ffi boundary first"),
+        ),
+      ),
+      CalcitTypeAnnotation::JsPromise(_) => Err(
+        self.attach_path(
+          unsupported_type("JsPromise is an opaque JavaScript host Promise handle")
+            .with_hint("await the JsPromise and serialize its resolved Calcit value instead"),
+        ),
+      ),
       CalcitTypeAnnotation::Union(_)
       | CalcitTypeAnnotation::TraitDef(_)
       | CalcitTypeAnnotation::ImplDef(_)
@@ -335,8 +414,12 @@ impl GraphBuilder {
     self.nodes.push(None);
     self.nominal_nodes.insert(key, node_id);
     let mut member_nodes = Vec::with_capacity(members.len());
-    for member in members {
-      let member_node = self.build_type(member.annotation.as_ref(), &ns)?;
+    for (idx, member) in members.iter().enumerate() {
+      let member_node = self.build_child_type(
+        format!("Union:{}[{idx}]", union_def.name.ref_str()),
+        member.annotation.as_ref(),
+        &ns,
+      )?;
       member_nodes.push(member_node);
     }
     self.nodes[node_id] = Some(DataShapeNode::Union {
@@ -409,7 +492,7 @@ impl GraphBuilder {
     let mut fields = Vec::with_capacity(nominal.fields.len());
     for (field, field_type) in nominal.fields.iter().zip(nominal.field_types.iter()) {
       let resolved = field_type.substitute_type_vars(&bindings);
-      let field_node = match self.build_type(resolved.as_ref(), owner_ns) {
+      let field_node = match self.build_child_type(format!("{}.:{field}", nominal.name), resolved.as_ref(), owner_ns) {
         Ok(node) => node,
         Err(err) => {
           self.alias_arguments.truncate(argument_base);
@@ -455,9 +538,15 @@ impl GraphBuilder {
     let mut variants = Vec::with_capacity(nominal.variants().len());
     for variant in nominal.variants() {
       let mut payloads = Vec::with_capacity(variant.payload_types().len());
-      for payload_type in variant.payload_types() {
+      let payload_count = variant.payload_types().len();
+      for (payload_idx, payload_type) in variant.payload_types().iter().enumerate() {
         let resolved = payload_type.substitute_type_vars(&bindings);
-        match self.build_type(resolved.as_ref(), owner_ns) {
+        let segment = if payload_count > 1 {
+          format!("{}:::{}[{payload_idx}]", nominal.name(), variant.tag)
+        } else {
+          format!("{}:::{}", nominal.name(), variant.tag)
+        };
+        match self.build_child_type(segment, resolved.as_ref(), owner_ns) {
           Ok(node) => payloads.push(node),
           Err(err) => {
             self.alias_arguments.truncate(argument_base);

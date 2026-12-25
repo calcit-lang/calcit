@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::super::type_inference::async_invocation_result;
-use super::super::{ScopeTypes, gen_check_warning_code_at_with_types, resolve_type_value};
+use super::super::{ScopeTypes, gen_check_warning_code_at_with_types_and_hint, resolve_type_value};
 use super::*;
 use crate::calcit::type_annotation::{TypeBoundaryReason, TypeProof, free_type_variable_names};
 use crate::calcit::union_def::UnionMemberKind;
@@ -958,7 +958,9 @@ pub(crate) fn check_function_return_type(
   if !compatible {
     let expected_str = diagnostic_type_string(declared_return_type.as_ref());
     let actual_str = diagnostic_type_string(actual_type.as_ref());
-    gen_check_warning_code_at_with_types(
+    let return_context = format!("return schema of `{file_ns}/{def_name}`");
+    let hint = type_mismatch_hint(declared_return_type.as_ref(), actual_type.as_ref(), Some(&return_context));
+    gen_check_warning_code_at_with_types_and_hint(
       append_js_ffi_type_hint(
         format!("[Error] Function `{file_ns}/{def_name}` declares return type `{expected_str}`, but body returns `{actual_str}`"),
         declared_return_type,
@@ -972,6 +974,7 @@ pub(crate) fn check_function_return_type(
         .or(info.call_location),
       expected_str,
       actual_str,
+      hint,
       check_warnings,
     );
   }

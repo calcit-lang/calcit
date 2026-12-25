@@ -1300,3 +1300,74 @@ fn ambient_io_policy_blocks_core_host_io_and_allows_capability_imports() {
     );
   }
 }
+
+#[test]
+fn effect_feature_diagnostics_include_callee_and_schema_snippet_hint() {
+  if !crate::builtins::is_registered_proc("println") {
+    crate::builtins::register_import_proc("println", |_args, _call_stack| Ok(Calcit::Nil));
+  }
+  let snapshot = r#"
+{}
+  :package |demo
+  :entries $ {}
+    :default $ {}
+      :description |
+      :init-fn 'demo.hints/main!
+      :mode :native
+      :reload-fn 'demo.hints/main!
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.hints $ %{} 'FileEntry
+      :defs $ {}
+        'counter $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref counter 0
+          :schema $ quote $ Ref Number
+        'log-it $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn log-it (msg)
+            println msg
+          :schema $ quote $ Fn String (-> Unit)
+        'with-local-cb $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn with-local-cb ()
+            let
+                f $ fn ()
+                  fn-type $ Fn (-> Number) (:features :io)
+                  deref counter
+              , f
+          :schema $ quote $ Fn (-> (Fn (-> Number) (:features :io)))
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hints
+"#;
+  let _guard = load_test_snapshot(snapshot);
+
+  let io_warnings = compile_def_warnings("demo.hints", "log-it");
+  let io_diag = io_warnings
+    .iter()
+    .find(|w| w.code() == Some(IO_FEATURE_ERROR))
+    .expect("expected E_IO_FEATURE_REQUIRED for log-it");
+  assert!(
+    io_diag.message().contains("println"),
+    "message should name the offending IO callee: {}",
+    io_diag.message()
+  );
+  let io_hint = io_diag.hint().expect("IO diagnostic should carry a fix hint");
+  assert!(
+    io_hint.contains("add `(:features :io)` to `demo.hints/log-it` schema"),
+    "hint should show exact (:features :io) schema snippet: {io_hint}"
+  );
+
+  let state_warnings = compile_def_warnings("demo.hints", "with-local-cb");
+  let state_diag = state_warnings
+    .iter()
+    .find(|w| w.code() == Some(STATE_FEATURE_ERROR))
+    .expect("expected E_STATE_FEATURE_REQUIRED for local fn-type");
+  let state_hint = state_diag.hint().expect("state diagnostic should carry a fix hint");
+  assert!(
+    state_hint.contains("add `(:features :state)` to the local `fn-type`"),
+    "hint should show exact (:features :state) snippet for local fn-type: {state_hint}"
+  );
+}

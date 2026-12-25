@@ -714,3 +714,177 @@ fn callback_effect_mismatch_reports_missing_effects_and_pass_hint() {
   assert!(struct_field.hint.contains("(:features :state :io)"), "{}", struct_field.hint);
   assert!(!struct_field.hint.contains("(:features :pass)"), "{}", struct_field.hint);
 }
+
+#[test]
+fn user_fn_arg_mismatch_includes_parameter_name_provenance_and_fix_hints() {
+  let make_user_fn = |name: &str, param_names: &[&str], arg_types: Vec<Arc<CalcitTypeAnnotation>>| CalcitFn {
+    name: Arc::from(name),
+    def_ns: Arc::from("demo.app"),
+    def_ref: None,
+    usage: Default::default(),
+    scope: Arc::new(Default::default()),
+    args: Arc::new(crate::calcit::CalcitFnArgs::Args(
+      param_names.iter().map(|p| CalcitLocal::track_sym(&Arc::from(*p))).collect(),
+    )),
+    call_shape: crate::calcit::CalcitFnCallShape::fixed(arg_types.len()),
+    body: vec![],
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    return_type: Arc::new(CalcitTypeAnnotation::Unit),
+    arg_types,
+    rest_type: None,
+  };
+
+  let call_info = CallTypeCheckInfo {
+    file_ns: "demo.app",
+    def_name: "main",
+    call_location: None,
+  };
+
+  // 1. Plain parameter type mismatch names the parameter in the hint.
+  let greet_fn = make_user_fn(
+    "greet",
+    &["user-name", "age"],
+    vec![Arc::new(CalcitTypeAnnotation::String), Arc::new(CalcitTypeAnnotation::Number)],
+  );
+  let head_greet = Calcit::Fn {
+    id: Arc::from("demo.app/greet"),
+    info: Arc::new(greet_fn.clone()),
+  };
+  let warnings = RefCell::new(vec![]);
+  check_user_fn_arg_types(
+    &greet_fn,
+    &head_greet,
+    &CalcitList::from(&[Calcit::Str(Arc::from("Ada")), Calcit::Str(Arc::from("thirty"))]),
+    &ScopeTypes::new(),
+    &call_info,
+    &warnings,
+  );
+  let warnings = warnings.borrow();
+  assert_eq!(warnings.len(), 1);
+  assert_eq!(warnings[0].code(), Some("E_FN_ARG_TYPE_MISMATCH"));
+  assert!(warnings[0].message().contains("arg 2 expects type `:number`, but got `:string`"));
+  assert_eq!(
+    warnings[0].hint(),
+    Some("parameter `age` of `demo.app/greet` is declared as `:number` (got `:string`)")
+  );
+
+  // 2. Passing plain T where Option<T> is expected suggests Option :some.
+  let find_fn = make_user_fn(
+    "find-user",
+    &["email"],
+    vec![Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Option"),
+      Arc::new(vec![Arc::new(CalcitTypeAnnotation::String)]),
+    ))],
+  );
+  let head_find = Calcit::Fn {
+    id: Arc::from("demo.app/find-user"),
+    info: Arc::new(find_fn.clone()),
+  };
+  let warnings = RefCell::new(vec![]);
+  check_user_fn_arg_types(
+    &find_fn,
+    &head_find,
+    &CalcitList::from(&[Calcit::Str(Arc::from("ada@example.com"))][..]),
+    &ScopeTypes::new(),
+    &call_info,
+    &warnings,
+  );
+  let warnings = warnings.borrow();
+  assert_eq!(warnings.len(), 1);
+  let hint = warnings[0].hint().expect("Option mismatch should carry a hint");
+  assert!(hint.contains("parameter `email` of `demo.app/find-user`"), "got: {hint}");
+  assert!(hint.contains("Option :some"), "got: {hint}");
+
+  // 3. Passing Ref<Number> where Number is expected suggests @<ref>.
+  let consume_fn = make_user_fn("consume", &["count"], vec![Arc::new(CalcitTypeAnnotation::Number)]);
+  let head_consume = Calcit::Fn {
+    id: Arc::from("demo.app/consume"),
+    info: Arc::new(consume_fn.clone()),
+  };
+  let ref_local = make_local(
+    "counter",
+    Arc::new(CalcitTypeAnnotation::Ref(
+      Arc::new(CalcitTypeAnnotation::Number),
+      crate::calcit::FnOpenReasonNote(None),
+    )),
+  );
+  let warnings = RefCell::new(vec![]);
+  check_user_fn_arg_types(
+    &consume_fn,
+    &head_consume,
+    &CalcitList::from(&[ref_local][..]),
+    &ScopeTypes::new(),
+    &call_info,
+    &warnings,
+  );
+  let warnings = warnings.borrow();
+  assert_eq!(warnings.len(), 1);
+  let hint = warnings[0].hint().expect("Ref mismatch should carry a hint");
+  assert!(hint.contains("parameter `count` of `demo.app/consume`"), "got: {hint}");
+  assert!(hint.contains("deref the `Ref` with `@<ref>`"), "got: {hint}");
+}
+
+#[test]
+fn return_type_mismatch_includes_schema_provenance_and_fix_hints() {
+  // 1. Returning Number when Result<Number, String> is declared suggests Result :ok.
+  let result_ty = Arc::new(CalcitTypeAnnotation::TypeRef(
+    Arc::from("calcit.core/Result"),
+    Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::String)]),
+  ));
+  let warnings = RefCell::new(vec![]);
+  check_function_return_type(
+    &[Calcit::Number(1.0)],
+    &result_ty,
+    false,
+    &ScopeTypes::new(),
+    None,
+    CallTypeCheckInfo {
+      file_ns: "tests.return",
+      def_name: "load",
+      call_location: None,
+    },
+    &warnings,
+  )
+  .expect("return mismatch emits warning");
+  let warnings = warnings.borrow();
+  assert_eq!(warnings.len(), 1);
+  assert_eq!(warnings[0].code(), Some("E_FN_RETURN_TYPE_MISMATCH"));
+  let hint = warnings[0].hint().expect("return mismatch should include a hint");
+  assert!(hint.contains("return schema of `tests.return/load`"), "got: {hint}");
+  assert!(hint.contains("Result :ok"), "got: {hint}");
+
+  // 2. Returning Result<Number, String> when Number is declared suggests unwrapping.
+  let result_local = make_local("res", result_ty);
+  let mut scope = ScopeTypes::new();
+  scope.insert(
+    Arc::from("res"),
+    Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Result"),
+      Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::String)]),
+    )),
+  );
+  let warnings = RefCell::new(vec![]);
+  check_function_return_type(
+    &[result_local],
+    &Arc::new(CalcitTypeAnnotation::Number),
+    false,
+    &scope,
+    None,
+    CallTypeCheckInfo {
+      file_ns: "tests.return",
+      def_name: "unwrap-needed",
+      call_location: None,
+    },
+    &warnings,
+  )
+  .expect("return mismatch emits warning");
+  let warnings = warnings.borrow();
+  assert_eq!(warnings.len(), 1);
+  let hint = warnings[0].hint().expect("Result-to-Number return mismatch should include a hint");
+  assert!(
+    hint.contains("unwrap the `Result` with `let?`, `match`, or `.unwrap-or`"),
+    "got: {hint}"
+  );
+}

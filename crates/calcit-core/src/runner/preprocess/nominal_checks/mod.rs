@@ -15,10 +15,7 @@ pub(super) use diagnostics::{
   check_recur_args_in_expr, check_recur_tail_position, derive_call_expr_location, derive_list_call_expr_location,
   gen_check_warning_with_location_code, warn_on_invalid_builtin_import,
 };
-pub(crate) use diagnostics::{
-  gen_check_warning_code, gen_check_warning_code_at, gen_check_warning_code_at_with_types,
-  gen_check_warning_code_at_with_types_and_hint,
-};
+pub(crate) use diagnostics::{gen_check_warning_code, gen_check_warning_code_at, gen_check_warning_code_at_with_types_and_hint};
 
 pub(super) use method_calls::{
   check_struct_method_args, expected_method_argument_types, method_receiver_bindings, preferred_source_call_location,
