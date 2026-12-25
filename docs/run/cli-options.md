@@ -856,7 +856,8 @@ calcit -q calcit.cirru -- --foo bar
 
 行为要点：
 
-- `-q` / `--quiet`：抑制运行时 stderr 横幅（`registered platform APIs`、`calcit version: ...`、`project module folder: ...`、`took ...ms: ...`），但保留真实错误、类型告警与脚本自身 `eprintln` 输出。
+- `-q` / `--quiet`：抑制运行时 stderr 横幅（`calcit version: ...`、`project module folder: ...`、`took ...ms: ...`）以及 `--verbose` / `CALCIT_VERBOSE=1` 开启的模块加载与平台注册明细，但保留真实错误、类型告警与脚本自身 `eprintln` 输出。
+- `--verbose` / `CALCIT_VERBOSE=1`：在非静默模式下输出模块加载路径（`loading: ...`）与 `registered platform APIs` 等诊断明细；`--verbose` 同时启用预处理与代码生成阶段详细追踪。
 - `--script`：面向 `#!/usr/bin/env -S calcit --script`；自动隐含 `--quiet`，并在遇到脚本 `<input>` 路径后立即停止解析 Calcit 选项，后续所有参数（含任意 `--flag`、`-n`、`--help`）原样传入 `get-args`。
 - `--` 透传：普通直接运行 `calcit [opts] [snapshot.cirru] -- <args...>` 时，`--` 之后的参数不经 Calcit 解析，原样传入 `get-args`；不使用 `--script` 且不带 `--` 时保持原有 `get-args` 兼容行为。
 - Shebang 与权限保留：所有 Snapshot 写回命令（`edit format`、`edit def`、`edit apply`、`edit rename`、`edit transaction`、`edit merge`、`tree`、`cursor`、`fix`）在覆写目标文件时都会保留首行 `#!...` shebang 与 Unix 可执行权限位（如 `0755`）。

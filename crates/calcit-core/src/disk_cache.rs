@@ -224,7 +224,7 @@ struct CachedModuleSnapshot {
   source_hashes: BTreeMap<String, String>,
   /// Requested module path -> canonical resolved snapshot path.
   module_resolutions: BTreeMap<String, String>,
-  /// Display paths printed during cold loading when output is not quiet.
+  /// Display paths printed during module loading when verbose output is enabled.
   display_paths: Vec<String>,
   /// JS FFI namespace ownership metadata.
   namespace_sources: BTreeMap<String, CachedJsNamespaceSource>,

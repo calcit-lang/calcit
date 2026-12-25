@@ -51,6 +51,7 @@ pub const LEGACY_SNAPSHOT_FILE: &str = "compact.cirru";
 pub const MODULE_CACHE_DIR_ENV: &str = "CALCIT_MODULE_CACHE";
 const VERSION_STORE_METADATA: &str = "metadata.txt";
 static QUIET_TOOL_OUTPUT: AtomicBool = AtomicBool::new(false);
+static VERBOSE_TOOL_OUTPUT: AtomicBool = AtomicBool::new(false);
 
 pub fn set_quiet_tool_output(v: bool) {
   QUIET_TOOL_OUTPUT.store(v, Ordering::Relaxed);
@@ -58,6 +59,14 @@ pub fn set_quiet_tool_output(v: bool) {
 
 pub fn quiet_tool_output() -> bool {
   QUIET_TOOL_OUTPUT.load(Ordering::Relaxed)
+}
+
+pub fn set_verbose_tool_output(v: bool) {
+  VERBOSE_TOOL_OUTPUT.store(v, Ordering::Relaxed);
+}
+
+pub fn verbose_tool_output() -> bool {
+  VERBOSE_TOOL_OUTPUT.load(Ordering::Relaxed) && !quiet_tool_output()
 }
 
 /// Read the package version from the module manifest, which owns versions for
@@ -1032,7 +1041,7 @@ pub struct JsNamespaceSource {
 /// Load a module and report every Snapshot file and request resolution visited through its transitive module graph.
 pub fn load_module_with_sources(path: &str, base_dir: &Path, module_folder: &Path) -> Result<LoadedModuleSnapshot, String> {
   if let Some((cached, display_paths)) = disk_cache::load_cached_module_snapshot(path, base_dir, module_folder) {
-    if !quiet_tool_output() {
+    if verbose_tool_output() {
       for display_path in display_paths {
         println!("loading: {display_path}");
       }
@@ -1213,7 +1222,7 @@ fn load_module_recursive(
         }
 
         display_paths.push(display_path.clone());
-        if !quiet_tool_output() {
+        if verbose_tool_output() {
           println!("loading: {display_path}");
         }
         return Ok(snapshot);

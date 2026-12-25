@@ -463,3 +463,127 @@ fn eval_dep_inherits_dependency_entry_type_slots() {
     output_text(&conflict)
   );
 }
+
+#[test]
+fn module_loading_and_platform_api_chatter_are_gated_behind_verbose() {
+  let project = tempfile::tempdir().expect("create isolated project");
+  let dep_dir = project.path().join("helper");
+  std::fs::create_dir(&dep_dir).expect("create helper module directory");
+  std::fs::write(
+    dep_dir.join("calcit.cirru"),
+    r#"
+{} (:package |helper)
+  :entries $ {}
+    :default $ {} (:init-fn 'helper.core/main!) (:mode :native) (:reload-fn 'helper.core/reload!)
+  :files $ {}
+    'helper.core $ %{} 'FileEntry
+      :defs $ {}
+        'answer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn answer () 42
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns helper.core
+"#,
+  )
+  .expect("write helper module snapshot");
+
+  let app_snapshot = project.path().join("calcit.cirru");
+  std::fs::write(
+    &app_snapshot,
+    r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/reload!)
+      :modules $ [] |./helper/
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            println (answer)
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+          :require
+            helper.core :refer $ answer
+"#,
+  )
+  .expect("write app snapshot");
+
+  let run = |args: &[&str], env_verbose: Option<&str>| {
+    let mut cmd = calcit(project.path());
+    cmd.current_dir(project.path()).env_remove("CALCIT_VERBOSE");
+    if let Some(value) = env_verbose {
+      cmd.env("CALCIT_VERBOSE", value);
+    }
+    cmd.args(args).output().expect("run calcit")
+  };
+
+  // Default mode: program runs cleanly without `loading:` or `registered platform APIs` chatter.
+  let default_out = run(&["calcit.cirru"], None);
+  let default_stdout = String::from_utf8_lossy(&default_out.stdout);
+  let default_stderr = String::from_utf8_lossy(&default_out.stderr);
+  assert!(default_out.status.success(), "{default_stderr}");
+  assert_eq!(default_stdout.trim(), "42");
+  assert!(
+    !default_stdout.contains("loading:"),
+    "default stdout had loading chatter:\n{default_stdout}"
+  );
+  assert!(
+    !default_stderr.contains("registered platform APIs"),
+    "default stderr had platform API chatter:\n{default_stderr}"
+  );
+
+  // `--verbose` enables both `loading:` on stdout and `registered platform APIs` on stderr.
+  let verbose_out = run(&["--verbose", "calcit.cirru"], None);
+  let verbose_stdout = String::from_utf8_lossy(&verbose_out.stdout);
+  let verbose_stderr = String::from_utf8_lossy(&verbose_out.stderr);
+  assert!(verbose_out.status.success(), "{verbose_stderr}");
+  assert!(
+    verbose_stdout.contains("loading:"),
+    "verbose stdout missing loading line:\n{verbose_stdout}"
+  );
+  assert!(verbose_stdout.lines().any(|line| line.trim() == "42"), "{verbose_stdout}");
+  assert!(
+    verbose_stderr.contains("registered platform APIs"),
+    "verbose stderr missing platform API line:\n{verbose_stderr}"
+  );
+
+  // `CALCIT_VERBOSE=1` enables the same module-loading and platform API diagnostics.
+  let env_verbose_out = run(&["calcit.cirru"], Some("1"));
+  let env_verbose_stdout = String::from_utf8_lossy(&env_verbose_out.stdout);
+  let env_verbose_stderr = String::from_utf8_lossy(&env_verbose_out.stderr);
+  assert!(env_verbose_out.status.success(), "{env_verbose_stderr}");
+  assert!(
+    env_verbose_stdout.contains("loading:"),
+    "CALCIT_VERBOSE=1 stdout missing loading line:\n{env_verbose_stdout}"
+  );
+  assert!(
+    env_verbose_stderr.contains("registered platform APIs"),
+    "CALCIT_VERBOSE=1 stderr missing platform API line:\n{env_verbose_stderr}"
+  );
+
+  // `--quiet` takes precedence over `--verbose` and `CALCIT_VERBOSE=1`.
+  let quiet_out = run(&["--quiet", "--verbose", "calcit.cirru"], Some("1"));
+  let quiet_stdout = String::from_utf8_lossy(&quiet_out.stdout);
+  let quiet_stderr = String::from_utf8_lossy(&quiet_out.stderr);
+  assert!(quiet_out.status.success(), "{quiet_stderr}");
+  assert_eq!(quiet_stdout.trim(), "42");
+  assert_eq!(quiet_stderr, "", "--quiet must suppress all startup/verbose banners");
+
+  // `-v` remains the version flag and does not conflict with `--verbose`.
+  let version_out = run(&["-v"], None);
+  assert!(version_out.status.success(), "{}", String::from_utf8_lossy(&version_out.stderr));
+  let version_stdout = String::from_utf8_lossy(&version_out.stdout);
+  assert!(!version_stdout.trim().is_empty(), "-v should print version");
+  assert!(!version_stdout.contains("loading:"));
+}
