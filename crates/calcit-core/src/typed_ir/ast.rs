@@ -836,11 +836,6 @@ pub fn format_location_suffix_with_origin(loc: Option<&crate::calcit::NodeLocati
   }
 }
 
-/// Format an optional node coordinate as `" @<coord>"` or `""`.
-pub fn format_location_suffix(loc: Option<&crate::calcit::NodeLocation>) -> String {
-  format_location_suffix_with_origin(loc, false)
-}
-
 pub(super) fn extract_expr_location(expr: &Calcit) -> Option<Arc<crate::calcit::NodeLocation>> {
   match expr {
     Calcit::Symbol { .. } | Calcit::Local(_) => expr.get_location().map(Arc::new),

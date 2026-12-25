@@ -111,16 +111,6 @@ where
     }
   }
 
-  pub fn lookup_mut(&mut self, key: &str) -> Option<(&mut T, u16)> {
-    for (idx, piece) in self.0.iter_mut().enumerate() {
-      // println!("comparing {} and {}", &*piece.key, key);
-      if &*piece.key == key {
-        return Some((piece.value.as_mut()?, idx as u16));
-      }
-    }
-    None
-  }
-
   /// can not really remove key, use a default value as tombstone
   pub fn remove(&mut self, key: &str) {
     for piece in self.0.iter_mut() {
@@ -132,16 +122,6 @@ where
 
   pub fn keys(&self) -> impl Iterator<Item = &Arc<str>> {
     self.0.iter().map(|x| &x.key)
-  }
-
-  pub fn to_hashmap(&self) -> std::collections::HashMap<Arc<str>, T> {
-    let mut res = std::collections::HashMap::with_capacity(self.0.len());
-    for piece in &self.0 {
-      if let Some(v) = &piece.value {
-        res.insert(piece.key.to_owned(), v.to_owned());
-      }
-    }
-    res
   }
 }
 

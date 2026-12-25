@@ -506,11 +506,6 @@ impl CalcitTrait {
     self.structural_eq(expected) || (expected.methods.is_empty() && self.name == expected.name)
   }
 
-  /// Get the method names
-  pub fn method_names(&self) -> &[EdnTag] {
-    &self.methods
-  }
-
   /// Check if this trait has a method with the given name
   pub fn has_method(&self, name: &str) -> bool {
     self

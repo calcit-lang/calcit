@@ -113,15 +113,6 @@ pub fn preprocess_hint_fn(
   Ok(hint_form)
 }
 
-pub fn preprocess_assert_type(
-  head: &CalcitSyntax,
-  head_ns: &str,
-  args: &CalcitList,
-  ctx: &mut PreprocessContext,
-) -> Result<Calcit, CalcitErr> {
-  preprocess_assert_type_with_obligation(head, head_ns, args, ctx, None)
-}
-
 pub(in super::super) fn preprocess_assert_type_with_obligation(
   head: &CalcitSyntax,
   head_ns: &str,

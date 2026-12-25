@@ -59,11 +59,6 @@ pub(super) fn write_runtime_lazy(def_id: DefId, code: Arc<Calcit>, info: Arc<Cal
   write_runtime_cell(def_id, RuntimeCell::Lazy { code, info });
 }
 
-pub fn write_runtime_lazy_value(ns: &str, def: &str, code: Arc<Calcit>, info: Arc<CalcitThunkInfo>) {
-  let def_id = ensure_def_id(ns, def);
-  write_runtime_lazy(def_id, code, info);
-}
-
 pub(super) fn clear_runtime_value(def_id: DefId) {
   invalidate_field_write_shapes();
   crate::runner::macro_cache::clear_entries();

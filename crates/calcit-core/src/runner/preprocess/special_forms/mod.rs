@@ -29,7 +29,7 @@ pub use self::quote_include::{
 pub use self::trait_forms::preprocess_assert_traits;
 
 pub(super) use self::type_forms::{is_source_hint_form, preprocess_assert_type_with_obligation};
-pub use self::type_forms::{preprocess_assert_type, preprocess_hint_fn, preprocess_unsafe_coerce};
+pub use self::type_forms::{preprocess_hint_fn, preprocess_unsafe_coerce};
 
 pub(in crate::runner) use self::type_syntax::desugar_compact_type_form;
 pub(super) use self::type_syntax::{desugar_struct_field_types, reject_forbidden_nil_type_form, reject_retired_any_type_form};

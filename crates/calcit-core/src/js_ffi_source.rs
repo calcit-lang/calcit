@@ -323,10 +323,6 @@ pub fn is_ffi_host_input_entry(entry: &CodeEntry, target: SnapshotTarget) -> boo
       && entry.ffi.as_ref().is_some_and(|ffi| ffi_external_union_target_matches(ffi, target)))
 }
 
-pub fn validate_js_definition(entry: &CodeEntry) -> Result<Option<JsFfiImplementation>, String> {
-  validate_js_definition_with(entry, &program_host_matches)
-}
-
 pub fn validate_js_definition_with(
   entry: &CodeEntry,
   external_object: &impl Fn(&CalcitTypeAnnotation, SnapshotTarget, JsAbiPosition) -> bool,

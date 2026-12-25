@@ -82,10 +82,6 @@ impl ParamOwnership {
   pub fn is_borrowed(self) -> bool {
     matches!(self, Self::Borrowed)
   }
-
-  pub fn is_owned(self) -> bool {
-    matches!(self, Self::Owned)
-  }
 }
 
 /// Returns `true` if `proc` supports a read-only borrowed (`+0`) heap argument

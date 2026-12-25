@@ -11,7 +11,6 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, LazyLock, Mutex, atomic};
 
 mod buffers_and_predicates;
@@ -44,8 +43,6 @@ pub(crate) use traits::{
   parse_trait_method_signature, qualify_trait_member_type_form, validate_trait_self_assoc_projections,
   with_implicit_self_generic_in_method_hint,
 };
-
-static JS_SYMBOL_INDEX: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) static NS_SYMBOL_DICT: LazyLock<Mutex<HashMap<Arc<str>, usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -166,21 +163,6 @@ pub fn force_reset_gensym_index() -> Result<(), String> {
   Ok(())
 }
 
-pub fn reset_js_gensym_index() {
-  let _ = JS_SYMBOL_INDEX.swap(0, atomic::Ordering::SeqCst);
-}
-
-// for emitting js
-pub fn js_gensym(name: &str) -> String {
-  let idx = JS_SYMBOL_INDEX.fetch_add(1, atomic::Ordering::SeqCst);
-  let n = idx + 1; // use 1 as first value since previous implementation did this
-
-  let mut chunk = String::from(name);
-  chunk.push_str("_AUTO_");
-  chunk.push_str(&n.to_string());
-  chunk
-}
-
 const DEFAULT_ID_CHARSET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 const MAX_GENERATE_ID_SIZE: usize = 65_536;
 static CUSTOM_ID_COUNTER: atomic::AtomicU64 = atomic::AtomicU64::new(1);
@@ -267,7 +249,6 @@ pub fn native_compare(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
 }
 
-#[allow(dead_code)]
 pub fn register_calcit_builtin_impls(_xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   // JS runtime uses this to register builtin impls. Native runtime treats it as a no-op.
   Ok(Calcit::Unit)

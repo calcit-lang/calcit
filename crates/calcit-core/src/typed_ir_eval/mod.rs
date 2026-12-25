@@ -23,7 +23,7 @@
 //!    with explicit fail-closed diagnostics for `JsHostBoundary`, `Opaque`, and foreign
 //!    export/import forms.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::calcit::{CalcitErr, CalcitErrKind};
 use crate::call_stack::CallStackList;
@@ -46,7 +46,6 @@ const NATIVE_TYPED_IR_ENV: &str = "CALCIT_NATIVE_TYPED_IR";
 const NATIVE_TYPED_IR_ERROR_CODE: &str = "E_NATIVE_TYPED_IR";
 const NATIVE_TYPED_IR_UNSUPPORTED_CODE: &str = "E_NATIVE_TYPED_IR";
 
-static NATIVE_TYPED_IR_MODE: AtomicBool = AtomicBool::new(false);
 static NATIVE_TYPED_IR_GUARD_COUNT: AtomicUsize = AtomicUsize::new(0);
 static NATIVE_TYPED_IR_DISABLED_GUARD_COUNT: AtomicUsize = AtomicUsize::new(0);
 static NATIVE_TYPED_IR_EVAL_WRAPPER_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -66,17 +65,12 @@ pub enum NativeTypedIrMode {
   Disabled,
 }
 
-/// Enable or disable strict Native Typed Core IR mode process-wide.
-pub fn set_native_typed_ir_mode(enabled: bool) {
-  NATIVE_TYPED_IR_MODE.store(enabled, Ordering::SeqCst);
-}
-
 /// Resolve the active Native Typed Core IR execution mode.
 ///
 /// Explicit CLI/guard activation (`--strict-typed-ir` / [`NativeTypedIrGuard`]) takes precedence
 /// over `CALCIT_NATIVE_TYPED_IR`.
 pub fn native_typed_ir_mode() -> NativeTypedIrMode {
-  if NATIVE_TYPED_IR_MODE.load(Ordering::SeqCst) || NATIVE_TYPED_IR_GUARD_COUNT.load(Ordering::SeqCst) > 0 {
+  if NATIVE_TYPED_IR_GUARD_COUNT.load(Ordering::SeqCst) > 0 {
     return NativeTypedIrMode::Strict;
   }
   if NATIVE_TYPED_IR_DISABLED_GUARD_COUNT.load(Ordering::SeqCst) > 0 {

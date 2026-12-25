@@ -35,6 +35,6 @@ pub use ir::{
   PerceusMatchPattern, PerceusModule, PerceusParam, PerceusProgram, PerceusStats, PerceusStructFieldUpdate, ReuseAllocKind,
   ReuseLayout, ReuseToken, proc_arg_supports_borrow,
 };
-pub use lowering::{lower_perceus_fn, lower_perceus_program};
+pub use lowering::lower_perceus_program;
 pub use ownership::{RcOwnershipClass, classify_ownership, is_acyclic_ref_payload, ref_payload_cycle_violation};
 pub use verify::{PerceusVerifyError, verify_perceus_fn, verify_perceus_program};

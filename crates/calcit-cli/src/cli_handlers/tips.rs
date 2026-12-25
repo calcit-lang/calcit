@@ -82,13 +82,6 @@ impl Tips {
     self.items.push((priority, tip.into()));
   }
 
-  #[allow(dead_code)]
-  pub fn add_if(&mut self, cond: bool, tip: impl Into<String>) {
-    if cond {
-      self.add(tip);
-    }
-  }
-
   pub fn append(&mut self, tips: Vec<String>) {
     for t in tips {
       self.items.push((TipPriority::Normal, t));

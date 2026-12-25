@@ -82,7 +82,6 @@ pub use self::method_resolution::{
 };
 pub use self::method_resolution::{
   find_trait_field_type, resolve_runtime_method_callable, resolve_static_trait_callable, static_implemented_traits,
-  type_statically_implements_trait,
 };
 pub use self::nominal_checks::{PerceusRefSafeModeGuard, perceus_ref_safe_mode};
 pub(crate) use self::nominal_checks::{
@@ -96,17 +95,17 @@ pub(crate) use self::source_traits::resolve_trait_reference_target;
 pub use self::source_traits::{lookup_source_backed_trait_def, resolve_source_trait_instance_type};
 pub(super) use self::special_forms::{desugar_compact_type_form, desugar_decoder_type_form};
 pub use self::special_forms::{
-  preprocess_any_box, preprocess_any_downcast, preprocess_assert_traits, preprocess_assert_type, preprocess_core_let,
-  preprocess_decode_map_as, preprocess_defref, preprocess_encode_map_as, preprocess_format_cirru_edn_as, preprocess_format_json_as,
-  preprocess_hint_fn, preprocess_parse_cirru_edn_as, preprocess_quasiquote, preprocess_quasiquote_internal, preprocess_quote,
-  preprocess_try_parse_json_as, preprocess_unsafe_coerce,
+  preprocess_any_box, preprocess_any_downcast, preprocess_assert_traits, preprocess_core_let, preprocess_decode_map_as,
+  preprocess_defref, preprocess_encode_map_as, preprocess_format_cirru_edn_as, preprocess_format_json_as, preprocess_hint_fn,
+  preprocess_parse_cirru_edn_as, preprocess_quasiquote, preprocess_quasiquote_internal, preprocess_quote, preprocess_try_parse_json_as,
+  preprocess_unsafe_coerce,
 };
 
 pub use intrinsic_rules::intrinsic_rule_summary;
 pub use redundant_hint::{RedundantHintSite, clear_redundant_hint_sites, redundant_hint_sites};
 pub use static_core::{
   ApiLayer, DYNAMIC_BOUNDARY_ERROR, DYNAMIC_BOUNDARY_WARNING, DYNAMIC_POLICY, REMOVED_TRY_ERROR, STATIC_CORE_BOUNDARY_ERROR,
-  StaticCoreModeGuard, classify_code_entry, classify_special_builtin, set_static_core_mode, static_core_mode,
+  StaticCoreModeGuard, classify_code_entry, classify_special_builtin, static_core_mode,
 };
 
 pub use broad_type_evidence::push_broad_type_advisory;

@@ -23,14 +23,12 @@ use crate::calcit::{Calcit, CalcitErr, CalcitErrKind, CalcitListView, CalcitProc
 use crate::call_stack::{CallStackList, using_stack};
 use cirru_edn::EdnTag;
 
-use finger_vec::FingerVec;
 pub use lists::MAX_RANGE_LEN;
 pub(crate) use logics::is_identical;
 pub(crate) use math::rem_numbers;
 pub(crate) use refs::{modify_ref, quick_build_atom};
 
 pub type FnType = fn(xs: Vec<Calcit>, call_stack: &CallStackList) -> Result<Calcit, CalcitErr>;
-pub type SyntaxType = fn(expr: &FingerVec<Calcit>, scope: &CalcitScope, file_ns: &str) -> Result<Calcit, CalcitErr>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegisteredProcPlatform {
@@ -140,16 +138,6 @@ pub fn registered_proc_has_tag(name: &str, tag: &EdnTag) -> bool {
     .expect("read proc descriptors")
     .get(name)
     .is_some_and(|descriptor| descriptor.tags.contains(tag))
-}
-
-pub fn list_registered_procs() -> Vec<(Arc<str>, RegisteredProcDescriptor)> {
-  let descriptors = IMPORTED_PROC_DESCRIPTORS.read().expect("read proc descriptors");
-  let mut items: Vec<(Arc<str>, RegisteredProcDescriptor)> = descriptors
-    .iter()
-    .map(|(name, descriptor)| (name.clone(), descriptor.clone()))
-    .collect();
-  items.sort_by(|a, b| a.0.cmp(&b.0));
-  items
 }
 
 fn detect_current_platform() -> RegisteredProcPlatform {

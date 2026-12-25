@@ -950,10 +950,6 @@ fn analyze_entry_hygiene_with_resolver(
     .collect()
 }
 
-pub fn analyze_entry_hygiene(ns: &str, def_name: &str, entry: &snapshot::CodeEntry) -> Vec<HygieneFinding> {
-  analyze_entry_hygiene_with_resolver(ns, def_name, entry, None)
-}
-
 pub fn collect_hygiene_report(options: &WeakTypesCommand, snapshot: &snapshot::Snapshot) -> Result<HygieneReport, String> {
   let mut report = HygieneReport::default();
   let resolver = SnapshotHostResolver::from_snapshot(snapshot);

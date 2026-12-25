@@ -1,34 +1,5 @@
 use std::sync::Arc;
 
-pub fn is_digit(c: char) -> bool {
-  c.is_ascii_digit()
-}
-
-pub fn is_letter(c: char) -> bool {
-  c.is_ascii_alphabetic()
-}
-
-pub fn matches_digits(xs: &str) -> bool {
-  if xs.is_empty() {
-    return false;
-  }
-  xs.chars().all(is_digit)
-}
-
-pub fn matches_js_var(xs: &str) -> bool {
-  if xs.is_empty() {
-    return false;
-  }
-  for (idx, x) in xs.chars().enumerate() {
-    if is_letter(x) || x == '_' || x == '$' || (idx > 0 && is_digit(x)) {
-      // ok
-    } else {
-      return false;
-    }
-  }
-  true
-}
-
 pub fn has_ns_part(x: &str) -> bool {
   match x.find('/') {
     Some(try_slash_pos) => try_slash_pos >= 1 && try_slash_pos < x.len() - 1,

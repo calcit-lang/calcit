@@ -213,7 +213,6 @@ pub fn resolve_type_slot(name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
 }
 
 /// Clear all type slots. Called at program startup/shutdown to avoid stale state across runs.
-#[allow(dead_code)]
 pub fn clear_type_slots() {
   super::data_shape::clear_local_field_write_shapes();
   TYPE_SLOTS.with(|slots| slots.borrow_mut().clear());
