@@ -794,29 +794,33 @@
                     Some $ [] |x |y
                     .to-list q-list
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |propagates-receiver-errors)
+            %{} 'TestEntry (:expect-trap |quote-receiver-failed) (:name |propagates-receiver-errors)
               :code $ quote $ let
-                  *calls $ ref 0
                   broken-quote $ fn ()
                     fn-type $ Fn $ -> CirruQuote
-                    reset! *calls $ inc @*calls
                     raise |quote-receiver-failed
-                assert= |quote-receiver-failed $ try
-                  .to-list $ broken-quote
-                  fn (message) message
-                assert= 1 @*calls
-                assert= |quote-receiver-failed $ try
-                  .leaf-text $ broken-quote
-                  fn (message) message
-                assert= 2 @*calls
-                assert= |quote-receiver-failed $ try
-                  .list? $ broken-quote
-                  fn (message) message
-                assert= 3 @*calls
-                assert= |quote-receiver-failed $ try
-                  .leaf? $ broken-quote
-                  fn (message) message
-                assert= 4 @*calls
+                .to-list $ broken-quote
+              :tags $ #{} :cirru-quote-contract :core :unit
+            %{} 'TestEntry (:expect-trap |quote-receiver-failed) (:name |propagates-leaf-text-receiver-error)
+              :code $ quote $ let
+                  broken-quote $ fn ()
+                    fn-type $ Fn $ -> CirruQuote
+                    raise |quote-receiver-failed
+                .leaf-text $ broken-quote
+              :tags $ #{} :cirru-quote-contract :core :unit
+            %{} 'TestEntry (:expect-trap |quote-receiver-failed) (:name |propagates-list-pred-receiver-error)
+              :code $ quote $ let
+                  broken-quote $ fn ()
+                    fn-type $ Fn $ -> CirruQuote
+                    raise |quote-receiver-failed
+                .list? $ broken-quote
+              :tags $ #{} :cirru-quote-contract :core :unit
+            %{} 'TestEntry (:expect-trap |quote-receiver-failed) (:name |propagates-leaf-pred-receiver-error)
+              :code $ quote $ let
+                  broken-quote $ fn ()
+                    fn-type $ Fn $ -> CirruQuote
+                    raise |quote-receiver-failed
+                .leaf? $ broken-quote
               :tags $ #{} :cirru-quote-contract :core :unit
         '&core-def-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for first-class definition/trait/impl metadata values: Debug, Eq and Hash."
@@ -2187,35 +2191,29 @@
                 assert= ([] 0 3 4 1 2 1 2) (deref trace)
                 assert= 2 $ deref source-calls
               :tags $ #{} :core :fn-bind-apply-contract :unit
-            %{} 'TestEntry (:name |propagates-both-callback-failures)
+            %{} 'TestEntry (:expect-trap |producer-failed) (:name |propagates-both-callback-failures)
               :code $ quote $ let
-                  trace $ ref $ [] 0
                   producer $ fn (x)
                     fn-type $ Fn Number $ -> Number
-                    reset! trace $ append (deref trace) 1
                     raise |producer-failed
                   consumer $ fn (left right)
                     fn-type $ Fn Number Number $ -> Number
-                    reset! trace $ append (deref trace) 2
-                    &- left right
+                    raise |consumer-must-not-run
                   method $ .apply producer consumer
-                assert= |producer-failed $ try (method 3)
-                  fn (message) message
-                assert= ([] 0 1) (deref trace)
-                reset! trace $ [] 0
-                let
-                    safe-producer $ fn (x)
-                      fn-type $ Fn Number $ -> Number
-                      reset! trace $ append (deref trace) 1
-                      &* x 2
-                    bad-consumer $ fn (left right)
-                      fn-type $ Fn Number Number $ -> Number
-                      reset! trace $ append (deref trace) 2
-                      raise |consumer-failed
-                    failed $ .apply safe-producer bad-consumer
-                  assert= |consumer-failed $ try (failed 3)
-                    fn (message) message
-                  assert= ([] 0 1 2) (deref trace)
+                method 3
+              :tags $ #{} :core :fn-bind-apply-contract :unit
+            %{} 'TestEntry (:expect-trap |consumer-failed) (:name |propagates-consumer-failure)
+              :code $ quote $ let
+                  safe-producer $ fn (x)
+                    fn-type $ Fn Number $ -> Number
+                    &* x 2
+                  bad-consumer $ fn (left right)
+                    fn-type $ Fn Number Number $ -> Number
+                    assert= 3 left
+                    assert= 6 right
+                    raise |consumer-failed
+                  failed $ .apply safe-producer bad-consumer
+                failed 3
               :tags $ #{} :core :fn-bind-apply-contract :unit
         '&fn:bind $ %{} 'CodeEntry (:doc "|internal helper for fn :bind method entry")
           :code $ quote $ defn &fn:bind (m f)
@@ -2300,35 +2298,29 @@
                 assert= ([] 0 3 4 1 2 1 2) (deref trace)
                 assert= 2 $ deref source-calls
               :tags $ #{} :core :fn-bind-apply-contract :unit
-            %{} 'TestEntry (:name |propagates-both-callback-failures)
+            %{} 'TestEntry (:expect-trap |producer-failed) (:name |propagates-both-callback-failures)
               :code $ quote $ let
-                  trace $ ref $ [] 0
                   producer $ fn (x)
                     fn-type $ Fn Number $ -> Number
-                    reset! trace $ append (deref trace) 1
                     raise |producer-failed
                   consumer $ fn (left right)
                     fn-type $ Fn Number Number $ -> Number
-                    reset! trace $ append (deref trace) 2
-                    &- left right
+                    raise |consumer-must-not-run
                   method $ .bind producer consumer
-                assert= |producer-failed $ try (method 3)
-                  fn (message) message
-                assert= ([] 0 1) (deref trace)
-                reset! trace $ [] 0
-                let
-                    safe-producer $ fn (x)
-                      fn-type $ Fn Number $ -> Number
-                      reset! trace $ append (deref trace) 1
-                      &* x 2
-                    bad-consumer $ fn (left right)
-                      fn-type $ Fn Number Number $ -> Number
-                      reset! trace $ append (deref trace) 2
-                      raise |consumer-failed
-                    failed $ .bind safe-producer bad-consumer
-                  assert= |consumer-failed $ try (failed 3)
-                    fn (message) message
-                  assert= ([] 0 1 2) (deref trace)
+                method 3
+              :tags $ #{} :core :fn-bind-apply-contract :unit
+            %{} 'TestEntry (:expect-trap |consumer-failed) (:name |propagates-consumer-failure)
+              :code $ quote $ let
+                  safe-producer $ fn (x)
+                    fn-type $ Fn Number $ -> Number
+                    &* x 2
+                  bad-consumer $ fn (left right)
+                    fn-type $ Fn Number Number $ -> Number
+                    assert= 6 left
+                    assert= 3 right
+                    raise |consumer-failed
+                  failed $ .bind safe-producer bad-consumer
+                failed 3
               :tags $ #{} :core :fn-bind-apply-contract :unit
         '&fn:map $ %{} 'CodeEntry (:doc "|internal helper for fn :map method entry")
           :code $ quote $ defn &fn:map (f g)
@@ -2414,35 +2406,16 @@
                 assert= ([] 0 3 4 2 1 2 1) (deref trace)
                 assert= 2 $ deref source-calls
               :tags $ #{} :core :fn-map-contract :unit
-            %{} 'TestEntry (:name |propagates-mapper-and-receiver-errors)
+            %{} 'TestEntry (:expect-trap |mapper-failed) (:name |propagates-mapper-and-receiver-errors)
               :code $ quote $ let
-                  trace $ ref $ [] 0
                   f $ fn (x)
                     fn-type $ Fn Number $ -> Number
-                    reset! trace $ append (deref trace) 1
-                    &* x 2
+                    raise |receiver-must-not-run
                   bad-g $ fn (x)
                     fn-type $ Fn Number $ -> Number
-                    reset! trace $ append (deref trace) 2
                     raise |mapper-failed
                   mapper-failure $ .map f bad-g
-                assert= |mapper-failed $ try (mapper-failure 3)
-                  fn (message) message
-                assert= ([] 0 2) (deref trace)
-                reset! trace $ [] 0
-                let
-                    bad-f $ fn (x)
-                      fn-type $ Fn Number $ -> Number
-                      reset! trace $ append (deref trace) 1
-                      raise |receiver-failed
-                    g $ fn (x)
-                      fn-type $ Fn Number $ -> Number
-                      reset! trace $ append (deref trace) 2
-                      &+ x 1
-                    receiver-failure $ .map bad-f g
-                  assert= |receiver-failed $ try (receiver-failure 3)
-                    fn (message) message
-                  assert= ([] 0 2 1) (deref trace)
+                mapper-failure 3
               :tags $ #{} :core :fn-map-contract :unit
             %{} 'TestEntry (:name |keeps-named-and-generic-function-contracts)
               :code $ quote $ do
@@ -2479,6 +2452,18 @@
                   method $ .map f g
                 assert-type method $ Fn Number $ -> Dynamic
                 assert= 4 $ method 3
+              :tags $ #{} :core :fn-map-contract :unit
+            %{} 'TestEntry (:expect-trap |receiver-failed) (:name |propagates-receiver-error)
+              :code $ quote $ let
+                  bad-f $ fn (x)
+                    fn-type $ Fn Number $ -> Number
+                    assert= 4 x
+                    raise |receiver-failed
+                  g $ fn (x)
+                    fn-type $ Fn Number $ -> Number
+                    &+ x 1
+                  receiver-failure $ .map bad-f g
+                receiver-failure 3
               :tags $ #{} :core :fn-map-contract :unit
         '&fn:mappend $ %{} 'CodeEntry (:doc "|internal helper for fn :mappend method entry")
           :code $ quote $ defn &fn:mappend (f g)
@@ -3216,34 +3201,28 @@
                   [] $ [] 3 12
                   , kept
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |preserves-empty-input-and-errors)
+            %{} 'TestEntry (:expect-trap |filter-callback-failed) (:name |preserves-empty-input-and-errors)
               :code $ quote $ do
                 assert= ([])
                   &list:filter-pair ([])
                     fn (k v) (raise |unexpected-callback)
-                assert= |filter-callback-failed $ try
-                  &list:filter-pair
-                    assert-type
-                      [] $ [] :a 1
-                      List $ Tuple Tag Number
-                    fn (k v) (raise |filter-callback-failed)
-                  fn (error) error
-                assert= :rejected $ try
-                  do
-                    &list:filter-pair
-                      [] $ [] :a
-                      fn (k v) true
-                    , :returned
-                  fn (error) :rejected
-                assert= :rejected $ try
-                  do
-                    &list:filter-pair
-                      assert-type
-                        [] $ [] 1 2 3
-                        List $ List Number
-                      fn (k v) (> v 0)
-                    , :returned
-                  fn (error) :rejected
+                &list:filter-pair
+                  assert-type
+                    [] $ [] :a 1
+                    List $ Tuple Tag Number
+                  fn (k v) (raise |filter-callback-failed)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-short-pair-element)
+              :code $ quote $ &list:filter-pair
+                [] $ [] :a
+                fn (k v) true
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-oversized-pair-element)
+              :code $ quote $ &list:filter-pair
+                assert-type
+                  [] $ [] 1 2 3
+                  List $ List Number
+                fn (k v) (> v 0)
               :tags $ #{} :core :unit
         '&list:find-index-from $ %{} 'CodeEntry
           :code $ quote $ defn &list:find-index-from (xs f i)
@@ -4287,7 +4266,7 @@
                 &map:filter-kv (&{} :a 1 :b 2)
                   fn (k v) (> v 1)
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |preserves-typed-fields-and-effects)
+            %{} 'TestEntry (:expect-trap |filter-callback-failed) (:name |preserves-typed-fields-and-effects)
               :code $ quote $ let
                   input $ {}
                     |a $ FsPath :value |first
@@ -4304,9 +4283,7 @@
                 assert= ({})
                   &map:filter-kv ({})
                     fn (key value) (raise |empty-filter-must-not-run)
-                assert= |filter-callback-failed $ try
-                  input .filter-kv $ fn (key value) (raise |filter-callback-failed)
-                  fn (error) error
+                input .filter-kv $ fn (key value) (raise |filter-callback-failed)
               :tags $ #{} :core :map-kv-proof :unit
         '&map:fold-kv $ %{} 'CodeEntry
           :doc "|内部 Map 键值 fold，直接传递 accumulator、key、value，保留类型关系；应用代码使用已有 map-list-kv、filter-map-kv 或 Map .filter-kv。"
@@ -7842,7 +7819,7 @@
                   .leaf-text $ cirru-quote x
                   Option String
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |evaluates-receiver-once)
+            %{} 'TestEntry (:expect-trap |boom) (:name |evaluates-receiver-once)
               :code $ quote $ let
                   *calls $ ref 0
                 assert= (Some "|中文")
@@ -7854,15 +7831,11 @@
                   reset! *calls $ inc @*calls
                   cirru-quote $ a b
                 assert= 2 @*calls
-                assert= true $ try
-                  &let ()
-                    .leaf-text $ do
-                      reset! *calls $ inc @*calls
-                      raise |boom
-                      cirru-quote x
-                    , false
-                  fn (error) true
-                assert= 3 @*calls
+                .leaf-text $ do
+                  reset! *calls $ inc @*calls
+                  assert= 3 @*calls
+                  raise |boom
+                  cirru-quote x
               :tags $ #{} :cirru-quote-contract :core :unit
         'cirru-quote:leaf? $ %{} 'CodeEntry
           :doc "|CirruQuote 的内部方法实现；公开代码使用 .leaf?。根节点为 leaf 时返回 true。"
@@ -7939,7 +7912,7 @@
                         .to-list line
                 (:err message) (raise message)
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |evaluates-receivers-once)
+            %{} 'TestEntry (:expect-trap |boom) (:name |evaluates-receivers-once)
               :code $ quote $ let
                   *calls $ ref 0
                 assert=
@@ -7960,15 +7933,11 @@
                   reset! *calls $ inc @*calls
                   cirru-quote token
                 assert= 4 @*calls
-                assert= true $ try
-                  &let ()
-                    .to-list $ do
-                      reset! *calls $ inc @*calls
-                      raise |boom
-                      cirru-quote $ a b
-                    , false
-                  fn (error) true
-                assert= 5 @*calls
+                .to-list $ do
+                  reset! *calls $ inc @*calls
+                  assert= 5 @*calls
+                  raise |boom
+                  cirru-quote $ a b
               :tags $ #{} :cirru-quote-contract :core :unit
         'cirru-quote? $ %{} 'CodeEntry
           :code $ quote $ defn cirru-quote? (x)
@@ -9921,7 +9890,7 @@
               :code $ quote $ assert= ([] 1 |two)
                 [] & $ [] 1 |two
               :tags $ #{} :core :spread-boundary :unit
-            %{} 'TestEntry (:name |fixed-call-spread-evaluates-arguments-once)
+            %{} 'TestEntry (:expect-trap |spread-failed) (:name |fixed-call-spread-evaluates-arguments-once)
               :code $ quote $ do
                 assert= ([] 3 |ab)
                   let
@@ -9959,18 +9928,16 @@
                     , result
                   assert= |rasc @*order
                   reset! *order |
-                  assert= |spread-failed $ try
-                      {} $ |a 1
-                      , .dissoc
-                        do
-                          reset! *order $ str @*order |a
-                          , |a
-                        , & (raise |spread-failed)
-                          do
-                            reset! *order $ str @*order |c
-                            , |c
-                    fn (message) message
-                  assert= |a @*order
+                  ({} (|a 1))
+                    , .dissoc
+                      do
+                        reset! *order $ str @*order |a
+                        , |a
+                      , &
+                        do (assert= |a @*order)
+                          if true (raise |spread-failed) ([] |b)
+                        do $ if true (raise |trailing-arg-must-not-run) |c
+                  , &unit
               :tags $ #{} :core :spread-proof :unit
             %{} 'TestEntry (:name |fixed-call-direct-evaluates-arguments-once)
               :code $ quote $ assert= ([] 3 |ab)
@@ -11767,7 +11734,7 @@
                 assert= ([])
                   forward $ []
               :tags $ #{} :generic-call-proof :unit
-            %{} 'TestEntry (:name |raise-only-return-contract)
+            %{} 'TestEntry (:expect-trap |left) (:name |raise-only-return-contract)
               :code $ quote $ let
                   fail $ fn (flag)
                     fn-type $ Fn Bool $ -> Number
@@ -11776,10 +11743,7 @@
                           value 1
                         raise |left
                       raise |right
-                assert= true $ try (fail true)
-                  fn (message) (= message |left)
-                assert= true $ try (fail false)
-                  fn (message) (= message |right)
+                fail true
               :tags $ #{} :checked-exit-proof :unit
             %{} 'TestEntry (:name |source-hint-survives-loop-parameter-recheck)
               :code $ quote $ assert= 8
@@ -11840,6 +11804,17 @@
                 assert= (Some nil)
                   same $ Some nil
               :tags $ #{} :hint-syntax :unit
+            %{} 'TestEntry (:expect-trap |right) (:name |raise-only-return-contract-false-branch)
+              :code $ quote $ let
+                  fail $ fn (flag)
+                    fn-type $ Fn Bool $ -> Number
+                    if flag
+                      let
+                          value 1
+                        raise |left
+                      raise |right
+                fail false
+              :tags $ #{} :checked-exit-proof :unit
         'fn? $ %{} 'CodeEntry (:doc "|Check if a value is a function")
           :code $ quote &runtime-implementation
           :examples $ []
@@ -14535,7 +14510,7 @@
                 assert-type result $ List String
                 assert= (#{} |a=first |b=second) (result .to-set)
               :tags $ #{} :core :map-kv-proof :unit
-            %{} 'TestEntry (:name |preserves-iteration-effects-and-failure)
+            %{} 'TestEntry (:expect-trap |map-callback-failed) (:name |preserves-iteration-effects-and-failure)
               :code $ quote $ let
                   input $ {} (:a 1) (:b 2) (:c 3)
                   calls $ ref 0
@@ -14552,9 +14527,7 @@
                 assert= ([])
                   map-list-kv ({})
                     fn (key value) (raise |empty-callback-must-not-run)
-                assert= |map-callback-failed $ try
-                  map-list-kv input $ fn (key value) (raise |map-callback-failed)
-                  fn (error) error
+                map-list-kv input $ fn (key value) (raise |map-callback-failed)
               :tags $ #{} :core :map-kv-proof :unit
         'map-values $ %{} 'CodeEntry
           :doc "|保留 Map 的全部键不变，对每个值应用函数 f 后生成新的 Map<K, U>，不修改原 Map。"
