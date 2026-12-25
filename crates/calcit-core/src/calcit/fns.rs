@@ -350,6 +350,9 @@ impl Default for CalcitFnDefRef {
 #[derive(Debug, Clone, Default)]
 pub struct CalcitFnUsageMeta {
   pub used_in_impl: bool,
+  /// When set, this function was declared with `defwasm-import` and targets
+  /// `(wit_interface, symbol)` on the Native host bridge.
+  pub wasm_import: Option<(Arc<str>, Arc<str>)>,
 }
 
 #[cfg(test)]

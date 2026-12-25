@@ -34,6 +34,7 @@ pub(crate) fn resolve_public_wasm_options(
     world: calcit::wasm::WasiWorld::Command,
     wasi_version: None,
     emit_core: false,
+    compose: std::collections::BTreeMap::new(),
   })
 }
 
@@ -97,6 +98,10 @@ pub(crate) fn try_run_standalone_command(
       options.wasi_version = command.wasi_version.as_deref().map(str::parse).transpose()?;
       options.emit_core = command.emit_core;
       options.boundary = command.boundary.parse()?;
+      for raw in &command.compose {
+        let (iface, path) = calcit::wasm::parse_compose_cli_arg(raw)?;
+        options.compose.insert(iface, path);
+      }
       calcit::wasm::wasm_cli::run_with_snapshot_hooks(
         &options,
         calcit::wasm::WasmTarget::Wasi,

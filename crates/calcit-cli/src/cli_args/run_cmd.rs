@@ -250,6 +250,9 @@ pub struct EmitWasiCommand {
   /// emit a raw Canonical ABI core module without built-in Component packaging (for external WIT embedding and component composition)
   #[argh(switch)]
   pub emit_core: bool,
+  /// compose a WIT interface import with a provider WASI Component (`<wit-interface>=<path.wasm>`, repeatable)
+  #[argh(option)]
+  pub compose: Vec<String>,
   /// validate the WASI component without writing program.wasm
   #[argh(switch)]
   pub check_only: bool,

@@ -437,6 +437,7 @@ pub fn check_wasm_edn_doc(root: &Edn, is_wasi: bool, boundary: calcit::wasm::Was
     world: calcit::wasm::WasiWorld::Command,
     wasi_version: None,
     emit_core: false,
+    compose: std::collections::BTreeMap::new(),
   };
   calcit::wasm::run(&opts, target)
 }

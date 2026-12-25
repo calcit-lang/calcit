@@ -1088,8 +1088,8 @@ fn diagnostic_codes_index_parses_all_codes_with_explicit_guidance_and_existing_d
   let records = load_diagnostic_code_records();
   assert_eq!(
     records.len(),
-    111,
-    "expected all 111 diagnostic codes from docs/diagnostic-codes.md"
+    113,
+    "expected all 113 diagnostic codes from docs/diagnostic-codes.md"
   );
 
   let docs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");

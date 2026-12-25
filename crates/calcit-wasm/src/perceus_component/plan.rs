@@ -21,9 +21,10 @@ use super::expr_hooks::{
   extract_perceus_stream_consumer, require_wasi_clock_or_random_capability, validate_consume_stream_call_static,
 };
 use super::validation::{
-  collect_referenced_program_defs, is_perceus_reserved_wasi_http_module, require_wasi_component_capability,
-  require_wasi_wait_capability, validate_component_export_symbols, validate_http_entry_signature, validate_perceus_component_world,
-  validate_perceus_http_exports, validate_perceus_http_imports, validate_perceus_realtime_component,
+  collect_referenced_program_defs, is_perceus_reserved_wasi_command_module, is_perceus_reserved_wasi_http_module,
+  require_wasi_component_capability, require_wasi_wait_capability, validate_component_export_symbols, validate_http_entry_signature,
+  validate_perceus_command_imports, validate_perceus_component_world, validate_perceus_http_exports, validate_perceus_http_imports,
+  validate_perceus_realtime_component,
 };
 use super::{
   CABI_MAX_FLAT_PARAMS, CABI_MAX_FLAT_RESULTS, ComponentModulePlan, FS_CREATE_DIR_ALL_ERR_MSG, FS_READ_BYTES_ERR_MSG, FS_READ_ERR_MSG,
@@ -143,6 +144,15 @@ pub(crate) fn prepare_component_for_program(
                     ),
                   ));
                 }
+                if options.wasi && options.world == WasiWorld::Command && plan.is_component {
+                  validate_perceus_command_imports(options.emit_core, &plan.import_adapters)?;
+                  let mut referenced = collect_referenced_program_defs(program);
+                  if let Some((entry_ns, entry_def)) = options.entry.as_ref() {
+                    referenced.insert(format!("{entry_ns}/{entry_def}"));
+                  }
+                  plan.import_adapters.retain(|owner, _| referenced.contains(owner));
+                }
+
                 if options.wasi && options.world == WasiWorld::Http {
                   let Some(iface) = interface.as_deref() else {
                     return Err(PerceusCodegenError::new(
@@ -247,33 +257,13 @@ pub(crate) fn prepare_component_for_program(
                 } else {
                   (module.clone(), symbol.clone())
                 };
-                if options.wasi && options.world == WasiWorld::Command {
-                  if !options.emit_core {
-                    return Err(PerceusCodegenError::new(
-                      &owner,
-                      format!(
-                        "E_WASM_CAPABILITY: `{owner}` declares custom WASM import `{resolved_module}`; `calcit wasi --world command` does not permit custom host imports without `--emit-core`"
-                      ),
-                    ));
-                  }
-                  if [
-                    "wasi:cli/",
-                    "[export]wasi:cli/",
-                    "wasi:clocks/",
-                    "wasi:filesystem/",
-                    "wasi:random/",
-                    "wasi:sockets/",
-                  ]
-                  .iter()
-                  .any(|prefix| resolved_module.starts_with(prefix))
-                  {
-                    return Err(PerceusCodegenError::new(
-                      &owner,
-                      format!(
-                        "E_WASI_COMMAND: `{owner}` declares reserved WASI command import `{resolved_module}`; compiler-managed WASI interfaces cannot be overridden"
-                      ),
-                    ));
-                  }
+                if options.wasi && options.world == WasiWorld::Command && is_perceus_reserved_wasi_command_module(&resolved_module) {
+                  return Err(PerceusCodegenError::new(
+                    &owner,
+                    format!(
+                      "E_WASI_COMMAND: `{owner}` declares reserved WASI command import `{resolved_module}`; compiler-managed WASI interfaces cannot be overridden"
+                    ),
+                  ));
                 }
                 let is_async = def.schema.resolve_to_fn().is_some_and(|s| s.is_async_invocation());
                 let is_http_db = options.wasi
@@ -368,6 +358,15 @@ pub(crate) fn prepare_component_for_program(
         _ => {}
       }
     }
+  }
+
+  if options.wasi && options.world == WasiWorld::Command && plan.is_component {
+    validate_perceus_command_imports(options.emit_core, &plan.import_adapters)?;
+    let mut referenced = collect_referenced_program_defs(program);
+    if let Some((entry_ns, entry_def)) = options.entry.as_ref() {
+      referenced.insert(format!("{entry_ns}/{entry_def}"));
+    }
+    plan.import_adapters.retain(|owner, _| referenced.contains(owner));
   }
 
   if options.wasi && options.world == WasiWorld::Http {

@@ -98,6 +98,62 @@ pub(super) fn require_wasi_wait_capability(owner: &str, op: &str, options: &Perc
 const PERCEUS_WASI_DB_SQL_MODULE: &str = "calcit:db/sql@0.1.0";
 const PERCEUS_WASI_DB_KV_MODULE: &str = "calcit:db/kv@0.1.0";
 
+pub(super) fn is_perceus_reserved_wasi_command_module(module: &str) -> bool {
+  [
+    "wasi:cli/",
+    "[export]wasi:cli/",
+    "wasi:clocks/",
+    "wasi:filesystem/",
+    "wasi:random/",
+    "wasi:sockets/",
+  ]
+  .iter()
+  .any(|prefix| module.starts_with(prefix))
+}
+
+pub(super) fn validate_perceus_command_imports(
+  emit_core: bool,
+  import_adapters: &HashMap<String, CabiImportAdapter>,
+) -> Result<(), PerceusCodegenError> {
+  let mut owners: Vec<&String> = import_adapters.keys().collect();
+  owners.sort();
+  for owner in owners {
+    let adapter = &import_adapters[owner];
+    if is_perceus_reserved_wasi_command_module(&adapter.module) {
+      return Err(PerceusCodegenError::new(
+        owner,
+        format!(
+          "E_WASI_COMMAND: `{owner}` declares reserved WASI command import `{}`; compiler-managed WASI interfaces cannot be overridden",
+          adapter.module
+        ),
+      ));
+    }
+    if emit_core {
+      continue;
+    }
+    if adapter.is_async {
+      return Err(PerceusCodegenError::new(
+        owner,
+        format!(
+          "E_WASM_CAPABILITY: async `defwasm-import` `{owner}` is not supported by automatic WIT world assembly in `--world command` (pass `--emit-core` to embed an external WIT world)"
+        ),
+      ));
+    }
+    if let Err(err) = crate::wit_world::parse_wit_interface_path(&adapter.module) {
+      return Err(PerceusCodegenError::new(
+        owner,
+        format!(
+          "E_WASM_CAPABILITY: `{owner}` declares non-WIT WASM import `{}` ({err}); `calcit wasi --world command` automatically assembles valid WIT interfaces `<namespace>:<package>/<interface>[@<semver>]` (pass `--emit-core` to emit a composable core module)",
+          adapter.module
+        ),
+      ));
+    }
+    crate::wit_world::validate_custom_wit_import(owner, adapter)
+      .map_err(|e| PerceusCodegenError::new(owner, format!("E_COMPONENT_IR_CONTRACT: {e}")))?;
+  }
+  Ok(())
+}
+
 pub(super) fn is_perceus_reserved_wasi_http_module(module: &str) -> bool {
   ["wasi:http/", "wasi:io/", "wasi:clocks/", "wasi:cli/", "wasi:random/"]
     .iter()

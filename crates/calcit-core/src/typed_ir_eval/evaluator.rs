@@ -121,11 +121,7 @@ impl<'a> TypedIrEvaluator<'a> {
     match &func.export_kind {
       TypedExportKind::Normal | TypedExportKind::WasmExport { .. } => {}
       TypedExportKind::WasmImport { module, symbol } => {
-        return Err(native_typed_ir_err(
-          CalcitErrKind::Unexpected,
-          format!("cannot execute WASM host import `{fn_ns}/{fn_name}` (`{module}`.`{symbol}`) in Native Typed Core IR evaluator"),
-          call_stack,
-        ));
+        return crate::wasm::host_bridge::invoke_wasm_import_host_bridge(module, symbol, initial_args, call_stack);
       }
       TypedExportKind::JsFfi { .. } => {
         return Err(native_typed_ir_err(

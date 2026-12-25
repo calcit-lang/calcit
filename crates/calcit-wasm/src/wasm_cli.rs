@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +26,7 @@ pub struct WasmCliOptions {
   pub world: WasiWorld,
   pub wasi_version: Option<Wasi02Version>,
   pub emit_core: bool,
+  pub compose: BTreeMap<String, PathBuf>,
 }
 
 fn expand_perceus_type_aliases_in_ns_with_visited(
@@ -671,12 +672,21 @@ where
     if options.wasi_version.is_some() && (options.world != WasiWorld::Http || options.boundary != WasmBoundary::Component) {
       return Err("E_WASI_COMMAND: `--wasi-version` is only supported with `--world http` and `--boundary component`".to_owned());
     }
+    if !options.compose.is_empty() && (options.emit_core || options.boundary != WasmBoundary::Component) {
+      return Err(
+        "E_WASI_COMPOSE: `--compose` requires WASI Component output (cannot be combined with `--emit-core` or `--boundary native`)"
+          .to_owned(),
+      );
+    }
   } else {
     if options.emit_core {
       return Err("E_WASM_TARGET: `--emit-core` is only supported for `calcit wasi`".to_owned());
     }
     if options.wasi_version.is_some() {
       return Err("E_WASI_COMMAND: `--wasi-version` is only supported for `calcit wasi --world http`".to_owned());
+    }
+    if !options.compose.is_empty() {
+      return Err("E_WASI_COMPOSE: `--compose` is only supported for `calcit wasi`".to_owned());
     }
   }
   if let Some(output_file) = options.output_file.as_deref()
@@ -729,8 +739,15 @@ where
   };
   let module_paths = calcit_core::resolve_effective_module_paths(&snapshot.active_entry()?.modules, base_dir, &module_folder, false)?;
   let mut loaded_module_namespace_sets: Vec<HashSet<String>> = Vec::with_capacity(module_paths.len());
+  let mut loaded_module_roots: BTreeSet<PathBuf> = BTreeSet::new();
   for module_path in &module_paths {
-    let loaded = calcit_core::load_module(module_path, base_dir, &module_folder)?;
+    let loaded_with_sources = calcit_core::load_module_with_sources(module_path, base_dir, &module_folder)?;
+    for source_path in &loaded_with_sources.source_paths {
+      if let Some(parent) = source_path.parent() {
+        loaded_module_roots.insert(parent.to_path_buf());
+      }
+    }
+    let loaded = loaded_with_sources.snapshot;
     if !snapshot::ModuleTarget::supports(&loaded.targets, required_module_target) {
       let declared = loaded
         .targets
@@ -1260,7 +1277,7 @@ where
     ));
   }
 
-  let wasm_bytes = crate::emit_perceus_wasm_module(
+  let mut wasm_bytes = crate::emit_perceus_wasm_module(
     &typed_program,
     &crate::PerceusWasmOptions {
       entry: Some((init_ns, init_def)),
@@ -1274,6 +1291,24 @@ where
     },
   )
   .map_err(|err| format!("{cmd_label} failed: {err}"))?;
+
+  if is_wasi && options.boundary == WasmBoundary::Component && !options.emit_core {
+    let mut compose_providers: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for mod_root in &loaded_module_roots {
+      for (iface, path) in crate::component_compose::discover_wasi_components_from_deps(mod_root)? {
+        compose_providers.insert(iface, path);
+      }
+    }
+    for (iface, path) in crate::component_compose::discover_wasi_components_from_deps(base_dir)? {
+      compose_providers.insert(iface, path);
+    }
+    for (iface, path) in &options.compose {
+      compose_providers.insert(iface.clone(), path.clone());
+    }
+    if !compose_providers.is_empty() {
+      wasm_bytes = crate::component_compose::compose_wasi_components(wasm_bytes, &compose_providers)?;
+    }
+  }
 
   let duration_ms = Instant::now().duration_since(started_time).as_micros() as f64 / 1000.0;
   if options.check_only {

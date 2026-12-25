@@ -793,6 +793,14 @@ pub fn run_fn(values: &[Calcit], info: &CalcitFn, call_stack: &CallStackList) ->
   reject_native_js_implementation(info, call_stack)?;
   let completed_values = complete_trailing_option_args(values, info);
   let values = completed_values.as_deref().unwrap_or(values);
+  if let Some((interface, symbol)) = &info.usage.wasm_import {
+    if let CalcitFnArgs::Args(args) = &*info.args
+      && args.len() != values.len()
+    {
+      return Err(build_fn_arity_mismatch_error(info, values, call_stack, "call"));
+    }
+    return crate::wasm::host_bridge::invoke_wasm_import_host_bridge(interface, symbol, values, call_stack);
+  }
   let mut body_scope = CalcitScope::from_parent(&info.scope, values.len());
   let frame_checkpoint = body_scope.frame_checkpoint();
   match &*info.args {
@@ -845,6 +853,14 @@ pub fn run_fn_during_shutdown(values: &[Calcit], info: &CalcitFn, call_stack: &C
 pub fn run_fn_owned(values: Vec<Calcit>, info: &CalcitFn, call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
   reject_native_js_implementation(info, call_stack)?;
   let values = complete_trailing_option_args(&values, info).unwrap_or(values);
+  if let Some((interface, symbol)) = &info.usage.wasm_import {
+    if let CalcitFnArgs::Args(args) = &*info.args
+      && args.len() != values.len()
+    {
+      return Err(build_fn_arity_mismatch_error(info, &values, call_stack, "call"));
+    }
+    return crate::wasm::host_bridge::invoke_wasm_import_host_bridge(interface, symbol, &values, call_stack);
+  }
   let mut body_scope = CalcitScope::from_parent(&info.scope, values.len());
   let frame_checkpoint = body_scope.frame_checkpoint();
   match &*info.args {
