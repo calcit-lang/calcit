@@ -211,9 +211,18 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   let mut next_import_idx: u32 = 0;
   let mut io_log_line_idx: Option<u32> = None;
   let mut raw_wasm_imports: HashMap<(String, String), u32> = HashMap::new();
+  let mut imported_fn_names: Vec<(u32, String)> = Vec::new();
   if options.boundary == crate::WasmBoundary::Component {
     next_import_idx = comp_plan.register_host_imports(&mut type_sec, &mut sig_cache, &mut import_sec);
+    imported_fn_names.extend(comp_plan.host_import_names());
   } else {
+    let mut reg_p1 = |import_sec: &mut ImportSection, next_idx: &mut u32, name: &str, sig: u32| -> u32 {
+      import_sec.import("wasi_snapshot_preview1", name, EntityType::Function(sig));
+      let idx = *next_idx;
+      *next_idx += 1;
+      imported_fn_names.push((idx, format!("wasi_snapshot_preview1#{name}")));
+      idx
+    };
     if native_wasi {
       let fd_write_sig = intern_wasm_sig(
         &mut type_sec,
@@ -221,12 +230,10 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
         vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
         vec![ValType::I32],
       );
-      import_sec.import("wasi_snapshot_preview1", "fd_write", EntityType::Function(fd_write_sig));
-      next_import_idx += 1;
+      let _ = reg_p1(&mut import_sec, &mut next_import_idx, "fd_write", fd_write_sig);
       if comp_plan.uses_preview1_quit {
         let proc_exit_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32], vec![]);
-        import_sec.import("wasi_snapshot_preview1", "proc_exit", EntityType::Function(proc_exit_sig));
-        next_import_idx += 1;
+        let _ = reg_p1(&mut import_sec, &mut next_import_idx, "proc_exit", proc_exit_sig);
       }
       if comp_plan.uses_preview1_clock {
         let clock_sig = intern_wasm_sig(
@@ -235,15 +242,11 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
           vec![ValType::I32, ValType::I64, ValType::I32],
           vec![ValType::I32],
         );
-        import_sec.import("wasi_snapshot_preview1", "clock_time_get", EntityType::Function(clock_sig));
-        comp_plan.preview1_clock_idx = Some(next_import_idx);
-        next_import_idx += 1;
+        comp_plan.preview1_clock_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "clock_time_get", clock_sig));
       }
       if comp_plan.uses_preview1_random {
         let rand_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
-        import_sec.import("wasi_snapshot_preview1", "random_get", EntityType::Function(rand_sig));
-        comp_plan.preview1_random_idx = Some(next_import_idx);
-        next_import_idx += 1;
+        comp_plan.preview1_random_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "random_get", rand_sig));
       }
       if comp_plan.uses_preview1_poll {
         let poll_sig = intern_wasm_sig(
@@ -252,42 +255,28 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
           vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
           vec![ValType::I32],
         );
-        import_sec.import("wasi_snapshot_preview1", "poll_oneoff", EntityType::Function(poll_sig));
-        comp_plan.preview1_poll_idx = Some(next_import_idx);
-        next_import_idx += 1;
+        comp_plan.preview1_poll_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "poll_oneoff", poll_sig));
       }
       if comp_plan.uses_preview1_args {
         let sig2 = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
-        import_sec.import("wasi_snapshot_preview1", "args_sizes_get", EntityType::Function(sig2));
-        comp_plan.preview1_args_sizes_idx = Some(next_import_idx);
-        next_import_idx += 1;
-        import_sec.import("wasi_snapshot_preview1", "args_get", EntityType::Function(sig2));
-        comp_plan.preview1_args_get_idx = Some(next_import_idx);
-        next_import_idx += 1;
+        comp_plan.preview1_args_sizes_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "args_sizes_get", sig2));
+        comp_plan.preview1_args_get_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "args_get", sig2));
       }
       if comp_plan.uses_preview1_env {
         let sig2 = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
-        import_sec.import("wasi_snapshot_preview1", "environ_sizes_get", EntityType::Function(sig2));
-        comp_plan.preview1_environ_sizes_idx = Some(next_import_idx);
-        next_import_idx += 1;
-        import_sec.import("wasi_snapshot_preview1", "environ_get", EntityType::Function(sig2));
-        comp_plan.preview1_environ_get_idx = Some(next_import_idx);
-        next_import_idx += 1;
+        comp_plan.preview1_environ_sizes_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "environ_sizes_get", sig2));
+        comp_plan.preview1_environ_get_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "environ_get", sig2));
       }
       if comp_plan.uses_preview1_fs_read || comp_plan.uses_preview1_fs_write || comp_plan.uses_preview1_fs_read_dir {
         let sig2 = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
-        import_sec.import("wasi_snapshot_preview1", "fd_prestat_get", EntityType::Function(sig2));
-        comp_plan.preview1_prestat_get_idx = Some(next_import_idx);
-        next_import_idx += 1;
+        comp_plan.preview1_prestat_get_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "fd_prestat_get", sig2));
         let sig3 = intern_wasm_sig(
           &mut type_sec,
           &mut sig_cache,
           vec![ValType::I32, ValType::I32, ValType::I32],
           vec![ValType::I32],
         );
-        import_sec.import("wasi_snapshot_preview1", "fd_prestat_dir_name", EntityType::Function(sig3));
-        comp_plan.preview1_prestat_dir_name_idx = Some(next_import_idx);
-        next_import_idx += 1;
+        comp_plan.preview1_prestat_dir_name_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "fd_prestat_dir_name", sig3));
         let path_open_sig = intern_wasm_sig(
           &mut type_sec,
           &mut sig_cache,
@@ -304,22 +293,16 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
           ],
           vec![ValType::I32],
         );
-        import_sec.import("wasi_snapshot_preview1", "path_open", EntityType::Function(path_open_sig));
-        comp_plan.preview1_path_open_idx = Some(next_import_idx);
-        next_import_idx += 1;
+        comp_plan.preview1_path_open_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "path_open", path_open_sig));
         if comp_plan.uses_preview1_fs_read {
-          import_sec.import("wasi_snapshot_preview1", "fd_filestat_get", EntityType::Function(sig2));
-          comp_plan.preview1_fd_filestat_get_idx = Some(next_import_idx);
-          next_import_idx += 1;
+          comp_plan.preview1_fd_filestat_get_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "fd_filestat_get", sig2));
           let read_sig = intern_wasm_sig(
             &mut type_sec,
             &mut sig_cache,
             vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
             vec![ValType::I32],
           );
-          import_sec.import("wasi_snapshot_preview1", "fd_read", EntityType::Function(read_sig));
-          comp_plan.preview1_fd_read_idx = Some(next_import_idx);
-          next_import_idx += 1;
+          comp_plan.preview1_fd_read_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "fd_read", read_sig));
         }
         if comp_plan.uses_preview1_fs_read_dir {
           let readdir_sig = intern_wasm_sig(
@@ -328,19 +311,16 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
             vec![ValType::I32, ValType::I32, ValType::I32, ValType::I64, ValType::I32],
             vec![ValType::I32],
           );
-          import_sec.import("wasi_snapshot_preview1", "fd_readdir", EntityType::Function(readdir_sig));
-          comp_plan.preview1_fd_readdir_idx = Some(next_import_idx);
-          next_import_idx += 1;
+          comp_plan.preview1_fd_readdir_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "fd_readdir", readdir_sig));
         }
         let close_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32], vec![ValType::I32]);
-        import_sec.import("wasi_snapshot_preview1", "fd_close", EntityType::Function(close_sig));
-        comp_plan.preview1_fd_close_idx = Some(next_import_idx);
-        next_import_idx += 1;
+        comp_plan.preview1_fd_close_idx = Some(reg_p1(&mut import_sec, &mut next_import_idx, "fd_close", close_sig));
       }
     } else if registry.uses_stdio_line {
       let log_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
       import_sec.import("io", "log_line", EntityType::Function(log_sig));
       io_log_line_idx = Some(next_import_idx);
+      imported_fn_names.push((next_import_idx, "io#log_line".to_owned()));
       next_import_idx += 1;
     }
 
@@ -351,6 +331,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
         let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, param_types, vec![ret_type]);
         import_sec.import(module, symbol, EntityType::Function(sig_idx));
         raw_wasm_imports.insert((ns.clone(), def_name.clone()), next_import_idx);
+        imported_fn_names.push((next_import_idx, format!("{module}#{symbol}")));
         next_import_idx += 1;
       }
     }
@@ -887,11 +868,101 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     module.section(&data_sec);
   }
 
-  // Name the list-bounds trap helper so Wasmtime backtraces report `&list:nth: index out of bounds`
-  // even when stdio is not imported.
+  // Emit a complete WebAssembly `name` custom section for every imported, runtime,
+  // user, trait-impl, closure, codec, and Component adapter function in strictly
+  // ascending function index order (keeping `FN_LIST_BOUNDS_TRAP` named
+  // `"&list:nth: index out of bounds"` for trap backtrace compatibility).
   {
+    const RT_FN_NAMES: [&str; RUNTIME_FN_COUNT as usize] = [
+      "$alloc",
+      "$free",
+      "$rc_dup",
+      "$rc_drop_children",
+      "$rc_drop",
+      "$rc_drop_reuse",
+      "$alloc_reuse",
+      "__perceus_live_allocs",
+      "__perceus_total_allocs",
+      "__perceus_reuse_hits",
+      "__perceus_heap_ptr",
+      "$str_from_rodata",
+      "$str_concat",
+      "$str_eq_borrow",
+      "$str_char_count",
+      "$list_prepare_append",
+      "$list_prepare_prepend",
+      "$map_prepare_insert",
+      "$map_prepare_overwrite",
+      "$map_remove_at",
+      "$set_remove_at",
+      "$str_char_to_byte",
+      "$f64_to_str",
+      "$pow_f64",
+      "$wasi_write_all",
+      "$any_eq_borrow",
+      "$dispatch_eq_borrow",
+      "$dispatch_hash_borrow",
+      "$sin_f64",
+      "$cos_f64",
+      "&list:nth: index out of bounds",
+      "$hashed_coll_bytes",
+      "$hashed_coll_init_trailer",
+      "$hashed_coll_trailer",
+    ];
+    debug_assert_eq!(RT_FN_NAMES[FN_LIST_BOUNDS_TRAP as usize], "&list:nth: index out of bounds");
+
+    let mut all_fn_names: BTreeMap<u32, String> = BTreeMap::new();
+    for (idx, name) in imported_fn_names {
+      all_fn_names.insert(idx, name);
+    }
+    for (slot, &rt_name) in RT_FN_NAMES.iter().enumerate() {
+      all_fn_names.insert(import_offset + (slot as u32), rt_name.to_owned());
+    }
+    for (offset, (ns, def_name, _)) in fn_entries.iter().enumerate() {
+      all_fn_names.insert(user_fn_base + (offset as u32), format!("{ns}/{def_name}"));
+    }
+    for (offset, impl_entry) in registry.impl_method_fns.iter().enumerate() {
+      all_fn_names.insert(impl_fn_base + (offset as u32), impl_entry.owner.clone());
+    }
+    for (offset, lambda_entry) in registry.lambdas.iter().enumerate() {
+      let base_owner = lambda_entry.owner.split("::<lambda_").next().unwrap_or(&lambda_entry.owner);
+      all_fn_names.insert(lambda_func_base + (offset as u32), format!("{base_owner}$closure_{offset}"));
+    }
+    for (offset, wrapper) in registry.global_fn_wrappers.iter().enumerate() {
+      all_fn_names.insert(
+        wrapper_func_base + (offset as u32),
+        format!("{}/{}$fn_wrapper_{offset}", wrapper.target_ns, wrapper.target_def),
+      );
+    }
+    for (offset, tramp) in registry.dyn_trampolines.iter().enumerate() {
+      all_fn_names.insert(
+        trampoline_func_base + (offset as u32),
+        format!("{}::{}$dyn_vtable_{offset}", tramp.trait_key, tramp.method_name),
+      );
+    }
+    if let Some((init_idx, drop_idx)) = global_ref_fns_info {
+      all_fn_names.insert(init_idx, "__perceus_init_globals".to_owned());
+      all_fn_names.insert(drop_idx, "__perceus_drop_globals".to_owned());
+    }
+    for (idx, name) in &codec_plan.function_names {
+      all_fn_names.insert(*idx, name.clone());
+    }
+    for (idx, name) in &comp_plan.function_names {
+      all_fn_names.insert(*idx, name.clone());
+    }
+    if let Some((start_func_idx, _, _)) = wasi_start_info {
+      all_fn_names.insert(start_func_idx, "_start".to_owned());
+    }
+    debug_assert_eq!(
+      all_fn_names.len() as u32,
+      import_offset + func_sec.len(),
+      "every emitted WebAssembly function must have an entry in NameSection"
+    );
+
     let mut fn_names = wasm_encoder::NameMap::new();
-    fn_names.append(import_offset + FN_LIST_BOUNDS_TRAP, "&list:nth: index out of bounds");
+    for (idx, name) in &all_fn_names {
+      fn_names.append(*idx, name);
+    }
     let mut names = wasm_encoder::NameSection::new();
     names.functions(&fn_names);
     module.section(&names);

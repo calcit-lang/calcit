@@ -1026,7 +1026,7 @@ pub fn try_call_blocking(
   decode_buffer_response(status, output, lib_name, &symbol).map(Some)
 }
 
-fn decode_buffer_response(status: i32, output: Vec<u8>, lib_name: &str, symbol: &str) -> Result<Edn, String> {
+pub fn decode_buffer_response(status: i32, output: Vec<u8>, lib_name: &str, symbol: &str) -> Result<Edn, String> {
   if status == 0 {
     let source = std::str::from_utf8(&output)
       .map_err(|error| format!("FFI buffer method `{symbol}` in `{lib_name}` returned non-UTF-8 EDN: {error}"))?;
@@ -1041,7 +1041,11 @@ fn decode_buffer_response(status: i32, output: Vec<u8>, lib_name: &str, symbol: 
   }
 }
 
-unsafe fn copy_and_free_buffer(buffer: FfiBuffer, free: FfiBufferFree, lib_name: &str, symbol: &str) -> Result<Vec<u8>, String> {
+/// Copy a returned `FfiBuffer` into host-owned memory and release the module buffer via `free`.
+///
+/// # Safety
+/// `buffer` must have been produced by the same dynamic library that owns `free`.
+pub unsafe fn copy_and_free_buffer(buffer: FfiBuffer, free: FfiBufferFree, lib_name: &str, symbol: &str) -> Result<Vec<u8>, String> {
   if buffer.len > buffer.cap {
     return Err(format!(
       "FFI buffer `{symbol}` in `{lib_name}` returned len {} larger than capacity {}",

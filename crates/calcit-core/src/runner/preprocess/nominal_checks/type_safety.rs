@@ -8,11 +8,16 @@ pub(in super::super) fn reject_opaque_component_handle_construction(
 ) -> Result<(), CalcitErr> {
   let opaque_handle_kind = |value: &Calcit| -> Option<String> {
     match value {
-      Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "ReadableByteStream" => {
-        Some("ReadableByteStream".to_owned())
+      Calcit::Import(CalcitImport { ns, def, .. })
+        if ns.as_ref() == calcit::CORE_NS && matches!(def.as_ref(), "ReadableByteStream" | "HttpStreamWriter") =>
+      {
+        Some(def.to_string())
       }
       Calcit::StructDef(struct_def) if struct_def.definition_ref.as_deref() == Some("calcit.core/ReadableByteStream") => {
         Some("ReadableByteStream".to_owned())
+      }
+      Calcit::StructDef(struct_def) if struct_def.definition_ref.as_deref() == Some("calcit.core/HttpStreamWriter") => {
+        Some("HttpStreamWriter".to_owned())
       }
       Calcit::Import(CalcitImport { ns, def, .. }) => {
         let ffi = crate::program::lookup_def_ffi(ns, def)?;
@@ -54,6 +59,9 @@ pub(in super::super) fn reject_opaque_component_handle_construction(
   };
   let msg = if name == "ReadableByteStream" {
     "ReadableByteStream is an opaque Component host handle and cannot be constructed as an ordinary Calcit Struct".to_owned()
+  } else if name == "HttpStreamWriter" {
+    "HttpStreamWriter is an opaque HTTP streaming response writer token and cannot be constructed as an ordinary Calcit Struct"
+      .to_owned()
   } else {
     format!(
       "`{name}` is an opaque WIT resource handle and cannot be constructed as an ordinary Calcit Struct; obtain it from a `defwasm-import` constructor or function"

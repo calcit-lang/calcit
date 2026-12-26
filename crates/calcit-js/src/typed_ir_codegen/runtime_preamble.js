@@ -100,6 +100,9 @@ const $coreStringDestructDef = $regEnumDef(Object.freeze({ __kind: "enum-def", n
 const $coreJsonValueDef = $regEnumDef(Object.freeze({ __kind: "enum-def", name: "calcit.core/JsonValue", shortName: "JsonValue", hasOwner: true, variants: [["array", ["(List JsonValue)"]], ["bool", ["Bool"]], ["null", []], ["number", ["Number"]], ["object", ["(Map String JsonValue)"]], ["string", ["String"]]], cmpKey: ["calcit.core/JsonValue", "JsonValue", [], [], [["array", []], ["bool", [[1, "Bool"]]], ["null", []], ["number", [[1, "Number"]]], ["object", []], ["string", [[1, "String"]]]], []] }));
 const $coreEdnValueDef = $regEnumDef(Object.freeze({ __kind: "enum-def", name: "calcit.core/EdnValue", shortName: "EdnValue", hasOwner: true, variants: [["bool", ["Bool"]], ["list", ["(List EdnValue)"]], ["map", ["(Map EdnValue EdnValue)"]], ["nil", []], ["number", ["Number"]], ["set", ["(Set EdnValue)"]], ["string", ["String"]], ["symbol", ["String"]], ["tag", ["String"]]], cmpKey: ["calcit.core/EdnValue", "EdnValue", [], [], [["bool", [[1, "Bool"]]], ["list", []], ["map", []], ["nil", []], ["number", [[1, "Number"]]], ["set", []], ["string", [[1, "String"]]], ["symbol", [[1, "String"]]], ["tag", [[1, "String"]]]], []] }));
 const $coreFsPathDef = $regStructDef(Object.freeze({ __kind: "struct-def", name: "calcit.core/FsPath", shortName: "FsPath", hasOwner: true, fields: ["value"], cmpKey: ["calcit.core/FsPath", "FsPath", ["value"], [[1, "String"]], [], [], [], []] }));
+const $coreHttpStreamWriterDef = $regStructDef(Object.freeze({ __kind: "struct-def", name: "calcit.core/HttpStreamWriter", shortName: "HttpStreamWriter", hasOwner: true, fields: ["_id"], cmpKey: ["calcit.core/HttpStreamWriter", "HttpStreamWriter", ["_id"], [[1, "Int64"]], [], [], [], []] }));
+const $coreHttpResponseDef = $regStructDef(Object.freeze({ __kind: "struct-def", name: "calcit.core/HttpResponse", shortName: "HttpResponse", hasOwner: true, fields: ["body", "headers", "status"], cmpKey: ["calcit.core/HttpResponse", "HttpResponse", ["body", "headers", "status"], [[1, "calcit.core/HttpBody"], [5, [1, "calcit.core/HttpHeader"]], [1, "Number"]], [], [], [], []] }));
+const $coreHttpBodyDef = $regEnumDef(Object.freeze({ __kind: "enum-def", name: "calcit.core/HttpBody", shortName: "HttpBody", hasOwner: true, variants: [["bytes", ["Buffer"]], ["empty", []], ["text", ["String"]]], cmpKey: ["calcit.core/HttpBody", "HttpBody", [], [], [["bytes", [[1, "Buffer"]]], ["empty", []], ["text", [[1, "String"]]]], []] }));
 const $coreMapEntryDef = $regStructDef(Object.freeze({ __kind: "struct-def", name: "calcit.core/MapEntry", shortName: "MapEntry", hasOwner: true, fields: ["key", "value"], cmpKey: ["calcit.core/MapEntry", "MapEntry", ["key", "value"], [[4, "K"], [4, "V"]], ["K", "V"], [], [], []] }));
 const $coreJsStringDef = $regStructDef(Object.freeze({ __kind: "struct-def", name: "calcit.core/JsString", shortName: "JsString", hasOwner: true, fields: ["value"], cmpKey: ["calcit.core/JsString", "JsString", ["value"], [[1, "String"]], [], [], [], []] }));
 const $coreJsCallableDef = $regStructDef(Object.freeze({ __kind: "struct-def", name: "calcit.core/JsCallable", shortName: "JsCallable", hasOwner: true, fields: [], cmpKey: ["calcit.core/JsCallable", "JsCallable", [], [], [], [], [], []] }));
@@ -6113,6 +6116,106 @@ function $fsExists(path) {
     return exists;
   }
   return localStorage.getItem(path) !== null;
+}
+
+const $httpStreamState = { nextId: 0, committed: false, activeWriterId: 0, chunks: [], textOnly: true };
+const $FORBIDDEN_STREAM_HEADERS = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "trailer"]);
+
+function $isValidStreamHeaderName(name) {
+  return typeof name === "string" && name.length > 0 && /^[0-9A-Za-z!#$%&'*+\-.^_`|~]+$/.test(name);
+}
+
+function $isValidStreamHeaderValue(val) {
+  if (typeof val !== "string") return false;
+  for (let i = 0; i < val.length; i++) {
+    const c = val.charCodeAt(i);
+    if (c !== 9 && (c < 0x20 || c >= 0x7f)) return false;
+  }
+  return true;
+}
+
+function $httpStreamResponse(writerDef, respDef, bodyDef, status, headers, callback) {
+  if ($httpStreamState.committed) return $err("response stream already committed");
+  if (typeof status !== "number" || !Number.isFinite(status) || Math.floor(status) !== status || status < 200 || status > 599) {
+    return $err("invalid HTTP status code: expected integer in 200..599");
+  }
+  const hdrItems = Array.isArray(headers) ? headers : (typeof $toArray === "function" ? $toArray(headers) : Array.from(headers ?? []));
+  for (const h of hdrItems) {
+    const name = h?.name;
+    const val = h?.value;
+    if (typeof name !== "string" || typeof val !== "string") return $err("invalid HTTP response header entry");
+    if (name.toLowerCase() === "content-length") return $err("streaming HTTP response cannot specify Content-Length header");
+    if (!$isValidStreamHeaderName(name) || !$isValidStreamHeaderValue(val) || $FORBIDDEN_STREAM_HEADERS.has(name.toLowerCase())) {
+      return $err("invalid or forbidden HTTP response header");
+    }
+  }
+  const id = ++$httpStreamState.nextId;
+  $httpStreamState.committed = true;
+  $httpStreamState.activeWriterId = id;
+  $httpStreamState.chunks = [];
+  $httpStreamState.textOnly = true;
+  let cbRes;
+  let chunks;
+  let textOnly;
+  try {
+    const writer = $withStructDef({ __struct: writerDef.name, _id: id }, writerDef);
+    cbRes = callback(writer);
+  } finally {
+    chunks = $httpStreamState.chunks;
+    textOnly = $httpStreamState.textOnly;
+    $httpStreamState.activeWriterId = 0;
+    $httpStreamState.committed = false;
+    $httpStreamState.chunks = [];
+    $httpStreamState.textOnly = true;
+  }
+  if (cbRes && cbRes.__enum && cbRes.tag === "err") {
+    return $err(cbRes.fields?.[0] ?? "stream callback failed");
+  }
+  let totalLen = 0;
+  for (const c of chunks) totalLen += c.byteLength;
+  let body;
+  if (totalLen === 0) {
+    body = { __enum: bodyDef.name, tag: "empty", fields: [] };
+  } else {
+    const out = new Uint8Array(totalLen);
+    let off = 0;
+    for (const c of chunks) {
+      out.set(c, off);
+      off += c.byteLength;
+    }
+    if (textOnly) {
+      body = { __enum: bodyDef.name, tag: "text", fields: [new TextDecoder("utf-8", { fatal: true }).decode(out)] };
+    } else {
+      body = { __enum: bodyDef.name, tag: "bytes", fields: [out] };
+    }
+  }
+  const resp = $withStructDef({ __struct: respDef.name, status, headers, body }, respDef);
+  return $ok(resp);
+}
+
+function $httpStreamResponseCore(status, headers, callback) {
+  return $httpStreamResponse($coreHttpStreamWriterDef, $coreHttpResponseDef, $coreHttpBodyDef, status, headers, callback);
+}
+
+function $httpStreamWrite(writer, chunk) {
+  if (typeof chunk !== "string") throw new TypeError("http-stream-write! expected String");
+  if (!writer || writer._id !== $httpStreamState.activeWriterId || $httpStreamState.activeWriterId === 0) {
+    return $err("stream write failed: writer is closed or inactive");
+  }
+  $httpStreamState.chunks.push(new TextEncoder().encode(chunk));
+  return $ok(undefined);
+}
+
+function $httpStreamWriteBytes(writer, chunk) {
+  const bytes = $assertBuffer(chunk, "http-stream-write-bytes!");
+  if (!writer || writer._id !== $httpStreamState.activeWriterId || $httpStreamState.activeWriterId === 0) {
+    return $err("stream write failed: writer is closed or inactive");
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  $httpStreamState.textOnly = false;
+  $httpStreamState.chunks.push(copy);
+  return $ok(undefined);
 }
 
 function $fsCreateDirAll(path, hostError) {

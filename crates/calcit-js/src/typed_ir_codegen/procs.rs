@@ -284,6 +284,9 @@ pub(super) fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::
     "quit!" => ("$quit", EXACT_1),
     "monotonic-time-ms" => ("$monotonicTimeMs", EXACT_0),
     "unix-time-ms" => ("$unixTimeMs", EXACT_0),
+    "http-stream-response!" => ("$httpStreamResponseCore", EXACT_3),
+    "http-stream-write!" => ("$httpStreamWrite", EXACT_2),
+    "http-stream-write-bytes!" => ("$httpStreamWriteBytes", EXACT_2),
     "to-lispy-string" => ("$toLispyString", ANY),
     _ => return None,
   })
@@ -315,6 +318,7 @@ pub(super) fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> Stri
     "JsCallable" => "$coreJsCallableDef".to_owned(),
     "JsValue" => "$coreJsValueDef".to_owned(),
     "FsPath" => "$coreFsPathDef".to_owned(),
+    "HttpStreamWriter" => "$coreHttpStreamWriterDef".to_owned(),
     "MapEntry" => "$coreMapEntryDef".to_owned(),
     "'" => "((...$xs) => $xs)".to_owned(),
     "format-cirru" => "$formatCirru".to_owned(),
@@ -1355,6 +1359,20 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     },
     NativeReadStdinText => check_binary(proc, &emitted, ctx, |res_def, host_err| {
       format!("({res_def}, $readStdinText({host_err}))")
+    }),
+    NativeHttpStreamResponse => {
+      if emitted.len() != 6 {
+        ctx.push_error(format!("proc `{proc}` expects 6 arguments, got {}", emitted.len()));
+        return "undefined".to_owned();
+      }
+      format!(
+        "$httpStreamResponse({}, {}, {}, {}, {}, {})",
+        emitted[0], emitted[1], emitted[2], emitted[3], emitted[4], emitted[5]
+      )
+    }
+    NativeHttpStreamWrite => check_binary(proc, &emitted, ctx, |writer, chunk| format!("$httpStreamWrite({writer}, {chunk})")),
+    NativeHttpStreamWriteBytes => check_binary(proc, &emitted, ctx, |writer, chunk| {
+      format!("$httpStreamWriteBytes({writer}, {chunk})")
     }),
 
     other => {

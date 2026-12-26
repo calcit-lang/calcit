@@ -3,7 +3,7 @@ package calcit:http@0.1.0;
 interface upstream {
   record header { name: string, value: list<u8> }
   record response { body: list<u8>, headers: list<header>, status: u16 }
-  variant method { get, post }
+  variant method { get, post, put, delete, patch, head, options }
   variant failure {
     capability-denied, deadline, invalid-limit, invalid-target,
     request-too-large, response-too-large, transport(string)

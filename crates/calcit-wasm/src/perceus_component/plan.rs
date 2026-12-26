@@ -454,6 +454,7 @@ pub(crate) fn prepare_component_for_program(
     || plan.uses_preview1_fs_write
     || plan.uses_wait
     || plan.uses_preview1_poll
+    || plan.uses_http_response_stream
   {
     let res_unit = Arc::new(CalcitTypeAnnotation::TypeRef(
       Arc::from("calcit.core/Result"),
@@ -520,6 +521,17 @@ pub(crate) fn prepare_component_for_program(
         Arc::new(vec![Arc::new(CalcitTypeAnnotation::Unit), sce_ty]),
       ));
       plan.res_unit_stream_err_layout = ensure_enum_layout(registry, None, res_stream.as_ref());
+    }
+    if plan.uses_http_response_stream {
+      let _ = registry.intern_string(super::HTTP_STREAM_ALREADY_COMMITTED_MSG);
+      let _ = registry.intern_string(super::HTTP_STREAM_BAD_STATUS_MSG);
+      let _ = registry.intern_string(super::HTTP_STREAM_CONTENT_LENGTH_MSG);
+      let _ = registry.intern_string(super::HTTP_STREAM_BAD_HEADER_MSG);
+      let _ = registry.intern_string(super::HTTP_STREAM_OPEN_FAIL_MSG);
+      let _ = registry.intern_string(super::HTTP_STREAM_INACTIVE_WRITER_MSG);
+      let _ = registry.intern_string(super::HTTP_STREAM_WRITE_FAIL_MSG);
+      let writer_ty = tref("calcit.core/HttpStreamWriter");
+      plan.http_stream_writer_layout = ensure_struct_layout(registry, None, writer_ty.as_ref());
     }
   }
 
@@ -1181,6 +1193,32 @@ fn scan_expr_wasi_usage(
           }
           "consume-readable-byte-stream" => {
             validate_consume_stream_call_static(owner, args, options, plan)?;
+          }
+          "http-stream-response!" | "http-stream-write!" | "http-stream-write-bytes!" => {
+            let fn_name = callee_def.as_ref();
+            let expected_arity = if fn_name == "http-stream-response!" { 3 } else { 2 };
+            if !(options.wasi && options.boundary == WasmBoundary::Component && options.world == WasiWorld::Http) {
+              if options.wasi && options.world == WasiWorld::Realtime {
+                return Err(PerceusCodegenError::new(
+                  owner,
+                  format!(
+                    "E_WASI_REALTIME: `{fn_name}` is not supported in `--world realtime` (`{}`)",
+                    crate::realtime_server::MODULE
+                  ),
+                ));
+              }
+              return Err(PerceusCodegenError::new(
+                owner,
+                format!("E_WASM_CAPABILITY: `{fn_name}` requires `calcit wasi --world http`"),
+              ));
+            }
+            if args.len() != expected_arity {
+              return Err(PerceusCodegenError::new(
+                owner,
+                format!("E_WASI_HTTP: `{fn_name}` expects {expected_arity} arguments, got {}", args.len()),
+              ));
+            }
+            plan.uses_http_response_stream = true;
           }
           _ => {}
         }

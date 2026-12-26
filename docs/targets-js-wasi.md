@@ -35,8 +35,8 @@ Calcit 以同一份 [Core Language（静态核心）](core-language.md) 驱动�
 | **类型与数据** | `Struct`/`Enum`/`Union`/`Tuple`、`Option`/`Result`、`List`/`Map`/`Set`、`Buffer` | 完整核心类型 + `edn:parse` / `json:parse` / `try-decode-map-as` / `Any` | 闭合单态核心类型 + `JsonValue` / `EdnValue` / 闭合 EDN 编解码 |
 | **状态模型** | 不可变持久化数据 | 顶层 `defref`（宿主 GC 托管，允许具体 `Ref<T>` 持有闭包/`Any`/`(Dyn Trait)`）+ 显式 `dispatch!` 驱动渲染与热重载 | 无环 `RefSafe` 顶层/局部状态（`E_SCHEMA_DEF_MISMATCH`）或单次请求隔离；HTTP / Realtime 宿主管理实例复用与快照 |
 | **宿主互操作** | 禁止直接裸调宿主 | `:js-ffi` + `defexternal` + `js-cast` / `try-js-cast` + `try-js` + `JsNullish` + `:ffi :js` | `defwasm-import` / `defwasm-export`、`--world http` / `--world realtime` + `wss.wasi` |
-| **异步与流** | 纯同步状态转移 | `fn-type Async` + `js-await` / `js-for-await` 对接 JS `Promise` | Component async adapter + `ReadableByteStream` 流式分块处理 |
-| **典型场景** | 共享协议、校验与纯算法 | Respo Web 页面、实时协同前端、Node 工具链 | `wasmtime serve` 微型 API、零 Rust 实时状态组件（`wss.wasi`）、沙箱工具命令 |
+| **异步与流** | 纯同步状态转移 + `HttpStreamWriter` 流式契约 | `fn-type Async` + `js-await` / `js-for-await` 对接 JS `Promise` | Component async adapter + `ReadableByteStream` 入站流 + `http-stream-response!` 增量出站流（SSE） |
+| **典型场景** | 共享协议、校验与纯算法 | Respo Web 页面、实时协同前端、Node 工具链 | `wasmtime serve` / Spin / Linux `k3s` SpinKube / wasmCloud 微型 API、零 Rust 实时状态组件（`wss.wasi`）、沙箱工具命令 |
 
 ## 2. 共享静态契约层（两端直接共用）
 
@@ -148,10 +148,10 @@ Perceus RC 是 `calcit wasm` 与 `calcit wasi` 的唯一后端（已完成核心
 
 ### 4.1 WASI HTTP 微型服务入口（`--world http`）
 
-配置 `:http` 入口指向签名为 `Fn HttpRequest (-> (Result HttpResponse String))` 的处理函数，并可通过 `defwasm-import` 调用受控上游或 KV/SQL 接口：
+配置 `:http` 入口指向签名为 `Fn HttpRequest (-> (Result HttpResponse String))` 的处理函数，产出的标准 `wasi:http/incoming-handler@0.2.x` 组件可直接部署至 `wasmtime serve`、`spin up`、Linux `k3s` SpinKube 与 wasmCloud（内置完整 WebAssembly `name` 自定义段，trap 时输出可读的 `<ns>/<def>` 调用栈），并支持通过 `http-stream-response!` / `http-stream-write!` / `http-stream-write-bytes!` 实时推送 SSE 流或通过 `defwasm-import` 调用完整 REST 方法的受控上游与 KV/SQL 接口：
 
 ```cirru.no-check
-defenum UpstreamMethod (:get) (:post)
+defenum UpstreamMethod (:get) (:post) (:put) (:delete) (:patch) (:head) (:options)
 
 defstruct UpstreamHeader (:name String) (:value Buffer)
 
@@ -266,7 +266,7 @@ calcit calcit.cirru wasi -o out/program.wasm
 wasmtime run -S p3 -W component-model-more-async-builtins=y -W component-model-async-stackful=y out/program.wasm
 ```
 
-在 Native 解释器中，`calcit` 主程序不内置 `wasmtime` 依赖；未挂载外部宿主插件时调用 `defwasm-import` 会清晰报错 `E_WASM_IMPORT_UNBOUND`，如需在 Native 侧直接调用便携 WIT Component 可按需引入 `calcit-lang/calcit_wasmtime`（`wasmtime.core/call-component`）。
+在 Native 解释器（`calcit`、`calcit test`、`calcit eval`）中，`calcit` 主二进制保持**零 `wasmtime` / `cranelift` 编译期依赖**：运行时会自动扫描当前项目、`--dep` 模块目录、`.calcit/modules/*` 及已加载命名空间所属 `~/.config/calcit/modules/*/deps.cirru` 中的 `:wasi-components` 映射（如指定 `:sha256` 则对每个 `.wasm` 组件执行一次性摘要校验），并按 `CALCIT_WASM_HOST_DYLIB` → `<project_or_dep>/dylibs/` → `~/.config/calcit/modules/calcit_wasmtime/dylibs/` → `~/.local/lib/` 自动发现并通过 C-ABI buffer v1 动态加载 `libcalcit_wasmtime.{dylib,so,dll}`，使包含 `defwasm-import` 的模块可直接执行 `calcit test`；若本机未安装该动态库则不在启动时崩溃，仅在实际调用 `defwasm-import` 时报告清晰的 `E_WASM_IMPORT_UNBOUND`。
 
 ### 4.5 零 Rust WASI Realtime 状态组件（`--world realtime`）
 

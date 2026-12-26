@@ -46,6 +46,12 @@ pub fn clear_wasm_import_host_bridge() -> Option<WasmImportHostBridge> {
   guard.take()
 }
 
+/// Return `true` when a Native `WasmImportHostBridge` is currently registered.
+pub fn has_wasm_import_host_bridge() -> bool {
+  let guard = bridge_slot().read().expect("read wasm import host bridge");
+  guard.is_some()
+}
+
 /// RAII guard that installs a `WasmImportHostBridge` for the current scope and
 /// restores the previous bridge when dropped.
 pub struct WasmImportHostBridgeGuard {

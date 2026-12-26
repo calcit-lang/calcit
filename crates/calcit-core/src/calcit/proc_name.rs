@@ -163,6 +163,12 @@ pub enum CalcitProc {
   NativeFsRemoveFile,
   #[strum(serialize = "&fs-rename")]
   NativeFsRename,
+  #[strum(serialize = "&http-stream-response!")]
+  NativeHttpStreamResponse,
+  #[strum(serialize = "&http-stream-write!")]
+  NativeHttpStreamWrite,
+  #[strum(serialize = "&http-stream-write-bytes!")]
+  NativeHttpStreamWriteBytes,
   #[strum(serialize = "list?")]
   ListQuestion,
   #[strum(serialize = "tag?")]

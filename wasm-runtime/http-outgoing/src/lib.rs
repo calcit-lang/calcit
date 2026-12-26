@@ -488,6 +488,11 @@ mod component {
     let method = match verb {
       Method::Get => HttpMethod::Get,
       Method::Post => HttpMethod::Post,
+      Method::Put => HttpMethod::Put,
+      Method::Delete => HttpMethod::Delete,
+      Method::Patch => HttpMethod::Patch,
+      Method::Head => HttpMethod::Head,
+      Method::Options => HttpMethod::Options,
     };
     let header_pairs: Vec<(String, Vec<u8>)> = headers.into_iter().map(|h| (h.name, h.value)).collect();
     let request = upstream.request_with_headers(&method, &path, &header_pairs)?;

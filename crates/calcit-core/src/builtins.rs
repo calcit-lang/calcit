@@ -434,6 +434,9 @@ fn handle_proc_internal(name: CalcitProc, args: &[Calcit], call_stack: &CallStac
     NativeFsCreateDirAll => effects::fs_create_dir_all(args),
     NativeFsRemoveFile => effects::fs_remove_file(args),
     NativeFsRename => effects::fs_rename(args),
+    NativeHttpStreamResponse => effects::http_stream_response(args, call_stack),
+    NativeHttpStreamWrite => effects::http_stream_write(args),
+    NativeHttpStreamWriteBytes => effects::http_stream_write_bytes(args),
     // external data format
     ParseCirru => meta::parse_cirru(args),
     NativeTryParseCirru => meta::try_parse_cirru(args),

@@ -108,9 +108,14 @@ pub(crate) fn proc_policy(proc: CalcitProc) -> Option<CapabilityPolicy> {
     WriteFile | NativeFsWriteText | NativeFsWriteBytes | NativeFsCreateDirAll | NativeFsRemoveFile | NativeFsRename => {
       Some(CapabilityPolicy::Forbidden(MacroCapability::FsWrite))
     }
-    NativeWaitMs | NativeReadStdinText | NativeReadStdinLine | NativeSecureRandomBytes | Quit => {
-      Some(CapabilityPolicy::Forbidden(MacroCapability::Process))
-    }
+    NativeWaitMs
+    | NativeReadStdinText
+    | NativeReadStdinLine
+    | NativeSecureRandomBytes
+    | NativeHttpStreamResponse
+    | NativeHttpStreamWrite
+    | NativeHttpStreamWriteBytes
+    | Quit => Some(CapabilityPolicy::Forbidden(MacroCapability::Process)),
     _ => None,
   }
 }

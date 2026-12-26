@@ -110,7 +110,10 @@ impl CalcitProc {
       | NativeFsWriteBytes
       | NativeFsCreateDirAll
       | NativeFsRemoveFile
-      | NativeFsRename => Result(HOST_RESULT),
+      | NativeFsRename
+      | NativeHttpStreamResponse
+      | NativeHttpStreamWrite
+      | NativeHttpStreamWriteBytes => Result(HOST_RESULT),
       ReadFile | ReadDir | WriteFile => Raises(HOST_IO),
 
       // predicates

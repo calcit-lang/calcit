@@ -657,7 +657,13 @@ pub(crate) fn run_cli() -> Result<(), String> {
   let _native_typed_ir = (cli_args.strict_typed_ir || calcit::typed_ir_eval::native_typed_ir_mode_enabled())
     .then(calcit::typed_ir_eval::NativeTypedIrGuard::enabled);
   #[cfg(not(target_arch = "wasm32"))]
-  let _wasm_host_bridge_guard = injection::install_wasi_component_host_bridge_for_snapshot(&cli_args.input);
+  let _wasm_host_bridge_guard = {
+    let eval_dep_roots: Vec<std::path::PathBuf> = match &cli_args.subcommand {
+      Some(CalcitCommand::Eval(eval_cmd)) => eval_cmd.dep.iter().map(std::path::PathBuf::from).collect(),
+      _ => Vec::new(),
+    };
+    injection::install_wasi_component_host_bridge_for_program(&cli_args.input, &eval_dep_roots, Some(&loaded.snapshot))
+  };
 
   let task = run_loaded_task(
     &cli_args,

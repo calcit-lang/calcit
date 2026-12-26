@@ -254,10 +254,20 @@ fn validate_perceus_http_upstream_import(owner: &str, adapter: &CabiImportAdapte
   {
     return Err(err());
   }
-  let method_ok = method_variants
+  let is_legacy_two_method = method_variants
     .iter()
     .map(|(t, p)| (t.ref_str(), p.as_slice()))
     .eq([("get", &[][..]), ("post", &[][..])]);
+  let is_full_rest_method = method_variants.iter().map(|(t, p)| (t.ref_str(), p.as_slice())).eq([
+    ("get", &[][..]),
+    ("post", &[][..]),
+    ("put", &[][..]),
+    ("delete", &[][..]),
+    ("patch", &[][..]),
+    ("head", &[][..]),
+    ("options", &[][..]),
+  ]);
+  let method_ok = is_legacy_two_method || is_full_rest_method;
   let failure_ok = fail_variants.iter().map(|(t, p)| (t.ref_str(), p.as_slice())).eq([
     ("capability-denied", &[][..]),
     ("deadline", &[][..]),

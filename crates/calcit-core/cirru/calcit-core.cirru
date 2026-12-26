@@ -2803,6 +2803,27 @@
           :code $ quote &runtime-implementation
           :schema $ quote $ Fn Impl Number (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
+        '&http-stream-response! $ %{} 'CodeEntry
+          :doc "|内部 HTTP 流式响应写出入口：在 --world http 由 Perceus WASI 直接编译为增量分块输出，在 Native/JS 使用内存缓冲模拟以便编写纯 Calcit :tests。"
+          :code $ quote &runtime-implementation
+          :schema $ quote $ Fn StructDef StructDef EnumDef Number (List HttpHeader)
+            Fn HttpStreamWriter
+              -> $ Result Unit String
+              :features :pass
+            -> $ Result HttpResponse String
+          :tags $ #{} :builtin :internal
+        '&http-stream-write! $ %{} 'CodeEntry
+          :doc "|内部 HTTP 流式响应 UTF-8 文本分块写出原语。"
+          :code $ quote &runtime-implementation
+          :schema $ quote $ Fn HttpStreamWriter String
+            -> $ Result Unit String
+          :tags $ #{} :builtin :internal
+        '&http-stream-write-bytes! $ %{} 'CodeEntry
+          :doc "|内部 HTTP 流式响应二进制 Buffer 分块写出原语。"
+          :code $ quote &runtime-implementation
+          :schema $ quote $ Fn HttpStreamWriter Buffer
+            -> $ Result Unit String
+          :tags $ #{} :builtin :internal
         '&impl:origin $ %{} 'CodeEntry
           :doc "|Internal primitive for reading the trait origin stored on an impl: `Option :some Trait`, or `Option :none` for an inherent impl."
           :code $ quote &runtime-implementation
@@ -6305,6 +6326,12 @@
               assert= 1 $ count $ :headers resp
               assert= (HttpBody :empty) (:body resp)
             :tags $ #{} :core :unit
+        'HttpStreamWriter $ %{} 'CodeEntry
+          :doc "|单次 HTTP 流式响应写出令牌。仅由 http-stream-response! 构造并传入其同步回调，配合 http-stream-write! 或 http-stream-write-bytes! 增量刷写响应分块（如 SSE text/event-stream）；回调结束后自动失效，不可直接构造。"
+          :code $ quote $ def HttpStreamWriter
+            defstruct HttpStreamWriter $ :_id Int64
+          :schema $ quote StructDef
+          :tags $ #{} :core :data
         'Iterable $ %{} 'CodeEntry
           :doc "|可遍历集合能力（关联类型 Item）。支持 .any?、.every? 与 .each；内建实现覆盖 List<T>（Item = T）、Set<T>（Item = T）与 Map<K, V>（Item = Tuple K V）。"
           :code $ quote $ deftrait Iterable (:types Item)
@@ -12681,6 +12708,74 @@
               assert= (wrap-hash p) (.hash p)
               assert= (wrap-hash o) (.hash o)
             :tags $ #{} :core :unit
+        'http-stream-response! $ %{} 'CodeEntry
+          :doc "|提交 HTTP 状态码与响应头并以流式分块模式（如 SSE text/event-stream）在同步回调中通过 HttpStreamWriter 增量刷写响应体。在 calcit wasi --world http 中先调用 response-outparam.set 提交头再逐块 flush 输出流；在 Native/JS 测试环境中将写出的分块累积为等价 HttpResponse 以便直接编写 :tests。"
+          :code $ quote $ defn http-stream-response! (status headers callback) (&http-stream-response! HttpStreamWriter HttpResponse HttpBody status headers callback)
+          :schema $ quote $ Fn Number (List HttpHeader)
+            Fn HttpStreamWriter
+              -> $ Result Unit String
+              :features :pass
+            -> $ Result HttpResponse String
+          :tags $ #{} :core
+          :tests $ []
+            %{} 'TestEntry (:name |streams-sse-text-and-binary-chunks-and-validates-headers)
+              :code $ quote $ let
+                  sse-headers $ []
+                    HttpHeader :name |content-type :value "|text/event-stream; charset=utf-8"
+                    HttpHeader :name |cache-control :value |no-cache
+                  sse-res $ http-stream-response! 200 sse-headers
+                    fn (w)
+                      fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                      match (http-stream-write! w "|event: ping\ndata: one\n\n")
+                        (:ok _) (http-stream-write! w "|event: ping\ndata: two\n\n")
+                        (:err e) (Result :err e)
+                  bin-res $ http-stream-response! 200
+                    [] $ HttpHeader :name |content-type :value |application/octet-stream
+                    fn (w)
+                      fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                      match
+                        http-stream-write-bytes! w $ &buffer 0xde 0xad
+                        (:ok _)
+                          http-stream-write-bytes! w $ &buffer 0xbe 0xef
+                        (:err e) (Result :err e)
+                  cl-err $ http-stream-response! 200
+                    [] $ HttpHeader :name |Content-Length :value |12
+                    fn (_w)
+                      fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                      Result :ok &unit
+                  nested-err $ http-stream-response! 200 ([])
+                    fn (_w)
+                      fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                      match
+                        http-stream-response! 200 ([])
+                          fn (_w2)
+                            fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                            Result :ok &unit
+                        (:ok _) (Result :err |unexpected-nested-ok)
+                        (:err msg) (Result :err msg)
+                assert=
+                  Result :ok $ HttpResponse :status 200 :headers sse-headers :body (HttpBody :text "|event: ping\ndata: one\n\nevent: ping\ndata: two\n\n")
+                  , sse-res
+                assert=
+                  Result :ok $ HttpResponse :status 200 :headers
+                    [] $ HttpHeader :name |content-type :value |application/octet-stream
+                    , :body $ HttpBody :bytes (&buffer 0xde 0xad 0xbe 0xef)
+                  , bin-res
+                assert= true $ .err? cl-err
+                assert= (Result :err "|response stream already committed") nested-err
+              :tags $ #{} :core :unit
+        'http-stream-write! $ %{} 'CodeEntry
+          :doc "|向当前活跃的 HttpStreamWriter 写入并刷写一段 UTF-8 文本（如 SSE 事件帧），返回 Result<Unit, String>。"
+          :code $ quote $ defn http-stream-write! (writer chunk) (&http-stream-write! writer chunk)
+          :schema $ quote $ Fn HttpStreamWriter String
+            -> $ Result Unit String
+          :tags $ #{} :core
+        'http-stream-write-bytes! $ %{} 'CodeEntry
+          :doc "|向当前活跃的 HttpStreamWriter 写入并刷写一段二进制 Buffer 分块，返回 Result<Unit, String>。"
+          :code $ quote $ defn http-stream-write-bytes! (writer chunk) (&http-stream-write-bytes! writer chunk)
+          :schema $ quote $ Fn HttpStreamWriter Buffer
+            -> $ Result Unit String
+          :tags $ #{} :core
         'identical? $ %{} 'CodeEntry
           :doc "|internal function for identity comparison\nSyntax: (identical? a b)\nParams: a (any), b (any)\nReturns: boolean\nReturns true if two values are identical (same reference), not just equal. Nil, booleans, numbers, strings and tags compare by value (NaN is not identical to itself); lists, maps, sets, structs, enum values (including Option) and refs compare by reference, so separately constructed equal values are not identical"
           :code $ quote &runtime-implementation

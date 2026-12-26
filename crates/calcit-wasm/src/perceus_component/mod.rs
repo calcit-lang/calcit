@@ -63,6 +63,14 @@ const HTTP_STATIC_BAD_REQUEST_MSG: &[u8] = b"invalid HTTP request";
 const HTTP_STATIC_BODY_TOO_LARGE_MSG: &[u8] = b"HTTP request body exceeds 4 MiB limit";
 const HTTP_STATIC_INTERNAL_ERROR_MSG: &[u8] = b"handler failed";
 
+const HTTP_STREAM_ALREADY_COMMITTED_MSG: &[u8] = b"response stream already committed";
+const HTTP_STREAM_BAD_STATUS_MSG: &[u8] = b"invalid HTTP status code: expected integer in 200..599";
+const HTTP_STREAM_CONTENT_LENGTH_MSG: &[u8] = b"streaming HTTP response cannot specify Content-Length header";
+const HTTP_STREAM_BAD_HEADER_MSG: &[u8] = b"invalid or forbidden HTTP response header";
+const HTTP_STREAM_OPEN_FAIL_MSG: &[u8] = b"failed to open outgoing HTTP response stream";
+const HTTP_STREAM_INACTIVE_WRITER_MSG: &[u8] = b"stream write failed: writer is closed or inactive";
+const HTTP_STREAM_WRITE_FAIL_MSG: &[u8] = b"stream write failed";
+
 const READ_STDIN_ERR_MSG: &[u8] = b"read-stdin-text failed: host read error, invalid UTF-8, or input exceeds 4 MiB";
 const FS_READ_ERR_MSG: &[u8] = b"FsPath .read-text failed: host read error, invalid UTF-8, denied path, or file exceeds 4 MiB";
 const FS_READ_BYTES_ERR_MSG: &[u8] = b"FsPath .read-bytes failed: host read error, denied path, or file exceeds 4 MiB";
@@ -208,9 +216,14 @@ pub(crate) struct ComponentModulePlan {
   // WASI HTTP 0.2.12 helper function indices & streaming state
   fn_http_write_all: Option<u32>,
   fn_http_send_plain: Option<u32>,
+  pub(crate) fn_http_stream_write_chunk: Option<u32>,
+  pub(crate) fn_http_stream_response: Option<u32>,
   fn_http_handle: Option<(u32, u32)>, // (handle_idx, entry_idx)
   pub(crate) is_http_streaming: bool,
+  pub(crate) uses_http_response_stream: bool,
   pub(crate) http_stream_globals: Option<HttpStreamGlobals>,
+  pub(crate) http_out_stream_globals: Option<HttpResponseStreamGlobals>,
+  pub(crate) function_names: Vec<(u32, String)>,
 
   // Pre-registered Perceus layouts for WASI / HTTP types
   opt_string_layout: Option<EnumLayout>,
@@ -228,6 +241,7 @@ pub(crate) struct ComponentModulePlan {
   http_body_layout: Option<EnumLayout>,
   res_http_response_layout: Option<EnumLayout>,
   readable_byte_stream_layout: Option<StructLayout>,
+  http_stream_writer_layout: Option<StructLayout>,
   stream_consume_error_layout: Option<EnumLayout>,
   res_unit_stream_err_layout: Option<EnumLayout>,
 }
@@ -238,6 +252,18 @@ pub(crate) struct HttpStreamGlobals {
   pub(crate) active: u32,
   pub(crate) in_stream: u32,
   pub(crate) in_body: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HttpResponseStreamGlobals {
+  pub(crate) resp_outparam: u32,
+  pub(crate) is_head_req: u32,
+  pub(crate) committed: u32,
+  pub(crate) next_writer_seq: u32,
+  pub(crate) active_writer_seq: u32,
+  pub(crate) active_out_stream: u32,
+  pub(crate) active_suppress_body: u32,
+  pub(crate) write_failed: u32,
 }
 
 impl ComponentModulePlan {
@@ -288,19 +314,44 @@ impl ComponentModulePlan {
     self.export_adapters.iter().any(|a| a.owner == owner && a.stream_consumer.is_some())
   }
 
-  pub(crate) fn assign_globals(&mut self, base_global: u32) {
-    if self.is_component && self.is_wasi && self.world == WasiWorld::Http && self.is_http_streaming {
-      self.http_stream_globals = Some(HttpStreamGlobals {
-        stream_obj: base_global,
-        active: base_global + 1,
-        in_stream: base_global + 2,
-        in_body: base_global + 3,
-      });
+  pub(crate) fn host_import_names(&self) -> impl Iterator<Item = (u32, String)> + '_ {
+    self
+      .host_imports
+      .iter()
+      .enumerate()
+      .map(|(i, spec)| (i as u32, format!("{}#{}", spec.module, spec.name)))
+  }
+
+  pub(crate) fn assign_globals(&mut self, mut base_global: u32) {
+    if self.is_component && self.is_wasi && self.world == WasiWorld::Http {
+      if self.is_http_streaming {
+        self.http_stream_globals = Some(HttpStreamGlobals {
+          stream_obj: base_global,
+          active: base_global + 1,
+          in_stream: base_global + 2,
+          in_body: base_global + 3,
+        });
+        base_global += 4;
+      }
+      if self.uses_http_response_stream {
+        self.http_out_stream_globals = Some(HttpResponseStreamGlobals {
+          resp_outparam: base_global,
+          is_head_req: base_global + 1,
+          committed: base_global + 2,
+          next_writer_seq: base_global + 3,
+          active_writer_seq: base_global + 4,
+          active_out_stream: base_global + 5,
+          active_suppress_body: base_global + 6,
+          write_failed: base_global + 7,
+        });
+      }
     }
   }
 
   pub(crate) fn extra_i32_globals_count(&self) -> u32 {
-    if self.http_stream_globals.is_some() { 4 } else { 0 }
+    let req_stream = if self.http_stream_globals.is_some() { 4 } else { 0 };
+    let resp_stream = if self.http_out_stream_globals.is_some() { 8 } else { 0 };
+    req_stream + resp_stream
   }
 }
 
@@ -329,59 +380,81 @@ impl ComponentModulePlan {
     fn_entries: &[(String, String, &PerceusFn)],
     options: &PerceusWasmOptions,
   ) -> Result<u32, PerceusCodegenError> {
-    let mut reg_fn = |params: Vec<ValType>, results: Vec<ValType>| -> u32 {
+    let mut fn_names_out: Vec<(u32, String)> = Vec::new();
+    let mut reg_fn = |name: String, params: Vec<ValType>, results: Vec<ValType>| -> u32 {
       let idx = next_idx;
       next_idx += 1;
       let sig = intern_wasm_sig(type_sec, sig_cache, params, results);
       func_sec.function(sig);
+      fn_names_out.push((idx, name));
       idx
     };
 
     if self.is_component || self.needs_utf8_validator {
-      self.fn_utf8_valid = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
+      self.fn_utf8_valid = Some(reg_fn("$utf8_valid".into(), vec![ValType::I32, ValType::I32], vec![ValType::I32]));
     }
     if !self.is_component {
       let uses_preview1_fs = self.uses_preview1_fs_read || self.uses_preview1_fs_write || self.uses_preview1_fs_read_dir;
       if self.uses_preview1_args || self.uses_preview1_env || uses_preview1_fs {
-        self.fn_cabi_free = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![]));
+        self.fn_cabi_free = Some(reg_fn("$cabi_free".into(), vec![ValType::I32, ValType::I32], vec![]));
         self.fn_cabi_realloc = Some(reg_fn(
+          "$cabi_realloc".into(),
           vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
           vec![ValType::I32],
         ));
       }
       if self.uses_preview1_args {
-        self.fn_cli_get_args = Some(reg_fn(vec![], vec![ValType::I32]));
+        self.fn_cli_get_args = Some(reg_fn("$preview1_get_args".into(), vec![], vec![ValType::I32]));
       }
       if self.uses_preview1_env {
-        self.fn_cli_get_env = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+        self.fn_cli_get_env = Some(reg_fn("$preview1_get_env".into(), vec![ValType::I32], vec![ValType::I32]));
       }
       if uses_preview1_fs {
-        self.fn_preview1_open_path = Some(reg_fn(vec![ValType::I32, ValType::I32, ValType::I64], vec![ValType::I32]));
+        self.fn_preview1_open_path = Some(reg_fn(
+          "$preview1_open_path".into(),
+          vec![ValType::I32, ValType::I32, ValType::I64],
+          vec![ValType::I32],
+        ));
       }
       if self.uses_preview1_fs_read {
-        self.fn_fs_read_text = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
-        self.fn_fs_read_bytes = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+        self.fn_fs_read_text = Some(reg_fn("$preview1_fs_read_text".into(), vec![ValType::I32], vec![ValType::I32]));
+        self.fn_fs_read_bytes = Some(reg_fn("$preview1_fs_read_bytes".into(), vec![ValType::I32], vec![ValType::I32]));
       }
       if self.uses_preview1_fs_write {
-        self.fn_fs_write_bytes = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
+        self.fn_fs_write_bytes = Some(reg_fn(
+          "$preview1_fs_write_bytes".into(),
+          vec![ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        ));
       }
       if self.uses_preview1_fs_read_dir {
         self.fn_fs_read_dir = Some(reg_fn(
+          "$preview1_fs_read_dir".into(),
           vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
           vec![ValType::I32],
         ));
       }
+      self.function_names.extend(fn_names_out);
       return Ok(next_idx);
     }
 
     // Component adapters share allocation and byte-copy helpers.
-    self.fn_cabi_free = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![]));
+    self.fn_cabi_free = Some(reg_fn("$cabi_free".into(), vec![ValType::I32, ValType::I32], vec![]));
     self.fn_cabi_realloc = Some(reg_fn(
+      "cabi_realloc".into(),
       vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
       vec![ValType::I32],
     ));
-    self.fn_str_from_cabi = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
-    self.fn_buf_from_cabi = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
+    self.fn_str_from_cabi = Some(reg_fn(
+      "$str_from_cabi".into(),
+      vec![ValType::I32, ValType::I32],
+      vec![ValType::I32],
+    ));
+    self.fn_buf_from_cabi = Some(reg_fn(
+      "$buf_from_cabi".into(),
+      vec![ValType::I32, ValType::I32],
+      vec![ValType::I32],
+    ));
 
     // Register recursive CABI memory drop helpers needed by `cabi_post_*` and indirect import params.
     let mut drop_order = Vec::new();
@@ -413,77 +486,107 @@ impl ComponentModulePlan {
       }
     }
     drop_order.sort();
-    for dt in drop_order {
-      let idx = reg_fn(vec![ValType::I32], vec![]);
+    for (di, dt) in drop_order.into_iter().enumerate() {
+      let idx = reg_fn(format!("$cabi_drop_mem_{di}"), vec![ValType::I32], vec![]);
       self.cabi_drop_fns.insert(dt, idx);
     }
 
     // Register WASI 0.3.1 CLI / FS helpers.
     if self.is_wasi && self.world == WasiWorld::Command {
       if self.uses_stdout {
-        self.fn_cli_write_stdout = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![]));
+        self.fn_cli_write_stdout = Some(reg_fn("$wasi_03_write_stdout".into(), vec![ValType::I32, ValType::I32], vec![]));
       }
       if self.uses_stderr {
-        self.fn_cli_write_stderr = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![]));
+        self.fn_cli_write_stderr = Some(reg_fn("$wasi_03_write_stderr".into(), vec![ValType::I32, ValType::I32], vec![]));
       }
       if self.uses_args {
-        self.fn_cli_get_args = Some(reg_fn(vec![], vec![ValType::I32]));
+        self.fn_cli_get_args = Some(reg_fn("$wasi_03_get_args".into(), vec![], vec![ValType::I32]));
       }
       if self.uses_env {
-        self.fn_cli_get_env = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+        self.fn_cli_get_env = Some(reg_fn("$wasi_03_get_env".into(), vec![ValType::I32], vec![ValType::I32]));
       }
       if self.uses_env_map {
-        self.fn_cli_env_map = Some(reg_fn(vec![], vec![ValType::I32]));
+        self.fn_cli_env_map = Some(reg_fn("$wasi_03_env_map".into(), vec![], vec![ValType::I32]));
       }
       if self.uses_random {
-        self.fn_wasi_random_bytes = Some(reg_fn(vec![ValType::F64, ValType::I32], vec![ValType::I32]));
+        self.fn_wasi_random_bytes = Some(reg_fn(
+          "$wasi_03_random_bytes".into(),
+          vec![ValType::F64, ValType::I32],
+          vec![ValType::I32],
+        ));
       }
       if self.uses_wait {
-        self.fn_wasi_wait = Some(reg_fn(vec![ValType::F64, ValType::I32], vec![ValType::I32]));
+        self.fn_wasi_wait = Some(reg_fn("$wasi_03_wait".into(), vec![ValType::F64, ValType::I32], vec![ValType::I32]));
       }
       if self.uses_stdin {
-        self.fn_cli_read_stdin = Some(reg_fn(vec![], vec![ValType::I32]));
+        self.fn_cli_read_stdin = Some(reg_fn("$wasi_03_read_stdin".into(), vec![], vec![ValType::I32]));
       }
       if self.uses_stdin_line {
-        self.fn_cli_read_stdin_line = Some(reg_fn(vec![], vec![ValType::I32]));
+        self.fn_cli_read_stdin_line = Some(reg_fn("$wasi_03_read_stdin_line".into(), vec![], vec![ValType::I32]));
       }
       if self.uses_any_wasi_03_fs() {
-        self.fn_fs_route_path = Some(reg_fn(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]));
-        self.fn_fs_select_preopen = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
+        self.fn_fs_route_path = Some(reg_fn(
+          "$wasi_03_fs_route_path".into(),
+          vec![ValType::I32, ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        ));
+        self.fn_fs_select_preopen = Some(reg_fn(
+          "$wasi_03_fs_select_preopen".into(),
+          vec![ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        ));
         if self.uses_fs_read || self.uses_fs_write || self.uses_fs_read_dir {
           self.fn_fs_open_at = Some(reg_fn(
+            "$wasi_03_fs_open_at".into(),
             vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
             vec![ValType::I32],
           ));
         }
         if self.uses_fs_read {
-          self.fn_fs_read_raw = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
-          self.fn_fs_read_text = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
-          self.fn_fs_read_bytes = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+          self.fn_fs_read_raw = Some(reg_fn(
+            "$wasi_03_fs_read_raw".into(),
+            vec![ValType::I32, ValType::I32],
+            vec![ValType::I32],
+          ));
+          self.fn_fs_read_text = Some(reg_fn("$wasi_03_fs_read_text".into(), vec![ValType::I32], vec![ValType::I32]));
+          self.fn_fs_read_bytes = Some(reg_fn("$wasi_03_fs_read_bytes".into(), vec![ValType::I32], vec![ValType::I32]));
         }
         if self.uses_fs_write {
-          self.fn_fs_write_bytes = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
+          self.fn_fs_write_bytes = Some(reg_fn(
+            "$wasi_03_fs_write_bytes".into(),
+            vec![ValType::I32, ValType::I32],
+            vec![ValType::I32],
+          ));
         }
         if self.uses_fs_read_dir {
           self.fn_fs_read_dir = Some(reg_fn(
+            "$wasi_03_fs_read_dir".into(),
             vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
             vec![ValType::I32],
           ));
         }
         if self.uses_fs_exists || self.uses_fs_create_dir_all {
-          self.fn_fs_stat_at = Some(reg_fn(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]));
+          self.fn_fs_stat_at = Some(reg_fn(
+            "$wasi_03_fs_stat_at".into(),
+            vec![ValType::I32, ValType::I32, ValType::I32],
+            vec![ValType::I32],
+          ));
         }
         if self.uses_fs_exists {
-          self.fn_fs_exists = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+          self.fn_fs_exists = Some(reg_fn("$wasi_03_fs_exists".into(), vec![ValType::I32], vec![ValType::I32]));
         }
         if self.uses_fs_create_dir_all {
-          self.fn_fs_create_dir_all = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+          self.fn_fs_create_dir_all = Some(reg_fn("$wasi_03_fs_create_dir_all".into(), vec![ValType::I32], vec![ValType::I32]));
         }
         if self.uses_fs_remove_file {
-          self.fn_fs_remove_file = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+          self.fn_fs_remove_file = Some(reg_fn("$wasi_03_fs_remove_file".into(), vec![ValType::I32], vec![ValType::I32]));
         }
         if self.uses_fs_rename {
-          self.fn_fs_rename = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
+          self.fn_fs_rename = Some(reg_fn(
+            "$wasi_03_fs_rename".into(),
+            vec![ValType::I32, ValType::I32],
+            vec![ValType::I32],
+          ));
         }
       }
 
@@ -514,9 +617,9 @@ impl ComponentModulePlan {
         .is_some_and(|(_, _, pf)| classify_ownership(pf.return_ty.as_ref()).is_heap_managed());
       let is_async = self.uses_async_wasi_cli();
       let run_idx = if is_async {
-        reg_fn(vec![], vec![])
+        reg_fn("[async-lift-stackful]wasi:cli/run@0.3.1#run".into(), vec![], vec![])
       } else {
-        reg_fn(vec![], vec![ValType::I32])
+        reg_fn("wasi:cli/run@0.3.1#run".into(), vec![], vec![ValType::I32])
       };
       self.fn_wasi_cli_run = Some((run_idx, info.func_idx, entry_ret_is_heap, is_async));
     }
@@ -524,27 +627,45 @@ impl ComponentModulePlan {
     // Register WASI HTTP 0.2.12 helpers & handler export.
     if self.is_wasi && self.world == WasiWorld::Http {
       self.fn_http_write_all = Some(reg_fn(
+        "$http_write_all".into(),
         vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
         vec![ValType::I32],
       ));
       self.fn_http_send_plain = Some(reg_fn(
+        "$http_send_plain".into(),
         vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32],
         vec![],
       ));
+      if self.uses_http_response_stream {
+        self.fn_http_stream_write_chunk = Some(reg_fn(
+          "$http_stream_write_chunk".into(),
+          vec![ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        ));
+        self.fn_http_stream_response = Some(reg_fn(
+          "$http_stream_response".into(),
+          vec![ValType::F64, ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        ));
+      }
       if self.uses_stdout {
-        self.fn_cli_write_stdout = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![]));
+        self.fn_cli_write_stdout = Some(reg_fn("$http_02_write_stdout".into(), vec![ValType::I32, ValType::I32], vec![]));
       }
       if self.uses_stderr {
-        self.fn_cli_write_stderr = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![]));
+        self.fn_cli_write_stderr = Some(reg_fn("$http_02_write_stderr".into(), vec![ValType::I32, ValType::I32], vec![]));
       }
       if self.uses_env {
-        self.fn_cli_get_env = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+        self.fn_cli_get_env = Some(reg_fn("$http_02_get_env".into(), vec![ValType::I32], vec![ValType::I32]));
       }
       if self.uses_env_map {
-        self.fn_cli_env_map = Some(reg_fn(vec![], vec![ValType::I32]));
+        self.fn_cli_env_map = Some(reg_fn("$http_02_env_map".into(), vec![], vec![ValType::I32]));
       }
       if self.uses_random {
-        self.fn_wasi_random_bytes = Some(reg_fn(vec![ValType::F64, ValType::I32], vec![ValType::I32]));
+        self.fn_wasi_random_bytes = Some(reg_fn(
+          "$http_02_random_bytes".into(),
+          vec![ValType::F64, ValType::I32],
+          vec![ValType::I32],
+        ));
       }
 
       let (entry_ns, entry_def) = options.entry.as_ref().ok_or_else(|| {
@@ -560,31 +681,44 @@ impl ComponentModulePlan {
         .ok_or_else(|| PerceusCodegenError::new(&entry_owner, "E_WASI_HTTP: HTTP handler entry function was not compiled"))?;
       let _ = validate_http_entry_signature(&entry_owner, entry_pf)?;
       let info = &user_fn_map[&(entry_ns.clone(), entry_def.clone())];
-      let handle_idx = reg_fn(vec![ValType::I32, ValType::I32], vec![]);
+      let handle_sym = format!("{}#handle", self.wasi_version.interface("wasi:http/incoming-handler"));
+      let handle_idx = reg_fn(handle_sym, vec![ValType::I32, ValType::I32], vec![]);
       self.fn_http_handle = Some((handle_idx, info.func_idx));
     }
 
     // Register Canonical ABI `defwasm-export` adapters + `cabi_post_*` / stream `[step, entry, callback]`.
     for i in 0..self.export_adapters.len() {
+      let emitted_sym = self.export_adapters[i].emitted_symbol.clone();
       if self.export_adapters[i].stream_consumer.is_some() {
-        let step_idx = reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
-        let entry_idx = reg_fn(vec![ValType::I32], vec![ValType::I32]);
-        let cb_idx = reg_fn(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
+        let cb_sym = self.export_adapters[i]
+          .stream_consumer
+          .as_ref()
+          .expect("stream consumer")
+          .callback_symbol
+          .clone();
+        let step_idx = reg_fn(
+          format!("{emitted_sym}$stream_step"),
+          vec![ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        );
+        let entry_idx = reg_fn(emitted_sym, vec![ValType::I32], vec![ValType::I32]);
+        let cb_idx = reg_fn(cb_sym, vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
         self.export_adapters[i].adapter_func_idx = entry_idx;
         let sc = self.export_adapters[i].stream_consumer.as_mut().expect("stream consumer");
         sc.step_func_idx = step_idx;
         sc.callback_func_idx = cb_idx;
       } else {
         let (wasm_params, wasm_results) = cabi_export_wasm_sig(&self.export_adapters[i]);
-        let adapter_idx = reg_fn(wasm_params, wasm_results.clone());
+        let adapter_idx = reg_fn(emitted_sym, wasm_params, wasm_results.clone());
         self.export_adapters[i].adapter_func_idx = adapter_idx;
-        if self.export_adapters[i].post_return_symbol.is_some() {
-          let post_idx = reg_fn(wasm_results, vec![]);
+        if let Some(post_sym) = self.export_adapters[i].post_return_symbol.clone() {
+          let post_idx = reg_fn(post_sym, wasm_results, vec![]);
           self.export_adapters[i].post_return_func_idx = Some(post_idx);
         }
       }
     }
 
+    self.function_names.extend(fn_names_out);
     Ok(next_idx)
   }
 
@@ -715,6 +849,10 @@ impl ComponentModulePlan {
     if self.is_wasi && self.world == WasiWorld::Http {
       code_sec.function(&self.build_http_write_all_fn());
       code_sec.function(&self.build_http_send_plain_fn(env));
+      if self.uses_http_response_stream {
+        code_sec.function(&self.build_http_stream_write_chunk_fn(env));
+        code_sec.function(&self.build_http_stream_response_fn(env, type_sec, sig_cache));
+      }
       if self.uses_stdout {
         code_sec.function(&self.build_http_02_stdio_write_fn("stdout"));
       }
