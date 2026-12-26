@@ -282,12 +282,24 @@ pub(in crate::typed_ir) fn lower_runtime_fn(
     }
   }
 
-  let mut body: Vec<TypedExpr> = info
-    .body
-    .iter()
-    .filter(|item| !is_hint_fn_form(item))
-    .map(|item| lower_expr(item, &mut scope, compiled))
-    .collect();
+  let export_kind = match &info.usage.wasm_import {
+    Some((module, symbol)) => TypedExportKind::WasmImport {
+      module: module.to_string(),
+      symbol: symbol.to_string(),
+    },
+    None => TypedExportKind::Normal,
+  };
+
+  let mut body: Vec<TypedExpr> = if matches!(export_kind, TypedExportKind::WasmImport { .. }) {
+    vec![]
+  } else {
+    info
+      .body
+      .iter()
+      .filter(|item| !is_hint_fn_form(item))
+      .map(|item| lower_expr(item, &mut scope, compiled))
+      .collect()
+  };
   coerce_non_tail_statements_to_unit(&mut body);
 
   let return_ty = normalize_lexical_type_vars(&if !matches!(info.return_type.as_ref(), CalcitTypeAnnotation::Dynamic) {
@@ -313,7 +325,7 @@ pub(in crate::typed_ir) fn lower_runtime_fn(
     rest_param,
     return_ty,
     body,
-    export_kind: TypedExportKind::Normal,
+    export_kind,
     is_async,
   }
 }

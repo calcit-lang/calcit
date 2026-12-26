@@ -226,14 +226,12 @@ fn classify_export_kind(ns: &str, name: &str, items: &CalcitList) -> Result<Type
       })
     }
     Some(Calcit::Syntax(CalcitSyntax::DefWasmImport, _)) => {
-      let module = match items.get(3) {
-        Some(Calcit::Str(m)) => m.to_string(),
-        _ => String::new(),
-      };
-      let symbol = match items.get(4) {
-        Some(Calcit::Str(s)) => s.to_string(),
-        _ => name.to_owned(),
-      };
+      let mut str_args = items.iter().skip(3).filter_map(|it| match it {
+        Calcit::Str(s) => Some(s.to_string()),
+        _ => None,
+      });
+      let module = str_args.next().unwrap_or_default();
+      let symbol = str_args.next().unwrap_or_else(|| name.to_owned());
       Ok(TypedExportKind::WasmImport { module, symbol })
     }
     Some(Calcit::Syntax(CalcitSyntax::Defn, _)) => {
