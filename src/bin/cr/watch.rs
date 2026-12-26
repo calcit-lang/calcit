@@ -383,3 +383,413 @@ pub(crate) fn ensure_host_running(operation: &str) -> Result<(), String> {
     Ok(())
   }
 }
+
+#[cfg(feature = "wasm")]
+mod wasm_watch {
+  use std::collections::{BTreeSet, HashSet};
+  use std::fs;
+  use std::io::Write;
+  use std::path::{Component as PathComponent, Path, PathBuf};
+  use std::process::Command;
+  use std::sync::mpsc::{RecvTimeoutError, channel};
+  use std::time::Duration;
+
+  use calcit::cli_args::ToplevelCalcit;
+  use calcit::snapshot;
+  use calcit::util::string::strip_shebang;
+  use calcit::wasm::{WasiWorld, WasmBoundary, WasmCliOptions, WasmTarget};
+  #[cfg(not(target_arch = "wasm32"))]
+  use calcit_cli::injection;
+  use notify::RecursiveMode;
+  use notify_debouncer_mini::new_debouncer;
+
+  /// Canonicalize the longest existing prefix of `path` and re-append any not-yet-existing
+  /// trailing segments so path comparisons work reliably across macOS `/var` -> `/private/var`
+  /// symlinks even before an output or included file exists.
+  fn normalize_for_watch_compare(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+      path.to_path_buf()
+    } else {
+      std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(path)
+    };
+    if let Ok(canon) = fs::canonicalize(&abs) {
+      return canon;
+    }
+    let mut missing_tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur: &Path = &abs;
+    while let Some(parent) = cur.parent() {
+      if let Some(name) = cur.file_name() {
+        missing_tail.push(name.to_os_string());
+      }
+      if let Ok(canon_parent) = fs::canonicalize(parent) {
+        let mut rebuilt = canon_parent;
+        for seg in missing_tail.into_iter().rev() {
+          rebuilt.push(seg);
+        }
+        return rebuilt;
+      }
+      cur = parent;
+    }
+    abs
+  }
+
+  fn collect_static_include_paths_in_cirru(node: &cirru_parser::Cirru, base_dir: &Path, out: &mut HashSet<PathBuf>) {
+    if let cirru_parser::Cirru::List(items) = node {
+      if items.len() == 2
+        && let (Some(cirru_parser::Cirru::Leaf(head)), Some(cirru_parser::Cirru::Leaf(arg))) = (items.first(), items.get(1))
+        && matches!(head.as_ref(), "include-text" | "include-bytes")
+      {
+        let arg_str: &str = arg.as_ref();
+        let rel = arg_str.strip_prefix('|').unwrap_or(arg_str).trim();
+        if !rel.is_empty() && !Path::new(rel).is_absolute() {
+          out.insert(normalize_for_watch_compare(&base_dir.join(rel)));
+        }
+      }
+      for child in items {
+        collect_static_include_paths_in_cirru(child, base_dir, out);
+      }
+    }
+  }
+
+  fn collect_static_includes_from_snapshot(snap: &snapshot::Snapshot, base_dir: &Path, out: &mut HashSet<PathBuf>) {
+    for file in snap.files.values() {
+      for entry in file.defs.values() {
+        collect_static_include_paths_in_cirru(&entry.code, base_dir, out);
+      }
+    }
+  }
+
+  #[derive(Default)]
+  struct WasmWatchDiscovery {
+    non_recursive_dirs: BTreeSet<PathBuf>,
+    recursive_dirs: BTreeSet<PathBuf>,
+    included_files: HashSet<PathBuf>,
+    provider_wasm_files: HashSet<PathBuf>,
+  }
+
+  fn discover_wasm_watch_targets(
+    options: &WasmCliOptions,
+    target: WasmTarget,
+    assets_watch: Option<&str>,
+    normalized_output: &Path,
+  ) -> WasmWatchDiscovery {
+    let mut state = WasmWatchDiscovery::default();
+    let input_path = PathBuf::from(&options.input);
+    let base_dir_raw = input_path
+      .parent()
+      .filter(|p| !p.as_os_str().is_empty())
+      .unwrap_or_else(|| Path::new("."));
+    let base_dir = normalize_for_watch_compare(base_dir_raw);
+    if base_dir.exists() {
+      state.non_recursive_dirs.insert(base_dir.clone());
+    } else if let Some(anc) = base_dir.ancestors().find(|d| d.exists()) {
+      state.recursive_dirs.insert(anc.to_path_buf());
+    }
+
+    if let Some(assets) = assets_watch {
+      let norm_assets = normalize_for_watch_compare(Path::new(assets));
+      if norm_assets.exists() {
+        state.recursive_dirs.insert(norm_assets);
+      }
+    }
+
+    for path in options.compose.values() {
+      let norm = normalize_for_watch_compare(path);
+      if norm != normalized_output {
+        state.provider_wasm_files.insert(norm);
+      }
+    }
+
+    let mut module_roots: BTreeSet<PathBuf> = BTreeSet::new();
+    module_roots.insert(base_dir.clone());
+
+    if let Ok(mut content) = fs::read_to_string(&input_path) {
+      strip_shebang(&mut content);
+      if let Ok(data) = cirru_edn::parse(&content)
+        && let Ok(mut snap) = snapshot::load_snapshot_data(&data, &options.input)
+      {
+        collect_static_includes_from_snapshot(&snap, &base_dir, &mut state.included_files);
+        let _ = snap.select_entry(options.entry.as_deref());
+        let module_folder = calcit::project_module_folder(&base_dir);
+        let module_list = snap.active_entry().map(|e| e.modules.clone()).unwrap_or_default();
+        if let Ok(module_paths) = calcit::resolve_effective_module_paths(&module_list, &base_dir, &module_folder, false) {
+          for module_path in &module_paths {
+            if let Ok(loaded) = calcit::load_module_with_sources(module_path, &base_dir, &module_folder) {
+              for src in &loaded.source_paths {
+                if let Some(parent) = src.parent() {
+                  let norm_parent = normalize_for_watch_compare(parent);
+                  state.non_recursive_dirs.insert(norm_parent.clone());
+                  collect_static_includes_from_snapshot(&loaded.snapshot, &norm_parent, &mut state.included_files);
+                  module_roots.insert(norm_parent);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if target == WasmTarget::Wasi && options.boundary == WasmBoundary::Component && !options.emit_core {
+      for root in &module_roots {
+        if let Ok(providers) = calcit::wasm::discover_verified_wasi_components_from_deps(root) {
+          for provider in providers.into_values() {
+            let norm = normalize_for_watch_compare(&provider.path);
+            if norm != normalized_output {
+              state.provider_wasm_files.insert(norm);
+            }
+          }
+        }
+      }
+    }
+
+    for tracked in state.included_files.iter().chain(state.provider_wasm_files.iter()) {
+      if let Some(parent) = tracked.parent() {
+        if parent.exists() {
+          state.non_recursive_dirs.insert(parent.to_path_buf());
+        } else if let Some(ancestor) = parent.ancestors().find(|dir| dir.exists()) {
+          state.recursive_dirs.insert(ancestor.to_path_buf());
+        }
+      }
+    }
+
+    state
+  }
+
+  fn is_internal_non_module_calcit_path(path: &Path) -> bool {
+    let mut comps = path.components().peekable();
+    while let Some(comp) = comps.next() {
+      if let PathComponent::Normal(seg) = comp
+        && seg == ".calcit"
+      {
+        return !matches!(comps.peek(), Some(PathComponent::Normal(next)) if *next == "modules");
+      }
+    }
+    false
+  }
+
+  fn is_ephemeral_temp_filename(name: &str) -> bool {
+    name == ".DS_Store"
+      || name == ".compact-inc.cirru"
+      || name.ends_with('~')
+      || name.ends_with(".swp")
+      || name.ends_with(".swo")
+      || name.ends_with(".tmp")
+      || name.contains(".tmp.")
+  }
+
+  fn is_relevant_wasm_watch_event(
+    raw_event_path: &Path,
+    normalized_output: &Path,
+    normalized_assets_dir: Option<&Path>,
+    discovery: &WasmWatchDiscovery,
+  ) -> bool {
+    let norm = normalize_for_watch_compare(raw_event_path);
+    if norm == normalized_output {
+      return false;
+    }
+    if is_internal_non_module_calcit_path(&norm) {
+      return false;
+    }
+    if let Some(file_name) = norm.file_name().and_then(|n| n.to_str())
+      && is_ephemeral_temp_filename(file_name)
+    {
+      return false;
+    }
+    if discovery.included_files.contains(&norm) || discovery.provider_wasm_files.contains(&norm) {
+      return true;
+    }
+    if let Some(assets_dir) = normalized_assets_dir
+      && norm.starts_with(assets_dir)
+    {
+      return true;
+    }
+    norm.extension().and_then(|e| e.to_str()) == Some("cirru")
+  }
+
+  fn build_clean_wasm_child_args(cli_args: &ToplevelCalcit, options: &WasmCliOptions, target: WasmTarget) -> Vec<String> {
+    let mut args = Vec::new();
+    if cli_args.quiet {
+      args.push("-q".to_owned());
+    }
+    if cli_args.verbose {
+      args.push("--verbose".to_owned());
+    }
+    if cli_args.no_proof_audit {
+      args.push("--no-proof-audit".to_owned());
+    }
+    if cli_args.deny_migration_warnings {
+      args.push("--deny-migration-warnings".to_owned());
+    }
+    if cli_args.disable_stack {
+      args.push("--disable-stack".to_owned());
+    }
+    if cli_args.tips {
+      args.push("--tips".to_owned());
+    }
+    if let Some(level) = &cli_args.tips_level {
+      args.push("--tips-level".to_owned());
+      args.push(level.clone());
+    }
+
+    let subcmd = match target {
+      WasmTarget::Core => "wasm",
+      WasmTarget::Wasi => "wasi",
+    };
+    args.push(subcmd.to_owned());
+    args.push(options.input.clone());
+
+    if let Some(out_file) = &options.output_file {
+      args.push("--output".to_owned());
+      args.push(out_file.clone());
+    } else {
+      args.push("--emit-path".to_owned());
+      args.push(options.emit_path.clone());
+    }
+    if let Some(entry) = &options.entry {
+      args.push("--entry".to_owned());
+      args.push(entry.clone());
+    }
+    if let Some(init_fn) = &options.init_fn {
+      args.push("--init-fn".to_owned());
+      args.push(init_fn.clone());
+    }
+    if let Some(reload_fn) = &options.reload_fn {
+      args.push("--reload-fn".to_owned());
+      args.push(reload_fn.clone());
+    }
+    let boundary_str = match options.boundary {
+      WasmBoundary::Native => "native",
+      WasmBoundary::Component => "component",
+    };
+    args.push("--boundary".to_owned());
+    args.push(boundary_str.to_owned());
+    if options.check_only {
+      args.push("--check-only".to_owned());
+    }
+    if target == WasmTarget::Wasi {
+      let world_str = match options.world {
+        WasiWorld::Command => "command",
+        WasiWorld::Http => "http",
+        WasiWorld::Realtime => "realtime",
+        WasiWorld::Component => "component",
+      };
+      args.push("--world".to_owned());
+      args.push(world_str.to_owned());
+      if let Some(ver) = &options.wasi_version {
+        args.push("--wasi-version".to_owned());
+        args.push(ver.to_string());
+      }
+      if options.emit_core {
+        args.push("--emit-core".to_owned());
+      }
+      for (iface, path) in &options.compose {
+        args.push("--compose".to_owned());
+        args.push(format!("{iface}={}", path.display()));
+      }
+    }
+    args
+  }
+
+  fn run_clean_wasm_compile_pass(exe: &Path, child_args: &[String]) -> bool {
+    match Command::new(exe).args(child_args).status() {
+      Ok(status) => status.success(),
+      Err(err) => {
+        eprintln!("watch: failed to invoke compiler subprocess `{}`: {err}", exe.display());
+        false
+      }
+    }
+  }
+
+  pub(crate) fn watch_wasm_target(cli_args: &ToplevelCalcit, options: &WasmCliOptions, target: WasmTarget) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("failed to locate current `calcit` executable for watch mode: {e}"))?;
+    let child_args = build_clean_wasm_child_args(cli_args, options, target);
+    let normalized_output = normalize_for_watch_compare(&calcit::wasm::wasm_cli::resolved_wasm_output_path(options));
+    let normalized_assets_dir = cli_args.watch_dir.as_deref().map(|dir| normalize_for_watch_compare(Path::new(dir)));
+
+    let (tx, rx) = channel();
+    let mut debouncer = new_debouncer(Duration::from_millis(180), tx).map_err(|e| format!("failed to initialize file watcher: {e}"))?;
+    let _ = debouncer.watcher().configure(notify::Config::default().with_compare_contents(true));
+
+    let mut watched_non_recursive: HashSet<PathBuf> = HashSet::new();
+    let mut watched_recursive: HashSet<PathBuf> = HashSet::new();
+
+    let sync_watches =
+      |watcher: &mut dyn notify::Watcher, non_rec: &mut HashSet<PathBuf>, rec: &mut HashSet<PathBuf>| -> WasmWatchDiscovery {
+        let discovery = discover_wasm_watch_targets(options, target, cli_args.watch_dir.as_deref(), &normalized_output);
+        for dir in &discovery.non_recursive_dirs {
+          if dir.exists() && non_rec.insert(dir.clone()) {
+            if let Err(err) = watcher.watch(dir, RecursiveMode::NonRecursive) {
+              eprintln!("failed to watch directory `{}`: {err}", dir.display());
+            } else if cli_args.verbose && !calcit::quiet_tool_output() {
+              println!("watching directory: {}", dir.display());
+            }
+          }
+        }
+        for dir in &discovery.recursive_dirs {
+          if dir.exists() && rec.insert(dir.clone()) {
+            if let Err(err) = watcher.watch(dir, RecursiveMode::Recursive) {
+              eprintln!("failed to watch directory recursively `{}`: {err}", dir.display());
+            } else if cli_args.verbose && !calcit::quiet_tool_output() {
+              println!("watching directory (recursive): {}", dir.display());
+            }
+          }
+        }
+        discovery
+      };
+
+    let _ = sync_watches(debouncer.watcher(), &mut watched_non_recursive, &mut watched_recursive);
+
+    if !calcit::quiet_tool_output() {
+      println!("\nRunning: in watch mode...\n");
+      let _ = std::io::stdout().flush();
+    }
+
+    if !run_clean_wasm_compile_pass(&exe, &child_args) {
+      eprintln!("watch: initial build failed; waiting for file changes...");
+      let _ = std::io::stderr().flush();
+    }
+    let mut discovery = sync_watches(debouncer.watcher(), &mut watched_non_recursive, &mut watched_recursive);
+
+    while !injection::shutdown_requested() {
+      match rx.recv_timeout(Duration::from_millis(100)) {
+        Ok(Ok(events)) => {
+          if injection::shutdown_requested() {
+            break;
+          }
+          let mut all_events = events;
+          while let Ok(Ok(more)) = rx.try_recv() {
+            all_events.extend(more);
+          }
+          if cli_args.verbose {
+            eprintln!("watch events: {all_events:?}");
+          }
+          let relevant = all_events
+            .iter()
+            .any(|ev| is_relevant_wasm_watch_event(&ev.path, &normalized_output, normalized_assets_dir.as_deref(), &discovery));
+          if !relevant {
+            continue;
+          }
+          if !calcit::quiet_tool_output() {
+            println!("\n-------- file change --------\n");
+            let _ = std::io::stdout().flush();
+          }
+          if !run_clean_wasm_compile_pass(&exe, &child_args) {
+            eprintln!("watch: rebuild failed; waiting for next change...");
+            let _ = std::io::stderr().flush();
+          }
+          discovery = sync_watches(debouncer.watcher(), &mut watched_non_recursive, &mut watched_recursive);
+        }
+        Ok(Err(err)) => eprintln!("watch error: {err:?}"),
+        Err(RecvTimeoutError::Timeout) => {}
+        Err(RecvTimeoutError::Disconnected) => {
+          eprintln!("watch error: channel disconnected");
+          break;
+        }
+      }
+    }
+    Ok(())
+  }
+}
+
+#[cfg(feature = "wasm")]
+pub(crate) use wasm_watch::watch_wasm_target;

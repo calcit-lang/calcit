@@ -190,6 +190,9 @@ pub struct EmitJsCommand {
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "wasm")]
 pub struct EmitWasmCommand {
+  /// enable watch mode (default behavior is run once)
+  #[argh(switch, short = 'w')]
+  pub watch: bool,
   /// input source file, defaults to "calcit.cirru"
   #[argh(positional)]
   pub input: Option<String>,
@@ -220,6 +223,9 @@ pub struct EmitWasmCommand {
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "wasi")]
 pub struct EmitWasiCommand {
+  /// enable watch mode (default behavior is run once)
+  #[argh(switch, short = 'w')]
+  pub watch: bool,
   /// input source file, defaults to "calcit.cirru"
   #[argh(positional)]
   pub input: Option<String>,

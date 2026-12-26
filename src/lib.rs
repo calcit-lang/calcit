@@ -44,8 +44,9 @@ pub mod wasm {
 
   #[cfg(feature = "wasm")]
   pub use calcit_wasm::{
-    PerceusCodegenError, PerceusWasmOptions, WasiWorld, WasmBoundary, WasmCliOptions, WasmTarget, compose_wasi_components,
-    discover_wasi_components_from_deps, emit_perceus_program_to_wasm, emit_perceus_wasm_module, parse_compose_cli_arg, run,
+    PerceusCodegenError, PerceusWasmOptions, WasiComponentProvider, WasiWorld, WasmBoundary, WasmCliOptions, WasmTarget,
+    compose_verified_wasi_components, compose_wasi_components, discover_verified_wasi_components_from_deps,
+    discover_wasi_components_from_deps, emit_perceus_program_to_wasm, emit_perceus_wasm_module, parse_compose_cli_arg, run, sha256_hex,
     validate_perceus_target_in_program, wasm_cli,
   };
 }

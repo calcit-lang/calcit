@@ -252,7 +252,7 @@ calcit-bindgen validate target/interface.cirru --wit ./wit
 calcit-bindgen generate target/interface.cirru --core-module target/core/program.wasm --out target/component
 ```
 
-2. **导入第三方便携 WIT 组件并静态组合（`import-wit` + `wasm-compose`）**：用 `calcit-bindgen import-wit` 直接从 `.wit` 生成强类型 `defstruct` / `defenum` / `defwasm-import` Snapshot，在 `deps.cirru` 的 `:wasi-components` 声明组件路径与 `:sha256`（由 `caps 0.3.0` 校验完整性），随后 `calcit wasi` 会自动发现并通过 `wasm-compose` 静态组合成单一自包含 WASI 0.3 Component（也可通过 `--compose <wit-interface>=<path.wasm>` 显式覆盖）：
+2. **导入第三方便携 WIT 组件并静态组合（`import-wit` + `wasm-compose`）**：用 `calcit-bindgen import-wit` 直接从 `.wit` 生成强类型 `defstruct` / `defenum` / `defwasm-import` Snapshot，在 `deps.cirru` 的 `:wasi-components` 声明组件路径与 `:sha256`（64 位十六进制摘要，由 `caps` 与 `calcit wasi` 编译期双重 fail-closed 校验完整性，不匹配或格式非法直接报 `E_WASI_COMPOSE`），随后 `calcit wasi` 会自动发现并通过 `wasm-compose` 静态组合成单一自包含 WASI 0.3 Component（也可通过 `--compose <wit-interface>=<path.wasm>` 显式覆盖，开发期加 `-w` / `--watch` 自动重编译）：
 
 ```bash
 # 1. 从外部 WIT 接口生成强类型 Calcit 绑定 Snapshot

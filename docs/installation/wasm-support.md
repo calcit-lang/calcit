@@ -117,13 +117,14 @@ write-file
 
 ## 诊断
 
-WASM / WASI 后端诊断统一收敛至 5 个正交编码（完整 99 码表见 [诊断编码索引](../diagnostic-codes.md)），每条诊断以编号开头并附带涉及的定义、构造与缺失证据说明：
+WASM / WASI 后端诊断统一收敛至 6 个正交编码（完整码表见 [诊断编码索引](../diagnostic-codes.md)），每条诊断以编号开头并附带涉及的定义、构造与缺失证据说明：
 
 | 编号 | 含义 | 处理方式 |
 | --- | --- | --- |
 | `E_WASM_TARGET` | 目标参数或输出路径非法（`--target` / `--boundary` / `--output`）；`defwasm-import` / `defwasm-export` 含 `Dynamic` 或引用原生 `FfiResource` / JS-only 实现；缺少标量、Ref、Struct、Trait、Set/Map 键、`Any` 或 EDN/JSON 闭合类型证据；闭包捕获超过 64 个或调用特化/比较/运行时 `quote`/`to-tag`/`try` 不受 WASM 支持 | 修正命令参数或补充具体闭合类型与名义实现；无法在 WASM 静态化的路径保留在 native / JS，可恢复错误改用 `Result<T, E>` |
 | `E_WASM_CAPABILITY` | 目标不提供所需宿主能力（如 freestanding `calcit wasm` 调用 WASI 能力），或 `wasi` 目标声明未登记的自定义 `defwasm-import` | 改用目标提供的能力，按需传 `--emit-core`，或换用 native / JS |
-| `E_WASI_COMMAND` | 未知的 `--world`、`--world http` / `--world realtime` 与 `--boundary native` 组合，或 `command` world 入口/能力不满足契约 | `--world` 仅支持 `command`、`http` 或 `realtime`，且 `http` / `realtime` 必须使用 `--boundary component` |
+| `E_WASI_COMMAND` | 未知的 `--world`、`--world http` / `--world realtime` 与 `--boundary native` 组合，或 `command` world 入口/能力不满足契约 | `--world` 仅支持 `command`、`http`、`realtime` 或 `component`，且后三者必须使用 `--boundary component` |
+| `E_WASI_COMPOSE` | `calcit wasi` 静态组合 `--compose <iface>=<path.wasm>` 或 `deps.cirru` `:wasi-components` provider 组件时失败：包括 `--compose` 语法或目标边界不兼容、`:component` 路径越界、`:sha256` 不是 64 位十六进制字符串、provider `.wasm` 实际字节的 SHA-256 与声明的 `:sha256` 不匹配、provider 非 WASI Component 或未导出目标 WIT 接口 | 核对 `deps.cirru` `:wasi-components` 中的相对路径与 64 位十六进制 `:sha256`（可用 `caps verify` 校验），确保 provider 为导出对应 `<ns>:<pkg>/<iface>@<ver>` 的合法 WASI Component |
 | `E_WASI_HTTP` | `--world http` 入口签名不符合 `Fn HttpRequest (-> (Result HttpResponse String))`、声明多余 `defwasm-export`、数据库导入签名不符，或调用仅限 `command` 的宿主能力 | 修正 HTTP 入口与 `calcit:db@0.1.0` 契约签名，移除仅限 `command` 的能力调用 |
 | `E_WASI_REALTIME` | `--world realtime` 导出函数异步或签名/名义类型与 `calcit:realtime@0.1.0` 契约不符、未传 `--emit-core` 时声明 `defwasm-import`，或在可达闭包中调用宿主 IO | 对照 [WASI Realtime](wasi-realtime.md) 修正 5 个同步导出，将 IO 留在原生宿主侧 |
 

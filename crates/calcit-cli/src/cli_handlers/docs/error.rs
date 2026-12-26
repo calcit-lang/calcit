@@ -656,9 +656,9 @@ pub(super) fn guidance_for_stem(stem: &str) -> Option<DiagnosticGuidance> {
       "installation/wasm-support.md",
     ),
     "WASI_COMPOSE" => g(
-      "Static WASI Component composition failed while wiring a `defwasm-import` provider.",
-      "Invalid `--compose <iface>=<path.wasm>` argument, missing/corrupt provider `.wasm` Component, or mismatched WIT interface export.",
-      "Verify the provider file is a valid WebAssembly Component exporting the exact `<ns>:<pkg>/<iface>@<ver>` interface declared in `defwasm-import` or `:wasi-components`.",
+      "Static WASI Component composition failed while wiring or verifying a `defwasm-import` provider.",
+      "Invalid `--compose <iface>=<path.wasm>` argument, malformed or mismatched `:sha256` digest in `deps.cirru` `:wasi-components`, missing/corrupt provider `.wasm` Component, or mismatched WIT interface export.",
+      "Verify `:sha256` matches the 64-character hex SHA-256 of the provider file and that the provider is a valid WebAssembly Component exporting the exact `<ns>:<pkg>/<iface>@<ver>` interface declared in `defwasm-import` or `:wasi-components`.",
       "installation/wasm-support.md",
     ),
     "WASM_IMPORT_UNBOUND" => g(

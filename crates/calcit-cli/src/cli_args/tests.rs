@@ -175,6 +175,27 @@ fn parses_public_wasm_commands_with_distinct_targets() {
     panic!("expected wasi subcommand");
   };
   assert_eq!(options.boundary, "native");
+  assert!(!options.watch);
+
+  let wasi_watch =
+    ToplevelCalcit::from_args(&["calcit"], &["wasi", "-w", "command.cirru", "-o", "out.wasm"]).expect("parse calcit wasi -w");
+  let Some(CalcitCommand::EmitWasi(options)) = wasi_watch.subcommand else {
+    panic!("expected wasi subcommand");
+  };
+  assert!(options.watch);
+  assert_eq!(options.input.as_deref(), Some("command.cirru"));
+  assert_eq!(options.output.as_deref(), Some("out.wasm"));
+
+  let wasm_watch = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasm", "--watch"]).expect("parse calcit wasm --watch");
+  let Some(CalcitCommand::EmitWasm(options)) = wasm_watch.subcommand else {
+    panic!("expected wasm subcommand");
+  };
+  assert!(options.watch);
+  assert_eq!(wasm_watch.input, "app.cirru");
+
+  let top_wasi_watch = ToplevelCalcit::from_args(&["calcit"], &["-w", "app.cirru", "wasi"]).expect("parse top-level -w wasi");
+  assert!(top_wasi_watch.watch);
+  assert!(matches!(top_wasi_watch.subcommand, Some(CalcitCommand::EmitWasi(_))));
 }
 
 #[test]
