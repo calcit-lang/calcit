@@ -5,14 +5,18 @@ use super::*;
 
 mod core_intrinsics;
 mod hof_specialize;
+mod inline;
 mod loop_lift;
+mod loop_sroa;
 mod mono_helpers;
 mod monomorphize;
 mod variadic;
 
 pub(super) use core_intrinsics::*;
 pub(super) use hof_specialize::*;
+use inline::inline_small_helpers_in_program;
 use loop_lift::lift_immediate_loop_lambdas_in_program;
+use loop_sroa::scalarize_loop_struct_accumulators_in_program;
 pub(super) use mono_helpers::*;
 pub(super) use monomorphize::*;
 pub(super) use variadic::*;
@@ -338,6 +342,8 @@ pub(super) fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Resul
   // Re-run Core IR desugaring on any synthetic `calcit.core` calls introduced by
   // eta-expansion, monomorphization, or HOF specialization before Perceus RC lowering.
   calcit_core::typed_ir::desugar_typed_program(&mut out);
+  inline_small_helpers_in_program(&mut out);
+  scalarize_loop_struct_accumulators_in_program(&mut out);
   lift_immediate_loop_lambdas_in_program(&mut out);
   Ok(out)
 }

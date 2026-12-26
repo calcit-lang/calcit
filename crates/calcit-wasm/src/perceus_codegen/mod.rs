@@ -965,9 +965,13 @@ pub(crate) struct FnCodegen<'a> {
   extra_locals: Vec<ValType>,
   local_scopes: HashMap<PerceusLocal, Vec<u32>>,
   local_eff_types: LocalEffTypeMap,
+  local_safe_int_bounds: HashMap<PerceusLocal, Vec<Option<(u128, bool)>>>,
   native_local_scopes: HashMap<PerceusLocal, Vec<Option<(u32, NativeNumericKind)>>>,
   recur_native_params: Vec<Option<(u32, NativeNumericKind)>>,
   pub(super) promote_number_lets_to_i64: bool,
+  pub(super) let_init_dominating_depth: Option<u32>,
+  pub(super) pending_let_map_lookups: Vec<(u32, u32, u32)>,
+  pub(super) cached_map_lookups: Vec<(u32, u32, u32)>,
   reuse_slots: HashMap<ReuseToken, ReuseSlot>,
   instrs: Vec<Instruction<'static>>,
   pub(crate) block_depth: u32,
@@ -986,6 +990,7 @@ impl<'a> FnCodegen<'a> {
     let param_base = u32::from(has_env_param);
     let mut local_scopes: HashMap<PerceusLocal, Vec<u32>> = HashMap::new();
     let mut local_eff_types: LocalEffTypeMap = HashMap::new();
+    let mut local_safe_int_bounds: HashMap<PerceusLocal, Vec<Option<(u128, bool)>>> = HashMap::new();
     let mut native_local_scopes: HashMap<PerceusLocal, Vec<Option<(u32, NativeNumericKind)>>> = HashMap::new();
     let mut param_types = Vec::with_capacity(perceus_fn.params.len());
     for (i, param) in perceus_fn.params.iter().enumerate() {
@@ -993,6 +998,10 @@ impl<'a> FnCodegen<'a> {
       let key = param.local();
       local_scopes.entry(key.clone()).or_default().push(param_base + (i as u32));
       local_eff_types.entry(key.clone()).or_default().push(param.ty.clone());
+      local_safe_int_bounds
+        .entry(key.clone())
+        .or_default()
+        .push(numeric::safe_int_bound_from_type(param.ty.as_ref()));
       native_local_scopes.entry(key).or_default().push(None);
     }
     let param_count = perceus_fn.params.len() as u32;
@@ -1018,9 +1027,13 @@ impl<'a> FnCodegen<'a> {
       extra_locals: Vec::new(),
       local_scopes,
       local_eff_types,
+      local_safe_int_bounds,
       native_local_scopes,
       recur_native_params,
       promote_number_lets_to_i64: false,
+      let_init_dominating_depth: None,
+      pending_let_map_lookups: Vec::new(),
+      cached_map_lookups: Vec::new(),
       reuse_slots: HashMap::new(),
       instrs: Vec::new(),
       block_depth: 0,
@@ -1045,18 +1058,59 @@ impl<'a> FnCodegen<'a> {
     eff_ty: Arc<CalcitTypeAnnotation>,
   ) -> u32 {
     let idx = self.alloc_local(ty);
+    let safe_bound = numeric::safe_int_bound_from_type(eff_ty.as_ref());
     self.local_scopes.entry(local.clone()).or_default().push(idx);
     self.local_eff_types.entry(local.clone()).or_default().push(eff_ty);
+    self.local_safe_int_bounds.entry(local.clone()).or_default().push(safe_bound);
     self.native_local_scopes.entry(local).or_default().push(None);
     idx
   }
 
   fn bind_native_local(&mut self, local: PerceusLocal, kind: NativeNumericKind, eff_ty: Arc<CalcitTypeAnnotation>) -> u32 {
     let idx = self.alloc_local(kind.val_type());
+    let safe_bound = numeric::safe_int_bound_from_type(eff_ty.as_ref());
     self.local_scopes.entry(local.clone()).or_default().push(idx);
     self.local_eff_types.entry(local.clone()).or_default().push(eff_ty);
+    self.local_safe_int_bounds.entry(local.clone()).or_default().push(safe_bound);
     self.native_local_scopes.entry(local).or_default().push(Some((idx, kind)));
     idx
+  }
+
+  pub(in crate::perceus_codegen) fn set_top_local_safe_int_bound(&mut self, local: &PerceusLocal, bound: Option<(u128, bool)>) {
+    if let Some(stack) = self.local_safe_int_bounds.get_mut(local)
+      && let Some(slot) = stack.last_mut()
+      && let Some(b) = bound
+    {
+      *slot = Some(b);
+    }
+  }
+
+  pub(in crate::perceus_codegen) fn lookup_local_safe_int_bound(&self, local: &PerceusLocal) -> Option<(u128, bool)> {
+    self
+      .local_safe_int_bounds
+      .get(local)
+      .and_then(|stack| stack.last().copied())
+      .flatten()
+  }
+
+  pub(in crate::perceus_codegen) fn peel_local_wasm_idx(&self, expr: &PerceusExpr) -> Option<(PerceusLocal, u32)> {
+    let local = match &expr.kind {
+      PerceusExprKind::Local { sym, idx } => PerceusLocal::new(sym.clone(), *idx),
+      PerceusExprKind::Dup { local, body, .. } if matches!(&body.kind, PerceusExprKind::Local { sym, idx } if *idx == local.idx && sym == &local.sym) => {
+        local.clone()
+      }
+      _ => return None,
+    };
+    let wasm_idx = self.lookup_local(&local).ok()?;
+    Some((local, wasm_idx))
+  }
+
+  pub(in crate::perceus_codegen) fn lookup_cached_map_index(&self, map_wasm_idx: u32, key_wasm_idx: u32) -> Option<u32> {
+    self
+      .cached_map_lookups
+      .iter()
+      .rev()
+      .find_map(|&(m, k, idx)| (m == map_wasm_idx && k == key_wasm_idx).then_some(idx))
   }
 
   pub(in crate::perceus_codegen) fn unbind_local(&mut self, local: &PerceusLocal) {
@@ -1064,6 +1118,9 @@ impl<'a> FnCodegen<'a> {
       stack.pop();
     }
     if let Some(stack) = self.local_eff_types.get_mut(local) {
+      stack.pop();
+    }
+    if let Some(stack) = self.local_safe_int_bounds.get_mut(local) {
       stack.pop();
     }
     if let Some(stack) = self.native_local_scopes.get_mut(local) {
@@ -1212,13 +1269,13 @@ fn compile_perceus_fn(
   let has_recur = perceus_fn.body.iter().any(expr_contains_recur);
   if has_recur {
     let ret_ty = wasm_val_type(perceus_fn.return_ty.as_ref());
-    if let Some(num_param_indices) = numeric::analyze_bounded_i64_recur_fn(perceus_fn) {
+    if let Some(plan) = numeric::analyze_bounded_i64_recur_fn(perceus_fn) {
       let i32_tmp = cg.alloc_local(ValType::I32);
-      let mut fast_i64_locals: Vec<(usize, u32)> = Vec::with_capacity(num_param_indices.len());
-      for &k in &num_param_indices {
-        fast_i64_locals.push((k, cg.alloc_local(ValType::I64)));
+      let mut fast_i64_locals: Vec<(usize, u32, u128)> = Vec::with_capacity(plan.promoted_params.len());
+      for &(k, bound) in &plan.promoted_params {
+        fast_i64_locals.push((k, cg.alloc_local(ValType::I64), bound));
       }
-      for (pos, &(k, fast_local)) in fast_i64_locals.iter().enumerate() {
+      for (pos, &(k, fast_local, _)) in fast_i64_locals.iter().enumerate() {
         let f64_idx = cg.param_base + (k as u32);
         cg.emit(Instruction::LocalGet(f64_idx));
         cg.emit(Instruction::I32TruncSatF64S);
@@ -1254,12 +1311,18 @@ fn compile_perceus_fn(
       {
         cg.init_recur_native_params(&perceus_fn.params);
         cg.promote_number_lets_to_i64 = true;
-        for &(k, fast_local) in &fast_i64_locals {
+        for &(k, fast_local, bound) in &fast_i64_locals {
+          let p_local = perceus_fn.params[k].local();
           cg.recur_native_params[k] = Some((fast_local, NativeNumericKind::I64S));
-          if let Some(stack) = cg.native_local_scopes.get_mut(&perceus_fn.params[k].local())
+          if let Some(stack) = cg.native_local_scopes.get_mut(&p_local)
             && let Some(slot) = stack.last_mut()
           {
             *slot = Some((fast_local, NativeNumericKind::I64S));
+          }
+          if let Some(stack) = cg.local_safe_int_bounds.get_mut(&p_local)
+            && let Some(slot) = stack.last_mut()
+          {
+            *slot = Some((bound, true));
           }
         }
         cg.emit(Instruction::Loop(BlockType::Result(ret_ty)));
@@ -1272,10 +1335,16 @@ fn compile_perceus_fn(
         cg.promote_number_lets_to_i64 = false;
         cg.recur_native_params.fill(None);
         for param in &perceus_fn.params {
-          if let Some(stack) = cg.native_local_scopes.get_mut(&param.local())
+          let p_local = param.local();
+          if let Some(stack) = cg.native_local_scopes.get_mut(&p_local)
             && let Some(slot) = stack.last_mut()
           {
             *slot = None;
+          }
+          if let Some(stack) = cg.local_safe_int_bounds.get_mut(&p_local)
+            && let Some(slot) = stack.last_mut()
+          {
+            *slot = numeric::safe_int_bound_from_type(param.ty.as_ref());
           }
         }
       }

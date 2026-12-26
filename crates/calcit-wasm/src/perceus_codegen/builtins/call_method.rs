@@ -825,10 +825,34 @@ impl<'a> FnCodegen<'a> {
               let k_is_heap = classify_ownership(merged_k.as_ref()).is_heap_managed();
               let def_eff = self.effective_type(&args[0]);
               let def_is_heap = effective_ownership(args[0].ownership, def_eff.as_ref()).is_heap_managed();
+              let is_dominating_let_init = self.let_init_dominating_depth == Some(self.block_depth);
+              let map_local_info = self.peel_local_wasm_idx(map_expr);
+              let key_local_info = (!k_is_heap).then(|| self.peel_local_wasm_idx(key_expr)).flatten();
 
-              self.emit_expr(map_expr)?;
+              let can_elide_dup_drop = if let PerceusExprKind::Dup { local, body, .. } = &map_expr.kind
+                && matches!(&body.kind, PerceusExprKind::Local { sym, idx } if *idx == local.idx && sym == &local.sym)
+              {
+                let trivial_not_map = |e: &PerceusExpr| match &e.kind {
+                  PerceusExprKind::Literal(_) => true,
+                  PerceusExprKind::Local { sym, idx } => !(*idx == local.idx && sym == &local.sym),
+                  _ => false,
+                };
+                trivial_not_map(key_expr) && trivial_not_map(&args[0])
+              } else {
+                false
+              };
+
               let map_tmp = self.alloc_local(ValType::I32);
-              self.emit(Instruction::LocalSet(map_tmp));
+              let needs_map_drop = if can_elide_dup_drop {
+                let (_, map_wasm_idx) = map_local_info.as_ref().expect("dup local resolved");
+                self.emit(Instruction::LocalGet(*map_wasm_idx));
+                self.emit(Instruction::LocalSet(map_tmp));
+                false
+              } else {
+                self.emit_expr(map_expr)?;
+                self.emit(Instruction::LocalSet(map_tmp));
+                !map_expr.borrowed
+              };
 
               self.emit_expr_coerced(key_expr, merged_k.as_ref())?;
               let k_tmp = self.alloc_local(k_val_ty);
@@ -839,8 +863,18 @@ impl<'a> FnCodegen<'a> {
               self.emit(Instruction::LocalSet(def_tmp));
 
               let idx_tmp = self.alloc_local(ValType::I32);
-              self.emit_map_find_index_with_depth(map_tmp, k_tmp, merged_k.as_ref(), 0)?;
-              self.emit(Instruction::LocalSet(idx_tmp));
+              if let (Some((_, m_idx)), Some((_, k_idx))) = (&map_local_info, &key_local_info)
+                && let Some(cached_idx) = self.lookup_cached_map_index(*m_idx, *k_idx)
+              {
+                self.emit(Instruction::LocalGet(cached_idx));
+                self.emit(Instruction::LocalSet(idx_tmp));
+              } else {
+                self.emit_map_find_index_with_depth(map_tmp, k_tmp, merged_k.as_ref(), 0)?;
+                self.emit(Instruction::LocalSet(idx_tmp));
+                if is_dominating_let_init && let (Some((_, m_idx)), Some((_, k_idx))) = (&map_local_info, &key_local_info) {
+                  self.pending_let_map_lookups.push((*m_idx, *k_idx, idx_tmp));
+                }
+              }
               if k_is_heap {
                 self.emit_rc_drop(k_tmp);
               }
@@ -858,7 +892,9 @@ impl<'a> FnCodegen<'a> {
                 if val_is_heap {
                   self.emit_rc_dup(v_tmp);
                 }
-                self.emit_rc_drop(map_tmp);
+                if needs_map_drop {
+                  self.emit_rc_drop(map_tmp);
+                }
                 if def_is_heap {
                   self.emit_rc_drop(def_tmp);
                 }
@@ -866,7 +902,9 @@ impl<'a> FnCodegen<'a> {
               }
               self.emit(Instruction::Else);
               {
-                self.emit_rc_drop(map_tmp);
+                if needs_map_drop {
+                  self.emit_rc_drop(map_tmp);
+                }
                 self.emit(Instruction::LocalGet(def_tmp));
               }
               self.emit(Instruction::End);
