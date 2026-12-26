@@ -1330,6 +1330,11 @@ function $mapGetPrim(m, k) {
   return m.has(k) ? $some(m.get(k)) : $none;
 }
 
+function $mapGetPrimOr(m, k, fallback) {
+  const v = m.get(k);
+  return v !== undefined ? v : fallback;
+}
+
 function $mapAssocPrim(m, ...kvs) {
   const next = new Map(m);
   for (let i = 0; i < kvs.length; i += 2) {

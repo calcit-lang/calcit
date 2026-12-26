@@ -2868,6 +2868,7 @@ fn typed_json_codecs_roundtrip_and_errors_in_js() {
 
 #[test]
 fn typed_js_codegen_schema_directed_format_cirru_edn_as_and_compact_buf_parity() {
+  let _guard = program::lock_program_test_state();
   let snapshot_text = r#"
 {} (:about |) (:package |app.edn) (:version |0.1.0)
   :entries $ {} $ :default
@@ -3379,6 +3380,7 @@ fn emits_monomorphic_struct_field_reads_and_updates_matching_native_semantics() 
 
 #[test]
 fn optimizes_local_non_escaping_option_and_result_fast_paths_with_native_parity() {
+  let _guard = program::lock_program_test_state();
   let snapshot_text = r#"
 {} (:about |Wave 2 Option/Result fast-path test) (:package |demo)
   :entries $ {}
@@ -3514,18 +3516,23 @@ fn optimizes_local_non_escaping_option_and_result_fast_paths_with_native_parity(
     "expected direct Result if/else in res_match_direct:\n{res_match_js}"
   );
 
-  // Non-escaping map:get match & unwrap-or eliminate `$mapGet` / `$some`.
+  // Non-escaping map:get match & unwrap-or on Map<Tag, Number> use single `.get(k)` lookup without `.has(k)` or `$mapGet`.
   let map_match_js = extract_js_function_block(&js, "export function map_lookup_match(");
   assert!(
-    map_match_js.contains("(m).has(k)") && map_match_js.contains("(m).get(k)") && !map_match_js.contains("$mapGet"),
-    "expected fused map lookup in map_lookup_match:\n{map_match_js}"
+    map_match_js.contains("(m).get(k)")
+      && map_match_js.contains("!== undefined")
+      && !map_match_js.contains(".has(")
+      && !map_match_js.contains("$mapGet"),
+    "expected single-lookup fused map match in map_lookup_match:\n{map_match_js}"
   );
   let map_unwrap_js = extract_js_function_block(&js, "export function map_lookup_unwrap(");
   assert!(
-    map_unwrap_js.contains("(m).has(k) ? (m).get(k) : (d)")
+    map_unwrap_js.contains("(m).get(k)")
+      && map_unwrap_js.contains("!== undefined")
+      && !map_unwrap_js.contains(".has(")
       && !map_unwrap_js.contains("$mapGet")
       && !map_unwrap_js.contains("$optionUnwrapOr"),
-    "expected fused map unwrap-or in map_lookup_unwrap:\n{map_unwrap_js}"
+    "expected single-lookup fused map unwrap-or in map_lookup_unwrap:\n{map_unwrap_js}"
   );
 
   // Non-escaping list .first / .last inline match avoids IIFE and `$listFirst`/`$listLast`.
@@ -3572,6 +3579,7 @@ fn optimizes_local_non_escaping_option_and_result_fast_paths_with_native_parity(
 
 #[test]
 fn optimizes_scalar_and_collection_hot_paths_while_preserving_nan_and_structural_keys() {
+  let _guard = program::lock_program_test_state();
   let snapshot_text = r#"
 {} (:about |Wave 2 scalar and collection fast-path test) (:package |demo)
   :entries $ {}
@@ -4705,6 +4713,780 @@ fn js_ffi_buffer_passes_uint8array_zero_copy_and_validates_returns() {
     assert_eq!(
       stdout,
       r#"{"main":6,"isU8":true,"sameRef":true,"xored":[245,235,225],"maybeSome":[7,8],"maybeNull":null,"rejects":[true,true,true,true,true],"nullableReject":true,"asyncOk":[9,10],"asyncReject":true}"#
+    );
+  }
+}
+
+#[test]
+fn single_map_lookup_for_non_undefined_values_and_has_guard_for_unit_js_value_dynamic() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.mapget/main!) (:mode :js) (:reload-fn 'demo.mapget/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.mapget
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        '*trace $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *trace ([])
+          :examples $ []
+          :schema $ quote $ Ref (List String)
+        'log! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn log! (tag)
+              reset! *trace (.append @*trace tag)
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn String (-> Unit)
+        'make-num-map! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn make-num-map! ()
+              log! |map
+              {} (|zero 0) (|ten 10)
+          :examples $ []
+          :schema $ quote $ Fn (-> (Map String Number))
+        'make-key! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn make-key! (k)
+              log! (str |key: k)
+              , k
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)
+        'make-fb! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn make-fb! (v)
+              log! |fb
+              , v
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'read-num $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn read-num (m k)
+              .unwrap-or (.get m k) 99
+          :examples $ []
+          :schema $ quote $ Fn (Map String Number) String (-> Number)
+        'read-bool $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn read-bool (m k)
+              .unwrap-or (.get m k) true
+          :examples $ []
+          :schema $ quote $ Fn (Map String Bool) String (-> Bool)
+        'read-str $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn read-str (m k)
+              .unwrap-or (.get m k) |fallback
+          :examples $ []
+          :schema $ quote $ Fn (Map String String) String (-> String)
+        'read-struct-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn read-struct-map (m k)
+              :x (.unwrap-or (.get m k) (Point :x -1 :y -1))
+          :examples $ []
+          :schema $ quote $ Fn (Map String Point) String (-> Number)
+        'read-side-effects-pure-fb $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn read-side-effects-pure-fb (k)
+              .unwrap-or (.get (make-num-map!) (make-key! k)) 77
+          :examples $ []
+          :schema $ quote $ Fn String (-> Number)
+        'read-side-effects-eager-fb $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn read-side-effects-eager-fb (k)
+              .unwrap-or (.get (make-num-map!) (make-key! k)) (make-fb! 88)
+          :examples $ []
+          :schema $ quote $ Fn String (-> Number)
+        'check-unit-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn check-unit-map (m k)
+              .unwrap-or-else (.get m k)
+                fn ()
+                  log! (str |unit-miss: k)
+                  , &unit
+          :examples $ []
+          :schema $ quote $ Fn (Map String Unit) String (-> Unit)
+        'match-unit-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn match-unit-map (m k)
+              match (.get m k)
+                (:some _) |hit
+                (:none) |miss
+          :examples $ []
+          :schema $ quote $ Fn (Map String Unit) String (-> String)
+        'read-js-value-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn read-js-value-map (m k fb)
+              .unwrap-or (.get m k) fb
+          :examples $ []
+          :schema $ quote $ Fn (Map String JsValue) String JsValue (-> JsValue)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn main! ()
+              read-num ({} (|a 1)) |a
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.mapget
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.mapget",
+    &[
+      "Point",
+      "*trace",
+      "log!",
+      "make-num-map!",
+      "make-key!",
+      "make-fb!",
+      "read-num",
+      "read-bool",
+      "read-str",
+      "read-struct-map",
+      "read-side-effects-pure-fb",
+      "read-side-effects-eager-fb",
+      "check-unit-map",
+      "match-unit-map",
+      "read-js-value-map",
+      "main!",
+    ],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit mapget typed JS");
+
+  for fn_sig in [
+    "export function read_num(",
+    "export function read_bool(",
+    "export function read_str(",
+    "export function read_struct_map(",
+    "export function read_side_effects_pure_fb(",
+    "export function read_side_effects_eager_fb(",
+  ] {
+    let block = extract_js_function_block(&js, fn_sig);
+    assert!(
+      !block.contains(".has(") && !block.contains("$mapGetPrim(") && !block.contains("$optionUnwrapOr("),
+      "expected single Map.get lookup without `.has` or `$some` allocation in `{fn_sig}`:\n{block}"
+    );
+  }
+
+  // `Map<String, Unit>` and `Map<String, JsValue>` MAY hold JS `undefined`, so `.has(` MUST be preserved!
+  for fn_sig in [
+    "export function check_unit_map(",
+    "export function match_unit_map(",
+    "export function read_js_value_map(",
+  ] {
+    let block = extract_js_function_block(&js, fn_sig);
+    assert!(
+      block.contains(".has("),
+      "expected `.has(` guard preserved when map value type may be JS `undefined` in `{fn_sig}`:\n{block}"
+    );
+  }
+
+  // Also test `Map<String, Dynamic>` directly on TypedIR (with `strict_audit: false`) to verify `.has(` is preserved!
+  {
+    use std::collections::BTreeMap;
+    let dyn_map_ty = Arc::new(CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::String),
+      calcit_core::calcit::DYNAMIC_TYPE.clone(),
+    ));
+    let str_ty = Arc::new(CalcitTypeAnnotation::String);
+    let dyn_ty = calcit_core::calcit::DYNAMIC_TYPE.clone();
+    let m_param = TypedParam {
+      sym: Arc::from("m"),
+      idx: 0,
+      ty: dyn_map_ty.clone(),
+    };
+    let k_param = TypedParam {
+      sym: Arc::from("k"),
+      idx: 1,
+      ty: str_ty.clone(),
+    };
+    let fb_param = TypedParam {
+      sym: Arc::from("fb"),
+      idx: 2,
+      ty: dyn_ty.clone(),
+    };
+    let get_expr = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Option"),
+        Arc::new(vec![dyn_ty.clone()]),
+      )),
+      kind: TypedExprKind::CallProc {
+        proc: CalcitProc::NativeMapGet,
+        args: vec![
+          TypedExpr {
+            ty: dyn_map_ty,
+            kind: TypedExprKind::Local {
+              sym: Arc::from("m"),
+              idx: 0,
+            },
+            location: None,
+          },
+          TypedExpr {
+            ty: str_ty,
+            kind: TypedExprKind::Local {
+              sym: Arc::from("k"),
+              idx: 1,
+            },
+            location: None,
+          },
+        ],
+      },
+      location: None,
+    };
+    let unwrap_expr = TypedExpr {
+      ty: dyn_ty.clone(),
+      kind: TypedExprKind::CallMethod {
+        receiver: Box::new(get_expr),
+        method: Arc::from("unwrap-or"),
+        args: vec![TypedExpr {
+          ty: dyn_ty.clone(),
+          kind: TypedExprKind::Local {
+            sym: Arc::from("fb"),
+            idx: 2,
+          },
+          location: None,
+        }],
+      },
+      location: None,
+    };
+    let mut defs = BTreeMap::new();
+    defs.insert(
+      Arc::from("read-dyn-map"),
+      TypedDef {
+        ns: Arc::from("demo.dynmap"),
+        name: Arc::from("read-dyn-map"),
+        schema: dyn_ty.clone(),
+        effects: TypedEffects::default(),
+        kind: TypedDefKind::Function(TypedFn {
+          params: vec![m_param, k_param, fb_param],
+          rest_param: None,
+          return_ty: dyn_ty,
+          is_async: false,
+          export_kind: TypedExportKind::Normal,
+          body: vec![unwrap_expr],
+        }),
+      },
+    );
+    let mut modules = BTreeMap::new();
+    modules.insert(
+      Arc::from("demo.dynmap"),
+      TypedModule {
+        namespace: Arc::from("demo.dynmap"),
+        defs,
+      },
+    );
+    let dyn_prog = TypedProgram {
+      modules,
+      external_schemas: BTreeMap::new(),
+    };
+    let dyn_js = emit_typed_program_to_js_with_options(
+      &dyn_prog,
+      &TypedJsEmitOptions {
+        strict_audit: false,
+        include_runtime_preamble: true,
+        reload_fn: None,
+      },
+    )
+    .expect("emit dyn map JS");
+    let dyn_block = extract_js_function_block(&dyn_js, "export function read_dyn_map(");
+    assert!(
+      dyn_block.contains(".has("),
+      "Map<String, Dynamic> MUST preserve `.has(` so stored `undefined` is not treated as missing:\n{dyn_block}"
+    );
+    let dyn_driver = r#"
+const m = new Map([["present_undef", undefined], ["present_val", 42]]);
+console.log(JSON.stringify({
+  presentUndefIsUndef: read_dyn_map(m, "present_undef", "fallback") === undefined,
+  presentVal: read_dyn_map(m, "present_val", "fallback"),
+  missing: read_dyn_map(m, "missing", "fallback"),
+}));
+"#;
+    if let Some(stdout) = run_in_node(&dyn_js, dyn_driver) {
+      assert_eq!(stdout, r#"{"presentUndefIsUndef":true,"presentVal":42,"missing":"fallback"}"#);
+    }
+
+    // Also verify `Map<String, Nil>` on TypedIR: never `undefined`, but `null` (`Nil`) must NOT trigger `??` fallback!
+    let nil_ty = Arc::new(CalcitTypeAnnotation::Nil);
+    let nil_map_ty = Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::String), nil_ty.clone()));
+    let str_ty = Arc::new(CalcitTypeAnnotation::String);
+    let get_nil_expr = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Option"),
+        Arc::new(vec![nil_ty.clone()]),
+      )),
+      kind: TypedExprKind::CallProc {
+        proc: CalcitProc::NativeMapGet,
+        args: vec![
+          TypedExpr {
+            ty: nil_map_ty.clone(),
+            kind: TypedExprKind::Local {
+              sym: Arc::from("m"),
+              idx: 0,
+            },
+            location: None,
+          },
+          TypedExpr {
+            ty: str_ty.clone(),
+            kind: TypedExprKind::Local {
+              sym: Arc::from("k"),
+              idx: 1,
+            },
+            location: None,
+          },
+        ],
+      },
+      location: None,
+    };
+    let unwrap_nil_expr = TypedExpr {
+      ty: nil_ty.clone(),
+      kind: TypedExprKind::CallMethod {
+        receiver: Box::new(get_nil_expr),
+        method: Arc::from("unwrap-or"),
+        args: vec![TypedExpr {
+          ty: nil_ty.clone(),
+          kind: TypedExprKind::Local {
+            sym: Arc::from("fb"),
+            idx: 2,
+          },
+          location: None,
+        }],
+      },
+      location: None,
+    };
+    let mut nil_defs = BTreeMap::new();
+    nil_defs.insert(
+      Arc::from("read-nil-map"),
+      TypedDef {
+        ns: Arc::from("demo.nilmap"),
+        name: Arc::from("read-nil-map"),
+        schema: nil_ty.clone(),
+        effects: TypedEffects::default(),
+        kind: TypedDefKind::Function(TypedFn {
+          params: vec![
+            TypedParam {
+              sym: Arc::from("m"),
+              idx: 0,
+              ty: nil_map_ty,
+            },
+            TypedParam {
+              sym: Arc::from("k"),
+              idx: 1,
+              ty: str_ty,
+            },
+            TypedParam {
+              sym: Arc::from("fb"),
+              idx: 2,
+              ty: nil_ty.clone(),
+            },
+          ],
+          rest_param: None,
+          return_ty: nil_ty,
+          is_async: false,
+          export_kind: TypedExportKind::Normal,
+          body: vec![unwrap_nil_expr],
+        }),
+      },
+    );
+    let mut nil_modules = BTreeMap::new();
+    nil_modules.insert(
+      Arc::from("demo.nilmap"),
+      TypedModule {
+        namespace: Arc::from("demo.nilmap"),
+        defs: nil_defs,
+      },
+    );
+    let nil_prog = TypedProgram {
+      modules: nil_modules,
+      external_schemas: BTreeMap::new(),
+    };
+    let nil_js = emit_typed_program_to_js(&nil_prog).expect("emit nil map JS");
+    let nil_block = extract_js_function_block(&nil_js, "export function read_nil_map(");
+    assert!(
+      !nil_block.contains(".has(") && !nil_block.contains("??"),
+      "Map<String, Nil> must use single `.get` with `!== undefined` (not `.has` and not `??`):\n{nil_block}"
+    );
+    if let Some(stdout) = run_in_node(
+      &nil_js,
+      r#"const m = new Map([["a", null]]); console.log(JSON.stringify([read_nil_map(m, "a", "fb"), read_nil_map(m, "b", "fb")]));"#,
+    ) {
+      assert_eq!(stdout, r#"[null,"fb"]"#);
+    }
+  }
+
+  let driver = r#"
+const numMap = new Map([["zero", 0], ["negzero", -0], ["five", 5]]);
+const boolMap = new Map([["f", false], ["t", true]]);
+const strMap = new Map([["empty", ""], ["hi", "hello"]]);
+const structMap = new Map([["pt", { __struct: "demo.mapget/Point", x: 42, y: 7 }]]);
+const unitMap = new Map([["present_unit", undefined]]);
+const jsvMap = new Map([["present_undef", undefined], ["present_null", null], ["present_str", "ok"]]);
+
+$resetRef(_$startrace, []);
+const seHit = read_side_effects_pure_fb("zero");
+const seMiss = read_side_effects_pure_fb("absent");
+const seEagerHit = read_side_effects_eager_fb("ten");
+check_unit_map(unitMap, "present_unit");
+check_unit_map(unitMap, "absent_unit");
+const trace = $deref(_$startrace);
+
+console.log(JSON.stringify({
+  numZero: read_num(numMap, "zero"),
+  numMiss: read_num(numMap, "nope"),
+  boolFalse: read_bool(boolMap, "f"),
+  boolMiss: read_bool(boolMap, "nope"),
+  strEmpty: read_str(strMap, "empty"),
+  strMiss: read_str(strMap, "nope"),
+  structHit: read_struct_map(structMap, "pt"),
+  structMiss: read_struct_map(structMap, "nope"),
+  seHit,
+  seMiss,
+  seEagerHit,
+  unitMatchHit: match_unit_map(unitMap, "present_unit"),
+  unitMatchMiss: match_unit_map(unitMap, "absent_unit"),
+  jsvUndefIsUndef: read_js_value_map(jsvMap, "present_undef", "fallback") === undefined,
+  jsvNull: read_js_value_map(jsvMap, "present_null", "fallback"),
+  jsvStr: read_js_value_map(jsvMap, "present_str", "fallback"),
+  jsvMiss: read_js_value_map(jsvMap, "missing", "fallback"),
+  trace,
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(
+      stdout,
+      r#"{"numZero":0,"numMiss":99,"boolFalse":false,"boolMiss":true,"strEmpty":"","strMiss":"fallback","structHit":42,"structMiss":-1,"seHit":0,"seMiss":77,"seEagerHit":10,"unitMatchHit":"hit","unitMatchMiss":"miss","jsvUndefIsUndef":true,"jsvNull":null,"jsvStr":"ok","jsvMiss":"fallback","trace":["map","key:zero","map","key:absent","map","key:ten","fb","unit-miss:absent_unit"]}"#
+    );
+  }
+}
+
+#[test]
+fn let_bound_loop_unwraps_into_labeled_block_with_cow_nested_loops_and_inner_lambdas() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.letloop/main!) (:mode :js) (:reload-fn 'demo.letloop/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.letloop
+    %{} 'FileEntry
+      :defs $ {}
+        'aggregate-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn aggregate-map (base n)
+              let
+                  table $ loop ((i 0) (acc base))
+                    if (>= i n) acc
+                      let
+                          prev $ .unwrap-or (.get acc i) 0
+                        recur (+ i 1) (.assoc acc i (+ prev (* i 10)))
+                  sum $ loop ((k 0) (total 0))
+                    if (>= k n) total
+                      recur (+ k 1) (+ total (.unwrap-or (.get table k) 0))
+                + sum (.len table)
+          :examples $ []
+          :schema $ quote $ Fn (Map Number Number) Number (-> Number)
+        'nested-let-loops-and-shadowing $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn nested-let-loops-and-shadowing (rows cols)
+              let
+                  x 5
+                  x $ loop ((i 0) (acc x))
+                    if (>= i rows)
+                      loop ((j 0) (s acc))
+                        if (>= j 2) s
+                          recur (+ j 1) (+ s 1)
+                      let
+                          row $ loop ((i 0) (acc 0))
+                            if (>= i cols) acc
+                              recur (+ i 1) (+ acc i 1)
+                        recur (+ i 1) (+ acc row)
+                , x
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'loop-with-inner-lambda $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn loop-with-inner-lambda (n)
+              let
+                  res $ loop ((i 0) (acc 0))
+                    if (>= i n) acc
+                      let
+                          f $ fn (x)
+                            if (> x 2) (* x 10) (+ x 1)
+                        recur (+ i 1) (+ acc (f i))
+                + res 100
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn main! ()
+              + (aggregate-map ({} (0 3)) 4) (nested-let-loops-and-shadowing 3 4) (loop-with-inner-lambda 5)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.letloop
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.letloop",
+    &["aggregate-map", "nested-let-loops-and-shadowing", "loop-with-inner-lambda", "main!"],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit letloop typed JS");
+
+  let agg_fn = extract_js_function_block(&js, "export function aggregate_map(");
+  assert!(
+    agg_fn.contains("$loop_")
+      && agg_fn.contains("break $loop_")
+      && agg_fn.contains("let $own_")
+      && !agg_fn.contains("=>")
+      && !agg_fn.contains("function(")
+      && !agg_fn.contains(".has("),
+    "expected let-bound COW loop to lower to labeled block without IIFE closure or double map lookup:\n{agg_fn}"
+  );
+
+  let nested_fn = extract_js_function_block(&js, "export function nested_let_loops_and_shadowing(");
+  assert!(
+    nested_fn.contains("$loop_") && !nested_fn.contains("=>") && !nested_fn.contains("function("),
+    "expected nested let-bound loops to lower without any IIFE closures:\n{nested_fn}"
+  );
+
+  // Inner `fn` lambda MUST keep its own `return` statements rather than being rewritten to `res = ...; break $loop_N;`.
+  let lambda_fn = extract_js_function_block(&js, "export function loop_with_inner_lambda(");
+  assert!(
+    lambda_fn.contains("$loop_")
+      && lambda_fn.contains("break $loop_")
+      && lambda_fn.contains("=>")
+      && lambda_fn.contains("return (x * 10);")
+      && lambda_fn.contains("return (x + 1);")
+      && lambda_fn.contains("return (res + 100);"),
+    "expected inner lambda `return` preserved while outer let-loop uses `break $loop_`:\n{lambda_fn}"
+  );
+
+  let driver = r#"
+const origBase = new Map([[0, 3]]);
+const agg = aggregate_map(origBase, 4);
+console.log(JSON.stringify({
+  origSize: origBase.size,
+  orig0: origBase.get(0),
+  agg,
+  nested: nested_let_loops_and_shadowing(3, 4),
+  innerLambda: loop_with_inner_lambda(5),
+  main: main$bang(),
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    // aggregate_map({0: 3}, 4):
+    // i=0: prev=3, acc[0]=3
+    // i=1: prev=0, acc[1]=10
+    // i=2: prev=0, acc[2]=20
+    // i=3: prev=0, acc[3]=30
+    // sum=63, len=4 => 67; origBase unchanged ({0: 3}).
+    // nested(3, 4): x_init=5, 3 rows * (1+2+3+4=10) = 35, exit inner loop +2 => 37.
+    // loop_with_inner_lambda(5): f(0)=1, f(1)=2, f(2)=3, f(3)=30, f(4)=40 => res=76 + 100 => 176.
+    assert_eq!(
+      stdout,
+      r#"{"origSize":1,"orig0":3,"agg":67,"nested":37,"innerLambda":176,"main":280}"#
+    );
+  }
+}
+
+#[test]
+fn statement_level_list_filter_map_fold_inline_to_for_loops_with_hygiene_and_nesting() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.listhof/main!) (:mode :js) (:reload-fn 'demo.listhof/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.listhof
+    %{} 'FileEntry
+      :defs $ {}
+        'Item $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Item (:val Number) (:pair Number Number) (:skip)
+          :examples $ []
+          :schema nil
+        '*events $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *events ([])
+          :examples $ []
+          :schema $ quote $ Ref (List String)
+        'record! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn record! (e)
+              reset! *events (.append @*events e)
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn String (-> Unit)
+        'make-list! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn make-list! (xs)
+              record! |list
+              , xs
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> (List Number))
+        'make-init! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn make-init! (v)
+              record! |init
+              , v
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'pipeline $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn pipeline (xs)
+              let
+                  evens $ .filter xs $ fn (x)
+                    = (.rem x 2) 0
+                  mapped $ .map evens $ fn (x)
+                    + (* x 3) 1
+                .fold mapped 0 $ fn (acc x)
+                  + acc x
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> Number)
+        'chained-pipeline $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn chained-pipeline (xs)
+              .foldl
+                .map
+                  .filter xs $ fn (x) (> x 0)
+                  fn (x) (* x 2)
+                , 10
+                fn (acc x) (+ acc x)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> Number)
+        'nested-matrix-and-match $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn nested-matrix-and-match (rows items)
+              let
+                  x 100
+                  row-sums $ .map rows $ fn (x)
+                    .fold x 0 $ fn (acc x) (+ acc x)
+                  decoded $ .map items $ fn (it)
+                    match it
+                      (:val v) v
+                      (:pair a b) (+ a b)
+                      (:skip) 0
+                  kept $ .filter decoded $ fn (n)
+                    let
+                        doubled (* n 2)
+                      > doubled 5
+                  s1 $ .fold row-sums 0 $ fn (a b) (+ a b)
+                  s2 $ .fold kept 0 $ fn (a b) (+ a b)
+                + x s1 s2
+          :examples $ []
+          :schema $ quote $ Fn (List (List Number)) (List Item) (-> Number)
+        'eval-order-and-empty $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn eval-order-and-empty (xs)
+              .fold (make-list! xs) (make-init! 5) $ fn (acc x)
+                record! (str |item: x)
+                + acc x
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> Number)
+        'build-adders $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn build-adders (xs)
+              .map xs $ fn (x)
+                fn () (+ x 10)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> (List (Fn (-> Number))))
+        'capture-closures $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn capture-closures (xs)
+              let
+                  adders $ build-adders xs
+                .fold adders 0 $ fn (acc f)
+                  + acc (f)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn main! ()
+              pipeline ([] 0 1 2 3 4 5)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.listhof
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.listhof",
+    &[
+      "Item",
+      "*events",
+      "record!",
+      "make-list!",
+      "make-init!",
+      "pipeline",
+      "chained-pipeline",
+      "nested-matrix-and-match",
+      "eval-order-and-empty",
+      "build-adders",
+      "capture-closures",
+      "main!",
+    ],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit listhof typed JS");
+
+  for fn_sig in [
+    "export function pipeline(",
+    "export function chained_pipeline(",
+    "export function nested_matrix_and_match(",
+  ] {
+    let block = extract_js_function_block(&js, fn_sig);
+    assert!(
+      block.contains("for (let $i_")
+        && block.contains("new Array($len_")
+        && !block.contains("$listFilter(")
+        && !block.contains("$listMap(")
+        && !block.contains("$listFoldl(")
+        && !block.contains("=>"),
+      "expected inline `for` loops without closures or `$list*` runtime helpers in `{fn_sig}`:\n{block}"
+    );
+  }
+
+  let driver = r#"
+$resetRef(_$starevents, []);
+const emptyFold = eval_order_and_empty([]);
+const emptyTrace = $deref(_$starevents);
+
+$resetRef(_$starevents, []);
+const nonEmptyFold = eval_order_and_empty([2, 3]);
+const nonEmptyTrace = $deref(_$starevents);
+
+const items = [
+  { __enum: "demo.listhof/Item", tag: "val", fields: [2] },
+  { __enum: "demo.listhof/Item", tag: "pair", fields: [3, 4] },
+  { __enum: "demo.listhof/Item", tag: "skip", fields: [] },
+  { __enum: "demo.listhof/Item", tag: "val", fields: [10] },
+];
+
+console.log(JSON.stringify({
+  pipeEmpty: pipeline([]),
+  pipe6: pipeline([0, 1, 2, 3, 4, 5]),
+  chained: chained_pipeline([-2, 0, 1, 3]),
+  matrixAndMatch: nested_matrix_and_match([[1, 2], [], [3, 4, 5]], items),
+  emptyFold,
+  emptyTrace,
+  nonEmptyFold,
+  nonEmptyTrace,
+  captured: capture_closures([1, 2, 3]),
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    // pipeline([0,1,2,3,4,5]): evens=[0,2,4], mapped=[1,7,13], sum=21
+    // chained([-2,0,1,3]): >0 -> [1,3], *2 -> [2,6], fold(10) -> 18
+    // nested_matrix_and_match: x=100, row_sums=[3,0,12]->15, decoded=[2,7,0,10], kept(>5 after *2 => >2.5)=[7,10]->17 => 100+15+17=132
+    // capture_closures([1,2,3]): (1+10)+(2+10)+(3+10) = 36
+    assert_eq!(
+      stdout,
+      r#"{"pipeEmpty":0,"pipe6":21,"chained":18,"matrixAndMatch":132,"emptyFold":5,"emptyTrace":["list","init"],"nonEmptyFold":10,"nonEmptyTrace":["list","init","item:2","item:3"],"captured":36}"#
     );
   }
 }

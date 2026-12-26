@@ -853,6 +853,9 @@ pub(super) struct EmitContext<'a> {
   local_renames: BTreeMap<(Arc<str>, u16), String>,
   /// Same-module definitions referenced while shadowed by a local binding.
   self_aliases: BTreeSet<Arc<str>>,
+  /// Function-scoped hoisted `let $mv_N;` temporaries allocated by inline single-lookup
+  /// expression fast paths (`(($mv_N = m.get(k)) !== undefined ? $mv_N : fb)`).
+  hoisted_temps: Option<Vec<String>>,
   /// In directory-bundle mode (`emit_typed_js_to_dir`), unreferenced `WasmImport`
   /// definitions emit a throwing stub so unrelated host imports in the same
   /// namespace do not block JS compilation of static-core entrypoints.
@@ -884,6 +887,7 @@ impl<'a> EmitContext<'a> {
       in_scope: HashSet::new(),
       local_renames: BTreeMap::new(),
       self_aliases: BTreeSet::new(),
+      hoisted_temps: None,
       unreached_wasm_imports: None,
       reachable_defs: None,
       skipped_unreachable_defs: None,
@@ -934,6 +938,18 @@ impl<'a> EmitContext<'a> {
     let id = self.tmp_counter;
     self.tmp_counter += 1;
     format!("${prefix}_{id}")
+  }
+
+  fn try_alloc_hoisted_temp(&mut self, prefix: &str) -> Option<String> {
+    if self.hoisted_temps.is_some() {
+      let tmp = self.fresh_tmp(prefix);
+      if let Some(temps) = &mut self.hoisted_temps {
+        temps.push(tmp.clone());
+      }
+      Some(tmp)
+    } else {
+      None
+    }
   }
 
   fn push_error(&mut self, msg: impl Into<String>) {

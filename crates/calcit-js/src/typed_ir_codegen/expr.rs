@@ -13,8 +13,9 @@ use super::EmitContext;
 use super::defs::{body_has_recur, expr_has_await_js, expr_mutates_local, exprs_mutate_local, format_fn_params};
 use super::fast_paths::{
   emit_option_or, emit_option_or_else, emit_option_unwrap_or, emit_option_unwrap_or_else, emit_result_unwrap_or,
-  try_emit_builtin_primitive_method_fast_path, try_emit_inline_option_result_match_expr, try_emit_option_result_combinator_stmt_return,
-  try_emit_option_result_match_stmt_return,
+  should_emit_init_as_stmt, try_emit_builtin_primitive_method_fast_path, try_emit_inline_list_hof_stmt_to_target,
+  try_emit_inline_option_result_match_expr, try_emit_option_result_combinator_stmt_to_target,
+  try_emit_option_result_match_stmt_to_target,
 };
 use super::mangle::{
   format_prop_access, is_valid_js_prop_ident, js_obj_literal_key, js_prop_key, js_string, mangle_ident, mangle_local,
@@ -26,6 +27,53 @@ use super::nominal::{
 };
 use super::procs::{emit_calcit_test_call_direct, emit_call_proc, emit_core_call_direct, emit_core_global_ref};
 
+/// Destination for a statement-lowered [`TypedExpr`]: function return, pre-declared local assignment
+/// (optionally breaking out of an enclosing labeled loop/match block), or discarded effect.
+#[derive(Clone, Copy)]
+pub(super) enum StmtTarget<'a> {
+  Return,
+  Assign { lhs: &'a str, break_label: Option<&'a str> },
+  Discard { break_label: Option<&'a str> },
+}
+
+pub(super) fn emit_leaf_to_target(expr_js: &str, target: StmtTarget<'_>, indent: usize, out: &mut String) {
+  let pad = " ".repeat(indent);
+  match target {
+    StmtTarget::Return => {
+      let _ = writeln!(out, "{pad}return {expr_js};");
+    }
+    StmtTarget::Assign { lhs, break_label } => {
+      let _ = writeln!(out, "{pad}{lhs} = {expr_js};");
+      if let Some(lbl) = break_label {
+        let _ = writeln!(out, "{pad}break {lbl};");
+      }
+    }
+    StmtTarget::Discard { break_label } => {
+      if expr_js != "undefined" {
+        let _ = writeln!(out, "{pad}{expr_js};");
+      }
+      if let Some(lbl) = break_label {
+        let _ = writeln!(out, "{pad}break {lbl};");
+      }
+    }
+  }
+}
+
+/// Match an inline tail-recursive `loop` lowered as `CallDynamic { callee: Lambda(f), args }`.
+pub(super) fn extract_inline_loop_call(expr: &TypedExpr) -> Option<(&TypedFn, &[TypedExpr])> {
+  if let TypedExprKind::CallDynamic { callee, args } = &expr.kind
+    && let TypedExprKind::Lambda(f) = &callee.kind
+    && !f.is_async
+    && f.rest_param.is_none()
+    && f.params.len() == args.len()
+    && body_has_recur(&f.body)
+  {
+    Some((f, args))
+  } else {
+    None
+  }
+}
+
 /// Emit a sequence of expressions in return (tail) position inside a function or IIFE.
 pub(super) fn emit_body_return(
   body: &[TypedExpr],
@@ -34,15 +82,25 @@ pub(super) fn emit_body_return(
   ctx: &mut EmitContext<'_>,
   out: &mut String,
 ) {
-  let pad = " ".repeat(indent);
+  emit_body_to_target(body, StmtTarget::Return, indent, bound, ctx, out);
+}
+
+pub(super) fn emit_body_to_target(
+  body: &[TypedExpr],
+  target: StmtTarget<'_>,
+  indent: usize,
+  bound: &mut HashSet<String>,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) {
   if body.is_empty() {
-    let _ = writeln!(out, "{pad}return undefined;");
+    emit_leaf_to_target("undefined", target, indent, out);
     return;
   }
   for expr in &body[..body.len() - 1] {
     emit_stmt_effect(expr, indent, ctx, out);
   }
-  emit_stmt_return(&body[body.len() - 1], indent, bound, ctx, out);
+  emit_stmt_to_target(&body[body.len() - 1], target, indent, bound, ctx, out);
 }
 
 /// Emit an expression evaluated only for its side effect.
@@ -53,6 +111,10 @@ pub(super) fn emit_stmt_effect(expr: &TypedExpr, indent: usize, ctx: &mut EmitCo
       for item in items {
         emit_stmt_effect(item, indent, ctx, out);
       }
+    }
+    _ if extract_inline_loop_call(expr).is_some() => {
+      let mut effect_bound = ctx.in_scope.clone();
+      emit_stmt_to_target(expr, StmtTarget::Discard { break_label: None }, indent, &mut effect_bound, ctx, out);
     }
     _ => {
       let expr_js = emit_expr(expr, ctx);
@@ -70,34 +132,146 @@ pub(super) fn emit_stmt_return(
   ctx: &mut EmitContext<'_>,
   out: &mut String,
 ) {
+  emit_stmt_to_target(expr, StmtTarget::Return, indent, bound, ctx, out);
+}
+
+pub(super) fn emit_stmt_to_target(
+  expr: &TypedExpr,
+  target: StmtTarget<'_>,
+  indent: usize,
+  bound: &mut HashSet<String>,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) {
   let pad = " ".repeat(indent);
   match &expr.kind {
     TypedExprKind::Do(items) => {
-      emit_body_return(items, indent, bound, ctx, out);
+      emit_body_to_target(items, target, indent, bound, ctx, out);
     }
     TypedExprKind::Let { binding, init, body } => {
-      let init_js = emit_expr(init, ctx);
+      let init_as_stmt = should_emit_init_as_stmt(init, ctx);
       if binding.sym.as_ref() == "_" {
-        let _ = writeln!(out, "{pad}{init_js};");
-        emit_body_return(body, indent, bound, ctx, out);
+        if init_as_stmt {
+          let prev_recur = ctx.recur_params.take();
+          let prev_scope = ctx.in_scope.clone();
+          let prev_renames = ctx.local_renames.clone();
+          let mut init_bound = bound.clone();
+          let needs_block = matches!(init.kind, TypedExprKind::Let { .. } | TypedExprKind::Do(_));
+          let inner_indent = if needs_block {
+            let _ = writeln!(out, "{pad}{{");
+            indent + 2
+          } else {
+            indent
+          };
+          emit_stmt_to_target(
+            init,
+            StmtTarget::Discard { break_label: None },
+            inner_indent,
+            &mut init_bound,
+            ctx,
+            out,
+          );
+          if needs_block {
+            let _ = writeln!(out, "{pad}}}");
+          }
+          ctx.in_scope = prev_scope;
+          ctx.local_renames = prev_renames;
+          ctx.recur_params = prev_recur;
+        } else {
+          let init_js = emit_expr(init, ctx);
+          let _ = writeln!(out, "{pad}{init_js};");
+        }
+        emit_body_to_target(body, target, indent, bound, ctx, out);
         return;
       }
+
       let raw_name = mangle_local(binding);
       let collides_recur = ctx.recur_params.as_ref().is_some_and(|rp| rp.contains_ident(&raw_name));
       let bind_name = if collides_recur { ctx.fresh_tmp(&raw_name) } else { raw_name };
-      let prev_rename = if collides_recur {
-        ctx.local_renames.insert((binding.sym.clone(), binding.idx), bind_name.clone())
-      } else {
-        ctx.local_renames.remove(&(binding.sym.clone(), binding.idx))
-      };
       let is_mutated = exprs_mutate_local(body, binding);
       let decl_kw = if is_mutated { "let" } else { "const" };
       let top_level_collision = ctx
         .program
         .modules
         .get(&ctx.current_ns)
-        .is_some_and(|m| m.defs.keys().any(|d| mangle_ident(d) == bind_name));
-      if bound.contains(&bind_name) || ctx.in_scope.contains(&bind_name) || top_level_collision {
+        .is_some_and(|m| m.defs.keys().any(|d| mangle_ident(d) == bind_name))
+        || bind_name.contains("__");
+      let shadowing = bound.contains(&bind_name) || ctx.in_scope.contains(&bind_name) || top_level_collision;
+
+      if init_as_stmt {
+        // Emit statement-level `init` BEFORE activating `binding`'s rename/scope so any
+        // outer binding with the same name remains visible inside `init` without TDZ hazards.
+        let dest_lhs = if shadowing { ctx.fresh_tmp("let") } else { bind_name.clone() };
+        let _ = writeln!(out, "{pad}let {dest_lhs};");
+        {
+          let prev_recur = ctx.recur_params.take();
+          let prev_scope = ctx.in_scope.clone();
+          let prev_renames = ctx.local_renames.clone();
+          let mut init_bound = bound.clone();
+          init_bound.insert(dest_lhs.clone());
+          let needs_block = matches!(init.kind, TypedExprKind::Let { .. } | TypedExprKind::Do(_));
+          let inner_indent = if needs_block {
+            let _ = writeln!(out, "{pad}{{");
+            indent + 2
+          } else {
+            indent
+          };
+          emit_stmt_to_target(
+            init,
+            StmtTarget::Assign {
+              lhs: &dest_lhs,
+              break_label: None,
+            },
+            inner_indent,
+            &mut init_bound,
+            ctx,
+            out,
+          );
+          if needs_block {
+            let _ = writeln!(out, "{pad}}}");
+          }
+          ctx.in_scope = prev_scope;
+          ctx.local_renames = prev_renames;
+          ctx.recur_params = prev_recur;
+        }
+
+        let prev_rename = if collides_recur {
+          ctx.local_renames.insert((binding.sym.clone(), binding.idx), bind_name.clone())
+        } else {
+          ctx.local_renames.remove(&(binding.sym.clone(), binding.idx))
+        };
+        if shadowing {
+          let _ = writeln!(out, "{pad}{{");
+          let _ = writeln!(out, "{pad}  {decl_kw} {bind_name} = {dest_lhs};");
+          let prev_scope = ctx.in_scope.clone();
+          let mut inner_bound = bound.clone();
+          inner_bound.insert(bind_name.clone());
+          ctx.in_scope.insert(bind_name);
+          emit_body_to_target(body, target, indent + 2, &mut inner_bound, ctx, out);
+          ctx.in_scope = prev_scope;
+          let _ = writeln!(out, "{pad}}}");
+        } else {
+          let prev_scope = ctx.in_scope.clone();
+          bound.insert(bind_name.clone());
+          ctx.in_scope.insert(bind_name);
+          emit_body_to_target(body, target, indent, bound, ctx, out);
+          ctx.in_scope = prev_scope;
+        }
+        if let Some(prev) = prev_rename {
+          ctx.local_renames.insert((binding.sym.clone(), binding.idx), prev);
+        } else {
+          ctx.local_renames.remove(&(binding.sym.clone(), binding.idx));
+        }
+        return;
+      }
+
+      let init_js = emit_expr(init, ctx);
+      let prev_rename = if collides_recur {
+        ctx.local_renames.insert((binding.sym.clone(), binding.idx), bind_name.clone())
+      } else {
+        ctx.local_renames.remove(&(binding.sym.clone(), binding.idx))
+      };
+      if shadowing {
         // Evaluate `init` in the outer block before opening the shadowing block
         // so referencing the outer binding in `init` never triggers a JS TDZ error.
         let tmp = ctx.fresh_tmp("let");
@@ -108,7 +282,7 @@ pub(super) fn emit_stmt_return(
         let mut inner_bound = bound.clone();
         inner_bound.insert(bind_name.clone());
         ctx.in_scope.insert(bind_name);
-        emit_body_return(body, indent + 2, &mut inner_bound, ctx, out);
+        emit_body_to_target(body, target, indent + 2, &mut inner_bound, ctx, out);
         ctx.in_scope = prev_scope;
         let _ = writeln!(out, "{pad}}}");
       } else {
@@ -116,7 +290,7 @@ pub(super) fn emit_stmt_return(
         let prev_scope = ctx.in_scope.clone();
         bound.insert(bind_name.clone());
         ctx.in_scope.insert(bind_name);
-        emit_body_return(body, indent, bound, ctx, out);
+        emit_body_to_target(body, target, indent, bound, ctx, out);
         ctx.in_scope = prev_scope;
       }
       if let Some(prev) = prev_rename {
@@ -133,17 +307,19 @@ pub(super) fn emit_stmt_return(
       let cond_js = emit_checked_bool_cond(cond, ctx);
       let _ = writeln!(out, "{pad}if ({cond_js}) {{");
       let mut then_bound = bound.clone();
-      emit_stmt_return(then_branch, indent + 2, &mut then_bound, ctx, out);
+      emit_stmt_to_target(then_branch, target, indent + 2, &mut then_bound, ctx, out);
       let _ = writeln!(out, "{pad}}} else {{");
       let mut else_bound = bound.clone();
-      emit_stmt_return(else_branch, indent + 2, &mut else_bound, ctx, out);
+      emit_stmt_to_target(else_branch, target, indent + 2, &mut else_bound, ctx, out);
       let _ = writeln!(out, "{pad}}}");
     }
     TypedExprKind::Match { scrutinee, arms, .. } => {
-      emit_match_stmt_return(scrutinee, arms, indent, bound, ctx, out);
+      emit_match_stmt_to_target(scrutinee, arms, target, indent, bound, ctx, out);
     }
+    TypedExprKind::CallMethod { .. } | TypedExprKind::CallDirect { .. } | TypedExprKind::CallProc { .. }
+      if try_emit_inline_list_hof_stmt_to_target(expr, target, indent, bound, ctx, out) => {}
     TypedExprKind::CallMethod { .. } | TypedExprKind::CallDirect { .. }
-      if try_emit_option_result_combinator_stmt_return(expr, indent, bound, ctx, out) => {}
+      if try_emit_option_result_combinator_stmt_to_target(expr, target, indent, bound, ctx, out) => {}
     TypedExprKind::CallDirect {
       callee_ns,
       callee_def,
@@ -160,31 +336,36 @@ pub(super) fn emit_stmt_return(
       let catch_err = ctx.fresh_tmp("err");
       let _ = writeln!(out, "{pad}try {{");
       let mut try_bound = bound.clone();
-      emit_body_return(&f.body, indent + 2, &mut try_bound, ctx, out);
+      emit_body_to_target(&f.body, target, indent + 2, &mut try_bound, ctx, out);
       let _ = writeln!(out, "{pad}}} catch ({catch_err}) {{");
-      let _ = writeln!(
-        out,
-        "{pad}  return ({handler_js})(typeof {catch_err}?.message === \"string\" ? {catch_err}.message : String({catch_err}));"
-      );
+      let catch_call =
+        format!("({handler_js})(typeof {catch_err}?.message === \"string\" ? {catch_err}.message : String({catch_err}))");
+      emit_leaf_to_target(&catch_call, target, indent + 2, out);
       let _ = writeln!(out, "{pad}}}");
     }
-    TypedExprKind::CallDynamic { callee, args }
-      if matches!(
-        &callee.kind,
-        TypedExprKind::Lambda(f)
-          if !f.is_async
-            && f.rest_param.is_none()
-            && f.params.len() == args.len()
-            && body_has_recur(&f.body)
-      ) =>
-    {
-      let TypedExprKind::Lambda(f) = &callee.kind else {
+    _ if extract_inline_loop_call(expr).is_some() => {
+      let Some((f, args)) = extract_inline_loop_call(expr) else {
         unreachable!();
       };
       let emitted_inits: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
       let prev_scope = ctx.in_scope.clone();
       let prev_renames = ctx.local_renames.clone();
       let prev_recur = ctx.recur_params.take();
+
+      let fresh_loop_lbl = match target {
+        StmtTarget::Assign { break_label: None, .. } | StmtTarget::Discard { break_label: None } => Some(ctx.fresh_tmp("loop")),
+        _ => None,
+      };
+      let body_target = match (&target, fresh_loop_lbl.as_deref()) {
+        (StmtTarget::Return, _) => StmtTarget::Return,
+        (StmtTarget::Assign { lhs, break_label }, new_lbl) => StmtTarget::Assign {
+          lhs,
+          break_label: break_label.or(new_lbl),
+        },
+        (StmtTarget::Discard { break_label }, new_lbl) => StmtTarget::Discard {
+          break_label: break_label.or(new_lbl),
+        },
+      };
 
       let _ = writeln!(out, "{pad}{{");
       let inner_pad = " ".repeat(indent + 2);
@@ -201,7 +382,8 @@ pub(super) fn emit_stmt_return(
             .program
             .modules
             .get(&ctx.current_ns)
-            .is_some_and(|m| m.defs.keys().any(|d| mangle_ident(d) == raw_name));
+            .is_some_and(|m| m.defs.keys().any(|d| mangle_ident(d) == raw_name))
+            || raw_name.contains("__");
           if inner_bound.contains(&raw_name)
             || ctx.in_scope.contains(&raw_name)
             || top_level_collision
@@ -228,8 +410,12 @@ pub(super) fn emit_stmt_return(
         linear_slots: linear_slots.clone(),
       });
       super::linear_loop::emit_own_flag_decls(&linear_slots, indent + 2, out);
-      let _ = writeln!(out, "{inner_pad}while (true) {{");
-      emit_body_return(&f.body, indent + 4, &mut inner_bound, ctx, out);
+      if let Some(lbl) = &fresh_loop_lbl {
+        let _ = writeln!(out, "{inner_pad}{lbl}: while (true) {{");
+      } else {
+        let _ = writeln!(out, "{inner_pad}while (true) {{");
+      }
+      emit_body_to_target(&f.body, body_target, indent + 4, &mut inner_bound, ctx, out);
       let _ = writeln!(out, "{inner_pad}}}");
       let _ = writeln!(out, "{pad}}}");
 
@@ -238,42 +424,42 @@ pub(super) fn emit_stmt_return(
       ctx.recur_params = prev_recur;
     }
     TypedExprKind::Recur(args) => {
-      let Some(target) = ctx.recur_params.clone() else {
+      let Some(target_recur) = ctx.recur_params.clone() else {
         ctx.push_error("`recur` encountered outside of a tail-recursive function body");
         return;
       };
-      let min_required = target
+      let min_required = target_recur
         .fixed_params
         .iter()
         .rposition(|(_, is_opt)| !*is_opt)
         .map_or(0, |idx| idx + 1);
-      let arity_ok = if target.rest_param.is_some() {
+      let arity_ok = if target_recur.rest_param.is_some() {
         args.len() >= min_required
       } else {
-        args.len() >= min_required && args.len() <= target.fixed_params.len()
+        args.len() >= min_required && args.len() <= target_recur.fixed_params.len()
       };
       if !arity_ok {
         ctx.push_error(format!(
           "`recur` arity mismatch: expected {} argument(s), got {}",
-          target.fixed_params.len(),
+          target_recur.fixed_params.len(),
           args.len()
         ));
         return;
       }
-      if target.has_linear_slots() {
-        super::linear_loop::emit_linear_recur(args, &target.fixed_params, &target.linear_slots, indent, ctx, out);
+      if target_recur.has_linear_slots() {
+        super::linear_loop::emit_linear_recur(args, &target_recur.fixed_params, &target_recur.linear_slots, indent, ctx, out);
         return;
       }
       let emitted_args: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
-      let mut lhs_names = Vec::with_capacity(target.fixed_params.len() + usize::from(target.rest_param.is_some()));
+      let mut lhs_names = Vec::with_capacity(target_recur.fixed_params.len() + usize::from(target_recur.rest_param.is_some()));
       let mut rhs_exprs = Vec::with_capacity(lhs_names.capacity());
-      for (idx, (name, _)) in target.fixed_params.iter().enumerate() {
+      for (idx, (name, _)) in target_recur.fixed_params.iter().enumerate() {
         lhs_names.push(name.clone());
         rhs_exprs.push(emitted_args.get(idx).cloned().unwrap_or_else(|| "$none".to_owned()));
       }
-      if let Some(rest_name) = &target.rest_param {
+      if let Some(rest_name) = &target_recur.rest_param {
         lhs_names.push(rest_name.clone());
-        let tail_start = target.fixed_params.len().min(emitted_args.len());
+        let tail_start = target_recur.fixed_params.len().min(emitted_args.len());
         rhs_exprs.push(format!("[{}]", emitted_args[tail_start..].join(", ")));
       }
       if lhs_names.is_empty() {
@@ -296,14 +482,15 @@ pub(super) fn emit_stmt_return(
     }
     _ => {
       let expr_js = emit_expr(expr, ctx);
-      let _ = writeln!(out, "{pad}return {expr_js};");
+      emit_leaf_to_target(&expr_js, target, indent, out);
     }
   }
 }
 
-pub(super) fn emit_match_stmt_return(
+pub(super) fn emit_match_stmt_to_target(
   scrutinee: &TypedExpr,
   arms: &[TypedMatchArm],
+  target: StmtTarget<'_>,
   indent: usize,
   outer_bound: &HashSet<String>,
   ctx: &mut EmitContext<'_>,
@@ -353,7 +540,7 @@ pub(super) fn emit_match_stmt_return(
       if !shadows_subject && !dup_binders && !collides_recur {
         let _ = writeln!(out, "{pad}if (({list_ref}).length === 0) {{");
         let mut none_bound = outer_bound.clone();
-        emit_stmt_return(none_body, indent + 2, &mut none_bound, ctx, out);
+        emit_stmt_to_target(none_body, target, indent + 2, &mut none_bound, ctx, out);
         let _ = writeln!(out, "{pad}}} else {{");
         let prev_scope = ctx.in_scope.clone();
         let mut some_bound = outer_bound.clone();
@@ -377,14 +564,14 @@ pub(super) fn emit_match_stmt_return(
           some_bound.insert(tail_name.clone());
           ctx.in_scope.insert(tail_name);
         }
-        emit_stmt_return(some_body, indent + 2, &mut some_bound, ctx, out);
+        emit_stmt_to_target(some_body, target, indent + 2, &mut some_bound, ctx, out);
         ctx.in_scope = prev_scope;
         let _ = writeln!(out, "{pad}}}");
         return;
       }
     }
   }
-  if try_emit_option_result_match_stmt_return(scrutinee, arms, indent, outer_bound, ctx, out) {
+  if try_emit_option_result_match_stmt_to_target(scrutinee, arms, target, indent, outer_bound, ctx, out) {
     return;
   }
   let scrut_tmp = ctx.fresh_tmp("match");
@@ -407,13 +594,37 @@ pub(super) fn emit_match_stmt_return(
   }
 
   if distinct_variant_tags && variant_count > 0 {
-    let _ = writeln!(out, "{pad}switch ({scrut_tmp}.tag) {{");
+    // When `target` assigns/discards without an enclosing break label, wrap `switch` + fallback
+    // in a labeled block so matched arms exit cleanly past the post-switch wildcard/throw.
+    let switch_lbl = match target {
+      StmtTarget::Assign { break_label: None, .. } | StmtTarget::Discard { break_label: None } => Some(ctx.fresh_tmp("match_end")),
+      _ => None,
+    };
+    let arm_target = match (&target, switch_lbl.as_deref()) {
+      (StmtTarget::Return, _) => StmtTarget::Return,
+      (StmtTarget::Assign { lhs, break_label }, new_lbl) => StmtTarget::Assign {
+        lhs,
+        break_label: break_label.or(new_lbl),
+      },
+      (StmtTarget::Discard { break_label }, new_lbl) => StmtTarget::Discard {
+        break_label: break_label.or(new_lbl),
+      },
+    };
+    let sw_indent = if let Some(lbl) = &switch_lbl {
+      let _ = writeln!(out, "{pad}{lbl}: {{");
+      indent + 2
+    } else {
+      indent
+    };
+    let sw_pad = " ".repeat(sw_indent);
+
+    let _ = writeln!(out, "{sw_pad}switch ({scrut_tmp}.tag) {{");
     let mut wildcard_body: Option<&TypedExpr> = None;
     for arm in arms {
       match &arm.pattern {
         TypedMatchPattern::Variant { tag, bindings, .. } => {
-          let _ = writeln!(out, "{pad}  case {}: {{", js_string(tag.ref_str()));
-          let _ = writeln!(out, "{pad}    if ({scrut_tmp}.fields.length === {}) {{", bindings.len());
+          let _ = writeln!(out, "{sw_pad}  case {}: {{", js_string(tag.ref_str()));
+          let _ = writeln!(out, "{sw_pad}    if ({scrut_tmp}.fields.length === {}) {{", bindings.len());
           let prev_scope = ctx.in_scope.clone();
           let prev_renames = ctx.local_renames.clone();
           let mut arm_bound = outer_bound.clone();
@@ -441,16 +652,16 @@ pub(super) fn emit_match_stmt_return(
               raw_name
             };
             let decl_kw = if expr_mutates_local(&arm.body, binding) { "let" } else { "const" };
-            let _ = writeln!(out, "{pad}      {decl_kw} {bind_name} = {scrut_tmp}.fields[{idx}];");
+            let _ = writeln!(out, "{sw_pad}      {decl_kw} {bind_name} = {scrut_tmp}.fields[{idx}];");
             arm_bound.insert(bind_name.clone());
             ctx.in_scope.insert(bind_name);
           }
-          emit_stmt_return(&arm.body, indent + 6, &mut arm_bound, ctx, out);
+          emit_stmt_to_target(&arm.body, arm_target, sw_indent + 6, &mut arm_bound, ctx, out);
           ctx.in_scope = prev_scope;
           ctx.local_renames = prev_renames;
-          let _ = writeln!(out, "{pad}    }}");
-          let _ = writeln!(out, "{pad}    break;");
-          let _ = writeln!(out, "{pad}  }}");
+          let _ = writeln!(out, "{sw_pad}    }}");
+          let _ = writeln!(out, "{sw_pad}    break;");
+          let _ = writeln!(out, "{sw_pad}  }}");
         }
         TypedMatchPattern::Wildcard => {
           wildcard_body = Some(&arm.body);
@@ -458,14 +669,20 @@ pub(super) fn emit_match_stmt_return(
         }
       }
     }
-    let _ = writeln!(out, "{pad}}}");
+    let _ = writeln!(out, "{sw_pad}}}");
     if let Some(body) = wildcard_body {
-      let _ = writeln!(out, "{pad}{{");
+      let _ = writeln!(out, "{sw_pad}{{");
       let mut arm_bound = outer_bound.clone();
-      emit_stmt_return(body, indent + 2, &mut arm_bound, ctx, out);
-      let _ = writeln!(out, "{pad}}}");
+      emit_stmt_to_target(body, target, sw_indent + 2, &mut arm_bound, ctx, out);
+      let _ = writeln!(out, "{sw_pad}}}");
     } else {
-      let _ = writeln!(out, "{pad}throw new Error(`Non-exhaustive match on tag: ${{{scrut_tmp}?.tag}}`);");
+      let _ = writeln!(
+        out,
+        "{sw_pad}throw new Error(`Non-exhaustive match on tag: ${{{scrut_tmp}?.tag}}`);"
+      );
+    }
+    if switch_lbl.is_some() {
+      let _ = writeln!(out, "{pad}}}");
     }
     return;
   }
@@ -514,7 +731,7 @@ pub(super) fn emit_match_stmt_return(
           arm_bound.insert(bind_name.clone());
           ctx.in_scope.insert(bind_name);
         }
-        emit_stmt_return(&arm.body, indent + 2, &mut arm_bound, ctx, out);
+        emit_stmt_to_target(&arm.body, target, indent + 2, &mut arm_bound, ctx, out);
         ctx.in_scope = prev_scope;
         ctx.local_renames = prev_renames;
         let _ = writeln!(out, "{pad}}}");
@@ -527,7 +744,7 @@ pub(super) fn emit_match_stmt_return(
           let _ = writeln!(out, "{pad}else {{");
         }
         let mut arm_bound = outer_bound.clone();
-        emit_stmt_return(&arm.body, indent + 2, &mut arm_bound, ctx, out);
+        emit_stmt_to_target(&arm.body, target, indent + 2, &mut arm_bound, ctx, out);
         let _ = writeln!(out, "{pad}}}");
         break;
       }
@@ -576,24 +793,40 @@ pub(super) fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
       let mut block = String::new();
       let mut bound = HashSet::new();
       let prev_recur = ctx.recur_params.take();
+      let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
       emit_stmt_return(expr, 2, &mut bound, ctx, &mut block);
+      let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
+      ctx.hoisted_temps = prev_hoisted;
       ctx.recur_params = prev_recur;
-      if expr_has_await_js(expr) {
-        format!("(await (async () => {{\n{block}}})())")
+      let hoisted_prefix = if hoisted.is_empty() {
+        String::new()
       } else {
-        format!("(() => {{\n{block}}})()")
+        format!("  let {};\n", hoisted.join(", "))
+      };
+      if expr_has_await_js(expr) {
+        format!("(await (async () => {{\n{hoisted_prefix}{block}}})())")
+      } else {
+        format!("(() => {{\n{hoisted_prefix}{block}}})()")
       }
     }
     TypedExprKind::Let { .. } | TypedExprKind::Do(_) => {
       let mut block = String::new();
       let mut bound = HashSet::new();
       let prev_recur = ctx.recur_params.take();
+      let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
       emit_stmt_return(expr, 2, &mut bound, ctx, &mut block);
+      let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
+      ctx.hoisted_temps = prev_hoisted;
       ctx.recur_params = prev_recur;
-      if expr_has_await_js(expr) {
-        format!("(await (async () => {{\n{block}}})())")
+      let hoisted_prefix = if hoisted.is_empty() {
+        String::new()
       } else {
-        format!("(() => {{\n{block}}})()")
+        format!("  let {};\n", hoisted.join(", "))
+      };
+      if expr_has_await_js(expr) {
+        format!("(await (async () => {{\n{hoisted_prefix}{block}}})())")
+      } else {
+        format!("(() => {{\n{hoisted_prefix}{block}}})()")
       }
     }
     TypedExprKind::If {
@@ -1435,6 +1668,7 @@ pub(super) fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) ->
 
   let mut body_out = String::new();
   let prev_scope = ctx.in_scope.clone();
+  let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
   let mut bound: HashSet<String> = param_names.into_iter().collect();
   ctx.in_scope.extend(bound.iter().cloned());
   if has_recur {
@@ -1445,11 +1679,17 @@ pub(super) fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) ->
   } else {
     emit_body_return(&typed_fn.body, 2, &mut bound, ctx, &mut body_out);
   }
-
+  let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
+  ctx.hoisted_temps = prev_hoisted;
   ctx.in_scope = prev_scope;
   ctx.recur_params = prev_recur;
+  let hoisted_prefix = if hoisted.is_empty() {
+    String::new()
+  } else {
+    format!("  let {};\n", hoisted.join(", "))
+  };
   let async_kw = if typed_fn.is_async { "async " } else { "" };
-  format!("({async_kw}({params_str}) => {{\n{body_out}}})")
+  format!("({async_kw}({params_str}) => {{\n{hoisted_prefix}{body_out}}})")
 }
 
 pub(super) fn emit_literal(lit: &TypedLiteral) -> String {

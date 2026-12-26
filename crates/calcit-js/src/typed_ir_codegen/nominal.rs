@@ -68,6 +68,53 @@ pub(super) fn is_primitive_map_key(map_expr: &TypedExpr, key_expr: &TypedExpr) -
   )
 }
 
+/// Returns `true` when values of static type `ty` are guaranteed NEVER to evaluate to JS `undefined`.
+///
+/// Only `Unit` lowers to `undefined` directly; `Dynamic`, `JsObject`, `Any`, `Nullable`,
+/// `calcit.core/JsValue`, `Union`, `TypeVar`, `AssocType`, `DynTrait`, `TraitSet`, `OpenFamily`,
+/// `TypeSlot`, and unresolved `TypeRef` are conservatively excluded because they may carry `undefined`.
+pub(super) fn is_never_js_undefined_type(program: &TypedProgram, ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  use CalcitTypeAnnotation as T;
+  if let Some(id) = concrete_nominal_type_id(program, ty) {
+    return id != "calcit.core/JsValue";
+  }
+  match T::expand_schema_alias(ty).as_ref() {
+    T::Never
+    | T::Bool
+    | T::Number
+    | T::Numeric(_)
+    | T::String
+    | T::Nil
+    | T::Tag
+    | T::Symbol
+    | T::List(_)
+    | T::Tuple(_)
+    | T::Map(_, _)
+    | T::Set(_)
+    | T::Buffer
+    | T::BufList(_)
+    | T::CirruQuote
+    | T::Fn(_)
+    | T::DynFn
+    | T::Ref(_, _)
+    | T::JsPromise(_)
+    | T::StructDef(_)
+    | T::EnumDef(_)
+    | T::TraitDef(_)
+    | T::ImplDef(_)
+    | T::Enum(_, _) => true,
+    T::Struct(s, _) => struct_id(s, None, None) != "calcit.core/JsValue" && s.name.ref_str() != "JsValue",
+    _ => false,
+  }
+}
+
+pub(super) fn map_value_never_js_undefined(program: &TypedProgram, map_expr: &TypedExpr) -> bool {
+  matches!(
+    CalcitTypeAnnotation::expand_schema_alias(&map_expr.ty).as_ref(),
+    CalcitTypeAnnotation::Map(_, v_ty) if is_never_js_undefined_type(program, v_ty)
+  )
+}
+
 /// Returns `true` when an expression is trivially pure and cheap to evaluate conditionally
 /// (no side effects, no exceptions, no allocations).
 pub(super) fn is_simple_pure_expr(expr: &TypedExpr) -> bool {
