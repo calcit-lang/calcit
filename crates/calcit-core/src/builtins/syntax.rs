@@ -142,6 +142,11 @@ pub fn defwasm_import(expr: &CalcitListView<'_>, scope: &CalcitScope, file_ns: &
   };
   let mut updated = (*info).clone();
   updated.usage.wasm_import = Some((interface.clone(), symbol.clone()));
+  if matches!(updated.return_type.as_ref(), CalcitTypeAnnotation::Dynamic)
+    && let Some(fn_sig) = crate::program::lookup_def_schema(file_ns, &updated.name).resolve_to_fn()
+  {
+    updated.return_type = crate::calcit::type_refs::qualify_namespace_type_refs(fn_sig.return_type.clone(), file_ns);
+  }
   Ok(Calcit::Fn {
     id,
     info: Arc::new(updated),

@@ -1148,7 +1148,14 @@ pub fn run_fn(values: &[Calcit], info: &CalcitFn, call_stack: &CallStackList) ->
     {
       return Err(build_fn_arity_mismatch_error(info, values, call_stack, "call"));
     }
-    return crate::wasm::host_bridge::invoke_wasm_import_host_bridge(interface, symbol, values, call_stack);
+    return crate::wasm::host_bridge::invoke_wasm_import_host_bridge(
+      interface,
+      symbol,
+      values,
+      &info.return_type,
+      &info.def_ns,
+      call_stack,
+    );
   }
   let mut body_scope = PooledScope::checkout_from_parent(&info.scope, values.len() + 4);
   let frame_checkpoint = body_scope.frame_checkpoint();
@@ -1210,7 +1217,14 @@ pub fn run_fn_owned(values: Vec<Calcit>, info: &CalcitFn, call_stack: &CallStack
     {
       return Err(build_fn_arity_mismatch_error(info, &values, call_stack, "call"));
     }
-    return crate::wasm::host_bridge::invoke_wasm_import_host_bridge(interface, symbol, &values, call_stack);
+    return crate::wasm::host_bridge::invoke_wasm_import_host_bridge(
+      interface,
+      symbol,
+      &values,
+      &info.return_type,
+      &info.def_ns,
+      call_stack,
+    );
   }
   let mut body_scope = PooledScope::checkout_from_parent(&info.scope, values.len() + 4);
   let frame_checkpoint = body_scope.frame_checkpoint();
