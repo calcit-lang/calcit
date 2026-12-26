@@ -24,6 +24,12 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.80.5：Native WIT 名义结构体/枚举返回值重建与 Perceus WASM 热路径大幅提速
+
+补丁版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），交付 Native 与 WASI 双端名义类型对齐及 Perceus WASM 代码生成优化：
+- **Native `WasmImportHostBridge` 名义类型返回值递归重建（#3820）**：Native 模式通过 `calcit_wasmtime` 调用返回 WIT `record` / `variant`（含嵌套 `Result<Record, String>`、`Option<Record>`、`List<Record>`）的 `defwasm-import` 函数时，自动按声明的返回类型递归重建为真实 `Calcit::Struct` 与 `Calcit::Enum`，支持字段访问（如 `(:year parts)`）与名义值相等性判断，与 `calcit wasi` 行为完全一致。
+- **Perceus WASM 结构体循环标量化、安全整数取模与 Map 单次查找热路径优化（#3821）**：新增 Perceus 前小辅助函数内联、尾循环全标量名义结构体累加器解箱标量化（SROA）、安全整数区间推导与混合循环 `I64S` 提升（消除多余 `f64 <-> i64` 转换并在越界输入上保持精确 trap），以及受支配 SSA `Map` 单次槽位复用与成对引用计数消除（`struct_update` 提速 ~2.60x、`map_aggregate` 提速 ~1.62x、`map_large` 提速 ~1.56x、`list_pipeline` 提速 ~1.30x）。
+
 ## 0.80.4：Native 解释器大幅提速（3.8x–19.9x）与 Typed Core JS 集合/循环热路径优化
 
 补丁版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），正式交付两项核心性能提升：

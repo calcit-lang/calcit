@@ -741,6 +741,57 @@ impl<'a> FnLowerCtx<'a> {
     })
   }
 
+  fn expr_self_reuses_struct_candidate(&self, expr: &TypedExpr, cand: &ReuseCandidate) -> bool {
+    match &expr.kind {
+      TypedExprKind::StructConstruct { struct_def, fields } => {
+        if !same_nominal_struct(cand.struct_def.as_ref(), &cand.ty, struct_def.as_ref(), &expr.ty)
+          || fields.iter().any(|(_, v)| expr_consumes_local(v, &cand.local))
+        {
+          return false;
+        }
+        let shadowed = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut candidates = Vec::new();
+        for (_, val) in fields {
+          self.collect_borrowed_struct_candidates(val, &shadowed, &mut seen, &mut candidates);
+        }
+        candidates.iter().any(|c| c.local == cand.local)
+      }
+      TypedExprKind::StructFieldUpdate { target, updates } => {
+        matches!(&target.kind, TypedExprKind::Local { sym, idx } if *idx == cand.local.idx && *sym == cand.local.sym)
+          && !updates.iter().any(|u| expr_consumes_local(&u.value, &cand.local))
+      }
+      TypedExprKind::Let { binding, init, body } => {
+        if PerceusLocal::from_param(binding) == cand.local || expr_consumes_local(init, &cand.local) {
+          return false;
+        }
+        let Some((tail, pre_tail)) = body.split_last() else {
+          return false;
+        };
+        if pre_tail.iter().any(|e| expr_consumes_local(e, &cand.local)) {
+          return false;
+        }
+        if !body.iter().any(|e| expr_mentions_local(e, &cand.local)) && self.expr_self_reuses_struct_candidate(init, cand) {
+          return true;
+        }
+        let shadowed = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut init_cands = Vec::new();
+        self.collect_borrowed_struct_candidates(init, &shadowed, &mut seen, &mut init_cands);
+        if init_cands.iter().any(|c| c.local == cand.local)
+          && tail_constructs_same_struct(tail, &cand.local, cand.struct_def.as_ref(), &cand.ty)
+        {
+          return true;
+        }
+        self.expr_self_reuses_struct_candidate(tail, cand)
+      }
+      TypedExprKind::Do(items) => items.split_last().is_some_and(|(tail, pre)| {
+        !pre.iter().any(|e| expr_consumes_local(e, &cand.local)) && self.expr_self_reuses_struct_candidate(tail, cand)
+      }),
+      _ => false,
+    }
+  }
+
   pub(super) fn find_let_struct_reuse_candidate(
     &self,
     init: &TypedExpr,
@@ -759,6 +810,7 @@ impl<'a> FnLowerCtx<'a> {
         && !live_out.contains(&cand.local)
         && !expr_consumes_local(init, &cand.local)
         && !pre_tail.iter().any(|e| expr_consumes_local(e, &cand.local))
+        && !(!body.iter().any(|e| expr_mentions_local(e, &cand.local)) && self.expr_self_reuses_struct_candidate(init, cand))
         && tail_constructs_same_struct(tail, &cand.local, cand.struct_def.as_ref(), &cand.ty)
     })
   }

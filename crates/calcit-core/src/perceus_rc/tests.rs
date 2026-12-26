@@ -1677,3 +1677,48 @@ fn verifier_rejects_invalid_borrow_ir() {
     "expected Invariant C Recur borrow error, got: {recur_errs:?}"
   );
 }
+
+#[test]
+fn chained_let_struct_reconstructions_reuse_intermediate_cells() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |perceus-chained-let-reuse)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.chain/main!) (:mode :native) (:reload-fn 'demo.chain/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.chain
+    %{} 'FileEntry
+      :defs $ {}
+        'Manifest $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Manifest (:name String) (:enabled Bool) (:revision Number)
+          :examples $ []
+          :schema nil
+        'chain-update $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn chain-update (prefix m0)
+            let
+                scaled $ Manifest :name (:name m0) :enabled (:enabled m0) :revision (&* (:revision m0) 2)
+                name $ :name scaled
+                rev $ :revision scaled
+              Manifest :name (&str:concat prefix name) :enabled (:enabled scaled) :revision rev
+          :examples $ []
+          :schema $ quote $ Fn String Manifest (-> Manifest)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                m $ chain-update |prod- (Manifest :name |api :enabled true :revision 3)
+              :revision m
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.chain
+"#;
+  let perceus = compile_and_lower_perceus(snapshot_text, "demo.chain", &["Manifest", "chain-update", "main!"]);
+  verify_perceus_program(&perceus).expect("chained Let struct reuse must verify with 0 errors");
+
+  let chain_fn = get_fn(&perceus, "demo.chain", "chain-update");
+  assert_eq!(
+    chain_fn.stats.total_reuses, 2,
+    "both `m0 -> scaled` and `scaled -> result` must emit in-place DropReuse without outer Let stealing `m0`"
+  );
+}
