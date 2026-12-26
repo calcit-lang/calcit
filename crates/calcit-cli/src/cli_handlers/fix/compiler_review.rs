@@ -186,7 +186,7 @@ pub(super) fn compile_boundary_review(
       let diagnostic = boundary_diagnostic(&error, &definition_id);
       let stack = error
         .stack
-        .0
+        .as_list()
         .iter()
         .map(|frame| {
           serde_json::json!({

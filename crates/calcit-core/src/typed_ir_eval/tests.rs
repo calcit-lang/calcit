@@ -1046,3 +1046,72 @@ fn fallback_lowering_preserves_data_shape_codec_callbacks_for_list_sort_by() {
     Calcit::from(vec![Calcit::Number(1.0), Calcit::Number(2.0), Calcit::Number(3.0)])
   );
 }
+
+#[test]
+fn nested_recur_in_argument_and_fast_method_error_stack_preserve_semantics() {
+  let _guard = program::lock_program_test_state();
+  let core = crate::load_core_snapshot().expect("embedded core");
+  let app_cirru = r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |demo.nested/main!) (:reload-fn |demo.nested/main!)
+  :files $ {}
+    |demo.nested $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote $ ns demo.nested
+      :defs $ {}
+        |nested-sum $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn Number (-> Number)
+          :code $ quote $ defn nested-sum (n)
+            loop
+                i 0
+                total 0
+              if (>= i n) total $ recur (+ i 1)
+                + total $ loop
+                    j 0
+                    sub 0
+                  if (>= j i) sub $ recur (+ j 1) (+ sub j 1)
+        |fail-pipeline $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn fail-pipeline ()
+            .map ([] 4 2 0) $ fn (d) (.rem 10 d)
+        |main! $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote $ defn main! () (nested-sum 6)
+"#;
+  let edn = cirru_edn::parse(app_cirru).expect("parse snapshot");
+  let snap = crate::snapshot::load_snapshot_data(&edn, "<nested-recur-test>").expect("load snapshot");
+  let mut data = program::extract_program_data(&core).expect("core program");
+  data.extend(program::extract_program_data(&snap).expect("app program"));
+  *program::PROGRAM_CODE_DATA.write().expect("program lock") = data;
+
+  let warnings = std::cell::RefCell::new(Vec::new());
+  let stack = CallStackList::default();
+  crate::runner::preprocess::ensure_ns_def_compiled("demo.nested", "main!", &warnings, &stack).expect("preprocess main!");
+  crate::runner::preprocess::ensure_ns_def_compiled("demo.nested", "fail-pipeline", &warnings, &stack)
+    .expect("preprocess fail-pipeline");
+
+  let compiled = program::clone_reachable_compiled_program_snapshot().expect("compiled program");
+  let target_ns = HashSet::from(["demo.nested".to_owned()]);
+  let typed = crate::typed_ir::lower_compiled_program(&compiled, Some(&target_ns)).expect("lower typed program");
+  let mut evaluator = TypedIrEvaluator::new(&typed);
+
+  // i=0: +0, i=1: +1, i=2: +3, i=3: +6, i=4: +10, i=5: +15 => 35
+  let sum = evaluator
+    .eval_entry("demo.nested", "main!", &[], &stack)
+    .expect("nested recur inside recur argument must remain reentrant");
+  assert_eq!(sum, Calcit::Number(35.0));
+
+  let err = evaluator
+    .eval_entry("demo.nested", "fail-pipeline", &[], &stack)
+    .expect_err("zero divisor inside .map callback must fail with full stack");
+  assert!(err.msg.contains("divisor must not be zero"), "{}", err.msg);
+  let frame_defs: Vec<String> = err.stack.as_list().iter().map(|f| format!("{}/{}", f.ns, f.def)).collect();
+  assert!(
+    frame_defs.iter().any(|d| d == "demo.nested/fail-pipeline"),
+    "expected fail-pipeline on materialized call stack, got {frame_defs:?}"
+  );
+  assert!(
+    frame_defs.iter().any(|d| d == "demo.nested/map"),
+    "expected .map method frame on materialized call stack, got {frame_defs:?}"
+  );
+}

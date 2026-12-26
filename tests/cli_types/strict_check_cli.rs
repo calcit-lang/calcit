@@ -798,7 +798,7 @@ fn malformed_struct_match_reports_the_pattern_without_log_capability_noise() {
       || outcome.error.as_ref().is_some_and(|err| {
         err
           .stack
-          .0
+          .as_list()
           .iter()
           .any(|frame| frame.ns.as_ref() == "app.main" && frame.def.as_ref() == "main!")
       });

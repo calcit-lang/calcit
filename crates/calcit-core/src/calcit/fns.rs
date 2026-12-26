@@ -1,4 +1,11 @@
-use std::{fmt::Display, sync::Arc};
+use std::{
+  cell::RefCell,
+  fmt::Display,
+  sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+  },
+};
 
 use crate::Calcit;
 
@@ -347,12 +354,44 @@ impl Default for CalcitFnDefRef {
   }
 }
 
+/// Generation-tagged cache recording whether a `CalcitFn`'s source definition carries
+/// a `:js-ffi` implementation (`(generation << 2) | (1 = no, 2 = yes)`).
+#[derive(Debug, Default)]
+pub struct CachedJsFfiCheck(AtomicUsize);
+
+impl Clone for CachedJsFfiCheck {
+  fn clone(&self) -> Self {
+    Self(AtomicUsize::new(self.0.load(Ordering::Relaxed)))
+  }
+}
+
+impl CachedJsFfiCheck {
+  #[inline(always)]
+  pub(crate) fn get(&self, generation: usize) -> Option<bool> {
+    let raw = self.0.load(Ordering::Relaxed);
+    let tag = raw & 0b11;
+    if tag != 0 && (raw >> 2) == generation {
+      Some(tag == 2)
+    } else {
+      None
+    }
+  }
+
+  #[inline]
+  pub(crate) fn set(&self, generation: usize, has_js_ffi: bool) {
+    let tag = if has_js_ffi { 2 } else { 1 };
+    self.0.store((generation << 2) | tag, Ordering::Relaxed);
+  }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CalcitFnUsageMeta {
   pub used_in_impl: bool,
   /// When set, this function was declared with `defwasm-import` and targets
   /// `(wit_interface, symbol)` on the Native host bridge.
   pub wasm_import: Option<(Arc<str>, Arc<str>)>,
+  /// Generation-invalidated cache avoiding per-call `PROGRAM_CODE_DATA` RwLock checks.
+  pub js_ffi_check: CachedJsFfiCheck,
 }
 
 #[cfg(test)]
@@ -534,22 +573,99 @@ impl Display for ScopePair {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CalcitScope(Vec<ScopePair>);
 
+const MAX_POOLED_SCOPES: usize = 128;
+const MAX_POOLED_SCOPE_CAPACITY: usize = 256;
+
+thread_local! {
+  static SCOPE_VEC_POOL: RefCell<Vec<Vec<ScopePair>>> = RefCell::new(Vec::with_capacity(32));
+}
+
+/// RAII wrapper returning a `CalcitScope`'s backing `Vec<ScopePair>` to the thread-local pool on drop.
+pub(crate) struct PooledScope(CalcitScope);
+
+impl PooledScope {
+  #[inline]
+  pub(crate) fn checkout_from_parent(parent: &CalcitScope, extra_capacity: usize) -> Self {
+    let needed = parent.0.len() + extra_capacity;
+    let mut vars = SCOPE_VEC_POOL
+      .with(|pool| pool.borrow_mut().pop())
+      .unwrap_or_else(|| Vec::with_capacity(needed.max(8)));
+    vars.clear();
+    if vars.capacity() < needed {
+      vars.reserve(needed - vars.capacity());
+    }
+    vars.extend_from_slice(&parent.0);
+    Self(CalcitScope(vars))
+  }
+}
+
+impl std::ops::Deref for PooledScope {
+  type Target = CalcitScope;
+
+  #[inline(always)]
+  fn deref(&self) -> &Self::Target {
+    &self.0
+  }
+}
+
+impl std::ops::DerefMut for PooledScope {
+  #[inline(always)]
+  fn deref_mut(&mut self) -> &mut Self::Target {
+    &mut self.0
+  }
+}
+
+impl Drop for PooledScope {
+  #[inline]
+  fn drop(&mut self) {
+    let mut vars = std::mem::take(&mut self.0.0);
+    if vars.capacity() > 0 && vars.capacity() <= MAX_POOLED_SCOPE_CAPACITY {
+      vars.clear();
+      SCOPE_VEC_POOL.with(|pool| {
+        let mut p = pool.borrow_mut();
+        if p.len() < MAX_POOLED_SCOPES {
+          p.push(vars);
+        }
+      });
+    }
+  }
+}
+
 impl CalcitScope {
+  #[inline(always)]
   pub fn is_empty(&self) -> bool {
     self.0.is_empty()
   }
 
+  #[inline(always)]
+  pub(crate) fn as_slice(&self) -> &[ScopePair] {
+    &self.0
+  }
+
+  pub(crate) fn from_slice(pairs: &[ScopePair]) -> Self {
+    Self(pairs.to_vec())
+  }
+
   /// Capture the current end of a lexical frame before adding call-local bindings.
+  #[inline(always)]
   pub(crate) fn frame_checkpoint(&self) -> usize {
     self.0.len()
   }
 
   /// Drop bindings added after a frame checkpoint while preserving captured scope.
+  #[inline(always)]
   pub(crate) fn restore_frame(&mut self, checkpoint: usize) {
     self.0.truncate(checkpoint);
   }
 
+  /// Overwrite the value of an existing binding slot in place (used on `recur`).
+  #[inline(always)]
+  pub(crate) fn overwrite_value_at(&mut self, slot: usize, value: Calcit) {
+    self.0[slot].value = value;
+  }
+
   /// load value of a symbol from the scope (reverse scan for shadowing)
+  #[inline(always)]
   pub fn get(&self, key: u16) -> Option<&Calcit> {
     for pair in self.0.iter().rev() {
       if pair.key == key {
@@ -573,6 +689,7 @@ impl CalcitScope {
   }
 
   /// mutable insertion of variable
+  #[inline(always)]
   pub fn insert_mut(&mut self, key: u16, value: Calcit) {
     self.0.push(ScopePair { key, value });
   }

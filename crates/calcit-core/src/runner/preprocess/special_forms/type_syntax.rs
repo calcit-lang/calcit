@@ -35,7 +35,7 @@ pub(super) fn resolve_advisory_location(
     .or_else(|| {
       ctx
         .call_stack
-        .0
+        .as_list()
         .first()
         .map(|frame| NodeLocation::new(frame.ns.to_owned(), frame.def.to_owned(), Arc::new(vec![])))
     })

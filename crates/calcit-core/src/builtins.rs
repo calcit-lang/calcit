@@ -640,6 +640,44 @@ pub fn handle_syntax(
   file_ns: &str,
   call_stack: &CallStackList,
 ) -> Result<Calcit, CalcitErr> {
+  let mut owned_scope;
+  match name {
+    CalcitSyntax::If => syntax::syntax_if(nodes, scope, file_ns, call_stack),
+    CalcitSyntax::CoreLet => {
+      owned_scope = crate::calcit::PooledScope::checkout_from_parent(scope, 4);
+      syntax::syntax_let_mut(nodes, &mut owned_scope, file_ns, call_stack)
+    }
+    CalcitSyntax::Match => {
+      owned_scope = crate::calcit::PooledScope::checkout_from_parent(scope, 4);
+      syntax::syntax_match_mut(nodes, &mut owned_scope, file_ns, call_stack)
+    }
+    _ => handle_syntax_shared(name, nodes, scope, file_ns, call_stack),
+  }
+}
+
+pub(crate) fn handle_syntax_mut(
+  name: &CalcitSyntax,
+  nodes: &CalcitListView<'_>,
+  scope: &mut CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
+  match name {
+    CalcitSyntax::If => syntax::syntax_if_mut(nodes, scope, file_ns, call_stack),
+    CalcitSyntax::CoreLet => syntax::syntax_let_mut(nodes, scope, file_ns, call_stack),
+    CalcitSyntax::Match => syntax::syntax_match_mut(nodes, scope, file_ns, call_stack),
+    CalcitSyntax::CallSpread => syntax::call_spread_mut(nodes, scope, file_ns, call_stack),
+    _ => handle_syntax_shared(name, nodes, scope, file_ns, call_stack),
+  }
+}
+
+fn handle_syntax_shared(
+  name: &CalcitSyntax,
+  nodes: &CalcitListView<'_>,
+  scope: &CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
   use CalcitSyntax::*;
   match name {
     Defn | DefWasmExport => syntax::defn(nodes, scope, file_ns),

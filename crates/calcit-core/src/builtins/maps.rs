@@ -81,10 +81,7 @@ pub fn dissoc(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
 
 pub fn get(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   match (xs.first(), xs.get(1)) {
-    (Some(Calcit::Map(xs)), Some(a)) => {
-      let ys = &mut xs.to_owned();
-      option_value::from_lookup(ys.get(a).map(|v| v.to_owned()))
-    }
+    (Some(Calcit::Map(xs)), Some(a)) => option_value::from_lookup(xs.get(a).cloned()),
     (Some(_), None) => {
       let hint = format_proc_examples_hint(&CalcitProc::NativeMapGet).unwrap_or_default();
       CalcitErr::err_nodes_with_hint(

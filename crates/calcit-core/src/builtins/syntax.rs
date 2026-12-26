@@ -16,8 +16,8 @@ use crate::calcit::{
 };
 use crate::calcit::{Calcit, CalcitEnumValue, CalcitErr, CalcitScope, gen_core_id};
 use crate::call_stack::CallStackList;
+use crate::runner;
 use crate::runner::preprocess::ScopeTypes;
-use crate::runner::{self, call_expr, evaluate_expr};
 
 pub fn defn(expr: &CalcitListView<'_>, scope: &CalcitScope, file_ns: &str) -> Result<Calcit, CalcitErr> {
   match (expr.first(), expr.get(1)) {
@@ -676,9 +676,39 @@ pub fn quote(expr: &CalcitListView<'_>, _scope: &CalcitScope, _file_ns: &str) ->
   }
 }
 
+struct ScopeCheckpointGuard<'a> {
+  scope: &'a mut CalcitScope,
+  checkpoint: usize,
+}
+
+impl<'a> ScopeCheckpointGuard<'a> {
+  #[inline(always)]
+  fn new(scope: &'a mut CalcitScope) -> Self {
+    let checkpoint = scope.frame_checkpoint();
+    Self { scope, checkpoint }
+  }
+}
+
+impl Drop for ScopeCheckpointGuard<'_> {
+  #[inline(always)]
+  fn drop(&mut self) {
+    self.scope.restore_frame(self.checkpoint);
+  }
+}
+
 pub fn syntax_if(
   expr: &CalcitListView<'_>,
   scope: &CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
+  let mut pooled = crate::calcit::PooledScope::checkout_from_parent(scope, 2);
+  syntax_if_mut(expr, &mut pooled, file_ns, call_stack)
+}
+
+pub(crate) fn syntax_if_mut(
+  expr: &CalcitListView<'_>,
+  scope: &mut CalcitScope,
   file_ns: &str,
   call_stack: &CallStackList,
 ) -> Result<Calcit, CalcitErr> {
@@ -700,12 +730,12 @@ pub fn syntax_if(
   let cond = &expr[0];
   let true_branch = &expr[1];
 
-  let cond_value = runner::evaluate_expr(cond, scope, file_ns, call_stack)?;
+  let cond_value = runner::evaluate_expr_mut(cond, scope, file_ns, call_stack)?;
   runner::reject_escaping_recur(&cond_value, call_stack)?;
   match cond_value {
-    Calcit::Bool(true) => runner::evaluate_expr(true_branch, scope, file_ns, call_stack),
+    Calcit::Bool(true) => runner::evaluate_expr_mut(true_branch, scope, file_ns, call_stack),
     Calcit::Bool(false) => match expr.get(2) {
-      Some(false_branch) => runner::evaluate_expr(false_branch, scope, file_ns, call_stack),
+      Some(false_branch) => runner::evaluate_expr_mut(false_branch, scope, file_ns, call_stack),
       None => Ok(Calcit::Unit),
     },
     other => Err(CalcitErr::use_msg_stack_location_with_code(
@@ -728,27 +758,36 @@ pub fn syntax_let(
   file_ns: &str,
   call_stack: &CallStackList,
 ) -> Result<Calcit, CalcitErr> {
+  let mut pooled = crate::calcit::PooledScope::checkout_from_parent(scope, 4);
+  syntax_let_mut(expr, &mut pooled, file_ns, call_stack)
+}
+
+pub(crate) fn syntax_let_mut(
+  expr: &CalcitListView<'_>,
+  scope: &mut CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
   match expr.first() {
-    // Some(Calcit::Nil) => runner::evaluate_lines(&expr.drop_left(), scope, file_ns, call_stack),
-    Some(Calcit::List(xs)) if xs.is_empty() => runner::evaluate_view_lines(&expr.skip(1)?, scope, file_ns, call_stack),
+    Some(Calcit::List(xs)) if xs.is_empty() => runner::evaluate_view_lines_mut(&expr.skip(1)?, scope, file_ns, call_stack),
     Some(Calcit::List(xs)) if xs.len() == 2 => {
-      let mut body_scope = CalcitScope::from_parent(scope, 1);
-      match (&xs[0], &xs[1]) {
+      let (idx, value) = match (&xs[0], &xs[1]) {
         (Calcit::Local(CalcitLocal { idx, .. }), ys) => {
-          let value = runner::evaluate_expr(ys, scope, file_ns, call_stack)?;
+          let value = runner::evaluate_expr_mut(ys, scope, file_ns, call_stack)?;
           runner::reject_escaping_recur(&value, call_stack)?;
-          body_scope.insert_mut(*idx, value);
+          (*idx, value)
         }
         (Calcit::Symbol { sym: s, .. }, ys) => {
           eprintln!("[Warn] slow path of {s}, prefer local");
-          let value = runner::evaluate_expr(ys, scope, file_ns, call_stack)?;
+          let value = runner::evaluate_expr_mut(ys, scope, file_ns, call_stack)?;
           runner::reject_escaping_recur(&value, call_stack)?;
-          let idx = CalcitLocal::track_sym(s);
-          body_scope.insert_mut(idx, value);
+          (CalcitLocal::track_sym(s), value)
         }
         (a, _) => return CalcitErr::err_str(CalcitErrKind::Type, format!("let invalid binding name: {a}")),
-      }
-      runner::evaluate_view_lines(&expr.skip(1)?, &body_scope, file_ns, call_stack)
+      };
+      let guard = ScopeCheckpointGuard::new(scope);
+      guard.scope.insert_mut(idx, value);
+      runner::evaluate_view_lines_mut(&expr.skip(1)?, guard.scope, file_ns, call_stack)
     }
     Some(Calcit::List(xs)) => CalcitErr::err_nodes(CalcitErrKind::Arity, "let invalid length, but received:", &xs.to_vec()),
     Some(_) => CalcitErr::err_str(CalcitErrKind::Type, format!("let invalid node, but received: {}", expr.to_owned())),
@@ -771,11 +810,7 @@ pub fn assert_type(
   }
 
   let value = runner::evaluate_expr(&expr[0], scope, file_ns, call_stack)?;
-  let context_label = call_stack
-    .0
-    .first()
-    .map(|frame| format!("{}/{}", frame.ns, frame.def))
-    .unwrap_or_else(|| format!("{file_ns}/assert-type"));
+  let context_label = call_stack.top_ns_def_label().unwrap_or_else(|| format!("{file_ns}/assert-type"));
   let expected =
     calcit::with_type_annotation_warning_context(context_label, || CalcitTypeAnnotation::parse_type_annotation_form(&expr[1]));
 
@@ -1562,6 +1597,16 @@ pub fn call_spread(
   file_ns: &str,
   call_stack: &CallStackList,
 ) -> Result<Calcit, CalcitErr> {
+  let mut pooled = crate::calcit::PooledScope::checkout_from_parent(scope, 2);
+  call_spread_mut(expr, &mut pooled, file_ns, call_stack)
+}
+
+pub(crate) fn call_spread_mut(
+  expr: &CalcitListView<'_>,
+  scope: &mut CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
   if expr.len() < 3 {
     return CalcitErr::err_nodes(
       CalcitErrKind::Arity,
@@ -1573,10 +1618,10 @@ pub fn call_spread(
   let x = &expr[0];
 
   if x.is_expr_evaluated() {
-    call_expr(x, expr, scope, file_ns, call_stack, true)
+    runner::call_expr_mut(x, None, expr, scope, file_ns, call_stack, true)
   } else {
-    let v = evaluate_expr(x, scope, file_ns, call_stack)?;
-    call_expr(&v, expr, scope, file_ns, call_stack, true)
+    let v = runner::evaluate_expr_mut(x, scope, file_ns, call_stack)?;
+    runner::call_expr_mut(&v, None, expr, scope, file_ns, call_stack, true)
   }
 }
 
@@ -1686,11 +1731,21 @@ pub fn syntax_match(
   file_ns: &str,
   call_stack: &CallStackList,
 ) -> Result<Calcit, CalcitErr> {
+  let mut pooled = crate::calcit::PooledScope::checkout_from_parent(scope, 4);
+  syntax_match_mut(expr, &mut pooled, file_ns, call_stack)
+}
+
+pub(crate) fn syntax_match_mut(
+  expr: &CalcitListView<'_>,
+  scope: &mut CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
   if expr.is_empty() {
     return CalcitErr::err_str(CalcitErrKind::Arity, "match expected a value and branches");
   }
 
-  let value = evaluate_expr(&expr[0], scope, file_ns, call_stack)?;
+  let value = runner::evaluate_expr_mut(&expr[0], scope, file_ns, call_stack)?;
   runner::reject_escaping_recur(&value, call_stack)?;
 
   let (tag, extra) = match &value {
@@ -1727,11 +1782,11 @@ pub fn syntax_match(
       return CalcitErr::err_str(CalcitErrKind::Unexpected, "indexed match table has invalid length");
     }
     if let Some(variant_idx) = enum_def.variant_index(&tag)
-      && let Some(result) = evaluate_indexed_match_branch(&table[variant_idx], extra, scope, file_ns, call_stack)?
+      && let Some(result) = evaluate_indexed_match_branch_mut(&table[variant_idx], extra, scope, file_ns, call_stack)?
     {
       return Ok(result);
     }
-    if let Some(result) = evaluate_indexed_match_branch(&table[wildcard_idx], extra, scope, file_ns, call_stack)? {
+    if let Some(result) = evaluate_indexed_match_branch_mut(&table[wildcard_idx], extra, scope, file_ns, call_stack)? {
       return Ok(result);
     }
     return Err(CalcitErr::use_msg_stack_location(
@@ -1762,11 +1817,11 @@ pub fn syntax_match(
     match pattern {
       // Wildcard: always matches
       Calcit::Symbol { sym, .. } if sym.as_ref() == "_" => {
-        return evaluate_expr(body, scope, file_ns, call_stack);
+        return runner::evaluate_expr_mut(body, scope, file_ns, call_stack);
       }
       // Local that was preprocessed from `_`
       Calcit::Local(CalcitLocal { sym, .. }) if sym.as_ref() == "_" => {
-        return evaluate_expr(body, scope, file_ns, call_stack);
+        return runner::evaluate_expr_mut(body, scope, file_ns, call_stack);
       }
       // Tag pattern: (:variant-tag binding1 binding2 ...)
       Calcit::List(pat_xs) if !pat_xs.is_empty() => {
@@ -1785,21 +1840,20 @@ pub fn syntax_match(
         let binding_count = pat_xs.len() - 1;
         if *pat_tag == tag && binding_count == extra.len() {
           if binding_count == 0 {
-            return evaluate_expr(body, scope, file_ns, call_stack);
+            return runner::evaluate_expr_mut(body, scope, file_ns, call_stack);
           }
-          // Bind payload values to scope
-          let mut body_scope = CalcitScope::from_parent(scope, binding_count);
+          let guard = ScopeCheckpointGuard::new(scope);
           for i in 0..binding_count {
             match &pat_xs[i + 1] {
               Calcit::Local(CalcitLocal { idx, sym, .. }) => {
                 if sym.as_ref() != "_" {
-                  body_scope.insert_mut(*idx, extra[i].to_owned());
+                  guard.scope.insert_mut(*idx, extra[i].to_owned());
                 }
               }
               Calcit::Symbol { sym, .. } => {
                 if sym.as_ref() != "_" {
                   let idx = CalcitLocal::track_sym(sym);
-                  body_scope.insert_mut(idx, extra[i].to_owned());
+                  guard.scope.insert_mut(idx, extra[i].to_owned());
                 }
               }
               other => {
@@ -1812,7 +1866,7 @@ pub fn syntax_match(
               }
             }
           }
-          return evaluate_expr(body, &body_scope, file_ns, call_stack);
+          return runner::evaluate_expr_mut(body, guard.scope, file_ns, call_stack);
         }
       }
       other => {
@@ -1834,10 +1888,10 @@ pub fn syntax_match(
   ))
 }
 
-fn evaluate_indexed_match_branch(
+fn evaluate_indexed_match_branch_mut(
   branch: &Calcit,
   extra: &[Calcit],
-  scope: &CalcitScope,
+  scope: &mut CalcitScope,
   file_ns: &str,
   call_stack: &CallStackList,
 ) -> Result<Option<Calcit>, CalcitErr> {
@@ -1862,7 +1916,7 @@ fn evaluate_indexed_match_branch(
     pattern,
     Calcit::Symbol { sym, .. } | Calcit::Local(CalcitLocal { sym, .. }) if sym.as_ref() == "_"
   ) {
-    return evaluate_expr(body, scope, file_ns, call_stack).map(Some);
+    return runner::evaluate_expr_mut(body, scope, file_ns, call_stack).map(Some);
   }
   let Calcit::List(pattern_items) = pattern else {
     return Err(CalcitErr::use_str(
@@ -1875,19 +1929,19 @@ fn evaluate_indexed_match_branch(
     return Ok(None);
   }
   if binding_count == 0 {
-    return evaluate_expr(body, scope, file_ns, call_stack).map(Some);
+    return runner::evaluate_expr_mut(body, scope, file_ns, call_stack).map(Some);
   }
-  let mut body_scope = CalcitScope::from_parent(scope, binding_count);
+  let guard = ScopeCheckpointGuard::new(scope);
   for (binding, value) in pattern_items.iter().skip(1).zip(extra) {
     match binding {
       Calcit::Local(CalcitLocal { idx, sym, .. }) => {
         if sym.as_ref() != "_" {
-          body_scope.insert_mut(*idx, value.to_owned());
+          guard.scope.insert_mut(*idx, value.to_owned());
         }
       }
       Calcit::Symbol { sym, .. } => {
         if sym.as_ref() != "_" {
-          body_scope.insert_mut(CalcitLocal::track_sym(sym), value.to_owned());
+          guard.scope.insert_mut(CalcitLocal::track_sym(sym), value.to_owned());
         }
       }
       other => {
@@ -1900,5 +1954,5 @@ fn evaluate_indexed_match_branch(
       }
     }
   }
-  evaluate_expr(body, &body_scope, file_ns, call_stack).map(Some)
+  runner::evaluate_expr_mut(body, guard.scope, file_ns, call_stack).map(Some)
 }

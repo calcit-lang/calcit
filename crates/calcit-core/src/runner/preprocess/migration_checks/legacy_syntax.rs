@@ -383,8 +383,8 @@ fn find_list_location_in_call_stack(
   call_stack: &CallStackList,
   file_ns: &str,
 ) -> Option<NodeLocation> {
-  let frame = call_stack
-    .0
+  let frame_list = call_stack.as_list();
+  let frame = frame_list
     .iter()
     .find(|frame| matches!(frame.kind, StackKind::Fn) && frame.ns.as_ref() == file_ns && frame.def.as_ref() != GENERATED_DEF)?;
   let mut coord = vec![];

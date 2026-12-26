@@ -1,9 +1,15 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::calcit::{CalcitErr, CalcitErrKind, CalcitProc, CalcitSyntax, MacroCapability, MethodKind, NodeLocation};
 use crate::call_stack::{CallStackList, StackKind};
+
+/// Global count of active compile-time macro expansions across all threads.
+/// When zero (all normal runtime evaluation), capability checks return in one relaxed load
+/// without touching TLS or matching `CalcitProc`/`CalcitSyntax`.
+static ACTIVE_MACRO_CONTEXTS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Clone)]
 struct MacroExecutionContext {
@@ -29,6 +35,7 @@ impl Drop for ContextGuard {
     MACRO_EXECUTION_STACK.with(|stack| {
       stack.borrow_mut().pop();
     });
+    ACTIVE_MACRO_CONTEXTS.fetch_sub(1, Ordering::Release);
   }
 }
 
@@ -41,6 +48,7 @@ pub fn with_compile_time_macro_context<T>(
   call_location: Option<NodeLocation>,
   f: impl FnOnce() -> Result<T, CalcitErr>,
 ) -> Result<T, CalcitErr> {
+  ACTIVE_MACRO_CONTEXTS.fetch_add(1, Ordering::Acquire);
   MACRO_EXECUTION_STACK.with(|stack| {
     stack.borrow_mut().push(MacroExecutionContext {
       macro_name,
@@ -115,8 +123,8 @@ pub(crate) fn syntax_policy(syntax: &CalcitSyntax) -> Option<CapabilityPolicy> {
 }
 
 fn helper_chain(call_stack: &CallStackList) -> String {
-  let chain = call_stack
-    .0
+  let frames = call_stack.as_list();
+  let chain = frames
     .iter()
     .filter(|frame| matches!(frame.kind, StackKind::Fn | StackKind::Macro | StackKind::Syntax | StackKind::Method))
     .map(|frame| format!("{}/{}", frame.ns, frame.def))
@@ -173,21 +181,38 @@ fn check_policy(policy: CapabilityPolicy, operation: &str, call_stack: &CallStac
   Err(error)
 }
 
+#[inline(always)]
+pub fn has_active_macro_context() -> bool {
+  ACTIVE_MACRO_CONTEXTS.load(Ordering::Relaxed) != 0
+}
+
+#[inline(always)]
 pub fn check_proc(proc: CalcitProc, call_stack: &CallStackList) -> Result<(), CalcitErr> {
+  if !has_active_macro_context() {
+    return Ok(());
+  }
   match proc_policy(proc) {
     Some(policy) => check_policy(policy, proc.as_ref(), call_stack),
     None => Ok(()),
   }
 }
 
+#[inline(always)]
 pub fn check_syntax(syntax: &CalcitSyntax, call_stack: &CallStackList) -> Result<(), CalcitErr> {
+  if !has_active_macro_context() {
+    return Ok(());
+  }
   match syntax_policy(syntax) {
     Some(policy) => check_policy(policy, syntax.as_ref(), call_stack),
     None => Ok(()),
   }
 }
 
+#[inline(always)]
 pub fn check_registered(alias: &str, call_stack: &CallStackList) -> Result<(), CalcitErr> {
+  if !has_active_macro_context() {
+    return Ok(());
+  }
   let policy = match alias {
     "echo" | "println" | "eprintln" => CapabilityPolicy::Requires(MacroCapability::Log),
     _ => CapabilityPolicy::Forbidden(MacroCapability::HostFfi),
@@ -195,12 +220,17 @@ pub fn check_registered(alias: &str, call_stack: &CallStackList) -> Result<(), C
   check_policy(policy, alias, call_stack)
 }
 
+#[inline(always)]
 pub fn check_host_ffi(operation: &str, call_stack: &CallStackList) -> Result<(), CalcitErr> {
+  if !has_active_macro_context() {
+    return Ok(());
+  }
   check_policy(CapabilityPolicy::Forbidden(MacroCapability::HostFfi), operation, call_stack)
 }
 
+#[inline(always)]
 pub fn check_method(name: &str, kind: &MethodKind, call_stack: &CallStackList) -> Result<(), CalcitErr> {
-  if !kind.is_host_ffi() {
+  if !has_active_macro_context() || !kind.is_host_ffi() {
     Ok(())
   } else {
     check_policy(
