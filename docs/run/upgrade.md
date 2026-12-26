@@ -24,6 +24,12 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.80.4：Native 解释器大幅提速（3.8x–19.9x）与 Typed Core JS 集合/循环热路径优化
+
+补丁版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），正式交付两项核心性能提升：
+- **Typed Core JS 集合与非尾循环热路径优化（#3817）**：对值类型确定不为 `undefined` 的 `Map<K, V>` 将 `.unwrap-or` / `match (.get m k)` 收敛为单次 `.get` 查找；将非尾位置 `let` 绑定的 `loop`（含 COW 累加器）展开为无闭包带标签 `while (true)` 块；内联 `List<T>` 上的 `.filter`、`.map` 与 `.fold` 字面量回调循环（`list_pipeline` 提速 ~29% 并优于手写 Node V8，`map_aggregate` 热稳态提速 ~18%）。
+- **Native 解释器热路径大幅提速（#3818）**：将急切分配的 `rpds::ListSync` 调用栈改为零分配惰性帧追踪（报错时物化完全一致的调用栈），并在 `runner` 与 `TypedIrEvaluator` 引入连续词法作用域栈、`recur` 原地复用、栈上 `0..=4` 参数缓冲与方法表线程缓存（`sum_loop` 提速 ~19.9x、`list_pipeline` ~7.4x、`adt_eval` ~6.0x、`map_aggregate` ~5.0x、`fib_recursive` ~4.0x），显著加快日常 `calcit test`、宏展开、`eval` 与 Native 服务端运行。
+
 ## 0.80.3：打通 Native `defwasm-import` 与 `calcit_wasmtime` 自动宿主桥接
 
 补丁版本交付 PR #3815：在 `calcit` 主二进制保持**零 `wasmtime` 常规依赖**的前提下，Native 入口与 `calcit test` 会自动发现项目及已安装模块 `deps.cirru` 中的 `:wasi-components`，并按 `CALCIT_WASI_HOST_DYLIB` → `.calcit/modules/calcit_wasmtime` → `~/.config/calcit/modules/calcit_wasmtime` 查找可选宿主插件。挂载插件后，同一份含 `defwasm-import` 的源码无需改动即可同时在 `calcit` Native 与 `calcit wasi` 透明执行；未挂载插件时继续报 `E_WASM_IMPORT_UNBOUND`。已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`。
