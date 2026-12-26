@@ -226,16 +226,24 @@ pub(super) fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedF
   let fn_start_byte = out.len();
   let _ = writeln!(out, "export {async_kw}function {js_name}({params_str}) {{");
   let prev_scope = ctx.in_scope.clone();
+  let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
   let mut bound: HashSet<String> = param_names.into_iter().collect();
   ctx.in_scope.extend(bound.iter().cloned());
+  let mut body_out = String::new();
   if has_recur {
-    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, out);
-    out.push_str("  while (true) {\n");
-    emit_body_return(&typed_fn.body, 4, &mut bound, ctx, out);
-    out.push_str("  }\n");
+    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, &mut body_out);
+    body_out.push_str("  while (true) {\n");
+    emit_body_return(&typed_fn.body, 4, &mut bound, ctx, &mut body_out);
+    body_out.push_str("  }\n");
   } else {
-    emit_body_return(&typed_fn.body, 2, &mut bound, ctx, out);
+    emit_body_return(&typed_fn.body, 2, &mut bound, ctx, &mut body_out);
   }
+  let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
+  ctx.hoisted_temps = prev_hoisted;
+  if !hoisted.is_empty() {
+    let _ = writeln!(out, "  let {};", hoisted.join(", "));
+  }
+  out.push_str(&body_out);
   out.push_str("}\n");
 
   if let Some(generated_line) = generated_line {
@@ -290,16 +298,24 @@ fn emit_impl_lambda_fn(method_fn_ident: &str, typed_fn: &TypedFn, ctx: &mut Emit
   let async_kw = if typed_fn.is_async { "async " } else { "" };
   let _ = writeln!(out, "export {async_kw}function {method_fn_ident}({params_str}) {{");
   let prev_scope = ctx.in_scope.clone();
+  let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
   let mut bound: HashSet<String> = param_names.into_iter().collect();
   ctx.in_scope.extend(bound.iter().cloned());
+  let mut body_out = String::new();
   if has_recur {
-    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, out);
-    out.push_str("  while (true) {\n");
-    emit_body_return(&typed_fn.body, 4, &mut bound, ctx, out);
-    out.push_str("  }\n");
+    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, &mut body_out);
+    body_out.push_str("  while (true) {\n");
+    emit_body_return(&typed_fn.body, 4, &mut bound, ctx, &mut body_out);
+    body_out.push_str("  }\n");
   } else {
-    emit_body_return(&typed_fn.body, 2, &mut bound, ctx, out);
+    emit_body_return(&typed_fn.body, 2, &mut bound, ctx, &mut body_out);
   }
+  let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
+  ctx.hoisted_temps = prev_hoisted;
+  if !hoisted.is_empty() {
+    let _ = writeln!(out, "  let {};", hoisted.join(", "));
+  }
+  out.push_str(&body_out);
   out.push_str("}\n");
   ctx.in_scope = prev_scope;
   ctx.recur_params = prev_recur;
