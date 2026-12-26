@@ -526,6 +526,9 @@ pub(crate) fn try_emit_wasi_method(
 pub(super) enum WasiCoreIntrinsic {
   TryReadDir,
   ConsumeReadableByteStream,
+  HttpStreamResponse,
+  HttpStreamWrite,
+  HttpStreamWriteBytes,
 }
 
 impl WasiCoreIntrinsic {
@@ -533,6 +536,9 @@ impl WasiCoreIntrinsic {
     match name {
       "try-read-dir" => Some(Self::TryReadDir),
       "consume-readable-byte-stream" => Some(Self::ConsumeReadableByteStream),
+      "http-stream-response!" => Some(Self::HttpStreamResponse),
+      "http-stream-write!" => Some(Self::HttpStreamWrite),
+      "http-stream-write-bytes!" => Some(Self::HttpStreamWriteBytes),
       _ => None,
     }
   }
@@ -558,6 +564,33 @@ pub(crate) fn try_emit_wasi_core_call(
     }
     WasiCoreIntrinsic::ConsumeReadableByteStream => {
       emit_wasi_http_consume_stream_expr(ctx, args)?;
+      Ok(true)
+    }
+    WasiCoreIntrinsic::HttpStreamResponse => {
+      ctx.expect_arity("http-stream-response!", args, 3)?;
+      let fn_idx = ctx.component.fn_http_stream_response.ok_or_else(|| {
+        PerceusCodegenError::new(
+          ctx.owner,
+          "E_WASM_CAPABILITY: `http-stream-response!` requires `calcit wasi --world http`",
+        )
+      })?;
+      ctx.emit_expr(&args[0])?;
+      ctx.emit_expr(&args[1])?;
+      ctx.emit_expr(&args[2])?;
+      ctx.emit_raw(Instruction::Call(fn_idx));
+      Ok(true)
+    }
+    WasiCoreIntrinsic::HttpStreamWrite | WasiCoreIntrinsic::HttpStreamWriteBytes => {
+      ctx.expect_arity(name, args, 2)?;
+      let fn_idx = ctx.component.fn_http_stream_write_chunk.ok_or_else(|| {
+        PerceusCodegenError::new(
+          ctx.owner,
+          format!("E_WASM_CAPABILITY: `{name}` requires `calcit wasi --world http`"),
+        )
+      })?;
+      ctx.emit_expr(&args[0])?;
+      ctx.emit_expr(&args[1])?;
+      ctx.emit_raw(Instruction::Call(fn_idx));
       Ok(true)
     }
   }

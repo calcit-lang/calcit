@@ -165,7 +165,7 @@ fn check_struct_def_ref_safe(
 ) -> Option<String> {
   if matches!(
     struct_def.definition_ref.as_deref(),
-    Some("calcit.core/JsCallable" | "calcit.core/JsValue" | "calcit.core/ReadableByteStream")
+    Some("calcit.core/JsCallable" | "calcit.core/JsValue" | "calcit.core/ReadableByteStream" | "calcit.core/HttpStreamWriter")
   ) {
     return Some(format!(
       "opaque host handle `{}` cannot be stored in `Ref`",
@@ -305,6 +305,8 @@ fn ref_payload_cycle_violation_inner(
           | "calcit.core/JsValue"
           | "ReadableByteStream"
           | "calcit.core/ReadableByteStream"
+          | "HttpStreamWriter"
+          | "calcit.core/HttpStreamWriter"
       ) {
         return Some(format!("opaque host handle `{stripped}` cannot be stored in `Ref`"));
       }

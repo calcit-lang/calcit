@@ -647,6 +647,259 @@ pub fn fs_write_text(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   Ok(result)
 }
 
+#[derive(Default)]
+struct NativeHttpStreamState {
+  next_id: i64,
+  committed_in_scope: bool,
+  active_writer_id: Option<i64>,
+  bytes: Vec<u8>,
+  text_only: bool,
+}
+
+std::thread_local! {
+  static NATIVE_HTTP_STREAM_STATE: std::cell::RefCell<NativeHttpStreamState> =
+    std::cell::RefCell::new(NativeHttpStreamState::default());
+}
+
+struct NativeHttpStreamScopeGuard;
+
+impl Drop for NativeHttpStreamScopeGuard {
+  fn drop(&mut self) {
+    NATIVE_HTTP_STREAM_STATE.with(|cell| {
+      let mut st = cell.borrow_mut();
+      st.committed_in_scope = false;
+      st.active_writer_id = None;
+      st.bytes.clear();
+      st.text_only = true;
+    });
+  }
+}
+
+fn is_valid_stream_header_name(name: &str) -> bool {
+  !name.is_empty()
+    && name.bytes().all(|byte| {
+      byte.is_ascii_alphanumeric()
+        || matches!(
+          byte,
+          b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+        )
+    })
+}
+
+fn is_valid_stream_header_value(value: &[u8]) -> bool {
+  value.iter().all(|&byte| byte == b'\t' || (byte >= 0x20 && byte != 0x7f))
+}
+
+fn is_forbidden_stream_response_header(name: &str) -> bool {
+  [
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "transfer-encoding",
+    "upgrade",
+    "trailer",
+  ]
+  .iter()
+  .any(|h| name.eq_ignore_ascii_case(h))
+}
+
+fn validate_native_stream_headers(headers: &CalcitList) -> Result<(), &'static str> {
+  for item in headers.iter() {
+    let Calcit::Struct(hdr) = item else {
+      return Err("invalid HTTP response header entry");
+    };
+    let mut name_str: Option<&str> = None;
+    let mut val_str: Option<&str> = None;
+    for (tag, val) in hdr.struct_ref.fields.iter().zip(hdr.values.iter()) {
+      match (tag.ref_str(), val) {
+        ("name", Calcit::Str(s)) => name_str = Some(s.as_ref()),
+        ("value", Calcit::Str(s)) => val_str = Some(s.as_ref()),
+        _ => {}
+      }
+    }
+    let (Some(name), Some(value)) = (name_str, val_str) else {
+      return Err("invalid HTTP response header entry");
+    };
+    if name.eq_ignore_ascii_case("content-length") {
+      return Err("streaming HTTP response cannot specify Content-Length header");
+    }
+    if !is_valid_stream_header_name(name)
+      || !is_valid_stream_header_value(value.as_bytes())
+      || is_forbidden_stream_response_header(name)
+    {
+      return Err("invalid or forbidden HTTP response header");
+    }
+  }
+  Ok(())
+}
+
+pub fn http_stream_response(xs: &[Calcit], call_stack: &crate::call_stack::CallStackList) -> Result<Calcit, CalcitErr> {
+  let [
+    Calcit::StructDef(writer_def),
+    Calcit::StructDef(resp_def),
+    Calcit::EnumDef(body_def),
+    Calcit::Number(status),
+    Calcit::List(headers),
+    callback,
+  ] = xs
+  else {
+    return CalcitErr::err_str(
+      CalcitErrKind::Type,
+      "&http-stream-response! expected (HttpStreamWriter, HttpResponse, HttpBody, status, headers, callback)",
+    );
+  };
+
+  let already_committed = NATIVE_HTTP_STREAM_STATE.with(|cell| cell.borrow().committed_in_scope);
+  if already_committed {
+    return crate::builtins::core_enum_value("Result", "err", vec![Calcit::new_str("response stream already committed")]);
+  }
+
+  if !status.is_finite() || status.fract() != 0.0 || !(*status >= 200.0 && *status <= 599.0) {
+    return crate::builtins::core_enum_value(
+      "Result",
+      "err",
+      vec![Calcit::new_str("invalid HTTP status code: expected integer in 200..599")],
+    );
+  }
+
+  if let Err(msg) = validate_native_stream_headers(headers) {
+    return crate::builtins::core_enum_value("Result", "err", vec![Calcit::new_str(msg)]);
+  }
+
+  let writer_id = NATIVE_HTTP_STREAM_STATE.with(|cell| {
+    let mut st = cell.borrow_mut();
+    st.next_id = st.next_id.wrapping_add(1).max(1);
+    let id = st.next_id;
+    st.committed_in_scope = true;
+    st.active_writer_id = Some(id);
+    st.bytes.clear();
+    st.text_only = true;
+    id
+  });
+  let _guard = NativeHttpStreamScopeGuard;
+
+  let writer_val = Calcit::Struct(CalcitStructValue::from_values(
+    std::sync::Arc::clone(writer_def),
+    vec![Calcit::Number(writer_id as f64)],
+  ));
+
+  let cb_res = match callback {
+    Calcit::Fn { info, .. } => crate::runner::run_fn(&[writer_val], info, call_stack)?,
+    Calcit::Proc(proc) => crate::builtins::handle_proc(*proc, &[writer_val], call_stack)?,
+    Calcit::Registered(alias) => crate::builtins::call_registered_proc(alias, vec![writer_val], call_stack)?,
+    other => {
+      return CalcitErr::err_str(
+        CalcitErrKind::Type,
+        format!("http-stream-response! expected a callback function, got: {other}"),
+      );
+    }
+  };
+
+  let (accumulated_bytes, text_only) = NATIVE_HTTP_STREAM_STATE.with(|cell| {
+    let mut st = cell.borrow_mut();
+    st.active_writer_id = None;
+    (std::mem::take(&mut st.bytes), st.text_only)
+  });
+
+  if let Calcit::Enum(ev) = &cb_res
+    && matches!(ev.tag.as_ref(), Calcit::Tag(t) if t.ref_str() == "err")
+  {
+    let err_msg = ev
+      .extra
+      .first()
+      .cloned()
+      .unwrap_or_else(|| Calcit::new_str("stream callback failed"));
+    return crate::builtins::core_enum_value("Result", "err", vec![err_msg]);
+  }
+
+  let body_enum_def = Calcit::EnumDef(std::sync::Arc::clone(body_def));
+  let body_val = if accumulated_bytes.is_empty() {
+    new_named_enum_value(&[body_enum_def, Calcit::tag("empty")])?
+  } else if text_only && let Ok(text) = String::from_utf8(accumulated_bytes.clone()) {
+    new_named_enum_value(&[body_enum_def, Calcit::tag("text"), Calcit::new_str(text)])?
+  } else {
+    new_named_enum_value(&[body_enum_def, Calcit::tag("bytes"), Calcit::Buffer(accumulated_bytes.into())])?
+  };
+
+  let mut resp_values = Vec::with_capacity(resp_def.fields.len());
+  for field_tag in resp_def.fields.iter() {
+    match field_tag.ref_str() {
+      "status" => resp_values.push(Calcit::Number(*status)),
+      "headers" => resp_values.push(Calcit::List(std::sync::Arc::clone(headers))),
+      "body" => resp_values.push(body_val.clone()),
+      _ => resp_values.push(Calcit::Nil),
+    }
+  }
+  let resp_val = Calcit::Struct(CalcitStructValue::from_values(std::sync::Arc::clone(resp_def), resp_values));
+  crate::builtins::core_enum_value("Result", "ok", vec![resp_val])
+}
+
+fn extract_stream_writer_id(writer: &Calcit) -> Option<i64> {
+  let Calcit::Struct(sv) = writer else {
+    return None;
+  };
+  if sv.struct_ref.name.ref_str() != "HttpStreamWriter" {
+    return None;
+  }
+  match sv.values.first() {
+    Some(Calcit::Number(n)) if n.is_finite() && n.fract() == 0.0 => Some(*n as i64),
+    _ => None,
+  }
+}
+
+pub fn http_stream_write(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  let [writer, Calcit::Str(chunk)] = xs else {
+    return CalcitErr::err_str(CalcitErrKind::Type, "&http-stream-write! expected (HttpStreamWriter, String)");
+  };
+  let Some(writer_id) = extract_stream_writer_id(writer) else {
+    return CalcitErr::err_str(CalcitErrKind::Type, "&http-stream-write! expected an HttpStreamWriter");
+  };
+  let wrote = NATIVE_HTTP_STREAM_STATE.with(|cell| {
+    let mut st = cell.borrow_mut();
+    if st.active_writer_id != Some(writer_id) {
+      return false;
+    }
+    st.bytes.extend_from_slice(chunk.as_bytes());
+    true
+  });
+  if wrote {
+    crate::builtins::core_enum_value("Result", "ok", vec![Calcit::Unit])
+  } else {
+    crate::builtins::core_enum_value(
+      "Result",
+      "err",
+      vec![Calcit::new_str("stream write failed: writer is closed or inactive")],
+    )
+  }
+}
+
+pub fn http_stream_write_bytes(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  let [writer, Calcit::Buffer(chunk)] = xs else {
+    return CalcitErr::err_str(CalcitErrKind::Type, "&http-stream-write-bytes! expected (HttpStreamWriter, Buffer)");
+  };
+  let Some(writer_id) = extract_stream_writer_id(writer) else {
+    return CalcitErr::err_str(CalcitErrKind::Type, "&http-stream-write-bytes! expected an HttpStreamWriter");
+  };
+  let wrote = NATIVE_HTTP_STREAM_STATE.with(|cell| {
+    let mut st = cell.borrow_mut();
+    if st.active_writer_id != Some(writer_id) {
+      return false;
+    }
+    st.text_only = false;
+    st.bytes.extend_from_slice(chunk);
+    true
+  });
+  if wrote {
+    crate::builtins::core_enum_value("Result", "ok", vec![Calcit::Unit])
+  } else {
+    crate::builtins::core_enum_value(
+      "Result",
+      "err",
+      vec![Calcit::new_str("stream write failed: writer is closed or inactive")],
+    )
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::{todo, write_file};

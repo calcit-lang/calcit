@@ -222,6 +222,7 @@ pub(crate) struct CodecModulePlan {
   edn_decoders: BTreeMap<String, EdnShapeDecoderSpec>,
   map_decoders: BTreeMap<String, MapShapeDecoderSpec>,
   map_encoders: BTreeMap<String, MapShapeEncoderSpec>,
+  pub(crate) function_names: Vec<(u32, String)>,
 }
 
 pub(crate) fn is_nominal_named(ty: &CalcitTypeAnnotation, short_name: &str) -> bool {
@@ -394,72 +395,113 @@ impl CodecModulePlan {
     stack_global: u32,
   ) -> Result<u32, PerceusCodegenError> {
     self.plan_number_functions(next_idx, stack_global)?;
-    let mut reg = |params: Vec<ValType>, results: Vec<ValType>| -> u32 {
+    let mut reg = |name: String, params: Vec<ValType>, results: Vec<ValType>| -> u32 {
       let sig = intern_wasm_sig(type_sec, sig_cache, params, results);
       func_sec.function(sig);
       let idx = next_idx;
       next_idx += 1;
+      self.function_names.push((idx, name));
       idx
     };
 
-    for function in &self.number_fns {
-      reg(function.params.clone(), function.results.clone());
+    for (i, function) in self.number_fns.iter().enumerate() {
+      reg(format!("$codec_number_fn_{i}"), function.params.clone(), function.results.clone());
     }
 
     if self.uses_sb {
-      self.fn_sb_new = reg(vec![], vec![ValType::I32]);
-      self.fn_sb_ensure = reg(vec![ValType::I32, ValType::I32], vec![]);
-      self.fn_sb_push_u8 = reg(vec![ValType::I32, ValType::I32], vec![]);
-      self.fn_sb_push_bytes = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
-      self.fn_sb_push_indent = reg(vec![ValType::I32, ValType::I32], vec![]);
-      self.fn_sb_push_json_str = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
-      self.fn_sb_push_cirru_token = reg(vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32], vec![]);
-      self.fn_sb_push_display_str = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
+      self.fn_sb_new = reg("$sb_new".into(), vec![], vec![ValType::I32]);
+      self.fn_sb_ensure = reg("$sb_ensure".into(), vec![ValType::I32, ValType::I32], vec![]);
+      self.fn_sb_push_u8 = reg("$sb_push_u8".into(), vec![ValType::I32, ValType::I32], vec![]);
+      self.fn_sb_push_bytes = reg("$sb_push_bytes".into(), vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
+      self.fn_sb_push_indent = reg("$sb_push_indent".into(), vec![ValType::I32, ValType::I32], vec![]);
+      self.fn_sb_push_json_str = reg("$sb_push_json_str".into(), vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
+      self.fn_sb_push_cirru_token = reg(
+        "$sb_push_cirru_token".into(),
+        vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        vec![],
+      );
+      self.fn_sb_push_display_str = reg(
+        "$sb_push_display_str".into(),
+        vec![ValType::I32, ValType::I32, ValType::I32],
+        vec![],
+      );
       if !self.json_serializers.is_empty() {
-        self.fn_sb_push_json_f64 = reg(vec![ValType::I32, ValType::F64], vec![]);
+        self.fn_sb_push_json_f64 = reg("$sb_push_json_f64".into(), vec![ValType::I32, ValType::F64], vec![]);
       }
       if self.uses_edn_number_format {
-        self.fn_sb_push_edn_f64 = reg(vec![ValType::I32, ValType::F64], vec![]);
+        self.fn_sb_push_edn_f64 = reg("$sb_push_edn_f64".into(), vec![ValType::I32, ValType::F64], vec![]);
       }
-      self.fn_sb_finish = reg(vec![ValType::I32], vec![ValType::I32]);
-      self.fn_sb_free = reg(vec![ValType::I32], vec![]);
+      self.fn_sb_finish = reg("$sb_finish".into(), vec![ValType::I32], vec![ValType::I32]);
+      self.fn_sb_free = reg("$sb_free".into(), vec![ValType::I32], vec![]);
     }
 
     if self.uses_json_eq {
-      self.fn_json_eq = reg(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+      self.fn_json_eq = reg("$json_eq".into(), vec![ValType::I32, ValType::I32], vec![ValType::I32]);
     }
     if self.uses_edn_eq {
-      self.fn_edn_eq = reg(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+      self.fn_edn_eq = reg("$edn_eq".into(), vec![ValType::I32, ValType::I32], vec![ValType::I32]);
     }
     if self.uses_json_fmt_dynamic {
       // (sb: i32, jv_ptr: i32, pretty: i32, depth: i32)
-      self.fn_json_fmt_jv = reg(vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32], vec![]);
+      self.fn_json_fmt_jv = reg(
+        "$json_fmt_jv".into(),
+        vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        vec![],
+      );
     }
     if self.uses_json_fmt_ev {
       // (sb: i32, ev_ptr: i32, pretty: i32, depth: i32)
-      self.fn_json_fmt_ev = reg(vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32], vec![]);
+      self.fn_json_fmt_ev = reg(
+        "$json_fmt_ev".into(),
+        vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        vec![],
+      );
     }
     if self.uses_edn_fmt_dynamic {
       // (sb: i32, ev_ptr: i32, nested: i32)
-      self.fn_edn_fmt_ev = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
+      self.fn_edn_fmt_ev = reg("$edn_fmt_ev".into(), vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
     }
 
     if self.uses_json_parse || self.uses_cirru_parser {
       // $parse_num_slice(ptr: i32, len: i32, out_f64_ptr: i32) -> end_offset_or_neg1: i32
-      self.fn_parse_num_slice = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
+      self.fn_parse_num_slice = reg(
+        "$parse_num_slice".into(),
+        vec![ValType::I32, ValType::I32, ValType::I32],
+        vec![ValType::I32],
+      );
     }
 
     if self.uses_json_parse {
-      self.fn_json_skip_ws = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
-      self.fn_json_parse_str = reg(vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
-      self.fn_json_parse_val = reg(vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
-      self.fn_json_parse_entry = reg(vec![ValType::I32], vec![ValType::I32]);
+      self.fn_json_skip_ws = reg(
+        "$json_skip_ws".into(),
+        vec![ValType::I32, ValType::I32, ValType::I32],
+        vec![ValType::I32],
+      );
+      self.fn_json_parse_str = reg(
+        "$json_parse_str".into(),
+        vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        vec![ValType::I32],
+      );
+      self.fn_json_parse_val = reg(
+        "$json_parse_val".into(),
+        vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        vec![ValType::I32],
+      );
+      self.fn_json_parse_entry = reg("$json_parse_entry".into(), vec![ValType::I32], vec![ValType::I32]);
     }
 
     if self.uses_cirru_parser {
-      self.fn_parse_edn_number = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
-      self.fn_cirru_alloc_node = reg(vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
-      self.fn_cirru_push_child = reg(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+      self.fn_parse_edn_number = reg(
+        "$parse_edn_number".into(),
+        vec![ValType::I32, ValType::I32, ValType::I32],
+        vec![ValType::I32],
+      );
+      self.fn_cirru_alloc_node = reg(
+        "$cirru_alloc_node".into(),
+        vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        vec![ValType::I32],
+      );
+      self.fn_cirru_push_child = reg("$cirru_push_child".into(), vec![ValType::I32, ValType::I32], vec![ValType::I32]);
       let typed_map = self
         .edn_decoders
         .values()
@@ -471,78 +513,87 @@ impl CodecModulePlan {
         })
       });
       if typed_map || typed_record_set {
-        self.fn_cirru_same_form = reg(vec![ValType::I32; 4], vec![ValType::I32]);
+        self.fn_cirru_same_form = reg("$cirru_same_form".into(), vec![ValType::I32; 4], vec![ValType::I32]);
       }
       if typed_map {
-        self.fn_cirru_has_later_key = reg(vec![ValType::I32; 5], vec![ValType::I32]);
+        self.fn_cirru_has_later_key = reg("$cirru_has_later_key".into(), vec![ValType::I32; 5], vec![ValType::I32]);
       }
       self.fn_cirru_parse_items = reg(
+        "$cirru_parse_items".into(),
         vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32],
         vec![ValType::I32],
       );
-      self.fn_cirru_append_form = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
-      self.fn_cirru_parse = reg(vec![ValType::I32], vec![ValType::I32]);
-      self.fn_cirru_free_arena = reg(vec![ValType::I32], vec![]);
+      self.fn_cirru_append_form = reg("$cirru_append_form".into(), vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
+      self.fn_cirru_parse = reg("$cirru_parse".into(), vec![ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_free_arena = reg("$cirru_free_arena".into(), vec![ValType::I32], vec![]);
     }
 
     if self.uses_cirru_list_parse || self.uses_cirru_quote_parse {
-      self.fn_cirru_parse_list = reg(vec![ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_parse_list = reg("$cirru_parse_list".into(), vec![ValType::I32], vec![ValType::I32]);
     }
     if self.uses_cirru_list_parse {
-      self.fn_cirru_node_to_val = reg(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
-      self.fn_cirru_parse_list_entry = reg(vec![ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_node_to_val = reg("$cirru_node_to_val".into(), vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_parse_list_entry = reg("$cirru_parse_list_entry".into(), vec![ValType::I32], vec![ValType::I32]);
     }
     if self.uses_cirru_quote_parse {
-      self.fn_cirru_node_to_quote = reg(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
-      self.fn_cirru_parse_quote_entry = reg(vec![ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_node_to_quote = reg("$cirru_node_to_quote".into(), vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_parse_quote_entry = reg("$cirru_parse_quote_entry".into(), vec![ValType::I32], vec![ValType::I32]);
     }
     if self.uses_cirru_quote_to_list {
-      self.fn_cirru_quote_to_val = reg(vec![ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_quote_to_val = reg("$cirru_quote_to_val".into(), vec![ValType::I32], vec![ValType::I32]);
     }
     if self.uses_turn_tag {
-      self.fn_turn_tag = reg(vec![ValType::I32], vec![ValType::I32]);
+      self.fn_turn_tag = reg("$turn_tag".into(), vec![ValType::I32], vec![ValType::I32]);
     }
     if self.uses_tag_compare {
-      self.fn_tag_compare = reg(vec![ValType::I32, ValType::I32], vec![ValType::F64]);
+      self.fn_tag_compare = reg("$tag_compare".into(), vec![ValType::I32, ValType::I32], vec![ValType::F64]);
     }
 
     if self.uses_cirru_emit {
-      self.fn_cirru_push_leaf = reg(vec![ValType::I32, ValType::I32], vec![]);
-      self.fn_cirru_push_inline = reg(vec![ValType::I32, ValType::I32], vec![]);
-      self.fn_cirru_one_liner = reg(vec![ValType::I32, ValType::I32], vec![]);
-      self.fn_cirru_node_kind = reg(vec![ValType::I32], vec![ValType::I32]);
-      self.fn_cirru_write_tree = reg(vec![ValType::I32; 6], vec![]);
-      self.fn_cirru_format_entry = reg(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
-      self.fn_cirru_one_liner_entry = reg(vec![ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_push_leaf = reg("$cirru_push_leaf".into(), vec![ValType::I32, ValType::I32], vec![]);
+      self.fn_cirru_push_inline = reg("$cirru_push_inline".into(), vec![ValType::I32, ValType::I32], vec![]);
+      self.fn_cirru_one_liner = reg("$cirru_one_liner".into(), vec![ValType::I32, ValType::I32], vec![]);
+      self.fn_cirru_node_kind = reg("$cirru_node_kind".into(), vec![ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_write_tree = reg("$cirru_write_tree".into(), vec![ValType::I32; 6], vec![]);
+      self.fn_cirru_format_entry = reg("$cirru_format_entry".into(), vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+      self.fn_cirru_one_liner_entry = reg("$cirru_one_liner_entry".into(), vec![ValType::I32], vec![ValType::I32]);
     }
 
     if self.uses_edn_value_parse {
-      self.fn_edn_parse_ev_node = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
-      self.fn_edn_parse_ev_entry = reg(vec![ValType::I32], vec![ValType::I32]);
+      self.fn_edn_parse_ev_node = reg(
+        "$edn_parse_ev_node".into(),
+        vec![ValType::I32, ValType::I32, ValType::I32],
+        vec![ValType::I32],
+      );
+      self.fn_edn_parse_ev_entry = reg("$edn_parse_ev_entry".into(), vec![ValType::I32], vec![ValType::I32]);
     }
 
-    for spec in self.json_serializers.values_mut() {
+    for (key, spec) in &mut self.json_serializers {
       let vt = wasm_val_type(spec.ty.as_ref());
       // (sb: i32, val: vt, depth: i32) -> ()
-      spec.fn_idx = reg(vec![ValType::I32, vt, ValType::I32], vec![]);
+      spec.fn_idx = reg(format!("$json_serialize<{key}>"), vec![ValType::I32, vt, ValType::I32], vec![]);
     }
 
-    for spec in self.edn_formatters.values_mut() {
+    for (key, spec) in &mut self.edn_formatters {
       let vt = wasm_val_type(spec.ty.as_ref());
       // (sb: i32, val: vt, nested: i32) -> ()
-      spec.fn_idx = reg(vec![ValType::I32, vt, ValType::I32], vec![]);
+      spec.fn_idx = reg(format!("$edn_format<{key}>"), vec![ValType::I32, vt, ValType::I32], vec![]);
     }
 
-    for spec in self.edn_decoders.values_mut() {
-      for slot in &mut spec.node_fn_indices {
+    for (key, spec) in &mut self.edn_decoders {
+      for (node_i, slot) in spec.node_fn_indices.iter_mut().enumerate() {
         // (arena: i32, node_idx: i32, out_box: i32) -> ok: i32
-        *slot = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
+        *slot = reg(
+          format!("$edn_decode<{key}>#node_{node_i}"),
+          vec![ValType::I32, ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        );
       }
       // entry(str_ptr: i32) -> Result<T, String>: i32
-      spec.entry_try_fn_idx = reg(vec![ValType::I32], vec![ValType::I32]);
+      spec.entry_try_fn_idx = reg(format!("$edn_decode<{key}>#entry"), vec![ValType::I32], vec![ValType::I32]);
     }
 
-    for spec in self.map_decoders.values_mut() {
+    for (key, spec) in &mut self.map_decoders {
       let in_vt = match &spec.input_kind {
         MapDecodeInputKind::JsonValue
         | MapDecodeInputKind::EdnValue
@@ -559,21 +610,25 @@ impl CodecModulePlan {
             MapDecodeInputKind::TypedList { elem_ty } => wasm_val_type(elem_ty.as_ref()),
           }
         };
-        spec.node_fn_indices[idx] = reg(vec![node_in_vt, ValType::I32], vec![ValType::I32]);
+        spec.node_fn_indices[idx] = reg(
+          format!("$map_decode<{key}>#node_{idx}"),
+          vec![node_in_vt, ValType::I32],
+          vec![ValType::I32],
+        );
       }
-      spec.entry_try_fn_idx = reg(vec![in_vt], vec![ValType::I32]);
+      spec.entry_try_fn_idx = reg(format!("$map_decode<{key}>#entry"), vec![in_vt], vec![ValType::I32]);
     }
 
-    for spec in self.map_encoders.values_mut() {
-      for task in &mut spec.tasks {
+    for (key, spec) in &mut self.map_encoders {
+      for (task_i, task) in spec.tasks.iter_mut().enumerate() {
         let in_vt = wasm_val_type(task.in_ty.as_ref());
         let out_vt = wasm_val_type(task.out_ty.as_ref());
-        task.fn_idx = reg(vec![in_vt], vec![out_vt]);
+        task.fn_idx = reg(format!("$map_encode<{key}>#task_{task_i}"), vec![in_vt], vec![out_vt]);
       }
       let root_task = &spec.tasks[spec.root_task_idx];
       let root_in_vt = wasm_val_type(root_task.in_ty.as_ref());
       let root_out_vt = wasm_val_type(root_task.out_ty.as_ref());
-      spec.entry_fn_idx = reg(vec![root_in_vt], vec![root_out_vt]);
+      spec.entry_fn_idx = reg(format!("$map_encode<{key}>#entry"), vec![root_in_vt], vec![root_out_vt]);
     }
 
     Ok(next_idx)

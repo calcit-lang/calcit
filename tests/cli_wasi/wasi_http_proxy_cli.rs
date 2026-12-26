@@ -4174,3 +4174,318 @@ fn wasi_world_component_packages_standalone_top_level_and_named_exports_with_neg
     "{non_wit_err}"
   );
 }
+
+#[test]
+fn wasi_http_upstream_supports_full_rest_methods_put_delete_patch_head_options() {
+  use std::sync::atomic::{AtomicBool, Ordering};
+
+  let Some(wasmtime_cli) = require_wasmtime_cli() else {
+    eprintln!("skipping live Wasmtime full REST upstream test: `wasmtime` CLI not found");
+    return;
+  };
+  if TcpListener::bind("127.0.0.1:0").is_err() {
+    eprintln!("skipping live Wasmtime full REST upstream test: localhost TCP bind blocked");
+    return;
+  }
+
+  let work_dir = tempfile::tempdir().expect("tempdir for full REST upstream");
+  let snap_path = work_dir.path().join("calcit.cirru");
+  fs::write(
+    &snap_path,
+    r#"
+{} (:about "|Full 7-method REST upstream fixture")
+  :package |rest
+  :entries $ {}
+    :default $ {} (:description "|http") (:init-fn 'rest.main/handle) (:mode :native) (:reload-fn 'rest.main/reload!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'rest.main $ %{} 'FileEntry
+      :defs $ {}
+        'UpstreamMethod $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum UpstreamMethod (:get) (:post) (:put) (:delete) (:patch) (:head) (:options)
+          :examples $ []
+          :schema $ quote EnumDef
+        'UpstreamHeader $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct UpstreamHeader (:name String) (:value Buffer)
+          :examples $ []
+          :schema $ quote StructDef
+        'UpstreamResp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct UpstreamResp (:body Buffer)
+            :headers $ List rest.main/UpstreamHeader
+            :status UInt16
+          :examples $ []
+          :schema $ quote StructDef
+        'UpstreamErr $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum UpstreamErr (:capability-denied) (:deadline) (:invalid-limit) (:invalid-target) (:request-too-large) (:response-too-large) (:transport String)
+          :examples $ []
+          :schema $ quote EnumDef
+        'send-with-headers $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import send-with-headers (method path headers body timeout-ms max-bytes) |calcit:http/upstream@0.1.0 |send-with-headers
+          :examples $ []
+          :schema $ quote $ Fn rest.main/UpstreamMethod String (List rest.main/UpstreamHeader) Buffer UInt32 UInt32 (-> (Result rest.main/UpstreamResp rest.main/UpstreamErr))
+        'send-to $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import send-to (upstream method path headers body timeout-ms max-bytes) |calcit:http/upstream@0.1.0 |send-to
+          :examples $ []
+          :schema $ quote $ Fn String rest.main/UpstreamMethod String (List rest.main/UpstreamHeader) Buffer UInt32 UInt32 (-> (Result rest.main/UpstreamResp rest.main/UpstreamErr))
+        'find-header-text $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn find-header-text (hdrs target)
+            foldl hdrs | $ fn (acc h)
+              fn-type $ Fn String rest.main/UpstreamHeader (-> String)
+              if (= (:name h) target)
+                match (.to-utf8 (:value h))
+                  (:ok s) s
+                  (:err _) acc
+                , acc
+          :examples $ []
+          :schema $ quote $ Fn (List rest.main/UpstreamHeader) String (-> String)
+        'handle $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn handle (req)
+            let
+                verb $ match (:method req)
+                  (:put) (UpstreamMethod :put)
+                  (:delete) (UpstreamMethod :delete)
+                  (:patch) (UpstreamMethod :patch)
+                  (:head) (UpstreamMethod :head)
+                  (:options) (UpstreamMethod :options)
+                  (:post) (UpstreamMethod :post)
+                  _ (UpstreamMethod :get)
+                payload $ match (:body req)
+                  (:bytes b) b
+                  (:text s) (.to-utf8-bytes s)
+                  (:empty) (&buffer)
+                timeout $ match (number->uint32 5000)
+                  (:ok n) n
+                  (:err e) (raise e)
+                limit $ match (number->uint32 65536)
+                  (:ok n) n
+                  (:err e) (raise e)
+                hdrs $ [] (UpstreamHeader :name |x-trace :value (.to-utf8-bytes |rest-v1))
+                res $ if (.starts-with? (:path req) |/named/)
+                  send-to |primary verb (:path req) hdrs payload timeout limit
+                  send-with-headers verb (:path req) hdrs payload timeout limit
+              match res
+                (:ok up)
+                  let
+                      seen-verb $ find-header-text (:headers up) |x-seen-method
+                      seen-allow $ find-header-text (:headers up) |allow
+                      out-hdrs $ []
+                        HttpHeader :name |x-upstream-method :value seen-verb
+                        HttpHeader :name |x-upstream-allow :value seen-allow
+                        HttpHeader :name |x-upstream-body-len :value (str (&buffer:count (:body up)))
+                    Result :ok $ HttpResponse :status (:status up) :headers out-hdrs :body (HttpBody :bytes (:body up))
+                (:err _)
+                  Result :ok $ HttpResponse :status 502 :headers ([]) :body (HttpBody :text |upstream-failed)
+          :examples $ []
+          :schema $ quote $ Fn HttpRequest (-> (Result HttpResponse String))
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns rest.main
+"#,
+  )
+  .expect("write REST upstream snapshot");
+
+  let emit_dir = tempfile::tempdir().expect("emit dir");
+  let built = calcit(&[snap_path.to_str().unwrap(), "wasi", "--world", "http"], emit_dir.path());
+  assert!(
+    built.status.success(),
+    "build failed:\n{}\n{}",
+    String::from_utf8_lossy(&built.stdout),
+    String::from_utf8_lossy(&built.stderr)
+  );
+  let wasm_path = emit_dir.path().join("program.wasm");
+
+  // Spawn mock REST upstream server recording HTTP verb, path, and request body!
+  let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock REST server");
+  let upstream_addr = listener.local_addr().expect("local_addr");
+  listener.set_nonblocking(true).expect("nonblocking");
+  let stop = Arc::new(AtomicBool::new(false));
+  let stop_bg = Arc::clone(&stop);
+  let upstream_thread = thread::spawn(move || {
+    while !stop_bg.load(Ordering::Relaxed) {
+      match listener.accept() {
+        Ok((mut stream, _)) => {
+          let _ = stream.set_nonblocking(false);
+          let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+          let mut buf = Vec::new();
+          let mut tmp = [0u8; 4096];
+          let mut header_end = None;
+          while header_end.is_none() {
+            match stream.read(&mut tmp) {
+              Ok(0) | Err(_) => break,
+              Ok(n) => {
+                buf.extend_from_slice(&tmp[..n]);
+                header_end = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+              }
+            }
+          }
+          let Some(end) = header_end else { continue };
+          let head = String::from_utf8_lossy(&buf[..end]).to_string();
+          let mut lines = head.split("\r\n");
+          let req_line = lines.next().unwrap_or_default();
+          let mut parts = req_line.split_whitespace();
+          let verb = parts.next().unwrap_or_default().to_owned();
+          let path = parts.next().unwrap_or_default().to_owned();
+
+          let mut content_len = 0usize;
+          let mut chunked = false;
+          for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+              if k.trim().eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse().unwrap_or(0);
+              } else if k.trim().eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked") {
+                chunked = true;
+              }
+            }
+          }
+          let req_body = if chunked {
+            let mut decoded = Vec::new();
+            let mut pos = end;
+            loop {
+              while buf[pos..].windows(2).position(|w| w == b"\r\n").is_none() {
+                match stream.read(&mut tmp) {
+                  Ok(0) | Err(_) => break,
+                  Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                }
+              }
+              let Some(rel) = buf[pos..].windows(2).position(|w| w == b"\r\n") else {
+                break;
+              };
+              let sz_str = String::from_utf8_lossy(&buf[pos..pos + rel]);
+              let sz = usize::from_str_radix(sz_str.trim(), 16).unwrap_or(0);
+              pos += rel + 2;
+              while buf.len() < pos + sz + 2 {
+                match stream.read(&mut tmp) {
+                  Ok(0) | Err(_) => break,
+                  Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                }
+              }
+              if sz == 0 {
+                break;
+              }
+              decoded.extend_from_slice(&buf[pos..pos + sz]);
+              pos += sz + 2;
+            }
+            decoded
+          } else {
+            while buf.len() < end + content_len {
+              match stream.read(&mut tmp) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+              }
+            }
+            buf[end..(end + content_len).min(buf.len())].to_vec()
+          };
+
+          let echo_payload = format!("{verb}:{path}:{}", String::from_utf8_lossy(&req_body));
+          let wire_resp = if verb == "HEAD" {
+            format!(
+              "HTTP/1.1 200 OK\r\nx-seen-method: HEAD\r\nallow: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+              echo_payload.len()
+            )
+            .into_bytes()
+          } else {
+            let mut resp = format!(
+              "HTTP/1.1 200 OK\r\nx-seen-method: {verb}\r\nallow: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+              echo_payload.len()
+            )
+            .into_bytes();
+            resp.extend_from_slice(echo_payload.as_bytes());
+            resp
+          };
+          let _ = stream.write_all(&wire_resp);
+          let _ = stream.flush();
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(10)),
+        Err(_) => break,
+      }
+    }
+  });
+
+  let single_env = format!("CALCIT_HTTP_UPSTREAM=http://{upstream_addr}");
+  let multi_env = format!("CALCIT_HTTP_UPSTREAMS=primary=http://{upstream_addr}");
+  let (mut server, proxy_addr) =
+    spawn_wasmtime_serve_ephemeral(&wasmtime_cli, &wasm_path, &["-Scli=y", "--env", &single_env, "--env", &multi_env]);
+
+  let send_raw = |child: &mut Child, method: &str, path: &str, body: &[u8]| -> (String, Vec<u8>) {
+    let mut req = format!(
+      "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+      body.len()
+    )
+    .into_bytes();
+    req.extend_from_slice(body);
+    let mut s = connect_with_retry(child, proxy_addr);
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(&req).unwrap();
+    s.flush().unwrap();
+    let mut resp = Vec::new();
+    s.read_to_end(&mut resp).unwrap();
+    let split = resp.windows(4).position(|w| w == b"\r\n\r\n").expect("HTTP header end");
+    (String::from_utf8_lossy(&resp[..split]).to_string(), resp[split + 4..].to_vec())
+  };
+
+  // 1. PUT with payload via `send-to`
+  let (put_head, put_body) = send_raw(&mut server.0, "PUT", "/named/items/42", b"{\"name\":\"widget\"}");
+  assert!(put_head.starts_with("HTTP/1.1 200"), "PUT head: {put_head}");
+  assert!(put_head.to_ascii_lowercase().contains("x-upstream-method: put"), "{put_head}");
+  assert!(
+    String::from_utf8_lossy(&put_body).contains("PUT:/named/items/42:{\"name\":\"widget\"}"),
+    "PUT body: {:?}",
+    String::from_utf8_lossy(&put_body)
+  );
+
+  // 2. PATCH with payload via `send-with-headers`
+  let (patch_head, patch_body) = send_raw(&mut server.0, "PATCH", "/items/42", b"{\"qty\":7}");
+  assert!(patch_head.starts_with("HTTP/1.1 200"), "PATCH head: {patch_head}");
+  assert!(patch_head.to_ascii_lowercase().contains("x-upstream-method: patch"), "{patch_head}");
+  assert!(
+    String::from_utf8_lossy(&patch_body).contains("PATCH:/items/42:{\"qty\":7}"),
+    "PATCH body: {:?}",
+    String::from_utf8_lossy(&patch_body)
+  );
+
+  // 3. DELETE with empty body AND DELETE with payload via `send-to`
+  let (del_empty_head, del_empty_body) = send_raw(&mut server.0, "DELETE", "/named/items/42", b"");
+  assert!(del_empty_head.starts_with("HTTP/1.1 200"), "DELETE head: {del_empty_head}");
+  assert!(
+    String::from_utf8_lossy(&del_empty_body).contains("DELETE:/named/items/42:"),
+    "DELETE empty body: {:?}",
+    String::from_utf8_lossy(&del_empty_body)
+  );
+  let (_, del_payload_body) = send_raw(&mut server.0, "DELETE", "/named/items/batch", b"[1,2]");
+  assert!(
+    String::from_utf8_lossy(&del_payload_body).contains("DELETE:/named/items/batch:[1,2]"),
+    "DELETE payload body: {:?}",
+    String::from_utf8_lossy(&del_payload_body)
+  );
+
+  // 4. HEAD via `send-to` (empty request body, zero upstream response bytes, headers preserved!)
+  let (head_hdrs, head_body) = send_raw(&mut server.0, "HEAD", "/named/items/42", b"");
+  assert!(head_hdrs.starts_with("HTTP/1.1 200"), "HEAD hdrs: {head_hdrs}");
+  assert!(head_hdrs.to_ascii_lowercase().contains("x-upstream-method: head"), "{head_hdrs}");
+  assert!(head_hdrs.to_ascii_lowercase().contains("x-upstream-body-len: 0"), "{head_hdrs}");
+  assert!(
+    head_body.is_empty(),
+    "HEAD response must carry empty body, got {} bytes",
+    head_body.len()
+  );
+
+  // 5. OPTIONS via `send-with-headers` (empty request body, Allow header preserved!)
+  let (opt_hdrs, opt_body) = send_raw(&mut server.0, "OPTIONS", "/items/42", b"");
+  assert!(opt_hdrs.starts_with("HTTP/1.1 200"), "OPTIONS hdrs: {opt_hdrs}");
+  assert!(opt_hdrs.to_ascii_lowercase().contains("x-upstream-method: options"), "{opt_hdrs}");
+  assert!(
+    opt_hdrs
+      .to_ascii_lowercase()
+      .contains("x-upstream-allow: get, post, put, delete, patch, head, options"),
+    "{opt_hdrs}"
+  );
+  assert!(String::from_utf8_lossy(&opt_body).contains("OPTIONS:/items/42:"));
+
+  stop.store(true, Ordering::Relaxed);
+  let _ = upstream_thread.join();
+}

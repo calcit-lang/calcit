@@ -753,3 +753,429 @@ fn perceus_http_stream_live_wasmtime_serve_bounded_early_stop_and_large_body() {
   assert_eq!(health2.status, 200);
   assert_eq!(String::from_utf8_lossy(&health2.body), "ok:2:true");
 }
+
+#[test]
+fn wasi_http_response_streaming_sse_and_binary_chunks_native_tests_and_live_wasmtime_serve() {
+  let dir = tempfile::tempdir().expect("temp SSE fixture dir");
+  let snapshot = dir.path().join("calcit.cirru");
+  fs::write(
+    &snapshot,
+    r#"
+{}
+  :about "|WASI HTTP incremental SSE & binary response streaming fixture"
+  :package |sse
+  :entries $ {} $ :default
+    {} (:description "|SSE HTTP handler") (:init-fn 'sse.main/handle) (:mode :native) (:reload-fn 'sse.main/reload!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'sse.main
+    %{} 'FileEntry
+      :defs $ {}
+        'handle $ %{} 'CodeEntry (:doc "|SSE and binary streaming WASI HTTP handler.")
+          :code $ quote $ defn handle (req)
+            match (:path req)
+              |/sse $ http-stream-response! 200
+                []
+                  HttpHeader :name |content-type :value "|text/event-stream; charset=utf-8"
+                  HttpHeader :name |cache-control :value |no-cache
+                fn (w)
+                  fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                  match (http-stream-write! w "|event: tick\ndata: 1\n\n")
+                    (:err e) (Result :err e)
+                    (:ok _)
+                      match (http-stream-write! w "|event: tick\ndata: 2\n\n")
+                        (:err e) (Result :err e)
+                        (:ok _) (http-stream-write! w "|event: done\ndata: ok\n\n")
+              |/binary $ http-stream-response! 200
+                [] $ HttpHeader :name |content-type :value |application/octet-stream
+                fn (w)
+                  fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                  match (http-stream-write-bytes! w (&buffer 0xca 0xfe))
+                    (:err e) (Result :err e)
+                    (:ok _) (http-stream-write-bytes! w (&buffer 0xba 0xbe))
+              |/bad-content-length $ http-stream-response! 200
+                [] $ HttpHeader :name |Content-Length :value |5
+                fn (_w)
+                  fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                  Result :ok &unit
+              |/double-commit $ let
+                  _first $ http-stream-response! 200
+                    [] $ HttpHeader :name |content-type :value "|text/event-stream; charset=utf-8"
+                    fn (w)
+                      fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                      http-stream-write! w "|data: first\n\n"
+                  second $ http-stream-response! 200 ([])
+                    fn (w2)
+                      fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                      http-stream-write! w2 "|data: second\n\n"
+                match second
+                  (:ok r) (Result :ok r)
+                  (:err msg) (Result :err msg)
+              _ $ Result :ok $ HttpResponse :status 404 :headers ([]) :body (HttpBody :text |not-found)
+          :examples $ []
+          :schema $ quote $ Fn HttpRequest (-> (Result HttpResponse String))
+          :tests $ []
+            %{} 'TestEntry (:name |accumulates-sse-and-binary-streams-on-native)
+              :code $ quote $ let
+                  sse-req $ HttpRequest :method (HttpMethod :get) :path |/sse :headers ([]) :body (HttpBody :empty)
+                  bin-req $ HttpRequest :method (HttpMethod :get) :path |/binary :headers ([]) :body (HttpBody :empty)
+                  bad-cl-req $ HttpRequest :method (HttpMethod :get) :path |/bad-content-length :headers ([]) :body (HttpBody :empty)
+                match (handle sse-req)
+                  (:ok resp)
+                    do
+                      assert= 200 $ :status resp
+                      assert= (HttpBody :text "|event: tick\ndata: 1\n\nevent: tick\ndata: 2\n\nevent: done\ndata: ok\n\n") (:body resp)
+                  (:err err) (raise err)
+                match (handle bin-req)
+                  (:ok resp)
+                    assert= (HttpBody :bytes (&buffer 0xca 0xfe 0xba 0xbe)) (:body resp)
+                  (:err err) (raise err)
+                assert= true $ .err? $ handle bad-cl-req
+              :tags $ #{} :unit
+        'reload! $ %{} 'CodeEntry (:doc "|No-op reload.")
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc "|SSE main ns.")
+        :code $ quote $ ns sse.main
+"#,
+  )
+  .expect("write SSE streaming snapshot");
+
+  // 1. Run pure Calcit definition `:tests` on Native (`calcit <snapshot> test`)!
+  let native_test = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .arg("--tips-level")
+    .arg("none")
+    .arg(&snapshot)
+    .arg("test")
+    .output()
+    .expect("run calcit test on SSE handler");
+  assert!(
+    native_test.status.success(),
+    "Native `calcit test` failed on SSE handler:\n{}\n{}",
+    String::from_utf8_lossy(&native_test.stdout),
+    String::from_utf8_lossy(&native_test.stderr)
+  );
+
+  // 2. Compile to standard WASI 0.2 `wasi:http/incoming-handler@0.2.12` Component and validate!
+  let emit_dir = tempfile::tempdir().expect("emit dir");
+  let compile = calcit(&[snapshot.to_str().unwrap(), "wasi", "--world", "http"], emit_dir.path());
+  assert!(
+    compile.status.success(),
+    "WASI HTTP SSE build failed:\n{}",
+    String::from_utf8_lossy(&compile.stderr)
+  );
+  let wasm_path = emit_dir.path().join("program.wasm");
+  let wasm_bytes = fs::read(&wasm_path).expect("read SSE component");
+  wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+    .validate_all(&wasm_bytes)
+    .expect("SSE WASI HTTP Component must validate cleanly");
+  let engine = Engine::new(&Config::new()).expect("Wasmtime engine");
+  let _comp = Component::new(&engine, &wasm_bytes).expect("Wasmtime must compile SSE WASI HTTP 0.2 Component");
+
+  // 3. Live `wasmtime serve` incremental SSE & binary chunked verification!
+  let Some(wasmtime_cli) = require_wasmtime_cli() else {
+    eprintln!("skipping live `wasmtime serve` SSE test: `wasmtime` CLI not found");
+    return;
+  };
+  if std::net::TcpListener::bind("127.0.0.1:0").is_err() {
+    eprintln!("skipping live `wasmtime serve` SSE test: localhost TCP bind blocked");
+    return;
+  };
+
+  let (mut server, addr) = spawn_wasmtime_serve_ephemeral(&wasmtime_cli, &wasm_path);
+
+  // Verify multiple reused SSE requests stream chunked `text/event-stream` with zero leaks!
+  for _ in 0..4 {
+    let mut stream = connect_with_retry(&mut server.0, addr);
+    stream.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+    stream
+      .write_all(b"GET /sse HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+      .unwrap();
+    stream.flush().unwrap();
+    let mut raw_resp = Vec::new();
+    stream.read_to_end(&mut raw_resp).unwrap();
+    let split = raw_resp.windows(4).position(|w| w == b"\r\n\r\n").expect("SSE header split");
+    let head = String::from_utf8_lossy(&raw_resp[..split]);
+    assert!(head.starts_with("HTTP/1.1 200"), "SSE status head: {head}");
+    assert!(
+      head.to_ascii_lowercase().contains("content-type: text/event-stream; charset=utf-8"),
+      "SSE content-type missing: {head}"
+    );
+    assert!(
+      head.to_ascii_lowercase().contains("transfer-encoding: chunked"),
+      "SSE response must use chunked transfer encoding: {head}"
+    );
+    let body = decode_chunked_bytes(&raw_resp[split + 4..]);
+    assert_eq!(
+      String::from_utf8_lossy(&body),
+      "event: tick\ndata: 1\n\nevent: tick\ndata: 2\n\nevent: done\ndata: ok\n\n"
+    );
+  }
+
+  // Binary streaming route (`http-stream-write-bytes!`)
+  let bin_reply = send_http(&mut server.0, addr, "GET", "/binary", b"");
+  assert_eq!(bin_reply.status, 200);
+  assert_eq!(bin_reply.body, vec![0xca, 0xfe, 0xba, 0xbe]);
+
+  // HEAD request on `/sse` commits status + headers with empty body!
+  let mut head_stream = connect_with_retry(&mut server.0, addr);
+  head_stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+  head_stream
+    .write_all(b"HEAD /sse HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    .unwrap();
+  head_stream.flush().unwrap();
+  let mut head_raw = Vec::new();
+  head_stream.read_to_end(&mut head_raw).unwrap();
+  let head_split = head_raw.windows(4).position(|w| w == b"\r\n\r\n").expect("HEAD split");
+  assert!(String::from_utf8_lossy(&head_raw[..head_split]).starts_with("HTTP/1.1 200"));
+  assert!(head_raw[head_split + 4..].is_empty(), "HEAD /sse must emit 0 body bytes");
+
+  // Explicit `Content-Length` rejected before committing -> handler returns `:err`, top-level `handle` responds 500
+  let bad_cl = send_http(&mut server.0, addr, "GET", "/bad-content-length", b"");
+  assert_eq!(bad_cl.status, 500);
+  assert!(String::from_utf8_lossy(&bad_cl.body).contains("Content-Length"));
+
+  // Sequential double `http-stream-response!` in one request: first stream commits cleanly without trapping `response-outparam.set`!
+  let dbl = send_http(&mut server.0, addr, "GET", "/double-commit", b"");
+  assert_eq!(dbl.status, 200);
+  assert_eq!(String::from_utf8_lossy(&dbl.body), "data: first\n\n");
+}
+
+#[test]
+fn cli_auto_discovers_wasi_components_host_dylib_for_calcit_test_and_eval_dep() {
+  let dir = tempfile::tempdir().expect("temp host bridge e2e dir");
+  let proj = dir.path().join("math-mod");
+  fs::create_dir_all(proj.join("dist")).expect("mkdir dist");
+  fs::create_dir_all(proj.join("dylibs")).expect("mkdir dylibs");
+
+  let wasm_file = proj.join("dist/calc.wasm");
+  fs::write(&wasm_file, b"abc").expect("write calc.wasm");
+  let sha256_abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+  fs::write(
+    proj.join("deps.cirru"),
+    format!(
+      r#"{{}}
+  :calcit-version |0.80.5
+  :wasi-components $ {{}}
+    |demo:math/calc@0.1.0 $ {{}}
+      :component |dist/calc.wasm
+      :sha256 |{sha256_abc}
+"#
+    ),
+  )
+  .expect("write deps.cirru");
+
+  let snap_path = proj.join("calcit.cirru");
+  fs::write(
+    &snap_path,
+    r#"
+{} (:about "|Module using defwasm-import with :wasi-components")
+  :package |math-mod
+  :entries $ {} $ :default
+    {} (:description "|default") (:init-fn 'math-mod.core/main!) (:mode :native) (:reload-fn 'math-mod.core/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'math-mod.core
+    %{} 'FileEntry
+      :defs $ {}
+        'CalcSummary $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct CalcSummary (:total Int32) (:label String)
+          :examples $ []
+          :schema $ quote StructDef
+        'summarize-pair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import summarize-pair (a b) |demo:math/calc@0.1.0 |summarize-pair
+          :examples $ []
+          :schema $ quote $ Fn Int32 Int32 (-> (Result math-mod.core/CalcSummary String))
+          :tests $ []
+            %{} 'TestEntry (:name |rehydrates-nominal-struct-from-dynamic-host-plugin)
+              :code $ quote $ let
+                  a $ match (number->int32 19)
+                    (:ok n) n
+                    (:err e) (raise e)
+                  b $ match (number->int32 23)
+                    (:ok n) n
+                    (:err e) (raise e)
+                match (summarize-pair a b)
+                  (:ok summary)
+                    do
+                      assert= 42 $ :total summary
+                      assert= |ok-42 $ :label summary
+                  (:err err) (raise err)
+              :tags $ #{} :unit
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns math-mod.core
+"#,
+  )
+  .expect("write calcit.cirru");
+
+  // 1. Without `libcalcit_wasmtime` installed, `--check-only` succeeds and `calcit test` reports `E_WASM_IMPORT_UNBOUND`!
+  let isolated_home = dir.path().join("empty-home");
+  fs::create_dir_all(&isolated_home).expect("mkdir isolated home");
+
+  let check_res = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &isolated_home)
+    .env_remove("CALCIT_WASM_HOST_DYLIB")
+    .env_remove("CALCIT_WASI_HOST_DYLIB")
+    .arg(&snap_path)
+    .arg("--check-only")
+    .output()
+    .expect("run --check-only without dylib");
+  assert!(check_res.status.success(), "{}", String::from_utf8_lossy(&check_res.stderr));
+
+  let unbound_res = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &isolated_home)
+    .env_remove("CALCIT_WASM_HOST_DYLIB")
+    .env_remove("CALCIT_WASI_HOST_DYLIB")
+    .arg(&snap_path)
+    .arg("test")
+    .output()
+    .expect("run calcit test without dylib");
+  assert!(!unbound_res.status.success(), "expected E_WASM_IMPORT_UNBOUND without dylib");
+  let unbound_out = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&unbound_res.stdout),
+    String::from_utf8_lossy(&unbound_res.stderr)
+  );
+  assert!(unbound_out.contains("E_WASM_IMPORT_UNBOUND"), "got:\n{unbound_out}");
+
+  // 2. Compile a standalone C-ABI v1 `libcalcit_wasmtime.*` into `<proj>/dylibs/` (ZERO `wasmtime` crate)!
+  let libname = if cfg!(target_os = "macos") {
+    "libcalcit_wasmtime.dylib"
+  } else if cfg!(target_os = "windows") {
+    "libcalcit_wasmtime.dll"
+  } else {
+    "libcalcit_wasmtime.so"
+  };
+  let plugin_src = dir.path().join("mock_host_plugin.rs");
+  let plugin_out = proj.join("dylibs").join(libname);
+  fs::write(
+    &plugin_src,
+    r#"
+#[repr(C)]
+pub struct CalcitFfiBuffer {
+  pub ptr: *mut u8,
+  pub len: usize,
+  pub cap: usize,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn calcit_ffi_abi_version() -> u32 {
+  1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn calcit_ffi_free_buffer(buf: CalcitFfiBuffer) {
+  if !buf.ptr.is_null() && buf.cap > 0 {
+    drop(unsafe { Vec::from_raw_parts(buf.ptr, buf.len, buf.cap) });
+  }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn call_component_calcit_ffi_v1(
+  req_ptr: *const u8,
+  req_len: usize,
+  out: *mut CalcitFfiBuffer,
+) -> i32 {
+  let req = unsafe { std::slice::from_raw_parts(req_ptr, req_len) };
+  let req_str = std::str::from_utf8(req).unwrap_or("");
+  let resp = if req_str.contains("demo:math/calc@0.1.0") && req_str.contains("summarize-pair") {
+    "%:: 'Result :ok ({} (:total 42) (:label |ok-42))"
+  } else {
+    "%:: 'Result :err |unexpected-call"
+  };
+  let mut bytes = resp.as_bytes().to_vec();
+  let buf = CalcitFfiBuffer {
+    ptr: bytes.as_mut_ptr(),
+    len: bytes.len(),
+    cap: bytes.capacity(),
+  };
+  std::mem::forget(bytes);
+  unsafe { *out = buf };
+  0
+}
+"#,
+  )
+  .expect("write mock plugin src");
+
+  let rustc_status = Command::new("rustc")
+    .args(["--edition=2024", "--crate-type", "cdylib"])
+    .arg(&plugin_src)
+    .arg("-o")
+    .arg(&plugin_out)
+    .status()
+    .expect("compile mock host cdylib");
+  assert!(rustc_status.success(), "rustc failed to build mock host cdylib");
+
+  // 3. `calcit test` auto-discovers `<proj>/dylibs/libcalcit_wasmtime.*` and passes!
+  let test_ok = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &isolated_home)
+    .env_remove("CALCIT_WASM_HOST_DYLIB")
+    .env_remove("CALCIT_WASI_HOST_DYLIB")
+    .arg(&snap_path)
+    .arg("test")
+    .output()
+    .expect("run calcit test with auto-discovered dylib");
+  assert!(
+    test_ok.status.success(),
+    "calcit test with C-ABI v1 host plugin failed:\n{}\n{}",
+    String::from_utf8_lossy(&test_ok.stdout),
+    String::from_utf8_lossy(&test_ok.stderr)
+  );
+
+  // 4. `calcit eval --dep <proj>/` from an unrelated working directory auto-discovers `:wasi-components` + plugin!
+  let eval_cwd = dir.path().join("unrelated-cwd");
+  fs::create_dir_all(&eval_cwd).expect("mkdir eval_cwd");
+  let dep_dir_arg = format!("{}/", proj.display());
+  let eval_ok = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .current_dir(&eval_cwd)
+    .env("HOME", &isolated_home)
+    .env("CALCIT_WASM_HOST_DYLIB", &plugin_out)
+    .args([
+      "eval",
+      "--dep",
+      &dep_dir_arg,
+      "ns app.eval-probe (:require (math-mod.core :as math))\nmatch (number->int32 21)\n  (:err e) (raise e)\n  (:ok n)\n    match (math/summarize-pair n n)\n      (:ok s) (:label s)\n      (:err e) e",
+    ])
+    .output()
+    .expect("run calcit eval --dep");
+  assert!(
+    eval_ok.status.success(),
+    "calcit eval --dep failed:\n{}\n{}",
+    String::from_utf8_lossy(&eval_ok.stdout),
+    String::from_utf8_lossy(&eval_ok.stderr)
+  );
+  assert!(
+    String::from_utf8_lossy(&eval_ok.stdout).contains("ok-42"),
+    "unexpected eval stdout: {}",
+    String::from_utf8_lossy(&eval_ok.stdout)
+  );
+
+  // 5. Tamper with `dist/calc.wasm` -> SHA-256 verification blocks invocation!
+  fs::write(&wasm_file, b"tampered").expect("tamper calc.wasm");
+  let sha_fail = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", &isolated_home)
+    .arg(&snap_path)
+    .arg("test")
+    .output()
+    .expect("run calcit test with tampered wasm");
+  assert!(!sha_fail.status.success(), "tampered wasm must fail SHA-256 check");
+  let sha_out = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&sha_fail.stdout),
+    String::from_utf8_lossy(&sha_fail.stderr)
+  );
+  assert!(sha_out.contains("SHA-256 mismatch"), "expected SHA-256 mismatch, got:\n{sha_out}");
+}

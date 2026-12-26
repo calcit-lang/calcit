@@ -1,18 +1,21 @@
 //! WASI HTTP `wasi:http/proxy@0.2.12` zero-leak incoming handler & streaming helpers.
 
+use std::collections::HashMap;
+
 use cirru_edn::EdnTag;
-use wasm_encoder::{BlockType, Function, Ieee64, Instruction, ValType};
+use wasm_encoder::{BlockType, Function, Ieee64, Instruction, TypeSection, ValType};
 
 use crate::perceus_codegen::{
-  CompileEnv, DESC_BUFFER, DESC_LIST_HEAP, DESC_STRING, FN_ALLOC, FN_FREE, FN_LIST_PREPARE_APPEND, FN_RC_DROP, FN_STR_FROM_RODATA,
-  FREE_LIST_MAX_BYTES, LARGE_BLOCK_SIZE_TAG, mem_f64, mem_i32, mem_u8,
+  CompileEnv, DESC_BUFFER, DESC_LIST_HEAP, DESC_STRING, FN_ALLOC, FN_FREE, FN_LIST_PREPARE_APPEND, FN_RC_DROP, FN_RC_DUP,
+  FN_STR_FROM_RODATA, FREE_LIST_MAX_BYTES, LARGE_BLOCK_SIZE_TAG, intern_wasm_sig, mem_f64, mem_i32, mem_u8,
 };
 
 use super::cabi_types::struct_field_byte_offset;
 use super::{
   ComponentModulePlan, HTTP_READ_CHUNK_BYTES, HTTP_RETPTR_BYTES, HTTP_STATIC_BAD_REQUEST_MSG, HTTP_STATIC_BODY_TOO_LARGE_MSG,
-  HTTP_STATIC_CONTENT_TYPE_KEY, HTTP_STATIC_CONTENT_TYPE_TEXT_PLAIN, HTTP_STATIC_INTERNAL_ERROR_MSG, HTTP_WRITE_CHUNK_BYTES,
-  MAX_HTTP_BODY_BYTES, RawFnBuilder,
+  HTTP_STATIC_CONTENT_TYPE_KEY, HTTP_STATIC_CONTENT_TYPE_TEXT_PLAIN, HTTP_STATIC_INTERNAL_ERROR_MSG, HTTP_STREAM_ALREADY_COMMITTED_MSG,
+  HTTP_STREAM_BAD_HEADER_MSG, HTTP_STREAM_BAD_STATUS_MSG, HTTP_STREAM_CONTENT_LENGTH_MSG, HTTP_STREAM_INACTIVE_WRITER_MSG,
+  HTTP_STREAM_OPEN_FAIL_MSG, HTTP_STREAM_WRITE_FAIL_MSG, HTTP_WRITE_CHUNK_BYTES, MAX_HTTP_BODY_BYTES, RawFnBuilder, mem_i64,
 };
 
 // ---------------------------------------------------------------------------
@@ -435,6 +438,24 @@ impl ComponentModulePlan {
     if let Some(init_idx) = env.init_globals_func_idx {
       b.emit(Instruction::Call(init_idx));
     }
+    if let Some(og) = self.http_out_stream_globals {
+      b.extend([
+        Instruction::LocalGet(1),
+        Instruction::GlobalSet(og.resp_outparam),
+        Instruction::I32Const(0),
+        Instruction::GlobalSet(og.is_head_req),
+        Instruction::I32Const(0),
+        Instruction::GlobalSet(og.committed),
+        Instruction::I32Const(0),
+        Instruction::GlobalSet(og.active_writer_seq),
+        Instruction::I32Const(0),
+        Instruction::GlobalSet(og.active_out_stream),
+        Instruction::I32Const(0),
+        Instruction::GlobalSet(og.active_suppress_body),
+        Instruction::I32Const(0),
+        Instruction::GlobalSet(og.write_failed),
+      ]);
+    }
     b.extend([
       Instruction::I32Const(0),
       Instruction::I32Const(0),
@@ -455,6 +476,11 @@ impl ComponentModulePlan {
       Instruction::I32Const(1),
       Instruction::I32Eq,
       Instruction::LocalSet(is_head_req),
+    ]);
+    if let Some(og) = self.http_out_stream_globals {
+      b.extend([Instruction::LocalGet(is_head_req), Instruction::GlobalSet(og.is_head_req)]);
+    }
+    b.extend([
       Instruction::I32Const(method_layout.total_bytes),
       Instruction::Call(env.import_offset + FN_ALLOC),
       Instruction::LocalTee(method_enum),
@@ -1207,6 +1233,26 @@ impl ComponentModulePlan {
       }
     }
 
+    if let Some(og) = self.http_out_stream_globals {
+      b.extend([
+        Instruction::I32Const(0),
+        Instruction::GlobalSet(og.resp_outparam),
+        Instruction::I32Const(0),
+        Instruction::GlobalSet(og.is_head_req),
+        Instruction::GlobalGet(og.committed),
+        Instruction::If(BlockType::Empty),
+        Instruction::I32Const(0),
+        Instruction::GlobalSet(og.committed),
+        Instruction::LocalGet(res_obj),
+        Instruction::Call(env.import_offset + FN_RC_DROP),
+        Instruction::LocalGet(retptr),
+        Instruction::I32Const(HTTP_RETPTR_BYTES),
+        Instruction::Call(free_idx),
+        Instruction::Return,
+        Instruction::End,
+      ]);
+    }
+
     // 6. Inspect `Result<HttpResponse, String>`.
     b.extend([
       Instruction::LocalGet(res_obj),
@@ -1563,6 +1609,645 @@ impl ComponentModulePlan {
       Instruction::LocalGet(retptr),
       Instruction::I32Const(HTTP_RETPTR_BYTES),
       Instruction::Call(free_idx),
+    ]);
+    b.finish()
+  }
+
+  /// Write a UTF-8 `String` or raw `Buffer` chunk to the active `HttpStreamWriter`'s
+  /// WASI `output-stream`, returning `Result<Unit, String>`.
+  pub(super) fn build_http_stream_write_chunk_fn(&self, env: &CompileEnv<'_>) -> Function {
+    let og = self.http_out_stream_globals.expect("http_out_stream_globals");
+    let realloc_idx = self.fn_cabi_realloc.expect("cabi_realloc");
+    let free_idx = self.fn_cabi_free.expect("cabi_free");
+    let write_all_idx = self.fn_http_write_all.expect("http_write_all");
+
+    let writer_layout = self.http_stream_writer_layout.as_ref().expect("HttpStreamWriter");
+    let writer_id_off = struct_field_byte_offset(writer_layout, "_id");
+
+    let res_unit_layout = self.res_unit_string_layout.as_ref().expect("Result<Unit, String>");
+    let res_ok_idx = res_unit_layout.resolve_variant_index(&EdnTag::new("ok"), None).unwrap_or(0) as i32;
+    let res_err_idx = res_unit_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
+    let res_payload_off = 16u64;
+
+    let (inactive_addr, inactive_len) = env.registry.lookup_string(HTTP_STREAM_INACTIVE_WRITER_MSG);
+    let (write_fail_addr, write_fail_len) = env.registry.lookup_string(HTTP_STREAM_WRITE_FAIL_MSG);
+
+    // params: 0 = writer_ptr, 1 = payload_ptr (`DESC_STRING` or `DESC_BUFFER`)
+    let mut b = RawFnBuilder::new(2);
+    let active_seq = b.i32();
+    let byte_len = b.i32();
+    let retptr = b.i32();
+    let write_err = b.i32();
+    let err_str = b.i32();
+    let res_obj = b.i32();
+
+    let emit_return_err = |b: &mut RawFnBuilder, addr: i32, len: i32| {
+      b.extend([
+        Instruction::LocalGet(0),
+        Instruction::Call(env.import_offset + FN_RC_DROP),
+        Instruction::LocalGet(1),
+        Instruction::Call(env.import_offset + FN_RC_DROP),
+        Instruction::I32Const(addr),
+        Instruction::I32Const(len),
+        Instruction::Call(env.import_offset + FN_STR_FROM_RODATA),
+        Instruction::LocalSet(err_str),
+        Instruction::I32Const(res_unit_layout.total_bytes),
+        Instruction::Call(env.import_offset + FN_ALLOC),
+        Instruction::LocalTee(res_obj),
+        Instruction::I32Const(1),
+        Instruction::I32Store(mem_i32(0)),
+        Instruction::LocalGet(res_obj),
+        Instruction::I32Const(res_unit_layout.kind_and_size),
+        Instruction::I32Store(mem_i32(4)),
+        Instruction::LocalGet(res_obj),
+        Instruction::I32Const(res_err_idx),
+        Instruction::I32Store(mem_i32(8)),
+        Instruction::LocalGet(res_obj),
+        Instruction::LocalGet(err_str),
+        Instruction::I32Store(mem_i32(res_payload_off)),
+        Instruction::LocalGet(res_obj),
+        Instruction::Return,
+      ]);
+    };
+
+    // Validate writer token matches currently active streaming callback and stream hasn't failed.
+    b.extend([
+      Instruction::GlobalGet(og.active_writer_seq),
+      Instruction::LocalTee(active_seq),
+      Instruction::I32Eqz,
+      Instruction::GlobalGet(og.write_failed),
+      Instruction::I32Const(0),
+      Instruction::I32Ne,
+      Instruction::I32Or,
+      Instruction::LocalGet(0),
+      Instruction::I64Load(mem_i64(writer_id_off)),
+      Instruction::LocalGet(active_seq),
+      Instruction::I64ExtendI32U,
+      Instruction::I64Ne,
+      Instruction::I32Or,
+      Instruction::If(BlockType::Empty),
+    ]);
+    emit_return_err(&mut b, inactive_addr, inactive_len);
+    b.emit(Instruction::End);
+
+    // Flush payload bytes in `<= 4096`-byte chunks unless body output is suppressed (`HEAD` / `304`).
+    b.extend([
+      Instruction::LocalGet(1),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::LocalSet(byte_len),
+      Instruction::GlobalGet(og.active_suppress_body),
+      Instruction::I32Eqz,
+      Instruction::LocalGet(byte_len),
+      Instruction::I32Const(0),
+      Instruction::I32GtU,
+      Instruction::I32And,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(8),
+      Instruction::I32Const(16),
+      Instruction::Call(realloc_idx),
+      Instruction::LocalSet(retptr),
+      Instruction::GlobalGet(og.active_out_stream),
+      Instruction::LocalGet(1),
+      Instruction::I32Const(12),
+      Instruction::I32Add,
+      Instruction::LocalGet(byte_len),
+      Instruction::LocalGet(retptr),
+      Instruction::Call(write_all_idx),
+      Instruction::LocalSet(write_err),
+      Instruction::LocalGet(retptr),
+      Instruction::I32Const(16),
+      Instruction::Call(free_idx),
+      Instruction::LocalGet(write_err),
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(1),
+      Instruction::GlobalSet(og.write_failed),
+    ]);
+    emit_return_err(&mut b, write_fail_addr, write_fail_len);
+    b.extend([
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(0),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::LocalGet(1),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::I32Const(res_unit_layout.total_bytes),
+      Instruction::Call(env.import_offset + FN_ALLOC),
+      Instruction::LocalTee(res_obj),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(res_obj),
+      Instruction::I32Const(res_unit_layout.kind_and_size),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(res_obj),
+      Instruction::I32Const(res_ok_idx),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(res_obj),
+      Instruction::I32Const(0),
+      Instruction::I32Store(mem_i32(res_payload_off)),
+      Instruction::LocalGet(res_obj),
+    ]);
+    b.finish()
+  }
+
+  /// Commit `response-outparam.set` with status + headers BEFORE running `callback(writer)`,
+  /// stream incremental chunks directly to WASI `output-stream`, finalize `outgoing-body`,
+  /// and mark `og.committed = 1` so `handle` skips a second `response-outparam.set`.
+  pub(super) fn build_http_stream_response_fn(
+    &self,
+    env: &CompileEnv<'_>,
+    type_sec: &mut TypeSection,
+    sig_cache: &mut HashMap<(Vec<ValType>, Vec<ValType>), u32>,
+  ) -> Function {
+    let og = self.http_out_stream_globals.expect("http_out_stream_globals");
+    let ht_s = self.wasi_version.interface("wasi:http/types");
+    let io_s_s = self.wasi_version.interface("wasi:io/streams");
+    let ht = ht_s.as_str();
+    let io_s = io_s_s.as_str();
+
+    let fields_new = self.imp(ht, "[constructor]fields");
+    let fields_drop = self.imp(ht, "[resource-drop]fields");
+    let fields_append = self.imp(ht, "[method]fields.append");
+    let resp_new = self.imp(ht, "[constructor]outgoing-response");
+    let resp_drop = self.imp(ht, "[resource-drop]outgoing-response");
+    let resp_set_status = self.imp(ht, "[method]outgoing-response.set-status-code");
+    let resp_body = self.imp(ht, "[method]outgoing-response.body");
+    let out_body_drop = self.imp(ht, "[resource-drop]outgoing-body");
+    let out_body_write = self.imp(ht, "[method]outgoing-body.write");
+    let out_body_finish = self.imp(ht, "[static]outgoing-body.finish");
+    let outparam_set = self.imp(ht, "[static]response-outparam.set");
+    let out_stream_drop = self.imp(io_s, "[resource-drop]output-stream");
+
+    let realloc_idx = self.fn_cabi_realloc.expect("cabi_realloc");
+    let free_idx = self.fn_cabi_free.expect("cabi_free");
+
+    let hdr_layout = self.http_header_layout.as_ref().expect("HttpHeader");
+    let resp_layout = self.http_response_layout.as_ref().expect("HttpResponse");
+    let body_layout = self.http_body_layout.as_ref().expect("HttpBody");
+    let writer_layout = self.http_stream_writer_layout.as_ref().expect("HttpStreamWriter");
+    let res_resp_layout = self.res_http_response_layout.as_ref().expect("Result<HttpResponse, String>");
+    let res_unit_layout = self.res_unit_string_layout.as_ref().expect("Result<Unit, String>");
+
+    let hdr_name_off = struct_field_byte_offset(hdr_layout, "name");
+    let hdr_val_off = struct_field_byte_offset(hdr_layout, "value");
+    let resp_status_off = struct_field_byte_offset(resp_layout, "status");
+    let resp_headers_off = struct_field_byte_offset(resp_layout, "headers");
+    let resp_body_off = struct_field_byte_offset(resp_layout, "body");
+    let writer_id_off = struct_field_byte_offset(writer_layout, "_id");
+
+    let body_empty_idx = body_layout.resolve_variant_index(&EdnTag::new("empty"), None).expect("empty") as i32;
+    let res_resp_ok_idx = res_resp_layout.resolve_variant_index(&EdnTag::new("ok"), None).unwrap_or(0) as i32;
+    let res_resp_err_idx = res_resp_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
+    let res_unit_err_idx = res_unit_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
+    let res_payload_off = 16u64;
+
+    let (committed_addr, committed_len) = env.registry.lookup_string(HTTP_STREAM_ALREADY_COMMITTED_MSG);
+    let (bad_status_addr, bad_status_len) = env.registry.lookup_string(HTTP_STREAM_BAD_STATUS_MSG);
+    let (cl_err_addr, cl_err_len) = env.registry.lookup_string(HTTP_STREAM_CONTENT_LENGTH_MSG);
+    let (bad_hdr_addr, bad_hdr_len) = env.registry.lookup_string(HTTP_STREAM_BAD_HEADER_MSG);
+    let (open_fail_addr, open_fail_len) = env.registry.lookup_string(HTTP_STREAM_OPEN_FAIL_MSG);
+
+    let has_func_table = env.registry.has_func_table();
+    let cb_sig_idx = intern_wasm_sig(type_sec, sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+
+    // params: 0 = status_f64 (f64), 1 = headers_list (i32), 2 = callback_ptr (i32)
+    let mut b = RawFnBuilder::new(3);
+    let status_i32 = b.i32();
+    let suppress_body = b.i32();
+    let retptr = b.i32();
+    let out_fields = b.i32();
+    let hdr_count = b.i32();
+    let idx = b.i32();
+    let hdr_obj = b.i32();
+    let n_str = b.i32();
+    let n_ptr = b.i32();
+    let n_len = b.i32();
+    let v_str = b.i32();
+    let v_ptr = b.i32();
+    let v_len = b.i32();
+    let is_cl_name = b.i32();
+    let out_resp = b.i32();
+    let out_body = b.i32();
+    let out_stream = b.i32();
+    let seq = b.i32();
+    let writer_obj = b.i32();
+    let cb_res = b.i32();
+    let cb_is_err = b.i32();
+    let err_str = b.i32();
+    let empty_body = b.i32();
+    let resp_obj = b.i32();
+    let res_obj = b.i32();
+
+    let emit_early_err = |b: &mut RawFnBuilder, addr: i32, len: i32, has_retptr: bool| {
+      if has_retptr {
+        b.extend([
+          Instruction::LocalGet(retptr),
+          Instruction::I32Const(HTTP_RETPTR_BYTES),
+          Instruction::Call(free_idx),
+        ]);
+      }
+      b.extend([
+        Instruction::LocalGet(1),
+        Instruction::Call(env.import_offset + FN_RC_DROP),
+        Instruction::LocalGet(2),
+        Instruction::Call(env.import_offset + FN_RC_DROP),
+        Instruction::I32Const(addr),
+        Instruction::I32Const(len),
+        Instruction::Call(env.import_offset + FN_STR_FROM_RODATA),
+        Instruction::LocalSet(err_str),
+        Instruction::I32Const(res_resp_layout.total_bytes),
+        Instruction::Call(env.import_offset + FN_ALLOC),
+        Instruction::LocalTee(res_obj),
+        Instruction::I32Const(1),
+        Instruction::I32Store(mem_i32(0)),
+        Instruction::LocalGet(res_obj),
+        Instruction::I32Const(res_resp_layout.kind_and_size),
+        Instruction::I32Store(mem_i32(4)),
+        Instruction::LocalGet(res_obj),
+        Instruction::I32Const(res_resp_err_idx),
+        Instruction::I32Store(mem_i32(8)),
+        Instruction::LocalGet(res_obj),
+        Instruction::LocalGet(err_str),
+        Instruction::I32Store(mem_i32(res_payload_off)),
+        Instruction::LocalGet(res_obj),
+        Instruction::Return,
+      ]);
+    };
+
+    // 1. Reject if response already committed or outside active HTTP request handler.
+    b.extend([
+      Instruction::GlobalGet(og.committed),
+      Instruction::I32Const(0),
+      Instruction::I32Ne,
+      Instruction::GlobalGet(og.resp_outparam),
+      Instruction::I32Eqz,
+      Instruction::I32Or,
+      Instruction::If(BlockType::Empty),
+    ]);
+    emit_early_err(&mut b, committed_addr, committed_len, false);
+    b.emit(Instruction::End);
+
+    // 2. Validate status in 200..=599 (finite integer).
+    b.extend([
+      Instruction::LocalGet(0),
+      Instruction::LocalGet(0),
+      Instruction::F64Floor,
+      Instruction::F64Ne,
+      Instruction::LocalGet(0),
+      Instruction::F64Const(Ieee64::from(200.0)),
+      Instruction::F64Lt,
+      Instruction::I32Or,
+      Instruction::LocalGet(0),
+      Instruction::F64Const(Ieee64::from(599.0)),
+      Instruction::F64Gt,
+      Instruction::I32Or,
+      Instruction::If(BlockType::Empty),
+    ]);
+    emit_early_err(&mut b, bad_status_addr, bad_status_len, false);
+    b.extend([
+      Instruction::End,
+      Instruction::LocalGet(0),
+      Instruction::I32TruncF64U,
+      Instruction::LocalSet(status_i32),
+      Instruction::GlobalGet(og.is_head_req),
+      Instruction::LocalGet(status_i32),
+      Instruction::I32Const(304),
+      Instruction::I32Eq,
+      Instruction::I32Or,
+      Instruction::LocalSet(suppress_body),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(8),
+      Instruction::I32Const(HTTP_RETPTR_BYTES),
+      Instruction::Call(realloc_idx),
+      Instruction::LocalSet(retptr),
+    ]);
+
+    // 3. Build outgoing `fields`, rejecting `Content-Length` and hop-by-hop/invalid headers.
+    b.extend([
+      Instruction::Call(fields_new),
+      Instruction::LocalSet(out_fields),
+      Instruction::LocalGet(1),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::LocalSet(hdr_count),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(idx),
+      Instruction::Block(BlockType::Empty),
+      Instruction::Loop(BlockType::Empty),
+      Instruction::LocalGet(idx),
+      Instruction::LocalGet(hdr_count),
+      Instruction::I32GeU,
+      Instruction::BrIf(1),
+      Instruction::LocalGet(1),
+      Instruction::LocalGet(idx),
+      Instruction::I32Const(3),
+      Instruction::I32Shl,
+      Instruction::I32Add,
+      Instruction::I32Load(mem_i32(16)),
+      Instruction::LocalSet(hdr_obj),
+      Instruction::LocalGet(hdr_obj),
+      Instruction::I32Load(mem_i32(hdr_name_off)),
+      Instruction::LocalTee(n_str),
+      Instruction::I32Const(12),
+      Instruction::I32Add,
+      Instruction::LocalSet(n_ptr),
+      Instruction::LocalGet(n_str),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::LocalSet(n_len),
+      Instruction::LocalGet(hdr_obj),
+      Instruction::I32Load(mem_i32(hdr_val_off)),
+      Instruction::LocalTee(v_str),
+      Instruction::I32Const(12),
+      Instruction::I32Add,
+      Instruction::LocalSet(v_ptr),
+      Instruction::LocalGet(v_str),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::LocalSet(v_len),
+    ]);
+    emit_check_is_content_length(&mut b, n_ptr, n_len, is_cl_name);
+    b.extend([
+      Instruction::LocalGet(is_cl_name),
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(out_fields),
+      Instruction::Call(fields_drop),
+    ]);
+    emit_early_err(&mut b, cl_err_addr, cl_err_len, true);
+    b.extend([
+      Instruction::End,
+      Instruction::LocalGet(out_fields),
+      Instruction::LocalGet(n_ptr),
+      Instruction::LocalGet(n_len),
+      Instruction::LocalGet(v_ptr),
+      Instruction::LocalGet(v_len),
+      Instruction::LocalGet(retptr),
+      Instruction::Call(fields_append),
+      Instruction::LocalGet(retptr),
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(out_fields),
+      Instruction::Call(fields_drop),
+    ]);
+    emit_early_err(&mut b, bad_hdr_addr, bad_hdr_len, true);
+    b.extend([
+      Instruction::End,
+      Instruction::LocalGet(idx),
+      Instruction::I32Const(1),
+      Instruction::I32Add,
+      Instruction::LocalSet(idx),
+      Instruction::Br(0),
+      Instruction::End,
+      Instruction::End,
+    ]);
+
+    // 4. Construct `outgoing-response`, set status, acquire stream, and commit `response-outparam.set` BEFORE callback!
+    b.extend([
+      Instruction::LocalGet(out_fields),
+      Instruction::Call(resp_new),
+      Instruction::LocalTee(out_resp),
+      Instruction::LocalGet(status_i32),
+      Instruction::Call(resp_set_status),
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(out_resp),
+      Instruction::Call(resp_drop),
+    ]);
+    emit_early_err(&mut b, bad_status_addr, bad_status_len, true);
+    b.extend([
+      Instruction::End,
+      Instruction::LocalGet(suppress_body),
+      Instruction::If(BlockType::Empty),
+      Instruction::GlobalGet(og.resp_outparam),
+      Instruction::I32Const(0),
+      Instruction::LocalGet(out_resp),
+      Instruction::I32Const(0),
+      Instruction::I64Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::Call(outparam_set),
+      Instruction::I32Const(1),
+      Instruction::GlobalSet(og.committed),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(out_body),
+      Instruction::I32Const(0),
+      Instruction::LocalSet(out_stream),
+      Instruction::Else,
+      Instruction::LocalGet(out_resp),
+      Instruction::LocalGet(retptr),
+      Instruction::Call(resp_body),
+      Instruction::LocalGet(retptr),
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(out_resp),
+      Instruction::Call(resp_drop),
+    ]);
+    emit_early_err(&mut b, open_fail_addr, open_fail_len, true);
+    b.extend([
+      Instruction::End,
+      Instruction::LocalGet(retptr),
+      Instruction::I32Load(mem_i32(4)),
+      Instruction::LocalTee(out_body),
+      Instruction::LocalGet(retptr),
+      Instruction::Call(out_body_write),
+      Instruction::LocalGet(retptr),
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(out_body),
+      Instruction::Call(out_body_drop),
+      Instruction::LocalGet(out_resp),
+      Instruction::Call(resp_drop),
+    ]);
+    emit_early_err(&mut b, open_fail_addr, open_fail_len, true);
+    b.extend([
+      Instruction::End,
+      Instruction::LocalGet(retptr),
+      Instruction::I32Load(mem_i32(4)),
+      Instruction::LocalSet(out_stream),
+      Instruction::GlobalGet(og.resp_outparam),
+      Instruction::I32Const(0),
+      Instruction::LocalGet(out_resp),
+      Instruction::I32Const(0),
+      Instruction::I64Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::Call(outparam_set),
+      Instruction::I32Const(1),
+      Instruction::GlobalSet(og.committed),
+      Instruction::End,
+    ]);
+
+    // 5. Mint unique `HttpStreamWriter` token, activate stream globals, and invoke `callback(writer)`.
+    b.extend([
+      Instruction::GlobalGet(og.next_writer_seq),
+      Instruction::I32Const(1),
+      Instruction::I32Add,
+      Instruction::LocalTee(seq),
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(1),
+      Instruction::LocalSet(seq),
+      Instruction::End,
+      Instruction::LocalGet(seq),
+      Instruction::GlobalSet(og.next_writer_seq),
+      Instruction::LocalGet(seq),
+      Instruction::GlobalSet(og.active_writer_seq),
+      Instruction::LocalGet(out_stream),
+      Instruction::GlobalSet(og.active_out_stream),
+      Instruction::LocalGet(suppress_body),
+      Instruction::GlobalSet(og.active_suppress_body),
+      Instruction::I32Const(0),
+      Instruction::GlobalSet(og.write_failed),
+      Instruction::I32Const(writer_layout.total_bytes),
+      Instruction::Call(env.import_offset + FN_ALLOC),
+      Instruction::LocalTee(writer_obj),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(writer_obj),
+      Instruction::I32Const(writer_layout.kind_and_size),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(writer_obj),
+      Instruction::LocalGet(seq),
+      Instruction::I64ExtendI32U,
+      Instruction::I64Store(mem_i64(writer_id_off)),
+    ]);
+
+    if has_func_table {
+      b.extend([
+        Instruction::LocalGet(2),
+        Instruction::LocalGet(writer_obj),
+        Instruction::LocalGet(2),
+        Instruction::I32Load(mem_i32(8)),
+        Instruction::CallIndirect {
+          type_index: cb_sig_idx,
+          table_index: 0,
+        },
+        Instruction::LocalSet(cb_res),
+      ]);
+    } else {
+      b.extend([
+        Instruction::LocalGet(writer_obj),
+        Instruction::Call(env.import_offset + FN_RC_DROP),
+        Instruction::LocalGet(2),
+        Instruction::Call(env.import_offset + FN_RC_DROP),
+        Instruction::Unreachable,
+      ]);
+    }
+
+    // 6. Invalidate writer token, finalize `output-stream` + `outgoing-body`, and return `Result<HttpResponse, String>`.
+    b.extend([
+      Instruction::I32Const(0),
+      Instruction::GlobalSet(og.active_writer_seq),
+      Instruction::I32Const(0),
+      Instruction::GlobalSet(og.active_out_stream),
+      Instruction::I32Const(0),
+      Instruction::GlobalSet(og.active_suppress_body),
+      Instruction::LocalGet(cb_res),
+      Instruction::I32Load(mem_i32(8)),
+      Instruction::I32Const(res_unit_err_idx),
+      Instruction::I32Eq,
+      Instruction::LocalSet(cb_is_err),
+      Instruction::LocalGet(suppress_body),
+      Instruction::I32Eqz,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(out_stream),
+      Instruction::Call(out_stream_drop),
+      Instruction::GlobalGet(og.write_failed),
+      Instruction::I32Eqz,
+      Instruction::LocalGet(cb_is_err),
+      Instruction::I32Eqz,
+      Instruction::I32And,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(out_body),
+      Instruction::I32Const(0),
+      Instruction::I32Const(0),
+      Instruction::LocalGet(retptr),
+      Instruction::Call(out_body_finish),
+    ]);
+    self.emit_http_finish_cleanup(&mut b, retptr);
+    b.extend([
+      Instruction::Else,
+      Instruction::LocalGet(out_body),
+      Instruction::Call(out_body_drop),
+      Instruction::End,
+      Instruction::End,
+      Instruction::LocalGet(retptr),
+      Instruction::I32Const(HTTP_RETPTR_BYTES),
+      Instruction::Call(free_idx),
+      Instruction::LocalGet(cb_is_err),
+      Instruction::If(BlockType::Result(ValType::I32)),
+      Instruction::LocalGet(cb_res),
+      Instruction::I32Load(mem_i32(res_payload_off)),
+      Instruction::LocalTee(err_str),
+      Instruction::Call(env.import_offset + FN_RC_DUP),
+      Instruction::LocalGet(cb_res),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::LocalGet(1),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::I32Const(res_resp_layout.total_bytes),
+      Instruction::Call(env.import_offset + FN_ALLOC),
+      Instruction::LocalTee(res_obj),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(res_obj),
+      Instruction::I32Const(res_resp_layout.kind_and_size),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(res_obj),
+      Instruction::I32Const(res_resp_err_idx),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(res_obj),
+      Instruction::LocalGet(err_str),
+      Instruction::I32Store(mem_i32(res_payload_off)),
+      Instruction::LocalGet(res_obj),
+      Instruction::Else,
+      Instruction::LocalGet(cb_res),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::I32Const(body_layout.total_bytes),
+      Instruction::Call(env.import_offset + FN_ALLOC),
+      Instruction::LocalTee(empty_body),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(empty_body),
+      Instruction::I32Const(body_layout.kind_and_size),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(empty_body),
+      Instruction::I32Const(body_empty_idx),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::I32Const(resp_layout.total_bytes),
+      Instruction::Call(env.import_offset + FN_ALLOC),
+      Instruction::LocalTee(resp_obj),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(resp_obj),
+      Instruction::I32Const(resp_layout.kind_and_size),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(resp_obj),
+      Instruction::LocalGet(0),
+      Instruction::F64Store(mem_f64(resp_status_off)),
+      Instruction::LocalGet(resp_obj),
+      Instruction::LocalGet(1),
+      Instruction::I32Store(mem_i32(resp_headers_off)),
+      Instruction::LocalGet(resp_obj),
+      Instruction::LocalGet(empty_body),
+      Instruction::I32Store(mem_i32(resp_body_off)),
+      Instruction::I32Const(res_resp_layout.total_bytes),
+      Instruction::Call(env.import_offset + FN_ALLOC),
+      Instruction::LocalTee(res_obj),
+      Instruction::I32Const(1),
+      Instruction::I32Store(mem_i32(0)),
+      Instruction::LocalGet(res_obj),
+      Instruction::I32Const(res_resp_layout.kind_and_size),
+      Instruction::I32Store(mem_i32(4)),
+      Instruction::LocalGet(res_obj),
+      Instruction::I32Const(res_resp_ok_idx),
+      Instruction::I32Store(mem_i32(8)),
+      Instruction::LocalGet(res_obj),
+      Instruction::LocalGet(resp_obj),
+      Instruction::I32Store(mem_i32(res_payload_off)),
+      Instruction::LocalGet(res_obj),
+      Instruction::End,
     ]);
     b.finish()
   }

@@ -29,7 +29,9 @@ pub use output::{
   stdout_println, take_captured_macro_diagnostics,
 };
 pub use trace::set_trace_ffi;
-pub use wasm_host_bridge::install_wasi_component_host_bridge_for_snapshot;
+pub use wasm_host_bridge::{
+  CALCIT_WASM_HOST_DYLIB_ENV, install_wasi_component_host_bridge_for_program, install_wasi_component_host_bridge_for_snapshot,
+};
 
 static CTRL_C_CALLBACK_PENDING: AtomicBool = AtomicBool::new(false);
 type CtrlCCallback = (Arc<Calcit>, Arc<CallStackList>);

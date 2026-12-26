@@ -28,12 +28,12 @@ Calcit 在 WASI 路径（由 Perceus RC 唯一后端直接编译）将底层 `wa
 
 | 类型 | 结构说明 | 设计目的 |
 | --- | --- | --- |
-| `HttpMethod` | `:get`、`:post`、`:put`、`:delete`、`:patch`、`:head`、`:options` | 闭合标准请求方法 |
-| `HttpHeader` | `(:name String)`、`(:value Buffer)` | 保留原始字节，防止非 UTF-8 头被静默篡改 |
+| `HttpMethod` | `:get`、`:post`、`:put`、`:delete`、`:patch`、`:head`、`:options`、`:connect`、`:trace`、`(:other String)` | 闭合标准与自定义请求方法 |
+| `HttpHeader` | `(:name String)`、`(:value String)` | 严格 UTF-8 名义请求/响应头 |
 | `HttpBody` | `(:empty)`、`(:text String)`、`(:bytes Buffer)` | 明确区分空载荷、UTF-8 文本与二进制流 |
-| `HttpRequest` | method、path/URL、headers、body、`max-response-bytes` | 强制读取前声明响应字节上限 |
-| `HttpResponse` | `(:status UInt16)`、`(:headers (List HttpHeader))`、`(:body HttpBody)` | 严格 16 位状态码与闭合响应体 |
-| `HttpError` | `:capability-denied`、`:invalid-request`、`:response-too-large`、`:transport` 等 | 全部传输与权限错误显式进入 `Result :err` |
+| `HttpRequest` | `(:method HttpMethod)`、`(:path String)`、`(:headers (List HttpHeader))`、`(:body HttpBody)` | 入站 HTTP 请求名义视图 |
+| `HttpResponse` | `(:status Number)`、`(:headers (List HttpHeader))`、`(:body HttpBody)` | 状态码（`200..599`）与闭合响应体 |
+| `HttpStreamWriter` | 不透明流式写出令牌 | 配合 `http-stream-response!`、`http-stream-write!`、`http-stream-write-bytes!` 增量刷写 SSE / 分块响应 |
 
 ## 2. WASI HTTP 微型服务（`--world http`）
 
@@ -64,7 +64,7 @@ defn handle-request (req)
       :body $ HttpBody :text |not-found
 ```
 
-编译并直接用 `wasmtime serve` 启动（支持 `-o` / `--output <file.wasm>` 直接输出到指定文件，便于对接 `wasmcloud.toml` 与 wasmCloud v2 Kubernetes `k8s/workload.yaml`，完整无状态示例见 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/)）。若目标宿主或 wasmCloud provider 绑定在 WASI `0.2.0`–`0.2.6`，可显式传入 `--wasi-version <0.2.x>`（默认 `0.2.12`），编译器会同步输出对应版本的 `wasi:http/*`、`wasi:io/*`、`wasi:cli/*`、`wasi:clocks/*` 与 `wasi:random/*` 接口（含 `--emit-core`、DB 服务与 `calcit:http/upstream` 出站组合组件）：
+编译并直接用 `wasmtime serve` 启动（支持 `-o` / `--output <file.wasm>` 直接输出到指定文件，产出的标准 `wasi:http/incoming-handler@0.2.x` WebAssembly Component 无需修改即可直接运行在 `wasmtime serve`、`spin up`、Linux `k3s` SpinKube 以及 wasmCloud v2 Kubernetes `k8s/workload.yaml` 上，完整无状态示例见 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/)）。生成的 `.wasm` 内置完整的 WebAssembly `name` 自定义段（覆盖全部 `<ns>/<def>` 用户函数、trait 方法、闭包与运行时辅助函数），Wasmtime 与 Spin 宿主发生 trap 时可直接打印可读的 Calcit 函数调用栈。若目标宿主或 SpinKube / wasmCloud provider 绑定在 WASI `0.2.0`–`0.2.12` 的特定补丁版本，可显式传入 `--wasi-version <0.2.x>`（默认 `0.2.12`），编译器会同步输出对应版本的 `wasi:http/*`、`wasi:io/*`、`wasi:cli/*`、`wasi:clocks/*` 与 `wasi:random/*` 接口（含 `--emit-core`、DB 服务与 `calcit:http/upstream` 出站组合组件）：
 
 ```bash
 calcit wasi calcit.cirru --entry http --world http --emit-path out
@@ -100,15 +100,46 @@ wasmtime serve -Scli=y --env APP_MODE=prod --addr 127.0.0.1:8080 out/program.was
 ```cirru.no-check
 defn handle-upload (req body-stream)
   fn-type $ Fn HttpRequest ReadableByteStream $ -> (Result HttpResponse String)
-  match (consume-readable-byte-stream body-stream 65536 8388608 (fn (_chunk) true))
-    (:ok total-bytes)
+  match (consume-readable-byte-stream body-stream 8388608 65536 (fn (_chunk) true))
+    (:ok _)
       Result :ok $ HttpResponse (:status 200)
         :headers $ []
-        :body $ HttpBody :text $ str |bytes: total-bytes
+        :body $ HttpBody :text |upload-accepted
     (:err _err)
       Result :ok $ HttpResponse (:status 413)
         :headers $ []
         :body $ HttpBody :text |payload-too-large
+```
+
+### 2.3 增量流式响应与 Server-Sent Events（`HttpStreamWriter`）
+
+当服务需要边生成边推送 Server-Sent Events（SSE `text/event-stream`）、NDJSON 或大体积二进制响应时，可在 `--world http` 处理器中直接调用 `http-stream-response!`、`http-stream-write!` 与 `http-stream-write-bytes!`：
+
+- **先提交头再刷写分块**：在 `calcit wasi --world http` 中，`http-stream-response!` 会校验状态码（`200..599`）与响应头（拒绝 `Content-Length` 与 hop-by-hop 受限头以启用 chunked 流式帧），**在进入回调前立即调用 `response-outparam.set` 提交响应头**，随后每次 `http-stream-write!`（UTF-8 `String`）或 `http-stream-write-bytes!`（`Buffer`）按 `<= 4096` 字节切片调用 `blocking-write-and-flush` 实时刷写到客户端，回调返回后自动关闭 `output-stream` 并调用 `outgoing-body.finish`。
+- **单次请求单次提交保护**：每个入站请求最多只能提交一次流式响应（重复调用返回 `Result :err "|response stream already committed"`）；回调结束后 `HttpStreamWriter` 令牌立即失效，且顶层 `handle` 不会二次调用 `response-outparam.set`。
+- **纯 Calcit `:tests` 原生回放**：在 Native（`calcit test` / `calcit eval`）与 JS 环境中，`http-stream-response!` 使用内存累加器运行同一回调并返回聚合后的 `Result<HttpResponse, String>`（纯文本写出还原为 `HttpBody :text`，含二进制写出还原为 `HttpBody :bytes`），因此无需启动外部进程即可直接为 SSE 处理器编写定义级 `:tests`：
+
+```cirru
+let
+    handle-sse $ fn (req)
+      fn-type $ Fn HttpRequest $ -> (Result HttpResponse String)
+      http-stream-response! 200
+        []
+          HttpHeader :name |content-type :value "|text/event-stream; charset=utf-8"
+          HttpHeader :name |cache-control :value |no-cache
+        fn (writer)
+          fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+          match (http-stream-write! writer "|event: ready\ndata: {\"step\":1}\n\n")
+            (:ok _)
+              http-stream-write! writer $ str "|event: path\ndata: " (:path req) "|\n\n"
+            (:err err) (Result :err err)
+    res $ handle-sse $ HttpRequest :method (HttpMethod :get) :path |/events :headers ([]) :body (HttpBody :empty)
+  match res
+    (:ok resp)
+      do
+        assert= 200 $ :status resp
+        assert= (HttpBody :text "|event: ready\ndata: {\"step\":1}\n\nevent: path\ndata: /events\n\n") (:body resp)
+    (:err err) (raise err)
 ```
 
 ## 3. 服务内调用受控上游（`calcit:http/upstream@0.1.0`）
@@ -120,7 +151,8 @@ defn handle-upload (req body-stream)
 - `send-to(upstream, verb, path, headers, body, timeout-ms, max-bytes)`：按多源白名单环境变量 `CALCIT_HTTP_UPSTREAMS=name=origin,...` 路由到指定具名上游，默认 fail-closed 拦截未列明名称与裸 URL（防止 SSRF）。
 
 ```cirru.no-check
-defenum UpstreamMethod (:get) (:post)
+; 完整 7 方法枚举（旧版仅含 (:get) (:post) 的二元声明仍保持判别值 0/1 二进制兼容）
+defenum UpstreamMethod (:get) (:post) (:put) (:delete) (:patch) (:head) (:options)
 
 defstruct UpstreamHeader (:name String) (:value Buffer)
 
@@ -135,7 +167,7 @@ defwasm-import send-upstream-headers (method path headers body timeout-ms max-by
 defwasm-import send-named-upstream (upstream method path headers body timeout-ms max-bytes) |calcit:http/upstream@0.1.0 |send-to
 ```
 
-通过环境变量授予单源或多源白名单上游地址：
+`UpstreamMethod` 完整覆盖 `:get`、`:post`、`:put`、`:delete`、`:patch`、`:head` 与 `:options` 七种标准 REST 方法（其中 `:get` / `:head` / `:delete` / `:options` 支持传空 `Buffer`，`:post` / `:put` / `:patch` / `:delete` 支持携带请求体字节）。通过环境变量授予单源或多源白名单上游地址：
 
 ```bash
 calcit wasi --entry http --world http --emit-path out

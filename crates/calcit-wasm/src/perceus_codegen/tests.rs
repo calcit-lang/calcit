@@ -2358,6 +2358,7 @@ fn builtin_core_templates_load_from_calcit_core_snapshot() {
     ("HttpHeader", vec!["name", "value"]),
     ("HttpRequest", vec!["body", "headers", "method", "path"]),
     ("HttpResponse", vec!["body", "headers", "status"]),
+    ("HttpStreamWriter", vec!["_id"]),
   ] {
     let qualified = format!("calcit.core/{name}");
     let from_short = StructTemplate::builtin_core_struct(name).expect("short struct template");
@@ -2443,6 +2444,9 @@ fn core_intrinsic_table_matches_lowering_and_excludes_dead_non_intrinsics() {
     "edn:parse",
     "try-read-dir",
     "consume-readable-byte-stream",
+    "http-stream-response!",
+    "http-stream-write!",
+    "http-stream-write-bytes!",
   ] {
     assert!(
       is_perceus_core_intrinsic(handled),
@@ -4320,5 +4324,146 @@ fn perceus_safe_int_rem_fast_paths_preserve_exact_traps_on_invalid_f64_inputs() 
   assert!(
     rem_chained_overflow.call(&mut store, (1_000_000_000.0, 1_000_000_000.0)).is_err(),
     "rem-chained-overflow must trap when product of proven safe-int remainders exceeds MAX_SAFE_INTEGER"
+  );
+}
+
+#[test]
+fn name_section_populates_all_functions_in_ascending_order_and_produces_readable_wasmtime_backtraces() {
+  let snapshot_cirru = r#"
+{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.trace/main!) (:mode :native) (:reload-fn 'demo.trace/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.trace
+    %{} 'FileEntry
+      :defs $ {}
+        'inner-boom! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn inner-boom! (x)
+            if (> x 1)
+              inner-boom! (- x 1)
+              if (= x 1)
+                raise |intentional-trap
+                , 0
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'oob-probe $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn oob-probe (idx)
+            &list:nth ([] 10 20) idx
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'outer-caller $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn outer-caller (n)
+            let
+                run-cb $ fn (v)
+                  fn-type $ Fn Number (-> Number)
+                  inner-boom! (+ v n)
+              run-cb 1
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.trace
+"#;
+  let wasm =
+    compile_snapshot_to_full_perceus_wasm(snapshot_cirru, "demo.trace", &["inner-boom!", "oob-probe", "outer-caller", "main!"]);
+
+  // 1. Validate with `wasmparser::Validator` and inspect `name` custom section.
+  wasmparser::Validator::new()
+    .validate_all(&wasm)
+    .expect("wasmparser must validate complete NameSection");
+
+  let mut total_funcs: u32 = 0;
+  let mut fn_names: Vec<(u32, String)> = Vec::new();
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    match payload.expect("parse payload") {
+      wasmparser::Payload::ImportSection(reader) => {
+        for imp in reader.into_imports() {
+          if matches!(imp.expect("import").ty, wasmparser::TypeRef::Func(_)) {
+            total_funcs += 1;
+          }
+        }
+      }
+      wasmparser::Payload::FunctionSection(reader) => {
+        total_funcs += reader.count();
+      }
+      wasmparser::Payload::CustomSection(sec) if sec.name() == "name" => {
+        let name_reader = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(sec.data(), sec.data_offset()));
+        for sub in name_reader {
+          if let wasmparser::Name::Function(map) = sub.expect("name subsection") {
+            let mut prev_idx: Option<u32> = None;
+            for naming in map {
+              let naming = naming.expect("naming entry");
+              if let Some(prev) = prev_idx {
+                assert!(
+                  naming.index > prev,
+                  "NameSection function indices must be strictly ascending: {} <= {}",
+                  naming.index,
+                  prev
+                );
+              }
+              prev_idx = Some(naming.index);
+              fn_names.push((naming.index, naming.name.to_owned()));
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  assert_eq!(
+    fn_names.len() as u32,
+    total_funcs,
+    "every function in the module must have a NameSection entry"
+  );
+  let names_only: Vec<&str> = fn_names.iter().map(|(_, n)| n.as_str()).collect();
+  assert!(
+    names_only.contains(&"demo.trace/inner-boom!"),
+    "missing inner-boom!: {names_only:?}"
+  );
+  assert!(
+    names_only.contains(&"demo.trace/outer-caller"),
+    "missing outer-caller: {names_only:?}"
+  );
+  assert!(
+    names_only.iter().any(|n| n.starts_with("demo.trace/outer-caller$closure_")),
+    "missing lifted closure name: {names_only:?}"
+  );
+  assert!(
+    names_only.contains(&"&list:nth: index out of bounds"),
+    "must preserve FN_LIST_BOUNDS_TRAP name: {names_only:?}"
+  );
+
+  // 2. Verify Wasmtime trap backtraces include readable `<ns>/<def>` names AND `&list:nth: index out of bounds`!
+  let mut config = wasmtime::Config::new();
+  config.wasm_backtrace_details(wasmtime::WasmBacktraceDetails::Enable);
+  let engine = Engine::new(&config).expect("engine with backtraces");
+  let module = WasmModule::new(&engine, &wasm).expect("compile wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate");
+
+  let outer = instance
+    .get_typed_func::<f64, f64>(&mut store, "demo.trace/outer-caller")
+    .expect("outer-caller");
+  let err = outer.call(&mut store, 5.0).expect_err("outer-caller must trap");
+  let bt = format!("{err:?}");
+  assert!(
+    bt.contains("demo.trace/inner-boom!") && bt.contains("demo.trace/outer-caller"),
+    "expected readable `<ns>/<def>` frames in Wasmtime trap backtrace, got:\n{bt}"
+  );
+
+  let oob = instance
+    .get_typed_func::<f64, f64>(&mut store, "demo.trace/oob-probe")
+    .expect("oob-probe");
+  let oob_err = oob.call(&mut store, 99.0).expect_err("oob-probe must trap");
+  let oob_bt = format!("{oob_err:?}");
+  assert!(
+    oob_bt.contains("&list:nth: index out of bounds") && oob_bt.contains("demo.trace/oob-probe"),
+    "expected both bounds trap helper name and caller `<ns>/<def>` in Wasmtime backtrace, got:\n{oob_bt}"
   );
 }
