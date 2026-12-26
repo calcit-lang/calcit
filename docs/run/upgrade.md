@@ -24,6 +24,14 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.80.6：WASI HTTP 实时流式响应/SSE、完整 REST 出站方法、可读 WASM 函数符号表与 Native 动态宿主自动发现
+
+补丁版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），完整交付 PR #3823 的四项 WASI HTTP 与跨后端调试/宿主体验增强：
+- **WASI 0.3 HTTP 实时流式响应与 SSE 原语**：新增内置 `HttpStreamWriter` 类型及 `http-stream-response!`、`http-stream-write!`、`http-stream-write-bytes!` 原语，`wasi:http/service` 处理函数可在回调中边计算边向客户端逐块刷写字节流或 Server-Sent Events（SSE），同时在 Native 与 JS 后端提供等价语义。
+- **`calcit:http/upstream@0.1.0` 完整 7 种 REST 出站方法**：出站 WIT 桥接的 `UpstreamMethod` 扩展为完整 7 种 HTTP 方法（`:get`、`:head`、`:post`、`:put`、`:delete`、`:patch`、`:options`），满足标准 RESTful 与 CORS 预检出站调用需求。
+- **WebAssembly `name` 自定义段完整可读符号表**：生成的 WASM / WASI 模块与组件现附带标准 WebAssembly `name` custom section（`<ns>/<def>` 函数名映射），Wasmtime 与浏览器 trap backtrace 直接呈现可读的 Calcit 命名空间与定义名称。
+- **零 `wasmtime` Native `:wasi-components` 动态宿主自动发现**：增强 `calcit` 主二进制对 `libcalcit_wasmtime` 动态宿主桥与依赖树 `:wasi-components` 的自动发现与 WIT 编解码联动，无需在主二进制链接 `wasmtime` 即可在 Native `calcit` / `calcit test` 中无缝运行 `defwasm-import` 组件调用。
+
 ## 0.80.5：Native WIT 名义结构体/枚举返回值重建与 Perceus WASM 热路径大幅提速
 
 补丁版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），交付 Native 与 WASI 双端名义类型对齐及 Perceus WASM 代码生成优化：
