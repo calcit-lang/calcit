@@ -68,9 +68,12 @@ defn handle-request (req)
 
 ```bash
 calcit wasi calcit.cirru --entry http --world http --emit-path out
+calcit wasi -w calcit.cirru --entry http --world http --output build/component.wasm
 calcit calcit.cirru wasi --world http --wasi-version 0.2.0 --output build/component.wasm
 wasmtime serve --addr 127.0.0.1:8080 out/program.wasm
 ```
+
+本地迭代时可附加 `-w` / `--watch`（支持子命令位置 `calcit wasi -w ...` 与顶层 `calcit -w calcit.cirru wasi ...`）：首次编译完成后持续监听目标 Snapshot `.cirru`、`deps.cirru`、已加载模块目录、`include-text` / `include-bytes` 内嵌资源文件及 `:wasi-components` / `--compose` 组件文件变更，使用独立干净子进程重编译并原子替换输出 `.wasm`（编译报错时保留监听并等待下一次保存自动恢复）。
 
 ### 2.1 只读运行时配置（`get-env`）
 
@@ -232,6 +235,8 @@ defwasm-import config-get (key) |wasi:config/store@0.2.0-draft |get
 calcit calcit.cirru wasi --world http --wasi-version 0.2.0 --output build/component.wasm
 wasm-tools compose build/component.wasm -d target/external-provider.wasm -o target/composed.wasm
 ```
+
+若外部 provider 组件已登记在项目或依赖模块的 `deps.cirru` `:wasi-components` 中（或通过 `--compose <wit-interface>=<path.wasm>` 传入），`calcit wasi` 会在编译期自动完成静态 Component 组合，无需额外调用 `wasm-tools compose`；当 `:wasi-components` 条目声明了 `:sha256`（64 位十六进制 SHA-256 摘要）时，`calcit wasi` 会在读取 provider `.wasm` 时强制执行 fail-closed 完整性校验，格式非法或不匹配直接报 `E_WASI_COMPOSE` 阻断产物写出。
 
 当需要使用外部手工维护的 WIT world、导入非 WIT 模块名，或在 `--world command` 下组合第三方异步 Component 时，仍可为 `calcit wasi`（默认 `--boundary component`）传入 `--emit-core` 跳过内置封装并输出 Canonical ABI core module，再配合 `wasm-tools component embed` / `new` / `compose` 完成封装：
 

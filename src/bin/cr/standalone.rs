@@ -65,6 +65,11 @@ pub(crate) fn try_run_standalone_command(
         command.check_only,
       )?;
       options.boundary = command.boundary.parse()?;
+      calcit::wasm::wasm_cli::validate_wasm_cli_options(&options, calcit::wasm::WasmTarget::Core)?;
+      if cli_args.watch || command.watch {
+        super::watch::watch_wasm_target(cli_args, &options, calcit::wasm::WasmTarget::Core)?;
+        return Ok(Some(()));
+      }
       calcit::wasm::wasm_cli::run_with_snapshot_hooks(
         &options,
         calcit::wasm::WasmTarget::Core,
@@ -101,6 +106,11 @@ pub(crate) fn try_run_standalone_command(
       for raw in &command.compose {
         let (iface, path) = calcit::wasm::parse_compose_cli_arg(raw)?;
         options.compose.insert(iface, path);
+      }
+      calcit::wasm::wasm_cli::validate_wasm_cli_options(&options, calcit::wasm::WasmTarget::Wasi)?;
+      if cli_args.watch || command.watch {
+        super::watch::watch_wasm_target(cli_args, &options, calcit::wasm::WasmTarget::Wasi)?;
+        return Ok(Some(()));
       }
       calcit::wasm::wasm_cli::run_with_snapshot_hooks(
         &options,

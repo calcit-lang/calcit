@@ -362,3 +362,130 @@ fn auto_discovers_wasi_components_from_module_deps_and_allows_cli_override() {
   let override_bytes = fs::read(&override_out).expect("read override-composed.wasm");
   assert_eq!(run_composed_command_in_wasmtime(&override_bytes), vec![437.0]);
 }
+
+#[test]
+fn enforces_sha256_integrity_verification_on_wasi_components_in_deps_cirru() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let tmp = tempfile::tempdir().expect("tempdir");
+
+  let dist_dir = tmp.path().join("dist");
+  fs::create_dir_all(&dist_dir).expect("create dist dir");
+  let add_provider_bytes = build_math_provider_component(false);
+  let actual_sha = calcit_wasm::sha256_hex(&add_provider_bytes);
+  fs::write(dist_dir.join("math-add.wasm"), &add_provider_bytes).expect("write math-add.wasm");
+
+  let app_snapshot = tmp.path().join("calcit.cirru");
+  fs::write(
+    &app_snapshot,
+    r#"{} (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'host-add $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import host-add (a b) |acme:math/ops@0.1.0 |add
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'sink-report $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import sink-report (v) |acme:sink/out@0.1.0 |report
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Unit)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            sink-report (host-add 19 23)
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write app calcit.cirru");
+
+  let out_file = tmp.path().join("verified.wasm");
+  let base_options = WasmCliOptions {
+    input: app_snapshot.to_string_lossy().into_owned(),
+    emit_path: tmp.path().join("out").to_string_lossy().into_owned(),
+    output_file: Some(out_file.to_string_lossy().into_owned()),
+    init_fn: None,
+    reload_fn: None,
+    entry: None,
+    check_only: false,
+    boundary: WasmBoundary::Component,
+    world: WasiWorld::Command,
+    wasi_version: None,
+    emit_core: false,
+    compose: BTreeMap::new(),
+  };
+
+  // 1. Matching `:sha256` (uppercase to verify lowercase normalization) succeeds and runs in Wasmtime.
+  fs::write(
+    tmp.path().join("deps.cirru"),
+    format!(
+      r#"{{}}
+  :wasi-components $ {{}}
+    |acme:math/ops@0.1.0 $ {{}}
+      :component |dist/math-add.wasm
+      :sha256 |{}
+"#,
+      actual_sha.to_ascii_uppercase()
+    ),
+  )
+  .expect("write matching deps.cirru");
+  wasm_cli::run(&base_options, WasmTarget::Wasi).expect("matching :sha256 must compose cleanly");
+  let verified_bytes = fs::read(&out_file).expect("read verified.wasm");
+  assert_eq!(run_composed_command_in_wasmtime(&verified_bytes), vec![42.0]);
+
+  // 2. Wrong 64-hex `:sha256` fails closed with `E_WASI_COMPOSE` and `SHA-256 mismatch`.
+  let wrong_sha = "0000000000000000000000000000000000000000000000000000000000000000";
+  fs::write(
+    tmp.path().join("deps.cirru"),
+    format!(
+      r#"{{}}
+  :wasi-components $ {{}}
+    |acme:math/ops@0.1.0 $ {{}}
+      :component |dist/math-add.wasm
+      :sha256 |{wrong_sha}
+"#
+    ),
+  )
+  .expect("write mismatched deps.cirru");
+  let mismatch_err = wasm_cli::run(&base_options, WasmTarget::Wasi).expect_err("wrong :sha256 must fail closed");
+  assert!(mismatch_err.contains("E_WASI_COMPOSE"), "{mismatch_err}");
+  assert!(mismatch_err.contains("SHA-256 mismatch"), "{mismatch_err}");
+  assert!(mismatch_err.contains(wrong_sha), "{mismatch_err}");
+  assert!(mismatch_err.contains(&actual_sha), "{mismatch_err}");
+
+  // 3. Explicit `--compose` override still succeeds (with `sha256: None`) over a mismatched `deps.cirru`.
+  let mul_provider_path = tmp.path().join("math-mul.wasm");
+  fs::write(&mul_provider_path, build_math_provider_component(true)).expect("write math-mul.wasm");
+  let mut override_compose = BTreeMap::new();
+  override_compose.insert("acme:math/ops@0.1.0".to_owned(), mul_provider_path);
+  let override_opts = WasmCliOptions {
+    compose: override_compose,
+    ..base_options.clone()
+  };
+  wasm_cli::run(&override_opts, WasmTarget::Wasi).expect("explicit --compose must override deps.cirru :sha256");
+  assert_eq!(
+    run_composed_command_in_wasmtime(&fs::read(&out_file).expect("read override")),
+    vec![437.0]
+  );
+
+  // 4. Malformed `:sha256` (`|not-hex` and non-string) fails with `E_WASI_COMPOSE`.
+  fs::write(
+    tmp.path().join("deps.cirru"),
+    r#"{}
+  :wasi-components $ {}
+    |acme:math/ops@0.1.0 $ {}
+      :component |dist/math-add.wasm
+      :sha256 |not-hex
+"#,
+  )
+  .expect("write malformed deps.cirru");
+  let malformed_err = wasm_cli::run(&base_options, WasmTarget::Wasi).expect_err("malformed :sha256 must fail");
+  assert!(malformed_err.contains("E_WASI_COMPOSE"), "{malformed_err}");
+  assert!(malformed_err.contains("expected 64-character hex string"), "{malformed_err}");
+}

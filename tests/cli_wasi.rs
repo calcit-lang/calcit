@@ -5,6 +5,9 @@ mod perceus_wasi_component_cli;
 #[path = "cli_wasi/wasi_command_component_cli.rs"]
 mod wasi_command_component_cli;
 #[cfg(feature = "wasm")]
+#[path = "cli_wasi/wasi_compose_sha256_and_watch_cli.rs"]
+mod wasi_compose_sha256_and_watch_cli;
+#[cfg(feature = "wasm")]
 #[path = "cli_wasi/wasi_http_bff_cli.rs"]
 mod wasi_http_bff_cli;
 #[path = "cli_wasi/wasi_http_compose_cli.rs"]

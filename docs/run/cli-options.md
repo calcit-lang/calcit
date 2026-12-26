@@ -749,16 +749,17 @@ WASM 支持范围不能与 Calcit 表层语义混淆：macro 在编译前展开�
 
 ```bash
 calcit wasm calcit.cirru --emit-path js-out
+calcit wasm -w calcit.cirru --output target/core/program.wasm
 calcit wasm calcit.cirru --boundary component --emit-path target/component-core
 calcit wasi calcit.cirru --emit-path target/wasi-03-command
-calcit wasi calcit.cirru --entry http --world http --emit-path target/wasi-http-proxy
+calcit wasi --watch calcit.cirru --entry http --world http --emit-path target/wasi-http-proxy
 calcit wasi calcit.cirru --entry wasi-server --world realtime --emit-path target/wasi-realtime
 calcit wasi calcit.cirru --boundary native --emit-path target/wasi-command
 wasmtime run -S p3 -W component-model-more-async-builtins=y -W component-model-async-stackful=y target/wasi-03-command/program.wasm
 wasmtime serve --addr 127.0.0.1:8080 --max-instance-reuse-count 128 target/wasi-http-proxy/program.wasm
 ```
 
-两个命令都支持 `--entry`、`--init-fn`、`--reload-fn`、`--emit-path <dir>`、`--output <file.wasm>`（短选项 `-o`，与 `--emit-path` 互斥，直接写出单个 `.wasm` 文件并自动创建父目录，便于接入 `wasmcloud.toml` 的 `build_command`）和 `--check-only`。两者的 `--check-only` 都会执行目标能力验证与完整的干跑 codegen（但不写出 `program.wasm`），其中 WASI 0.3 Component 还会完成封装验证，避免 check 通过而实际编译失败。WASI command 的 init definition 必须为零参数；Component 路径还要求显式 `Unit` 返回 schema，避免把 `Result` 等返回值悄然当成成功退出。`read-stdin-text`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text`、`.write-text!`、`.read-dir` 与 `.walk-dir` 已在 Component 路径支持，旧 `.write-text` 已在 0.29.0 退役，调用报告 `E_REMOVED_SYNTAX`，应改用 `.write-text!`。编译器还会沿入口的直接调用链与可达闭包依赖图检查失败的依赖，不会把核心包装函数变成运行时 trap。通用 `defwasm-export` 以 `E_WASI_COMMAND` 拒绝，不会悄然丢弃。使用标准流、文件系统或 `wait-ms` 的 Component 在 Wasmtime 49 中需要上述两个 `-W` 选项；未使用异步流的纯计算、参数、环境变量、时钟和随机数命令仍可只用 `-S p3`。
+两个命令都支持 `-w` / `--watch`（子命令位置或顶层 `calcit -w <snapshot> wasi|wasm`）、`--entry`、`--init-fn`、`--reload-fn`、`--emit-path <dir>`、`--output <file.wasm>`（短选项 `-o`，与 `--emit-path` 互斥，直接写出单个 `.wasm` 文件并自动创建父目录，便于接入 `wasmcloud.toml` 的 `build_command`）和 `--check-only`。开启 `-w` / `--watch` 时，首次编译后持续监听 Snapshot `.cirru`、`deps.cirru`、依赖模块目录、`include-text` / `include-bytes` 资源文件及 `:wasi-components` / `--compose` 组件文件，变更防抖后通过干净子进程重新编译并原子替换输出 `.wasm`（遇到编译错误时打印诊断而不退出监听）。`calcit wasi` 在静态组合 `deps.cirru` `:wasi-components`（支持 Map 与 List 两种声明形状）时，若条目指定了 `:sha256`，会在编译期强制校验 64 位十六进制格式及 provider `.wasm` 文件的实际 SHA-256 摘要，非法或不匹配时以 `E_WASI_COMPOSE` fail-closed 拒绝产出（显式 `--compose <iface>=<path.wasm>` 覆盖时不继承 `deps.cirru` 中的旧 `:sha256`）。两者的 `--check-only` 都会执行目标能力验证与完整的干跑 codegen（但不写出 `program.wasm`），其中 WASI 0.3 Component 还会完成封装验证，避免 check 通过而实际编译失败。WASI command 的 init definition 必须为零参数；Component 路径还要求显式 `Unit` 返回 schema，避免把 `Result` 等返回值悄然当成成功退出。`read-stdin-text`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text`、`.write-text!`、`.read-dir` 与 `.walk-dir` 已在 Component 路径支持，旧 `.write-text` 已在 0.29.0 退役，调用报告 `E_REMOVED_SYNTAX`，应改用 `.write-text!`。编译器还会沿入口的直接调用链与可达闭包依赖图检查失败的依赖，不会把核心包装函数变成运行时 trap。通用 `defwasm-export` 以 `E_WASI_COMMAND` 拒绝，不会悄然丢弃。使用标准流、文件系统或 `wait-ms` 的 Component 在 Wasmtime 49 中需要上述两个 `-W` 选项；未使用异步流的纯计算、参数、环境变量、时钟和随机数命令仍可只用 `-S p3`。
 
 WASI command 中的 `try-parse-cirru-edn-as` 与 `format-cirru-edn` 直接使用编译器已经推导出的闭合类型，不在运行时探测值类型。当前支持标量、递归 `List<T>`、标量 key 的 `Map<K,V>`，以及闭合 Struct field 和 Enum payload；core `Option<T>` / `Result<T,E>` 复用相同的 nominal Enum 路径。支持格式化与往返的标量为 `Nil`、`Bool`、`String`、`Tag`、`Number`、`Float32`、`Float64` 与全部整型 refinement（`Int8`、`UInt8`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64`、`UInt64`）；其中 `format-cirru-edn` 通过运行时最短十进制展开与原生 `cirru_edn` 对齐 `0`、`-0`、指数范围及 `NaN` / `inf` / `-inf` 拼写，`try-parse-cirru-edn-as` 可完整往返十进制有限数值（`NaN` / `inf` / `-inf` 非有限字面量暂未纳入 typed parser）。Struct 输入使用 `%{} 'TypeName (:field value)`，Enum 输入使用 `%:: 'TypeName 'variant payload...`；名称、字段或 variant、payload 数量与递归 shape 都必须与声明完全一致。重复、缺失、未知项和数值越界都会返回 `Result :err`。格式化按声明字段或 variant 顺序生成 canonical Cirru EDN；开放 `Dynamic`、anonymous Enum 和其他未支持类型在 codegen 阶段明确拒绝，不会生成近似数据。
 

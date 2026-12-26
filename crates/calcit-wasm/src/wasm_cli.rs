@@ -631,27 +631,9 @@ pub fn normalize_typed_program_for_perceus(program: &mut calcit_core::typed_ir::
   }
 }
 
-pub fn run(options: &WasmCliOptions, target: WasmTarget) -> Result<(), String> {
-  run_with_snapshot_hooks(
-    options,
-    target,
-    |_snapshot, _project_namespaces| Ok(()),
-    |_snapshot, _project_namespaces| Ok(()),
-  )
-}
-
-pub fn run_with_snapshot_hooks<F1, F2>(
-  options: &WasmCliOptions,
-  target: WasmTarget,
-  before_entry: F1,
-  after_advisories_reset: F2,
-) -> Result<(), String>
-where
-  F1: FnOnce(&mut snapshot::Snapshot, &HashSet<String>) -> Result<(), String>,
-  F2: FnOnce(&snapshot::Snapshot, &HashSet<String>) -> Result<(), String>,
-{
+/// Validate static CLI target/world/boundary/output option combinations before loading or watching.
+pub fn validate_wasm_cli_options(options: &WasmCliOptions, target: WasmTarget) -> Result<(), String> {
   let is_wasi = target == WasmTarget::Wasi;
-  let cmd_label = if is_wasi { "calcit wasi" } else { "calcit wasm" };
   if is_wasi {
     if options.world == WasiWorld::Realtime && options.boundary != WasmBoundary::Component {
       return Err(
@@ -699,6 +681,40 @@ where
       "E_WASM_TARGET: `--output` expects a file path such as `build/program.wasm`, got `{output_file}`; use `--emit-path` for a directory"
     ));
   }
+  Ok(())
+}
+
+/// Resolve the destination `.wasm` file path for `options`.
+pub fn resolved_wasm_output_path(options: &WasmCliOptions) -> PathBuf {
+  if let Some(output_file) = options.output_file.as_deref() {
+    PathBuf::from(output_file)
+  } else {
+    PathBuf::from(&options.emit_path).join("program.wasm")
+  }
+}
+
+pub fn run(options: &WasmCliOptions, target: WasmTarget) -> Result<(), String> {
+  run_with_snapshot_hooks(
+    options,
+    target,
+    |_snapshot, _project_namespaces| Ok(()),
+    |_snapshot, _project_namespaces| Ok(()),
+  )
+}
+
+pub fn run_with_snapshot_hooks<F1, F2>(
+  options: &WasmCliOptions,
+  target: WasmTarget,
+  before_entry: F1,
+  after_advisories_reset: F2,
+) -> Result<(), String>
+where
+  F1: FnOnce(&mut snapshot::Snapshot, &HashSet<String>) -> Result<(), String>,
+  F2: FnOnce(&snapshot::Snapshot, &HashSet<String>) -> Result<(), String>,
+{
+  let is_wasi = target == WasmTarget::Wasi;
+  let cmd_label = if is_wasi { "calcit wasi" } else { "calcit wasm" };
+  validate_wasm_cli_options(options, target)?;
 
   let started_time = Instant::now();
   let core_snapshot = calcit_core::load_core_snapshot()?;
@@ -1293,20 +1309,26 @@ where
   .map_err(|err| format!("{cmd_label} failed: {err}"))?;
 
   if is_wasi && options.boundary == WasmBoundary::Component && !options.emit_core {
-    let mut compose_providers: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut compose_providers: BTreeMap<String, crate::component_compose::WasiComponentProvider> = BTreeMap::new();
     for mod_root in &loaded_module_roots {
-      for (iface, path) in crate::component_compose::discover_wasi_components_from_deps(mod_root)? {
-        compose_providers.insert(iface, path);
+      for (iface, provider) in crate::component_compose::discover_verified_wasi_components_from_deps(mod_root)? {
+        compose_providers.insert(iface, provider);
       }
     }
-    for (iface, path) in crate::component_compose::discover_wasi_components_from_deps(base_dir)? {
-      compose_providers.insert(iface, path);
+    for (iface, provider) in crate::component_compose::discover_verified_wasi_components_from_deps(base_dir)? {
+      compose_providers.insert(iface, provider);
     }
     for (iface, path) in &options.compose {
-      compose_providers.insert(iface.clone(), path.clone());
+      compose_providers.insert(
+        iface.clone(),
+        crate::component_compose::WasiComponentProvider {
+          path: path.clone(),
+          sha256: None,
+        },
+      );
     }
     if !compose_providers.is_empty() {
-      wasm_bytes = crate::component_compose::compose_wasi_components(wasm_bytes, &compose_providers)?;
+      wasm_bytes = crate::component_compose::compose_verified_wasi_components(wasm_bytes, &compose_providers)?;
     }
   }
 
@@ -1316,20 +1338,29 @@ where
     return Ok(());
   }
 
-  let out_path = if let Some(output_file) = options.output_file.as_deref() {
-    let path = PathBuf::from(output_file);
-    if let Some(parent) = path.parent()
-      && !parent.as_os_str().is_empty()
-    {
-      fs::create_dir_all(parent).map_err(|e| format!("Failed to create output directory '{}': {e}", parent.display()))?;
-    }
-    path
-  } else {
-    let dir = PathBuf::from(&options.emit_path);
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create emit directory '{}': {e}", dir.display()))?;
-    dir.join("program.wasm")
-  };
-  fs::write(&out_path, &wasm_bytes).map_err(|e| format!("Failed to write WebAssembly module '{}': {e}", out_path.display()))?;
+  let out_path = resolved_wasm_output_path(options);
+  if let Some(parent) = out_path.parent()
+    && !parent.as_os_str().is_empty()
+  {
+    fs::create_dir_all(parent).map_err(|e| format!("Failed to create output directory '{}': {e}", parent.display()))?;
+  }
+  write_wasm_output_atomically(&out_path, &wasm_bytes)?;
   println!("emitted: {} ({} bytes, {duration_ms}ms)", out_path.display(), wasm_bytes.len());
   Ok(())
+}
+
+fn write_wasm_output_atomically(out_path: &std::path::Path, wasm_bytes: &[u8]) -> Result<(), String> {
+  let parent = out_path
+    .parent()
+    .filter(|p| !p.as_os_str().is_empty())
+    .unwrap_or_else(|| std::path::Path::new("."));
+  let file_name = out_path.file_name().and_then(|n| n.to_str()).unwrap_or("program.wasm");
+  let tmp_path = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
+  if fs::write(&tmp_path, wasm_bytes).is_ok() {
+    if fs::rename(&tmp_path, out_path).is_ok() {
+      return Ok(());
+    }
+    let _ = fs::remove_file(&tmp_path);
+  }
+  fs::write(out_path, wasm_bytes).map_err(|e| format!("Failed to write WebAssembly module '{}': {e}", out_path.display()))
 }
