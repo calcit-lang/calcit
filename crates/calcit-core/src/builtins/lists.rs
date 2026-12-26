@@ -475,7 +475,7 @@ pub fn foldl_shortcut(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calci
       (Calcit::List(xs), Calcit::Fn { info, .. }) => {
         let mut state = acc.to_owned();
         for x in xs.iter() {
-          let pair = runner::run_fn(&[state.to_owned(), (*x).to_owned()], info, call_stack)?;
+          let pair = runner::run_fn(&[state, (*x).to_owned()], info, call_stack)?;
           match step_shortcut_result(pair, call_stack)? {
             ShortcutStep::Stop(value) => return Ok(value),
             ShortcutStep::Continue(next) => state = next,
@@ -487,7 +487,7 @@ pub fn foldl_shortcut(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calci
       (Calcit::Set(xs), Calcit::Fn { info, .. }) => {
         let mut state = acc.to_owned();
         for x in xs {
-          let pair = runner::run_fn(&[state.to_owned(), x.to_owned()], info, call_stack)?;
+          let pair = runner::run_fn(&[state, x.to_owned()], info, call_stack)?;
           match step_shortcut_result(pair, call_stack)? {
             ShortcutStep::Stop(value) => return Ok(value),
             ShortcutStep::Continue(next) => state = next,

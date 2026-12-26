@@ -55,6 +55,7 @@ pub use calcit_trait::{CalcitAssociatedTypeDecl, CalcitTrait, CalcitTraitMemberK
 pub use enum_value::{CalcitEnumValue, empty_enum_extra};
 pub use fns::{CalcitArgLabel, CalcitFn, CalcitFnArgs, CalcitFnCallShape, CalcitFnDefRef, CalcitFnUsageMeta, CalcitMacro, CalcitScope};
 pub use fns::{ParamShape, ParamShapeToken, compare_param_shapes, validate_definition_schema_shape};
+pub(crate) use fns::{PooledScope, ScopePair};
 pub use fns::{accepts_trailing_option_omission, missing_trailing_option_types, trailing_option_arg_count};
 pub use list::{CalcitCallKind, CalcitList, CalcitListView, CalcitNumberBinaryOp};
 pub use local::CalcitLocal;
@@ -87,7 +88,7 @@ pub use ordering::{number_total_cmp, number_value_eq};
 static ID_GEN: AtomicUsize = AtomicUsize::new(0);
 
 /// dynamic data defined in Calcit
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Calcit {
   Nil,
   /// Explicit no-value result. Unlike `Nil`, this cannot represent application absence.
@@ -268,7 +269,73 @@ pub fn is_internal_anonymous_enum_def(def: &CalcitEnumDef) -> bool {
 }
 pub const GENERATED_DEF: &str = "gen%";
 
+impl Clone for Calcit {
+  #[inline(always)]
+  fn clone(&self) -> Self {
+    match self {
+      Calcit::Number(n) => Calcit::Number(*n),
+      Calcit::Bool(b) => Calcit::Bool(*b),
+      Calcit::Nil => Calcit::Nil,
+      Calcit::Unit => Calcit::Unit,
+      Calcit::Proc(p) => Calcit::Proc(*p),
+      _ => self.clone_non_scalar(),
+    }
+  }
+}
+
 impl Calcit {
+  #[inline(never)]
+  fn clone_non_scalar(&self) -> Self {
+    use Calcit::*;
+    match self {
+      Nil => Nil,
+      Unit => Unit,
+      Bool(b) => Bool(*b),
+      Number(n) => Number(*n),
+      Proc(p) => Proc(*p),
+      Symbol { sym, info, location } => Symbol {
+        sym: Arc::clone(sym),
+        info: Arc::clone(info),
+        location: location.clone(),
+      },
+      Local(l) => Local(l.clone()),
+      Import(i) => Import(i.clone()),
+      Registered(s) => Registered(Arc::clone(s)),
+      Tag(t) => Tag(t.clone()),
+      Str(s) => Str(Arc::clone(s)),
+      Thunk(t) => Thunk(t.clone()),
+      Ref(path, cell) => Ref(Arc::clone(path), Arc::clone(cell)),
+      Enum(e) => Enum(e.clone()),
+      Buffer(b) => Buffer(Arc::clone(b)),
+      BufList(b) => BufList(Arc::clone(b)),
+      CirruQuote(q) => CirruQuote(q.clone()),
+      Recur(xs) => Recur(xs.clone()),
+      List(xs) => List(Arc::clone(xs)),
+      Set(xs) => Set(xs.clone()),
+      Map(xs) => Map(xs.clone()),
+      Struct(s) => Struct(s.clone()),
+      StructDef(s) => StructDef(Arc::clone(s)),
+      EnumDef(e) => EnumDef(Arc::clone(e)),
+      UnionDef(u) => UnionDef(Arc::clone(u)),
+      Trait(t) => Trait(Arc::clone(t)),
+      DynTrait(d) => DynTrait(Arc::clone(d)),
+      Impl(i) => Impl(Arc::clone(i)),
+      Macro { id, info } => Macro {
+        id: Arc::clone(id),
+        info: Arc::clone(info),
+      },
+      Fn { id, info } => Fn {
+        id: Arc::clone(id),
+        info: Arc::clone(info),
+      },
+      Syntax(s, ns) => Syntax(*s, Arc::clone(ns)),
+      Method(name, kind) => Method(Arc::clone(name), kind.clone()),
+      RawCode(t, s) => RawCode(t.clone(), Arc::clone(s)),
+      AnyBox(b) => AnyBox(Arc::clone(b)),
+      AnyRef(r) => AnyRef(r.clone()),
+    }
+  }
+
   /// data converting, not displaying
   pub fn turn_string(&self) -> String {
     match self {

@@ -269,7 +269,7 @@ pub(super) fn lower_union_match(
   let file_ns = ctx.file_ns;
   let def_name: Arc<str> = ctx
     .call_stack
-    .0
+    .as_list()
     .first()
     .map(|frame| frame.def.to_owned())
     .unwrap_or_else(|| Arc::from(calcit::GENERATED_DEF));

@@ -74,11 +74,11 @@ pub(in super::super) fn reject_raw_primitive_in_strict_source(
   }
 
   let public_struct_constructor_origin = call_stack
-    .0
+    .as_list()
     .iter()
     .any(|frame| matches!(frame.kind, StackKind::Macro) && frame.ns.as_ref() == calcit::CORE_NS && frame.def.as_ref() == "%{}");
   let inside_defimpl = call_stack
-    .0
+    .as_list()
     .iter()
     .any(|frame| matches!(frame.kind, StackKind::Macro) && frame.ns.as_ref() == calcit::CORE_NS && frame.def.as_ref() == "defimpl");
 
@@ -209,7 +209,7 @@ pub(in super::super) fn warn_on_raw_struct_index_access(
   if !should_emit_project_source_lint(file_ns)
     || file_ns == calcit::CORE_NS
     || call_stack
-      .0
+      .as_list()
       .iter()
       .any(|frame| matches!(frame.kind, StackKind::Macro) && frame.def.as_ref() == "defimpl")
   {
@@ -261,7 +261,7 @@ pub(in super::super) fn warn_on_raw_struct_field_access(
   if !should_emit_project_source_lint(file_ns)
     || file_ns == calcit::CORE_NS
     || call_stack
-      .0
+      .as_list()
       .iter()
       .any(|frame| matches!(frame.kind, StackKind::Macro) && frame.def.as_ref() == "defimpl")
   {

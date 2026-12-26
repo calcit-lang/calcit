@@ -1,17 +1,148 @@
 use crate::{
   builtins,
-  calcit::{self, Calcit, CalcitErr, CalcitErrKind, CalcitImpl, CalcitTrait},
+  calcit::{self, Calcit, CalcitErr, CalcitErrKind, CalcitImpl, CalcitTrait, data_shape::program_registry_generation},
   call_stack::CallStackList,
   runner,
 };
 
 use cirru_edn::EdnTag;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use super::traits::trait_requires_error;
 use super::type_of;
 
-fn trace_dyn_method_enabled() -> bool {
+#[derive(Clone, Copy)]
+#[repr(usize)]
+enum BuiltinImplGroup {
+  Enum = 0,
+  Struct = 1,
+  List = 2,
+  Map = 3,
+  Number = 4,
+  String = 5,
+  Set = 6,
+  Fn = 7,
+  CirruQuote = 8,
+  AnyBox = 9,
+  Scalar = 10,
+  TextScalar = 11,
+  Ref = 12,
+  Buffer = 13,
+  BufList = 14,
+  Def = 15,
+}
+
+impl BuiltinImplGroup {
+  const COUNT: usize = 16;
+
+  const fn symbol_name(self) -> &'static str {
+    match self {
+      Self::Enum => "&core-enum-impls",
+      Self::Struct => "&core-struct-impls",
+      Self::List => "&core-list-impls",
+      Self::Map => "&core-map-impls",
+      Self::Number => "&core-number-impls",
+      Self::String => "&core-string-impls",
+      Self::Set => "&core-set-impls",
+      Self::Fn => "&core-fn-impls",
+      Self::CirruQuote => "&core-cirru-quote-impls",
+      Self::AnyBox => "&core-any-box-impls",
+      Self::Scalar => "&core-scalar-impls",
+      Self::TextScalar => "&core-text-scalar-impls",
+      Self::Ref => "&core-ref-impls",
+      Self::Buffer => "&core-buffer-impls",
+      Self::BufList => "&core-buf-list-impls",
+      Self::Def => "&core-def-impls",
+    }
+  }
+}
+
+struct CachedBuiltinImplTable {
+  impls: Arc<[Arc<CalcitImpl>]>,
+  methods: HashMap<Box<str>, Calcit, foldhash::fast::FixedState>,
+}
+
+struct LocalBuiltinMethodCache {
+  generation: usize,
+  tables: [Option<CachedBuiltinImplTable>; BuiltinImplGroup::COUNT],
+}
+
+impl Default for LocalBuiltinMethodCache {
+  fn default() -> Self {
+    Self {
+      generation: 0,
+      tables: std::array::from_fn(|_| None),
+    }
+  }
+}
+
+thread_local! {
+  static BUILTIN_METHOD_CACHE: RefCell<LocalBuiltinMethodCache> = RefCell::new(LocalBuiltinMethodCache::default());
+}
+
+fn dispatch_builtin_group_method(
+  group: BuiltinImplGroup,
+  v0: &Calcit,
+  name: &str,
+  method_args: &[Calcit],
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
+  let generation = program_registry_generation();
+  let cached = BUILTIN_METHOD_CACHE.with(|cell| {
+    let cache = cell.borrow();
+    if cache.generation != generation {
+      return None;
+    }
+    cache.tables[group as usize].as_ref().map(|table| match table.methods.get(name) {
+      Some(callable) => Ok(callable.clone()),
+      None => Err(table.impls.clone()),
+    })
+  });
+
+  if let Some(hit) = cached {
+    return match hit {
+      Ok(callable) => invoke_method_callable(&callable, method_args, call_stack),
+      Err(impls) => method_call_impls(&impls, v0, name, method_args, call_stack, false),
+    };
+  }
+
+  let impls_value = runner::evaluate_symbol_from_program(group.symbol_name(), calcit::CORE_NS, None, call_stack)?;
+  let impls_vec = collect_impls_from_value(&impls_value, call_stack)?;
+  if impls_vec.is_empty() {
+    return method_call_impls(&impls_vec, v0, name, method_args, call_stack, false);
+  }
+
+  // Builtin impl lists are first-wins in priority order.
+  let mut methods = HashMap::with_hasher(foldhash::fast::FixedState::default());
+  for imp in &impls_vec {
+    for (field, val) in imp.fields().iter().zip(imp.values.iter()) {
+      methods.entry(Box::<str>::from(field.ref_str())).or_insert_with(|| val.clone());
+    }
+  }
+  let callable_opt = methods.get(name).cloned();
+  let impls_arc: Arc<[Arc<CalcitImpl>]> = Arc::from(impls_vec);
+  let post_gen = program_registry_generation();
+  BUILTIN_METHOD_CACHE.with(|cell| {
+    let mut cache = cell.borrow_mut();
+    if cache.generation != post_gen {
+      cache.generation = post_gen;
+      cache.tables = std::array::from_fn(|_| None);
+    }
+    cache.tables[group as usize] = Some(CachedBuiltinImplTable {
+      impls: impls_arc.clone(),
+      methods,
+    });
+  });
+
+  match callable_opt {
+    Some(callable) => invoke_method_callable(&callable, method_args, call_stack),
+    None => method_call_impls(&impls_arc, v0, name, method_args, call_stack, false),
+  }
+}
+
+pub(crate) fn trace_dyn_method_enabled() -> bool {
   static ENABLED: OnceLock<bool> = OnceLock::new();
   *ENABLED.get_or_init(|| std::env::var_os("CALCIT_TRACE_DYN_METHOD").is_some_and(|v| v == "1"))
 }
@@ -52,8 +183,7 @@ pub(crate) fn invoke_method_with_warning(
       if has_user_method {
         method_call_impls(user_impls, v0, name, method_args, call_stack, true)
       } else {
-        let impls_value = runner::evaluate_symbol_from_program("&core-enum-impls", calcit::CORE_NS, None, call_stack)?;
-        method_call(&impls_value, v0, name, method_args, call_stack)
+        dispatch_builtin_group_method(BuiltinImplGroup::Enum, v0, name, method_args, call_stack)
       }
     }
     Struct(struct_value) => {
@@ -62,67 +192,28 @@ pub(crate) fn invoke_method_with_warning(
       if has_user_method {
         method_call_impls(user_impls, v0, name, method_args, call_stack, true)
       } else {
-        let impls_value = runner::evaluate_symbol_from_program("&core-struct-impls", calcit::CORE_NS, None, call_stack)?;
-        method_call(&impls_value, v0, name, method_args, call_stack)
+        dispatch_builtin_group_method(BuiltinImplGroup::Struct, v0, name, method_args, call_stack)
       }
     }
 
     // builtin values should already be preprocessed
-    List(..) => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-list-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
-    }
-    Map(..) => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-map-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
-    }
-    Number(..) => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-number-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
-    }
-    Str(..) => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-string-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
-    }
-    Set(..) => {
-      let impls_value = &runner::evaluate_symbol_from_program("&core-set-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(impls_value, v0, name, method_args, call_stack)
-    }
-    Fn { .. } | Proc(..) => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-fn-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
-    }
-    CirruQuote(..) => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-cirru-quote-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
-    }
-    AnyBox(..) => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-any-box-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
-    }
-    Unit | Nil => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-scalar-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
-    }
+    List(..) => dispatch_builtin_group_method(BuiltinImplGroup::List, v0, name, method_args, call_stack),
+    Map(..) => dispatch_builtin_group_method(BuiltinImplGroup::Map, v0, name, method_args, call_stack),
+    Number(..) => dispatch_builtin_group_method(BuiltinImplGroup::Number, v0, name, method_args, call_stack),
+    Str(..) => dispatch_builtin_group_method(BuiltinImplGroup::String, v0, name, method_args, call_stack),
+    Set(..) => dispatch_builtin_group_method(BuiltinImplGroup::Set, v0, name, method_args, call_stack),
+    Fn { .. } | Proc(..) => dispatch_builtin_group_method(BuiltinImplGroup::Fn, v0, name, method_args, call_stack),
+    CirruQuote(..) => dispatch_builtin_group_method(BuiltinImplGroup::CirruQuote, v0, name, method_args, call_stack),
+    AnyBox(..) => dispatch_builtin_group_method(BuiltinImplGroup::AnyBox, v0, name, method_args, call_stack),
+    Unit | Nil => dispatch_builtin_group_method(BuiltinImplGroup::Scalar, v0, name, method_args, call_stack),
     Bool(..) | Tag(..) | Symbol { .. } => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-text-scalar-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
+      dispatch_builtin_group_method(BuiltinImplGroup::TextScalar, v0, name, method_args, call_stack)
     }
-    Ref(..) => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-ref-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
-    }
-    Buffer(..) => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-buffer-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
-    }
-    BufList(..) => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-buf-list-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
-    }
+    Ref(..) => dispatch_builtin_group_method(BuiltinImplGroup::Ref, v0, name, method_args, call_stack),
+    Buffer(..) => dispatch_builtin_group_method(BuiltinImplGroup::Buffer, v0, name, method_args, call_stack),
+    BufList(..) => dispatch_builtin_group_method(BuiltinImplGroup::BufList, v0, name, method_args, call_stack),
     StructDef(..) | EnumDef(..) | UnionDef(..) | Trait(..) | Impl(..) | Method(..) => {
-      let impls_value = runner::evaluate_symbol_from_program("&core-def-impls", calcit::CORE_NS, None, call_stack)?;
-      method_call(&impls_value, v0, name, method_args, call_stack)
+      dispatch_builtin_group_method(BuiltinImplGroup::Def, v0, name, method_args, call_stack)
     }
     DynTrait(dyn_trait) => invoke_dyn_trait_callable(dyn_trait, name, &method_args[1..], call_stack),
     x => Err(CalcitErr::use_msg_stack_location(
@@ -160,18 +251,6 @@ fn collect_impls_from_value(impls_value: &Calcit, call_stack: &CallStackList) ->
       other.get_location(),
     )),
   }
-}
-
-fn method_call(
-  impls_value: &Calcit,
-  v0: &Calcit,
-  name: &str,
-  method_args: &[Calcit],
-  call_stack: &CallStackList,
-) -> Result<Calcit, CalcitErr> {
-  let impls = collect_impls_from_value(impls_value, call_stack)?;
-  // builtin impl lists are ordered by priority in calcit-core
-  method_call_impls(&impls, v0, name, method_args, call_stack, false)
 }
 
 fn method_call_impls(

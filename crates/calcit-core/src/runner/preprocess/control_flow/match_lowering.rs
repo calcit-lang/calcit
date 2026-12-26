@@ -70,7 +70,7 @@ pub(super) fn try_lower_literal_match(
             format!(
               "[Error] match: duplicated literal pattern `{previous}`, later branch is unreachable, at {}/{}",
               ctx.file_ns,
-              ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
+              ctx.call_stack.as_list().first().map(|f| f.def.as_ref()).unwrap_or("?")
             ),
             "E_MATCH_SHAPE",
             ctx.file_ns,
@@ -156,7 +156,7 @@ pub(super) fn try_lower_literal_match(
             match_literal_kind(pattern),
             value_type.to_brief_string(),
             file_ns,
-            ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
+            ctx.call_stack.as_list().first().map(|f| f.def.as_ref()).unwrap_or("?")
           ),
           "E_MATCH_SHAPE",
           file_ns,

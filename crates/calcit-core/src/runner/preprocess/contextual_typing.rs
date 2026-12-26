@@ -244,7 +244,7 @@ pub(super) fn finish_contextual_literal(
   let proc_call_def = proc_call_location
     .as_ref()
     .map(|loc| loc.def.clone())
-    .or_else(|| call_stack.0.first().map(|f| f.def.clone()))
+    .or_else(|| call_stack.as_list().first().map(|f| f.def.clone()))
     .unwrap_or_else(|| Arc::from("??"));
   check_proc_arg_types(
     &constructor,
@@ -435,7 +435,7 @@ pub(super) fn preprocess_expected_form(
     && let Some(expected) = tail_context::take_for_current()
   {
     let def_name = call_stack
-      .0
+      .as_list()
       .first()
       .map(|frame| frame.def.clone())
       .unwrap_or_else(|| Arc::from("?"));

@@ -35,7 +35,7 @@ pub use enums::{
   new_enum_value, new_named_enum_value,
 };
 pub use methods::{assert_traits, invoke_method, trait_call};
-pub(crate) use methods::{build_dyn_trait_vtable, invoke_method_with_warning};
+pub(crate) use methods::{build_dyn_trait_vtable, invoke_method_with_warning, trace_dyn_method_enabled};
 #[allow(unused_imports)]
 pub(crate) use traits::with_implicit_self_generic;
 pub use traits::{enum_impl_traits, impl_get, impl_nth, impl_origin, struct_impl_traits, trait_new};

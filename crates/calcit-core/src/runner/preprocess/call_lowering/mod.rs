@@ -89,7 +89,7 @@ fn preprocess_list_call_at(
   // would report fields from the non-selected Struct variants as source errors.
   let inside_struct_match_expansion = ctx
     .call_stack
-    .0
+    .as_list()
     .iter()
     .any(|frame| matches!(frame.kind, StackKind::Macro) && frame.def.as_ref() == "struct-match");
   let call_info = CallTypeCheckInfo {

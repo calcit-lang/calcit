@@ -1291,7 +1291,7 @@ pub(super) fn generated_callable_schema(ns: &str, def: &str) -> Option<Arc<Calci
 }
 
 pub(super) fn call_stack_contains_macro(call_stack: &CallStackList) -> bool {
-  call_stack.0.iter().any(|frame| matches!(frame.kind, StackKind::Macro))
+  call_stack.as_list().iter().any(|frame| matches!(frame.kind, StackKind::Macro))
 }
 
 pub(super) fn inferred_helper_contract_is_closed(schema: &Arc<CalcitTypeAnnotation>) -> bool {
@@ -1563,7 +1563,7 @@ pub(super) fn unbound_type_slot_error(
     .map(|mut original| {
       // Nested core expansions can precede the owning macro. Follow only
       // frames that actually generated this source, from inner to outer.
-      for frame in &call_stack.0 {
+      for frame in call_stack.as_list().iter() {
         if frame.kind == StackKind::Macro && frame.ns == original.ns && frame.def == original.def {
           let source = |location: &NodeLocation| location.def.as_ref() != GENERATED_DEF;
           if let Some(caller) = find_calcit_location_matching(&frame.code, source).or_else(|| {

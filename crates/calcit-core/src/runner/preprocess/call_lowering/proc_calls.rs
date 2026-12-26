@@ -136,11 +136,12 @@ fn check_todo_proc(processed_args: &CalcitList, def_name: &Arc<str>, ctx: &Prepr
       .with_code("E_ARITY"),
     );
   }
+  let call_frames = ctx.call_stack.as_list();
   let enclosing_def = ctx
     .call_location
     .as_ref()
     .map(|location| location.def.as_ref())
-    .or_else(|| ctx.call_stack.0.first().map(|frame| frame.def.as_ref()))
+    .or_else(|| call_frames.first().map(|frame| frame.def.as_ref()))
     .unwrap_or_else(|| def_name.as_ref());
   let message = match processed_args.first() {
     None => ": implementation is pending".to_owned(),
@@ -177,7 +178,7 @@ fn check_trait_or_impl_declaration(
         .or_else(|| {
           ctx
             .call_stack
-            .0
+            .as_list()
             .iter()
             .find(|frame| frame.ns.as_ref() == ctx.file_ns && !matches!(frame.kind, StackKind::Macro))
             .map(|frame| frame.def.to_string())
@@ -450,7 +451,7 @@ fn lower_unreachable_call(
   let enclosing_def = proc_call_location
     .as_ref()
     .map(|location| location.def.to_string())
-    .or_else(|| call_stack.0.first().map(|frame| frame.def.to_string()))
+    .or_else(|| call_stack.as_list().first().map(|frame| frame.def.to_string()))
     .or_else(|| {
       builtins::meta::CURRENT_COMPILING_DEF.with(|current| {
         current

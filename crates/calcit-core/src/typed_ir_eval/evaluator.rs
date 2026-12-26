@@ -2,14 +2,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use cirru_edn::EdnTag;
+use foldhash::fast::FixedState;
 
 use crate::builtins;
 use crate::calcit::{
   CORE_NS, Calcit, CalcitAnyBox, CalcitArgLabel, CalcitDynTrait, CalcitEnumDef, CalcitEnumValue, CalcitErr, CalcitErrKind, CalcitFn,
-  CalcitFnArgs, CalcitFnCallShape, CalcitFnUsageMeta, CalcitImpl, CalcitProc, CalcitScope, CalcitStructDef, CalcitStructValue,
-  CalcitTypeAnnotation, MethodKind, gen_core_id,
+  CalcitFnArgs, CalcitFnCallShape, CalcitFnUsageMeta, CalcitImpl, CalcitLocal, CalcitProc, CalcitScope, CalcitStructDef,
+  CalcitStructValue, CalcitTypeAnnotation, MethodKind, ScopePair, empty_struct_values, gen_core_id, number_value_eq,
 };
-use crate::call_stack::{CallStackList, StackKind, using_stack};
+use crate::call_stack::{CallStackList, FrameArgs, FrameCode, FrameStr, StackKind, using_stack, with_frame};
 use crate::runner;
 use crate::typed_ir::{
   TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedMatchPattern, TypedProgram, TypedTypeValue,
@@ -24,19 +25,54 @@ use super::{native_typed_ir_err, native_typed_ir_err_at};
 
 enum EvalOutcome {
   Value(Calcit),
-  Recur(Vec<Calcit>),
+  /// Next iteration's evaluated arguments are stored in `self.recur_buf`.
+  Recur,
 }
 
-#[derive(Clone)]
 struct TypedClosure {
   ns: Arc<str>,
   name: Arc<str>,
   func: TypedFn,
+  trailing_option_count: usize,
   captured_scope: CalcitScope,
   owner: Weak<CalcitFn>,
 }
 
-/// Prototype direct evaluator for verified [`TypedProgram`] modules.
+#[derive(Clone, Copy)]
+struct IndexedTypedFn<'a> {
+  ns: &'a Arc<str>,
+  name: &'a Arc<str>,
+  func: &'a TypedFn,
+  trailing_option_count: usize,
+}
+
+#[inline]
+fn count_trailing_option_params(func: &TypedFn) -> usize {
+  if func.rest_param.is_some() {
+    0
+  } else {
+    func.params.iter().rev().take_while(|p| p.ty.is_option_type()).count()
+  }
+}
+
+#[inline]
+fn attach_stack_if_empty(result: Result<Calcit, CalcitErr>, call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  if using_stack() {
+    result.map_err(|err| {
+      if err.stack.is_empty() {
+        let mut stacked = err;
+        call_stack.clone_into(&mut stacked.stack);
+        stacked
+      } else {
+        err
+      }
+    })
+  } else {
+    result
+  }
+}
+
+/// Direct evaluator for verified [`TypedProgram`] modules.
 ///
 /// Covers the portable static-core expression subset directly without falling back
 /// to legacy `Calcit` AST evaluation, while interoperating cleanly with `calcit.core`
@@ -44,19 +80,63 @@ struct TypedClosure {
 /// host/opaque forms.
 pub struct TypedIrEvaluator<'a> {
   program: &'a TypedProgram,
-  /// Memoized top-level values (`Const`, `GlobalRef`, `StructDef`, `EnumDef`, `TraitDef`, `ImplDef`, `Function`).
-  globals: HashMap<(Arc<str>, Arc<str>), Calcit>,
+  /// Pre-indexed top-level functions for O(1) `CallDirect` dispatch without `Arc<str>` clones.
+  fn_table: HashMap<&'a str, HashMap<&'a str, IndexedTypedFn<'a>, FixedState>, FixedState>,
+  /// 1-entry MRU pointer cache (`(callee_ns_ptr, callee_def_ptr) -> IndexedTypedFn`) avoiding
+  /// string hashing on recursive and tight-loop `CallDirect` sites.
+  last_direct_fn: Option<((usize, usize), IndexedTypedFn<'a>)>,
+  /// Memoized top-level values (`Const`, `GlobalRef`, `StructDef`, `EnumDef`, `TraitDef`, `ImplDef`, `Function`, external `calcit.core`).
+  globals: HashMap<(Arc<str>, Arc<str>), Calcit, FixedState>,
   /// Closure registry keyed by `Calcit::Fn { id, .. }` so first-class `TypedFn` closures
-  /// called via `CallDynamic` execute directly in `TypedIrEvaluator`.
-  closures: HashMap<Arc<str>, TypedClosure>,
+  /// called via `CallDynamic` execute directly in `TypedIrEvaluator` without deep-cloning ASTs.
+  closures: HashMap<Arc<str>, Arc<TypedClosure>, FixedState>,
+  /// Contiguous lexical binding stack shared across all active function, `let`, and `match` frames.
+  scope_stack: Vec<ScopePair>,
+  /// Reusable scratch buffer holding evaluated `recur` arguments between `Recur` and the enclosing loop head.
+  recur_buf: Vec<Calcit>,
+  /// Memoized live runtime `StructDef` resolutions keyed by `Arc::as_ptr` address.
+  resolved_struct_defs: HashMap<usize, Arc<CalcitStructDef>, FixedState>,
+  /// Memoized live runtime `EnumDef` resolutions keyed by `Arc::as_ptr` address.
+  resolved_enum_defs: HashMap<usize, Arc<CalcitEnumDef>, FixedState>,
+  /// Cached `Arc<Calcit::Tag>` handles for enum variant construction.
+  variant_tags: HashMap<EdnTag, Arc<Calcit>, FixedState>,
 }
 
 impl<'a> TypedIrEvaluator<'a> {
   pub fn new(program: &'a TypedProgram) -> Self {
+    let mut fn_table: HashMap<&'a str, HashMap<&'a str, IndexedTypedFn<'a>, FixedState>, FixedState> =
+      HashMap::with_capacity_and_hasher(program.modules.len(), FixedState::default());
+    for (ns_key, module) in &program.modules {
+      let mut mod_fns: HashMap<&'a str, IndexedTypedFn<'a>, FixedState> = HashMap::with_hasher(FixedState::default());
+      for (def_key, def) in &module.defs {
+        if let TypedDefKind::Function(func) = &def.kind {
+          mod_fns.insert(
+            def_key.as_ref(),
+            IndexedTypedFn {
+              ns: ns_key,
+              name: def_key,
+              func,
+              trailing_option_count: count_trailing_option_params(func),
+            },
+          );
+        }
+      }
+      if !mod_fns.is_empty() {
+        fn_table.insert(ns_key.as_ref(), mod_fns);
+      }
+    }
+
     Self {
       program,
-      globals: HashMap::new(),
-      closures: HashMap::new(),
+      fn_table,
+      last_direct_fn: None,
+      globals: HashMap::with_hasher(FixedState::default()),
+      closures: HashMap::with_hasher(FixedState::default()),
+      scope_stack: Vec::with_capacity(64),
+      recur_buf: Vec::with_capacity(8),
+      resolved_struct_defs: HashMap::with_hasher(FixedState::default()),
+      resolved_enum_defs: HashMap::with_hasher(FixedState::default()),
+      variant_tags: HashMap::with_hasher(FixedState::default()),
     }
   }
 
@@ -68,6 +148,18 @@ impl<'a> TypedIrEvaluator<'a> {
     params: &[Calcit],
     call_stack: &CallStackList,
   ) -> Result<Calcit, CalcitErr> {
+    if let Some(&indexed) = self.fn_table.get(init_ns).and_then(|m| m.get(init_def)) {
+      return self.eval_typed_fn_with_meta(
+        indexed.ns,
+        indexed.name,
+        indexed.func,
+        indexed.trailing_option_count,
+        &[],
+        params,
+        call_stack,
+      );
+    }
+
     let Some(def) = self.program.modules.get(init_ns).and_then(|m| m.defs.get(init_def)) else {
       return Err(native_typed_ir_err(
         CalcitErrKind::Var,
@@ -80,7 +172,15 @@ impl<'a> TypedIrEvaluator<'a> {
       TypedDefKind::Function(func) => {
         let ns_arc = Arc::from(init_ns);
         let name_arc = Arc::from(init_def);
-        self.eval_typed_fn(&ns_arc, &name_arc, func, &CalcitScope::default(), params, call_stack)
+        self.eval_typed_fn_with_meta(
+          &ns_arc,
+          &name_arc,
+          func,
+          count_trailing_option_params(func),
+          &[],
+          params,
+          call_stack,
+        )
       }
       _ => Err(native_typed_ir_err(
         CalcitErrKind::Type,
@@ -98,23 +198,45 @@ impl<'a> TypedIrEvaluator<'a> {
     current_ns: &Arc<str>,
     call_stack: &CallStackList,
   ) -> Result<Calcit, CalcitErr> {
-    match self.eval_expr_step(expr, scope, current_ns, call_stack)? {
+    let saved_len = self.scope_stack.len();
+    if !scope.is_empty() {
+      self.scope_stack.extend_from_slice(scope.as_slice());
+    }
+    let res = self.eval_expr_in_frame(expr, saved_len, current_ns, call_stack);
+    self.scope_stack.truncate(saved_len);
+    res
+  }
+
+  #[inline]
+  fn eval_expr_in_frame(
+    &mut self,
+    expr: &TypedExpr,
+    frame_base: usize,
+    current_ns: &Arc<str>,
+    call_stack: &CallStackList,
+  ) -> Result<Calcit, CalcitErr> {
+    match self.eval_expr_step_in_frame(expr, frame_base, current_ns, call_stack)? {
       EvalOutcome::Value(v) => Ok(v),
-      EvalOutcome::Recur(_) => Err(native_typed_ir_err_at(
-        CalcitErrKind::Unexpected,
-        "unexpected `recur` escaping enclosing function or loop in Typed Core IR evaluator",
-        call_stack,
-        expr.location.as_deref().cloned(),
-      )),
+      EvalOutcome::Recur => {
+        self.recur_buf.clear();
+        Err(native_typed_ir_err_at(
+          CalcitErrKind::Unexpected,
+          "unexpected `recur` escaping enclosing function or loop in Typed Core IR evaluator",
+          call_stack,
+          expr.location.as_deref().cloned(),
+        ))
+      }
     }
   }
 
-  fn eval_typed_fn(
+  #[allow(clippy::too_many_arguments)]
+  fn eval_typed_fn_with_meta(
     &mut self,
     fn_ns: &Arc<str>,
     fn_name: &Arc<str>,
     func: &TypedFn,
-    captured_scope: &CalcitScope,
+    trailing_option_count: usize,
+    captured_pairs: &[ScopePair],
     initial_args: &[Calcit],
     call_stack: &CallStackList,
   ) -> Result<Calcit, CalcitErr> {
@@ -132,34 +254,98 @@ impl<'a> TypedIrEvaluator<'a> {
       }
     }
 
-    let frame_stack;
-    let eval_stack = if using_stack() {
-      frame_stack = call_stack.extend(fn_ns.clone(), fn_name.clone(), StackKind::Fn, &Calcit::Nil, initial_args);
-      &frame_stack
-    } else {
-      call_stack
-    };
+    with_frame(
+      call_stack,
+      FrameStr::Arc(fn_ns),
+      FrameStr::Arc(fn_name),
+      StackKind::Fn,
+      FrameCode::Nil,
+      FrameArgs::Slice(initial_args),
+      |eval_stack| {
+        runner::check_recursion_step(eval_stack)?;
+        let saved_len = self.scope_stack.len();
+        if !captured_pairs.is_empty() {
+          self.scope_stack.extend_from_slice(captured_pairs);
+        }
+        let params_start = self.scope_stack.len();
+        if let Err(err) = bind_fn_params_into(
+          fn_name,
+          func,
+          trailing_option_count,
+          initial_args,
+          &mut self.scope_stack,
+          eval_stack,
+        ) {
+          self.scope_stack.truncate(saved_len);
+          return Err(err);
+        }
+        let params_end = self.scope_stack.len();
+        let res = self.run_typed_fn_loop(
+          fn_ns,
+          fn_name,
+          func,
+          trailing_option_count,
+          saved_len,
+          params_start,
+          params_end,
+          eval_stack,
+        );
+        self.scope_stack.truncate(saved_len);
+        res
+      },
+    )
+  }
 
-    let mut current_args: Vec<Calcit> = initial_args.to_vec();
-    let mut fn_scope = CalcitScope::from_parent(captured_scope, func.params.len() + usize::from(func.rest_param.is_some()));
-    let checkpoint = fn_scope.frame_checkpoint();
+  #[allow(clippy::too_many_arguments)]
+  fn run_typed_fn_loop(
+    &mut self,
+    fn_ns: &Arc<str>,
+    fn_name: &Arc<str>,
+    func: &TypedFn,
+    trailing_option_count: usize,
+    frame_base: usize,
+    params_start: usize,
+    mut params_end: usize,
+    eval_stack: &CallStackList,
+  ) -> Result<Calcit, CalcitErr> {
+    let fixed_exact = func.rest_param.is_none() && trailing_option_count == 0;
+    let required_len = func.params.len();
+
+    if let [only_stmt] = func.body.as_slice() {
+      loop {
+        match self.eval_expr_step_in_frame(only_stmt, frame_base, fn_ns, eval_stack)? {
+          EvalOutcome::Value(v) => return Ok(v),
+          EvalOutcome::Recur => {
+            runner::check_shutdown(eval_stack)?;
+            if fixed_exact && self.recur_buf.len() == required_len && params_end == params_start + required_len {
+              self.scope_stack.truncate(params_end);
+              for (offset, val) in self.recur_buf.drain(..).enumerate() {
+                self.scope_stack[params_start + offset].value = val;
+              }
+            } else {
+              self.scope_stack.truncate(params_start);
+              let next_args = std::mem::take(&mut self.recur_buf);
+              bind_fn_params_into(fn_name, func, trailing_option_count, &next_args, &mut self.scope_stack, eval_stack)?;
+              params_end = self.scope_stack.len();
+            }
+          }
+        }
+      }
+    }
 
     loop {
-      runner::check_shutdown(eval_stack)?;
-      runner::check_stack_budget(eval_stack)?;
-      fn_scope.restore_frame(checkpoint);
-      bind_fn_params(fn_name, func, &current_args, &mut fn_scope, eval_stack)?;
-
       let mut last_value = Calcit::Unit;
-      let mut recur_args: Option<Vec<Calcit>> = None;
+      let mut did_recur = false;
+      let body_len = func.body.len();
       for (idx, stmt) in func.body.iter().enumerate() {
-        let is_last = idx + 1 == func.body.len();
-        match self.eval_expr_step(stmt, &fn_scope, fn_ns, eval_stack)? {
+        let is_last = idx + 1 == body_len;
+        match self.eval_expr_step_in_frame(stmt, frame_base, fn_ns, eval_stack)? {
           EvalOutcome::Value(v) => {
             last_value = v;
           }
-          EvalOutcome::Recur(next_args) => {
+          EvalOutcome::Recur => {
             if !is_last {
+              self.recur_buf.clear();
               return Err(native_typed_ir_err_at(
                 CalcitErrKind::Unexpected,
                 format!("non-tail `recur` in `{fn_ns}/{fn_name}`"),
@@ -167,47 +353,177 @@ impl<'a> TypedIrEvaluator<'a> {
                 stmt.location.as_deref().cloned(),
               ));
             }
-            recur_args = Some(next_args);
+            did_recur = true;
             break;
           }
         }
       }
 
-      if let Some(next_args) = recur_args {
-        current_args = next_args;
-      } else {
+      if !did_recur {
         return Ok(last_value);
+      }
+
+      runner::check_shutdown(eval_stack)?;
+      if fixed_exact && self.recur_buf.len() == required_len && params_end == params_start + required_len {
+        self.scope_stack.truncate(params_end);
+        for (offset, val) in self.recur_buf.drain(..).enumerate() {
+          self.scope_stack[params_start + offset].value = val;
+        }
+      } else {
+        self.scope_stack.truncate(params_start);
+        let next_args = std::mem::take(&mut self.recur_buf);
+        bind_fn_params_into(fn_name, func, trailing_option_count, &next_args, &mut self.scope_stack, eval_stack)?;
+        params_end = self.scope_stack.len();
       }
     }
   }
 
-  fn eval_expr_step(
+  #[inline(always)]
+  fn try_read_number_leaf(&self, expr: &TypedExpr, frame_base: usize) -> Option<f64> {
+    match &expr.kind {
+      TypedExprKind::Literal(TypedLiteral::Number(n)) => Some(*n),
+      TypedExprKind::Local { idx, .. } => {
+        for pair in self.scope_stack[frame_base..].iter().rev() {
+          if pair.key == *idx {
+            return match pair.value {
+              Calcit::Number(n) => Some(n),
+              _ => None,
+            };
+          }
+        }
+        None
+      }
+      _ => None,
+    }
+  }
+
+  #[inline(always)]
+  fn eval_operand_in_frame(
     &mut self,
     expr: &TypedExpr,
-    scope: &CalcitScope,
+    frame_base: usize,
+    current_ns: &Arc<str>,
+    call_stack: &CallStackList,
+  ) -> Result<Calcit, CalcitErr> {
+    match &expr.kind {
+      TypedExprKind::Literal(lit) => Ok(eval_literal(lit)),
+      TypedExprKind::Local { sym, idx } => {
+        for pair in self.scope_stack[frame_base..].iter().rev() {
+          if pair.key == *idx {
+            return Ok(pair.value.clone());
+          }
+        }
+        self.eval_local_fallback(frame_base, *idx, sym, expr, call_stack)
+      }
+      TypedExprKind::CallProc { proc, args } if args.len() == 2 && !runner::macro_capability::has_active_macro_context() => {
+        use CalcitProc::*;
+        if matches!(
+          proc,
+          NativeAdd | NativeMinus | NativeMultiply | NativeDivide | NativeLessThan | NativeGreaterThan
+        ) && let (Some(x), Some(y)) = (
+          self.try_read_number_leaf(&args[0], frame_base),
+          self.try_read_number_leaf(&args[1], frame_base),
+        ) {
+          return Ok(match proc {
+            NativeAdd => Calcit::Number(x + y),
+            NativeMinus => Calcit::Number(x - y),
+            NativeMultiply => Calcit::Number(x * y),
+            NativeDivide => Calcit::Number(x / y),
+            NativeLessThan => Calcit::Bool(x < y),
+            NativeGreaterThan => Calcit::Bool(x > y),
+            _ => unreachable!(),
+          });
+        }
+        self.eval_expr_in_frame(expr, frame_base, current_ns, call_stack)
+      }
+      TypedExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if args.len() == 2 && callee_ns.as_ref() == CORE_NS && matches!(callee_def.as_ref(), ">=" | "&>=" | "<=" | "&<=") => {
+        if let (Some(x), Some(y)) = (
+          self.try_read_number_leaf(&args[0], frame_base),
+          self.try_read_number_leaf(&args[1], frame_base),
+        ) {
+          return Ok(Calcit::Bool(if matches!(callee_def.as_ref(), ">=" | "&>=") {
+            x > y || number_value_eq(x, y)
+          } else {
+            x < y || number_value_eq(x, y)
+          }));
+        }
+        self.eval_expr_in_frame(expr, frame_base, current_ns, call_stack)
+      }
+      _ => self.eval_expr_in_frame(expr, frame_base, current_ns, call_stack),
+    }
+  }
+
+  #[cold]
+  fn eval_local_fallback(
+    &self,
+    frame_base: usize,
+    idx: u16,
+    sym: &str,
+    expr: &TypedExpr,
+    call_stack: &CallStackList,
+  ) -> Result<Calcit, CalcitErr> {
+    let slice = &self.scope_stack[frame_base..];
+    if !slice.is_empty()
+      && let Some(fallback_idx) = CalcitLocal::lookup_sym(sym)
+    {
+      for pair in slice.iter().rev() {
+        if pair.key == fallback_idx {
+          return Ok(pair.value.clone());
+        }
+      }
+    }
+    Err(native_typed_ir_err_at(
+      CalcitErrKind::Var,
+      format!("unbound local `{sym}` (idx {idx}) in Typed Core IR evaluator"),
+      call_stack,
+      expr.location.as_deref().cloned(),
+    ))
+  }
+
+  #[inline]
+  fn lookup_local_in_frame(&self, frame_base: usize, idx: u16, sym: &str) -> Option<Calcit> {
+    let slice = &self.scope_stack[frame_base..];
+    for pair in slice.iter().rev() {
+      if pair.key == idx {
+        return Some(pair.value.clone());
+      }
+    }
+    if !slice.is_empty()
+      && let Some(fallback_idx) = CalcitLocal::lookup_sym(sym)
+    {
+      for pair in slice.iter().rev() {
+        if pair.key == fallback_idx {
+          return Some(pair.value.clone());
+        }
+      }
+    }
+    None
+  }
+
+  fn eval_expr_step_in_frame(
+    &mut self,
+    expr: &TypedExpr,
+    frame_base: usize,
     current_ns: &Arc<str>,
     call_stack: &CallStackList,
   ) -> Result<EvalOutcome, CalcitErr> {
-    runner::check_shutdown(call_stack)?;
-    runner::check_stack_budget(call_stack)?;
     let loc = || expr.location.as_deref().cloned();
     match &expr.kind {
       TypedExprKind::Literal(lit) => Ok(EvalOutcome::Value(eval_literal(lit))),
 
-      TypedExprKind::Local { sym, idx } => {
-        if let Some(v) = scope.get(*idx) {
-          Ok(EvalOutcome::Value(v.to_owned()))
-        } else if let Some(v) = scope.get_by_name(sym.as_ref()) {
-          Ok(EvalOutcome::Value(v.to_owned()))
-        } else {
-          Err(native_typed_ir_err_at(
-            CalcitErrKind::Var,
-            format!("unbound local `{sym}` (idx {idx}) in Typed Core IR evaluator"),
-            call_stack,
-            loc(),
-          ))
-        }
-      }
+      TypedExprKind::Local { sym, idx } => match self.lookup_local_in_frame(frame_base, *idx, sym) {
+        Some(v) => Ok(EvalOutcome::Value(v)),
+        None => Err(native_typed_ir_err_at(
+          CalcitErrKind::Var,
+          format!("unbound local `{sym}` (idx {idx}) in Typed Core IR evaluator"),
+          call_stack,
+          loc(),
+        )),
+      },
 
       TypedExprKind::GlobalRef { ns, def, def_id } => {
         let v = self.resolve_global(ns, def, *def_id, call_stack)?;
@@ -215,23 +531,28 @@ impl<'a> TypedIrEvaluator<'a> {
       }
 
       TypedExprKind::Let { binding, init, body } => {
-        let init_val = self.eval_expr(init, scope, current_ns, call_stack)?;
-        let mut inner_scope = CalcitScope::from_parent(scope, 1);
-        inner_scope.insert_mut(binding.idx, init_val);
-        self.eval_body_sequence(body, &inner_scope, current_ns, call_stack)
+        let init_val = self.eval_operand_in_frame(init, frame_base, current_ns, call_stack)?;
+        let let_checkpoint = self.scope_stack.len();
+        self.scope_stack.push(ScopePair {
+          key: binding.idx,
+          value: init_val,
+        });
+        let res = self.eval_body_sequence_in_frame(body, frame_base, current_ns, call_stack);
+        self.scope_stack.truncate(let_checkpoint);
+        res
       }
 
-      TypedExprKind::Do(items) => self.eval_body_sequence(items, scope, current_ns, call_stack),
+      TypedExprKind::Do(items) => self.eval_body_sequence_in_frame(items, frame_base, current_ns, call_stack),
 
       TypedExprKind::If {
         cond,
         then_branch,
         else_branch,
       } => {
-        let cond_val = self.eval_expr(cond, scope, current_ns, call_stack)?;
+        let cond_val = self.eval_operand_in_frame(cond, frame_base, current_ns, call_stack)?;
         match cond_val {
-          Calcit::Bool(true) => self.eval_expr_step(then_branch, scope, current_ns, call_stack),
-          Calcit::Bool(false) | Calcit::Nil => self.eval_expr_step(else_branch, scope, current_ns, call_stack),
+          Calcit::Bool(true) => self.eval_expr_step_in_frame(then_branch, frame_base, current_ns, call_stack),
+          Calcit::Bool(false) | Calcit::Nil => self.eval_expr_step_in_frame(else_branch, frame_base, current_ns, call_stack),
           other => Err(native_typed_ir_err_at(
             CalcitErrKind::Type,
             format!("`if` condition expected Bool, got: {other}"),
@@ -242,11 +563,48 @@ impl<'a> TypedIrEvaluator<'a> {
       }
 
       TypedExprKind::Recur(args) => {
-        let mut evaluated = Vec::with_capacity(args.len());
-        for arg in args {
-          evaluated.push(self.eval_expr(arg, scope, current_ns, call_stack)?);
+        // Evaluate all arguments onto the Rust stack (or local Vec for >6 args) BEFORE touching
+        // `self.recur_buf` so nested `loop`/`recur` expressions inside `args` remain 100% reentrant.
+        match args.len() {
+          0 => {
+            self.recur_buf.clear();
+          }
+          1 => {
+            let a0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+            self.recur_buf.clear();
+            self.recur_buf.push(a0);
+          }
+          2 => {
+            let a0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+            let a1 = self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?;
+            self.recur_buf.clear();
+            self.recur_buf.extend([a0, a1]);
+          }
+          3 => {
+            let a0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+            let a1 = self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?;
+            let a2 = self.eval_operand_in_frame(&args[2], frame_base, current_ns, call_stack)?;
+            self.recur_buf.clear();
+            self.recur_buf.extend([a0, a1, a2]);
+          }
+          4 => {
+            let a0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+            let a1 = self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?;
+            let a2 = self.eval_operand_in_frame(&args[2], frame_base, current_ns, call_stack)?;
+            let a3 = self.eval_operand_in_frame(&args[3], frame_base, current_ns, call_stack)?;
+            self.recur_buf.clear();
+            self.recur_buf.extend([a0, a1, a2, a3]);
+          }
+          n => {
+            let mut evaluated = Vec::with_capacity(n);
+            for arg in args {
+              evaluated.push(self.eval_operand_in_frame(arg, frame_base, current_ns, call_stack)?);
+            }
+            self.recur_buf.clear();
+            self.recur_buf.extend(evaluated);
+          }
         }
-        Ok(EvalOutcome::Recur(evaluated))
+        Ok(EvalOutcome::Recur)
       }
 
       TypedExprKind::CallDirect {
@@ -269,19 +627,28 @@ impl<'a> TypedIrEvaluator<'a> {
             && body_fn.params.is_empty()
             && body_fn.rest_param.is_none()
           {
-            self.eval_body_sequence(&body_fn.body, scope, current_ns, call_stack)
+            self.eval_body_sequence_in_frame(&body_fn.body, frame_base, current_ns, call_stack)
           } else if let TypedExprKind::Lambda(body_fn) = &args[0].kind {
+            let captured = self.scope_stack[frame_base..].to_vec();
             self
-              .eval_typed_fn(current_ns, &Arc::from("<try>"), body_fn, scope, &[], call_stack)
+              .eval_typed_fn_with_meta(
+                current_ns,
+                &Arc::from("<try>"),
+                body_fn,
+                count_trailing_option_params(body_fn),
+                &captured,
+                &[],
+                call_stack,
+              )
               .map(EvalOutcome::Value)
           } else {
-            let thunk_val = self.eval_expr(&args[0], scope, current_ns, call_stack)?;
+            let thunk_val = self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?;
             self.invoke_value(&thunk_val, &[], call_stack).map(EvalOutcome::Value)
           };
           return match body_res {
             Ok(outcome) => Ok(outcome),
             Err(failure) => {
-              let handler_val = self.eval_expr(&args[1], scope, current_ns, call_stack)?;
+              let handler_val = self.eval_expr_in_frame(&args[1], frame_base, current_ns, call_stack)?;
               let err_data = Calcit::Str(failure.msg.into());
               let val = self.invoke_value(&handler_val, &[err_data], call_stack)?;
               Ok(EvalOutcome::Value(val))
@@ -289,68 +656,140 @@ impl<'a> TypedIrEvaluator<'a> {
           };
         }
 
-        let mut arg_vals = Vec::with_capacity(args.len());
-        for arg in args {
-          arg_vals.push(self.eval_expr(arg, scope, current_ns, call_stack)?);
-        }
-        let val = self.invoke_direct(callee_ns, callee_def, &arg_vals, call_stack)?;
+        let val = match args.len() {
+          0 => self.invoke_direct(callee_ns, callee_def, &[], call_stack)?,
+          1 => {
+            let a0 = [self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?];
+            self.invoke_direct(callee_ns, callee_def, &a0, call_stack)?
+          }
+          2 => {
+            let a01 = [
+              self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+              self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+            ];
+            self.invoke_direct(callee_ns, callee_def, &a01, call_stack)?
+          }
+          3 => {
+            let a012 = [
+              self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+              self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+              self.eval_operand_in_frame(&args[2], frame_base, current_ns, call_stack)?,
+            ];
+            self.invoke_direct(callee_ns, callee_def, &a012, call_stack)?
+          }
+          4 => {
+            let a0123 = [
+              self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+              self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+              self.eval_operand_in_frame(&args[2], frame_base, current_ns, call_stack)?,
+              self.eval_operand_in_frame(&args[3], frame_base, current_ns, call_stack)?,
+            ];
+            self.invoke_direct(callee_ns, callee_def, &a0123, call_stack)?
+          }
+          n => {
+            let mut arg_vals = Vec::with_capacity(n);
+            for arg in args {
+              arg_vals.push(self.eval_operand_in_frame(arg, frame_base, current_ns, call_stack)?);
+            }
+            self.invoke_direct(callee_ns, callee_def, &arg_vals, call_stack)?
+          }
+        };
         Ok(EvalOutcome::Value(val))
       }
 
       TypedExprKind::CallProc { proc, args } => {
-        let mut arg_vals = Vec::with_capacity(args.len());
-        for arg in args {
-          arg_vals.push(self.eval_expr(arg, scope, current_ns, call_stack)?);
-        }
-        let val = builtins::handle_proc(*proc, &arg_vals, call_stack)?;
+        let val = self.eval_call_proc_in_frame(*proc, args, frame_base, current_ns, call_stack)?;
         Ok(EvalOutcome::Value(val))
       }
 
       TypedExprKind::CallDynamic { callee, args } => {
         // Fast path: immediately-invoked Lambda (including lowered `loop`/`recur`).
         if let TypedExprKind::Lambda(func) = &callee.kind {
-          let mut arg_vals = Vec::with_capacity(args.len());
-          for arg in args {
-            arg_vals.push(self.eval_expr(arg, scope, current_ns, call_stack)?);
-          }
-          let val = self.eval_typed_fn(current_ns, &Arc::from("<lambda>"), func, scope, &arg_vals, call_stack)?;
+          let trailing_opt = if func.rest_param.is_none() && func.params.last().is_some_and(|p| p.ty.is_option_type()) {
+            count_trailing_option_params(func)
+          } else {
+            0
+          };
+          // Borrow-free frame setup: evaluate args in caller frame, then append caller's active
+          // frame slice directly inside `self.scope_stack` without allocating a temporary `CalcitScope`!
+          let lambda_name: Arc<str> = Arc::from("<lambda>");
+          let val = match args.len() {
+            0 => self.eval_inline_lambda(current_ns, &lambda_name, func, trailing_opt, frame_base, &[], call_stack)?,
+            1 => {
+              let a0 = [self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?];
+              self.eval_inline_lambda(current_ns, &lambda_name, func, trailing_opt, frame_base, &a0, call_stack)?
+            }
+            2 => {
+              let a01 = [
+                self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+                self.eval_expr_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+              ];
+              self.eval_inline_lambda(current_ns, &lambda_name, func, trailing_opt, frame_base, &a01, call_stack)?
+            }
+            3 => {
+              let a012 = [
+                self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+                self.eval_expr_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+                self.eval_expr_in_frame(&args[2], frame_base, current_ns, call_stack)?,
+              ];
+              self.eval_inline_lambda(current_ns, &lambda_name, func, trailing_opt, frame_base, &a012, call_stack)?
+            }
+            4 => {
+              let a0123 = [
+                self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+                self.eval_expr_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+                self.eval_expr_in_frame(&args[2], frame_base, current_ns, call_stack)?,
+                self.eval_expr_in_frame(&args[3], frame_base, current_ns, call_stack)?,
+              ];
+              self.eval_inline_lambda(current_ns, &lambda_name, func, trailing_opt, frame_base, &a0123, call_stack)?
+            }
+            n => {
+              let mut arg_vals = Vec::with_capacity(n);
+              for arg in args {
+                arg_vals.push(self.eval_expr_in_frame(arg, frame_base, current_ns, call_stack)?);
+              }
+              self.eval_inline_lambda(current_ns, &lambda_name, func, trailing_opt, frame_base, &arg_vals, call_stack)?
+            }
+          };
           return Ok(EvalOutcome::Value(val));
         }
 
-        let callee_val = self.eval_expr(callee, scope, current_ns, call_stack)?;
-        let mut arg_vals = Vec::with_capacity(args.len());
-        for arg in args {
-          arg_vals.push(self.eval_expr(arg, scope, current_ns, call_stack)?);
-        }
-        let val = self.invoke_value(&callee_val, &arg_vals, call_stack)?;
+        let callee_val = self.eval_expr_in_frame(callee, frame_base, current_ns, call_stack)?;
+        let val = match args.len() {
+          0 => self.invoke_value(&callee_val, &[], call_stack)?,
+          1 => {
+            let a0 = [self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?];
+            self.invoke_value(&callee_val, &a0, call_stack)?
+          }
+          2 => {
+            let a01 = [
+              self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+              self.eval_expr_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+            ];
+            self.invoke_value(&callee_val, &a01, call_stack)?
+          }
+          3 => {
+            let a012 = [
+              self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+              self.eval_expr_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+              self.eval_expr_in_frame(&args[2], frame_base, current_ns, call_stack)?,
+            ];
+            self.invoke_value(&callee_val, &a012, call_stack)?
+          }
+          n => {
+            let mut arg_vals = Vec::with_capacity(n);
+            for arg in args {
+              arg_vals.push(self.eval_expr_in_frame(arg, frame_base, current_ns, call_stack)?);
+            }
+            self.invoke_value(&callee_val, &arg_vals, call_stack)?
+          }
+        };
         Ok(EvalOutcome::Value(val))
       }
 
       TypedExprKind::CallMethod { receiver, method, args } => {
-        let mut method_args = Vec::with_capacity(args.len() + 1);
-        method_args.push(self.eval_expr(receiver, scope, current_ns, call_stack)?);
-        for arg in args {
-          method_args.push(self.eval_expr(arg, scope, current_ns, call_stack)?);
-        }
         let warn_dynamic = receiver.ty.contains_dynamic();
-        let invoke_res = if using_stack() {
-          let next_stack = call_stack.extend(current_ns.clone(), method.clone(), StackKind::Method, &Calcit::Nil, &method_args);
-          builtins::meta::invoke_method_with_warning(method.as_ref(), &method_args, &next_stack, warn_dynamic)
-        } else {
-          builtins::meta::invoke_method_with_warning(method.as_ref(), &method_args, call_stack, warn_dynamic)
-        };
-        let val = match invoke_res {
-          Ok(v) => v,
-          Err(err)
-            if args.is_empty()
-              && matches!(method_args[0], Calcit::Map(_) | Calcit::Struct(_))
-              && err.kind == CalcitErrKind::Type
-              && err.msg.starts_with("unknown method ") =>
-          {
-            eval_tag_accessor(&EdnTag::new(method.as_ref()), &method_args, call_stack)?
-          }
-          Err(err) => return Err(err),
-        };
+        let val = self.eval_call_method_in_frame(receiver, method, args, warn_dynamic, frame_base, current_ns, call_stack)?;
         Ok(EvalOutcome::Value(val))
       }
 
@@ -363,53 +802,22 @@ impl<'a> TypedIrEvaluator<'a> {
       } => {
         let trait_val = match trait_def {
           Some(td) => Calcit::Trait(td.clone()),
-          None => self.eval_expr(trait_ref, scope, current_ns, call_stack)?,
+          None => self.eval_expr_in_frame(trait_ref, frame_base, current_ns, call_stack)?,
         };
         let mut call_args = Vec::with_capacity(args.len() + 3);
         call_args.push(trait_val);
         call_args.push(Calcit::Tag(method.clone()));
-        call_args.push(self.eval_expr(receiver, scope, current_ns, call_stack)?);
+        call_args.push(self.eval_expr_in_frame(receiver, frame_base, current_ns, call_stack)?);
         for arg in args {
-          call_args.push(self.eval_expr(arg, scope, current_ns, call_stack)?);
+          call_args.push(self.eval_expr_in_frame(arg, frame_base, current_ns, call_stack)?);
         }
         let val = builtins::meta::trait_call(&call_args, call_stack)?;
         Ok(EvalOutcome::Value(val))
       }
 
       TypedExprKind::StructConstruct { struct_def, fields } => {
-        let mut evaluated_fields: Vec<(EdnTag, Calcit)> = Vec::with_capacity(fields.len());
-        for (tag, field_expr) in fields {
-          let val = self.eval_expr(field_expr, scope, current_ns, call_stack)?;
-          evaluated_fields.push((tag.clone(), val));
-        }
-
-        if let Some(def) = struct_def {
-          let resolved_def = resolve_runtime_struct_def(def, call_stack);
-          let mut ordered = Vec::with_capacity(resolved_def.fields.len());
-          for declared_field in resolved_def.fields.iter() {
-            if let Some((_, val)) = evaluated_fields.iter().find(|(tag, _)| tag == declared_field) {
-              ordered.push(val.clone());
-            } else {
-              return Err(native_typed_ir_err_at(
-                CalcitErrKind::Type,
-                format!("struct `{}` construction missing field `:{declared_field}`", resolved_def.name),
-                call_stack,
-                loc(),
-              ));
-            }
-          }
-          Ok(EvalOutcome::Value(Calcit::Struct(CalcitStructValue::from_values(
-            resolved_def,
-            ordered,
-          ))))
-        } else {
-          // Sort anonymous struct fields alphabetically to match `builtins::structs::call_loose_struct`.
-          evaluated_fields.sort_by(|a, b| a.0.ref_str().cmp(b.0.ref_str()));
-          let (tags, vals): (Vec<EdnTag>, Vec<Calcit>) = evaluated_fields.into_iter().unzip();
-          Ok(EvalOutcome::Value(Calcit::Struct(CalcitStructValue::from_anonymous_pairs(
-            tags, vals,
-          ))))
-        }
+        let val = self.eval_struct_construct_in_frame(struct_def.as_ref(), fields, loc, frame_base, current_ns, call_stack)?;
+        Ok(EvalOutcome::Value(val))
       }
 
       TypedExprKind::StructFieldGet {
@@ -417,7 +825,7 @@ impl<'a> TypedIrEvaluator<'a> {
         field,
         field_index,
       } => {
-        let target_val = self.eval_expr(target, scope, current_ns, call_stack)?;
+        let target_val = self.eval_expr_in_frame(target, frame_base, current_ns, call_stack)?;
         let Calcit::Struct(struct_val) = target_val else {
           return Err(native_typed_ir_err_at(
             CalcitErrKind::Type,
@@ -444,7 +852,7 @@ impl<'a> TypedIrEvaluator<'a> {
       }
 
       TypedExprKind::StructFieldUpdate { target, updates } => {
-        let target_val = self.eval_expr(target, scope, current_ns, call_stack)?;
+        let target_val = self.eval_expr_in_frame(target, frame_base, current_ns, call_stack)?;
         let Calcit::Struct(struct_val) = target_val else {
           return Err(native_typed_ir_err_at(
             CalcitErrKind::Type,
@@ -455,7 +863,7 @@ impl<'a> TypedIrEvaluator<'a> {
         };
         let mut new_values = struct_val.values.to_vec();
         for upd in updates {
-          let new_val = self.eval_expr(&upd.value, scope, current_ns, call_stack)?;
+          let new_val = self.eval_expr_in_frame(&upd.value, frame_base, current_ns, call_stack)?;
           let idx = if let Some(idx) = upd.field_index
             && struct_val.struct_ref.fields.get(idx) == Some(&upd.field)
           {
@@ -487,40 +895,72 @@ impl<'a> TypedIrEvaluator<'a> {
         payloads,
         ..
       } => {
-        let mut evaluated_payloads = Vec::with_capacity(payloads.len());
-        for payload in payloads {
-          evaluated_payloads.push(self.eval_expr(payload, scope, current_ns, call_stack)?);
-        }
+        // Allocate a fresh `Arc<[Calcit]>` per construction (matching `builtins::meta::new_named_enum_value`)
+        // so `identical?` distinguishes separate constructions of 0-payload variants such as `None`,
+        // while avoiding intermediate `Vec<Calcit>` allocations for 0..=4 payloads.
+        let extra: Arc<[Calcit]> = match payloads.len() {
+          0 => Arc::from([]),
+          1 => Arc::from([self.eval_expr_in_frame(&payloads[0], frame_base, current_ns, call_stack)?]),
+          2 => Arc::from([
+            self.eval_expr_in_frame(&payloads[0], frame_base, current_ns, call_stack)?,
+            self.eval_expr_in_frame(&payloads[1], frame_base, current_ns, call_stack)?,
+          ]),
+          3 => Arc::from([
+            self.eval_expr_in_frame(&payloads[0], frame_base, current_ns, call_stack)?,
+            self.eval_expr_in_frame(&payloads[1], frame_base, current_ns, call_stack)?,
+            self.eval_expr_in_frame(&payloads[2], frame_base, current_ns, call_stack)?,
+          ]),
+          4 => Arc::from([
+            self.eval_expr_in_frame(&payloads[0], frame_base, current_ns, call_stack)?,
+            self.eval_expr_in_frame(&payloads[1], frame_base, current_ns, call_stack)?,
+            self.eval_expr_in_frame(&payloads[2], frame_base, current_ns, call_stack)?,
+            self.eval_expr_in_frame(&payloads[3], frame_base, current_ns, call_stack)?,
+          ]),
+          n => {
+            let mut evaluated_payloads = Vec::with_capacity(n);
+            for payload in payloads {
+              evaluated_payloads.push(self.eval_expr_in_frame(payload, frame_base, current_ns, call_stack)?);
+            }
+            evaluated_payloads.into()
+          }
+        };
         let resolved_enum = enum_def
           .as_ref()
           .filter(|e| !is_anonymous_enum_def(e))
-          .map(|e| resolve_runtime_enum_def(e, call_stack));
-        // Allocate a fresh `Arc<[Calcit]>` per construction (matching `builtins::meta::new_named_enum_value`)
-        // so `identical?` distinguishes separate constructions of 0-payload variants such as `None`.
+          .map(|e| self.resolve_enum_def_cached(e, call_stack));
+        let tag = self.cached_variant_tag(variant);
         Ok(EvalOutcome::Value(Calcit::Enum(CalcitEnumValue {
-          tag: Arc::new(Calcit::Tag(variant.clone())),
-          extra: evaluated_payloads.into(),
+          tag,
+          extra,
           sum_type: resolved_enum,
         })))
       }
 
       TypedExprKind::Match { scrutinee, arms, .. } => {
-        let scrutinee_val = self.eval_expr(scrutinee, scope, current_ns, call_stack)?;
+        let scrutinee_val = self.eval_expr_in_frame(scrutinee, frame_base, current_ns, call_stack)?;
         for arm in arms {
           match &arm.pattern {
             TypedMatchPattern::Wildcard => {
-              return self.eval_expr_step(&arm.body, scope, current_ns, call_stack);
+              return self.eval_expr_step_in_frame(&arm.body, frame_base, current_ns, call_stack);
             }
             TypedMatchPattern::Variant { tag, bindings, .. } => {
               if let Calcit::Enum(enum_val) = &scrutinee_val
                 && matches!(enum_val.tag.as_ref(), Calcit::Tag(t) if t == tag)
                 && enum_val.extra.len() == bindings.len()
               {
-                let mut arm_scope = CalcitScope::from_parent(scope, bindings.len());
-                for (binding, payload) in bindings.iter().zip(enum_val.extra.iter()) {
-                  arm_scope.insert_mut(binding.idx, payload.clone());
+                if bindings.is_empty() {
+                  return self.eval_expr_step_in_frame(&arm.body, frame_base, current_ns, call_stack);
                 }
-                return self.eval_expr_step(&arm.body, &arm_scope, current_ns, call_stack);
+                let match_checkpoint = self.scope_stack.len();
+                for (binding, payload) in bindings.iter().zip(enum_val.extra.iter()) {
+                  self.scope_stack.push(ScopePair {
+                    key: binding.idx,
+                    value: payload.clone(),
+                  });
+                }
+                let res = self.eval_expr_step_in_frame(&arm.body, frame_base, current_ns, call_stack);
+                self.scope_stack.truncate(match_checkpoint);
+                return res;
               }
             }
           }
@@ -536,13 +976,13 @@ impl<'a> TypedIrEvaluator<'a> {
       TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::TupleLiteral { elements } => {
         let mut vals = Vec::with_capacity(elements.len());
         for elem in elements {
-          vals.push(self.eval_expr(elem, scope, current_ns, call_stack)?);
+          vals.push(self.eval_expr_in_frame(elem, frame_base, current_ns, call_stack)?);
         }
         Ok(EvalOutcome::Value(Calcit::from(vals)))
       }
 
       TypedExprKind::TupleNth { tuple, index } => {
-        let tuple_val = self.eval_expr(tuple, scope, current_ns, call_stack)?;
+        let tuple_val = self.eval_expr_in_frame(tuple, frame_base, current_ns, call_stack)?;
         let Calcit::List(xs) = tuple_val else {
           return Err(native_typed_ir_err_at(
             CalcitErrKind::Type,
@@ -565,8 +1005,8 @@ impl<'a> TypedIrEvaluator<'a> {
       TypedExprKind::MapLiteral { entries, .. } => {
         let mut map = rpds::HashTrieMapSync::new_sync();
         for (k_expr, v_expr) in entries {
-          let k = self.eval_expr(k_expr, scope, current_ns, call_stack)?;
-          let v = self.eval_expr(v_expr, scope, current_ns, call_stack)?;
+          let k = self.eval_expr_in_frame(k_expr, frame_base, current_ns, call_stack)?;
+          let v = self.eval_expr_in_frame(v_expr, frame_base, current_ns, call_stack)?;
           map.insert_mut(k, v);
         }
         Ok(EvalOutcome::Value(Calcit::Map(map)))
@@ -575,21 +1015,21 @@ impl<'a> TypedIrEvaluator<'a> {
       TypedExprKind::SetLiteral { elements, .. } => {
         let mut set = rpds::HashTrieSetSync::new_sync();
         for elem in elements {
-          let v = self.eval_expr(elem, scope, current_ns, call_stack)?;
+          let v = self.eval_expr_in_frame(elem, frame_base, current_ns, call_stack)?;
           set.insert_mut(v);
         }
         Ok(EvalOutcome::Value(Calcit::Set(set)))
       }
 
       TypedExprKind::TypeValue(tv) => Ok(EvalOutcome::Value(match tv {
-        TypedTypeValue::StructDef(s) => Calcit::StructDef(resolve_runtime_struct_def(s, call_stack)),
-        TypedTypeValue::EnumDef(e) => Calcit::EnumDef(resolve_runtime_enum_def(e, call_stack)),
+        TypedTypeValue::StructDef(s) => Calcit::StructDef(self.resolve_struct_def_cached(s, call_stack)),
+        TypedTypeValue::EnumDef(e) => Calcit::EnumDef(self.resolve_enum_def_cached(e, call_stack)),
         TypedTypeValue::Trait(t) => Calcit::Trait(t.clone()),
         TypedTypeValue::Impl(i) => Calcit::Impl(i.clone()),
       })),
 
       TypedExprKind::DynBox { value, trait_def } => {
-        let val = self.eval_expr(value, scope, current_ns, call_stack)?;
+        let val = self.eval_expr_in_frame(value, frame_base, current_ns, call_stack)?;
         if matches!(val, Calcit::DynTrait(_)) {
           return Err(CalcitErr::use_msg_stack_location_with_code(
             CalcitErrKind::Type,
@@ -612,7 +1052,7 @@ impl<'a> TypedIrEvaluator<'a> {
         type_key,
         type_hash,
       } => {
-        let val = self.eval_expr(value, scope, current_ns, call_stack)?;
+        let val = self.eval_expr_in_frame(value, frame_base, current_ns, call_stack)?;
         Ok(EvalOutcome::Value(Calcit::AnyBox(Arc::new(CalcitAnyBox {
           type_key: type_key.clone(),
           type_hash: *type_hash,
@@ -626,7 +1066,7 @@ impl<'a> TypedIrEvaluator<'a> {
         type_hash,
         ..
       } => {
-        let input = self.eval_expr(boxed, scope, current_ns, call_stack)?;
+        let input = self.eval_expr_in_frame(boxed, frame_base, current_ns, call_stack)?;
         let Calcit::AnyBox(any_box) = input else {
           return Err(CalcitErr::use_msg_stack_location_with_code(
             CalcitErrKind::Type,
@@ -640,9 +1080,9 @@ impl<'a> TypedIrEvaluator<'a> {
           ));
         };
         let out = if any_box.type_hash == *type_hash && any_box.type_key == *type_key {
-          builtins::core_enum_value("Option", "some", vec![any_box.value.clone()])?
+          builtins::option_value::some(any_box.value.clone())?
         } else {
-          builtins::core_enum_value("Option", "none", vec![])?
+          builtins::option_value::none()?
         };
         Ok(EvalOutcome::Value(out))
       }
@@ -651,13 +1091,14 @@ impl<'a> TypedIrEvaluator<'a> {
         if let Some(proc) = unwrap_proc_eta_lambda(func) {
           return Ok(EvalOutcome::Value(Calcit::Proc(proc)));
         }
-        let closure_val = self.make_closure(current_ns, &Arc::from("<lambda>"), func, scope);
+        let captured = CalcitScope::from_slice(&self.scope_stack[frame_base..]);
+        let closure_val = self.make_closure(current_ns, &Arc::from("<lambda>"), func, &captured);
         Ok(EvalOutcome::Value(closure_val))
       }
 
       TypedExprKind::ResetRef { target, value } => {
-        let target_val = self.eval_expr(target, scope, current_ns, call_stack)?;
-        let new_val = self.eval_expr(value, scope, current_ns, call_stack)?;
+        let target_val = self.eval_expr_in_frame(target, frame_base, current_ns, call_stack)?;
+        let new_val = self.eval_expr_in_frame(value, frame_base, current_ns, call_stack)?;
         match target_val {
           Calcit::Ref(_path, locked_cell) => {
             builtins::modify_ref(locked_cell, new_val.clone());
@@ -688,20 +1129,547 @@ impl<'a> TypedIrEvaluator<'a> {
     }
   }
 
-  fn eval_body_sequence(
+  /// Evaluate an immediately-invoked `Lambda` (such as lowered `loop`/`recur`) by sharing the
+  /// caller's active `scope_stack[caller_frame_base..]` without cloning into a `CalcitScope`.
+  #[allow(clippy::too_many_arguments)]
+  fn eval_inline_lambda(
+    &mut self,
+    fn_ns: &Arc<str>,
+    fn_name: &Arc<str>,
+    func: &TypedFn,
+    trailing_option_count: usize,
+    caller_frame_base: usize,
+    initial_args: &[Calcit],
+    call_stack: &CallStackList,
+  ) -> Result<Calcit, CalcitErr> {
+    // Notice: an inline `Lambda` inherits the caller's lexical bindings `scope_stack[caller_frame_base..saved_len]`,
+    // so setting `frame_base = caller_frame_base` and `params_start = self.scope_stack.len()` avoids copying
+    // the caller's scope at all while keeping shadowing & `recur` truncation at `params_start` exact!
+    with_frame(
+      call_stack,
+      FrameStr::Arc(fn_ns),
+      FrameStr::Arc(fn_name),
+      StackKind::Fn,
+      FrameCode::Nil,
+      FrameArgs::Slice(initial_args),
+      |eval_stack| {
+        runner::check_recursion_step(eval_stack)?;
+        let saved_len = self.scope_stack.len();
+        let params_start = saved_len;
+        if let Err(err) = bind_fn_params_into(
+          fn_name,
+          func,
+          trailing_option_count,
+          initial_args,
+          &mut self.scope_stack,
+          eval_stack,
+        ) {
+          self.scope_stack.truncate(saved_len);
+          return Err(err);
+        }
+        let params_end = self.scope_stack.len();
+        let res = self.run_typed_fn_loop(
+          fn_ns,
+          fn_name,
+          func,
+          trailing_option_count,
+          caller_frame_base,
+          params_start,
+          params_end,
+          eval_stack,
+        );
+        self.scope_stack.truncate(saved_len);
+        res
+      },
+    )
+  }
+
+  fn eval_call_proc_in_frame(
+    &mut self,
+    proc: CalcitProc,
+    args: &[TypedExpr],
+    frame_base: usize,
+    current_ns: &Arc<str>,
+    call_stack: &CallStackList,
+  ) -> Result<Calcit, CalcitErr> {
+    use CalcitProc::*;
+    let no_macro = !runner::macro_capability::has_active_macro_context();
+
+    if no_macro {
+      match (proc, args.len()) {
+        (Not, 1) => {
+          let a0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+          if let Calcit::Bool(b) = a0 {
+            return Ok(Calcit::Bool(!b));
+          }
+          return builtins::handle_proc(proc, &[a0], call_stack);
+        }
+        (NilQuestion, 1) => {
+          let a0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+          return Ok(Calcit::Bool(matches!(a0, Calcit::Nil)));
+        }
+        (NumberQuestion, 1) => {
+          let a0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+          return Ok(Calcit::Bool(matches!(a0, Calcit::Number(_))));
+        }
+        (
+          NativeAdd | NativeMinus | NativeMultiply | NativeDivide | NativeNumberRem | NativeLessThan | NativeGreaterThan | NativeEquals,
+          2,
+        ) => {
+          let a0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+          let a1 = self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?;
+          if matches!(proc, NativeEquals) {
+            return Ok(Calcit::Bool(a0 == a1));
+          }
+          if let (Calcit::Number(x), Calcit::Number(y)) = (&a0, &a1) {
+            return match proc {
+              NativeAdd => Ok(Calcit::Number(x + y)),
+              NativeMinus => Ok(Calcit::Number(x - y)),
+              NativeMultiply => Ok(Calcit::Number(x * y)),
+              NativeDivide => Ok(Calcit::Number(x / y)),
+              NativeNumberRem => attach_stack_if_empty(builtins::rem_numbers(*x, *y), call_stack),
+              NativeLessThan => Ok(Calcit::Bool(x < y)),
+              NativeGreaterThan => Ok(Calcit::Bool(x > y)),
+              _ => unreachable!(),
+            };
+          }
+          return builtins::handle_proc(proc, &[a0, a1], call_stack);
+        }
+        (Foldl | NativeListFoldl, 3) => {
+          let coll = self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+          let init = self.eval_expr_in_frame(&args[1], frame_base, current_ns, call_stack)?;
+          let f = self.eval_expr_in_frame(&args[2], frame_base, current_ns, call_stack)?;
+          if matches!(f, Calcit::Fn { .. } | Calcit::Proc(_)) {
+            match &coll {
+              Calcit::List(xs) => {
+                let mut acc = init;
+                for x in xs.iter() {
+                  let step = [acc, x.clone()];
+                  acc = self.invoke_value(&f, &step, call_stack)?;
+                }
+                return Ok(acc);
+              }
+              Calcit::Set(xs) => {
+                let mut acc = init;
+                for x in xs {
+                  let step = [acc, x.clone()];
+                  acc = self.invoke_value(&f, &step, call_stack)?;
+                }
+                return Ok(acc);
+              }
+              Calcit::Map(xs) => {
+                let mut acc = init;
+                for (k, v) in xs {
+                  let step = [acc, Calcit::from(vec![k.clone(), v.clone()])];
+                  acc = self.invoke_value(&f, &step, call_stack)?;
+                }
+                return Ok(acc);
+              }
+              _ => {}
+            }
+          }
+          return builtins::handle_proc(proc, &[coll, init, f], call_stack);
+        }
+        (NativeMapFoldKv, 3) => {
+          let coll = self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+          let init = self.eval_expr_in_frame(&args[1], frame_base, current_ns, call_stack)?;
+          let f = self.eval_expr_in_frame(&args[2], frame_base, current_ns, call_stack)?;
+          if let Calcit::Map(entries) = &coll
+            && matches!(f, Calcit::Fn { .. } | Calcit::Proc(_))
+          {
+            let mut acc = init;
+            for (k, v) in entries {
+              let step = [acc, k.clone(), v.clone()];
+              acc = self.invoke_value(&f, &step, call_stack)?;
+            }
+            return Ok(acc);
+          }
+          return builtins::handle_proc(proc, &[coll, init, f], call_stack);
+        }
+        _ => {}
+      }
+    }
+
+    match args.len() {
+      0 => builtins::handle_proc(proc, &[], call_stack),
+      1 => {
+        let a0 = [self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?];
+        builtins::handle_proc(proc, &a0, call_stack)
+      }
+      2 => {
+        let a01 = [
+          self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+          self.eval_expr_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+        ];
+        builtins::handle_proc(proc, &a01, call_stack)
+      }
+      3 => {
+        let a012 = [
+          self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+          self.eval_expr_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+          self.eval_expr_in_frame(&args[2], frame_base, current_ns, call_stack)?,
+        ];
+        builtins::handle_proc(proc, &a012, call_stack)
+      }
+      4 => {
+        let a0123 = [
+          self.eval_expr_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+          self.eval_expr_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+          self.eval_expr_in_frame(&args[2], frame_base, current_ns, call_stack)?,
+          self.eval_expr_in_frame(&args[3], frame_base, current_ns, call_stack)?,
+        ];
+        builtins::handle_proc(proc, &a0123, call_stack)
+      }
+      n => {
+        let mut arg_vals = Vec::with_capacity(n);
+        for arg in args {
+          arg_vals.push(self.eval_expr_in_frame(arg, frame_base, current_ns, call_stack)?);
+        }
+        builtins::handle_proc(proc, &arg_vals, call_stack)
+      }
+    }
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn eval_call_method_in_frame(
+    &mut self,
+    receiver: &TypedExpr,
+    method: &Arc<str>,
+    args: &[TypedExpr],
+    warn_dynamic: bool,
+    frame_base: usize,
+    current_ns: &Arc<str>,
+    call_stack: &CallStackList,
+  ) -> Result<Calcit, CalcitErr> {
+    let recv_val = self.eval_operand_in_frame(receiver, frame_base, current_ns, call_stack)?;
+    let trace_dyn = warn_dynamic && builtins::meta::trace_dyn_method_enabled();
+    let method_name = method.as_ref();
+
+    match args.len() {
+      0 => {
+        if !trace_dyn && let Some(res) = try_fast_method_0(&recv_val, method_name, call_stack) {
+          return res;
+        }
+        let method_args = [recv_val];
+        self.dispatch_fallback_method(current_ns, method, &method_args, warn_dynamic, true, call_stack)
+      }
+      1 => {
+        let arg0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+        if !trace_dyn {
+          match (&recv_val, method_name, &arg0) {
+            (Calcit::Number(a), "rem", Calcit::Number(b)) => {
+              return attach_stack_if_empty(builtins::rem_numbers(*a, *b), call_stack);
+            }
+            (Calcit::Map(m), "get", k) => {
+              return builtins::option_value::from_lookup(m.get(k).cloned());
+            }
+            (Calcit::Map(m), "contains?" | "contains-key?", k) => {
+              return Ok(Calcit::Bool(m.contains_key(k)));
+            }
+            (Calcit::List(xs), "append", v) => {
+              return Ok(Calcit::List(Arc::new(xs.push_right(v.clone()))));
+            }
+            (Calcit::List(xs), "prepend", v) => {
+              return Ok(Calcit::List(Arc::new(xs.push_left(v.clone()))));
+            }
+            (Calcit::List(xs), "get" | "nth", Calcit::Number(n)) if !n.is_finite() || n.fract() == 0.0 => {
+              if n.is_finite() && *n >= 0.0 && (*n as usize) < xs.len() {
+                return builtins::option_value::some(xs[*n as usize].clone());
+              } else {
+                return builtins::option_value::none();
+              }
+            }
+            (Calcit::List(xs), "map", f) if matches!(f, Calcit::Fn { .. } | Calcit::Proc(_)) => {
+              let xs_cloned = Arc::clone(xs);
+              let f_cloned = f.clone();
+              let frame_args = [recv_val, arg0];
+              return with_frame(
+                call_stack,
+                FrameStr::Arc(current_ns),
+                FrameStr::Arc(method),
+                StackKind::Method,
+                FrameCode::Nil,
+                FrameArgs::Slice(&frame_args),
+                |next_stack| {
+                  let mut out = Vec::with_capacity(xs_cloned.len());
+                  for item in xs_cloned.iter() {
+                    out.push(self.invoke_value(&f_cloned, std::slice::from_ref(item), next_stack)?);
+                  }
+                  Ok(Calcit::from(out))
+                },
+              );
+            }
+            (Calcit::List(xs), "filter", f) if matches!(f, Calcit::Fn { .. } | Calcit::Proc(_)) => {
+              let xs_cloned = Arc::clone(xs);
+              let f_cloned = f.clone();
+              let frame_args = [recv_val, arg0];
+              return with_frame(
+                call_stack,
+                FrameStr::Arc(current_ns),
+                FrameStr::Arc(method),
+                StackKind::Method,
+                FrameCode::Nil,
+                FrameArgs::Slice(&frame_args),
+                |next_stack| {
+                  let mut out = Vec::new();
+                  for item in xs_cloned.iter() {
+                    match self.invoke_value(&f_cloned, std::slice::from_ref(item), next_stack)? {
+                      Calcit::Bool(true) => out.push(item.clone()),
+                      Calcit::Bool(false) => {}
+                      other => {
+                        return Err(CalcitErr::use_msg_stack_location_with_code(
+                          CalcitErrKind::Type,
+                          format!(
+                            "if condition expects a Bool, got {} ({}); use `non-nil?`, `empty?`, `blank?`, or explicit comparison",
+                            builtins::meta::type_of(std::slice::from_ref(&other))?.lisp_str(),
+                            other
+                          ),
+                          "E_NON_BOOL_CONDITION",
+                          next_stack,
+                          None,
+                        ));
+                      }
+                    }
+                  }
+                  Ok(Calcit::from(out))
+                },
+              );
+            }
+            (Calcit::Enum(enum_val), "unwrap-or", _) if is_standard_core_option(enum_val, "unwrap-or") => match enum_val.tag.as_ref() {
+              Calcit::Tag(t) if t.ref_str() == "some" && enum_val.extra.len() == 1 => {
+                return Ok(enum_val.extra[0].clone());
+              }
+              Calcit::Tag(t) if t.ref_str() == "none" && enum_val.extra.is_empty() => {
+                return Ok(arg0);
+              }
+              _ => {}
+            },
+            _ => {}
+          }
+        }
+        let method_args = [recv_val, arg0];
+        self.dispatch_fallback_method(current_ns, method, &method_args, warn_dynamic, false, call_stack)
+      }
+      2 => {
+        let arg0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+        let arg1 = self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?;
+        if !trace_dyn {
+          match (&recv_val, method_name) {
+            (Calcit::Map(m), "assoc") => {
+              let mut next = m.clone();
+              next.insert_mut(arg0, arg1);
+              return Ok(Calcit::Map(next));
+            }
+            (Calcit::List(xs), "fold" | "foldl") if matches!(arg1, Calcit::Fn { .. } | Calcit::Proc(_)) => {
+              let xs_cloned = Arc::clone(xs);
+              let f_cloned = arg1.clone();
+              let init_cloned = arg0.clone();
+              let frame_args = [recv_val, arg0, arg1];
+              return with_frame(
+                call_stack,
+                FrameStr::Arc(current_ns),
+                FrameStr::Arc(method),
+                StackKind::Method,
+                FrameCode::Nil,
+                FrameArgs::Slice(&frame_args),
+                |next_stack| {
+                  let mut acc = init_cloned;
+                  for item in xs_cloned.iter() {
+                    let step = [acc, item.clone()];
+                    acc = self.invoke_value(&f_cloned, &step, next_stack)?;
+                  }
+                  Ok(acc)
+                },
+              );
+            }
+            _ => {}
+          }
+        }
+        let method_args = [recv_val, arg0, arg1];
+        self.dispatch_fallback_method(current_ns, method, &method_args, warn_dynamic, false, call_stack)
+      }
+      n => {
+        let mut method_args = Vec::with_capacity(n + 1);
+        method_args.push(recv_val);
+        for arg in args {
+          method_args.push(self.eval_expr_in_frame(arg, frame_base, current_ns, call_stack)?);
+        }
+        self.dispatch_fallback_method(current_ns, method, &method_args, warn_dynamic, false, call_stack)
+      }
+    }
+  }
+
+  fn dispatch_fallback_method(
+    &self,
+    current_ns: &Arc<str>,
+    method: &Arc<str>,
+    method_args: &[Calcit],
+    warn_dynamic: bool,
+    allow_tag_accessor: bool,
+    call_stack: &CallStackList,
+  ) -> Result<Calcit, CalcitErr> {
+    let invoke_res = with_frame(
+      call_stack,
+      FrameStr::Arc(current_ns),
+      FrameStr::Arc(method),
+      StackKind::Method,
+      FrameCode::Nil,
+      FrameArgs::Slice(method_args),
+      |next_stack| builtins::meta::invoke_method_with_warning(method.as_ref(), method_args, next_stack, warn_dynamic),
+    );
+    match invoke_res {
+      Ok(v) => Ok(v),
+      Err(err)
+        if allow_tag_accessor
+          && matches!(method_args[0], Calcit::Map(_) | Calcit::Struct(_))
+          && err.kind == CalcitErrKind::Type
+          && err.msg.starts_with("unknown method ") =>
+      {
+        eval_tag_accessor(&EdnTag::new(method.as_ref()), method_args, call_stack)
+      }
+      Err(err) => Err(err),
+    }
+  }
+
+  fn eval_struct_construct_in_frame<F>(
+    &mut self,
+    struct_def: Option<&Arc<CalcitStructDef>>,
+    fields: &[(EdnTag, TypedExpr)],
+    loc: F,
+    frame_base: usize,
+    current_ns: &Arc<str>,
+    call_stack: &CallStackList,
+  ) -> Result<Calcit, CalcitErr>
+  where
+    F: Fn() -> Option<crate::calcit::NodeLocation>,
+  {
+    if let Some(def) = struct_def {
+      let resolved_def = self.resolve_struct_def_cached(def, call_stack);
+      let field_count = resolved_def.fields.len();
+
+      // Stack-allocated fast path for structs with <= 8 fields (0 intermediate Vecs, 0 EdnTag clones).
+      if field_count <= 8 && fields.len() == field_count {
+        let mut slots: [Calcit; 8] = std::array::from_fn(|_| Calcit::Nil);
+        let mut seen_mask: u8 = 0;
+        for (tag, field_expr) in fields {
+          let val = self.eval_expr_in_frame(field_expr, frame_base, current_ns, call_stack)?;
+          if let Some(pos) = resolved_def.index_of(tag.ref_str()) {
+            slots[pos] = val;
+            seen_mask |= 1u8 << pos;
+          }
+        }
+        let expected_mask = if field_count == 8 { u8::MAX } else { (1u8 << field_count) - 1 };
+        if seen_mask == expected_mask {
+          let mut take = |i: usize| std::mem::replace(&mut slots[i], Calcit::Nil);
+          let values: Arc<[Calcit]> = match field_count {
+            0 => empty_struct_values(),
+            1 => Arc::from([take(0)]),
+            2 => Arc::from([take(0), take(1)]),
+            3 => Arc::from([take(0), take(1), take(2)]),
+            4 => Arc::from([take(0), take(1), take(2), take(3)]),
+            5 => Arc::from([take(0), take(1), take(2), take(3), take(4)]),
+            6 => Arc::from([take(0), take(1), take(2), take(3), take(4), take(5)]),
+            7 => Arc::from([take(0), take(1), take(2), take(3), take(4), take(5), take(6)]),
+            8 => Arc::from([take(0), take(1), take(2), take(3), take(4), take(5), take(6), take(7)]),
+            _ => unreachable!(),
+          };
+          return Ok(Calcit::Struct(CalcitStructValue {
+            struct_ref: resolved_def,
+            values,
+          }));
+        }
+        for (idx, declared_field) in resolved_def.fields.iter().enumerate() {
+          if (seen_mask & (1u8 << idx)) == 0 {
+            return Err(native_typed_ir_err_at(
+              CalcitErrKind::Type,
+              format!("struct `{}` construction missing field `:{declared_field}`", resolved_def.name),
+              call_stack,
+              loc(),
+            ));
+          }
+        }
+      }
+
+      let mut evaluated_fields: Vec<(&EdnTag, Calcit)> = Vec::with_capacity(fields.len());
+      for (tag, field_expr) in fields {
+        let val = self.eval_expr_in_frame(field_expr, frame_base, current_ns, call_stack)?;
+        evaluated_fields.push((tag, val));
+      }
+      let mut ordered = Vec::with_capacity(field_count);
+      for declared_field in resolved_def.fields.iter() {
+        if let Some((_, val)) = evaluated_fields.iter().find(|(tag, _)| *tag == declared_field) {
+          ordered.push(val.clone());
+        } else {
+          return Err(native_typed_ir_err_at(
+            CalcitErrKind::Type,
+            format!("struct `{}` construction missing field `:{declared_field}`", resolved_def.name),
+            call_stack,
+            loc(),
+          ));
+        }
+      }
+      Ok(Calcit::Struct(CalcitStructValue::from_values(resolved_def, ordered)))
+    } else {
+      let mut evaluated_fields: Vec<(EdnTag, Calcit)> = Vec::with_capacity(fields.len());
+      for (tag, field_expr) in fields {
+        let val = self.eval_expr_in_frame(field_expr, frame_base, current_ns, call_stack)?;
+        evaluated_fields.push((tag.clone(), val));
+      }
+      // Sort anonymous struct fields alphabetically to match `builtins::structs::call_loose_struct`.
+      evaluated_fields.sort_by(|a, b| a.0.ref_str().cmp(b.0.ref_str()));
+      let (tags, vals): (Vec<EdnTag>, Vec<Calcit>) = evaluated_fields.into_iter().unzip();
+      Ok(Calcit::Struct(CalcitStructValue::from_anonymous_pairs(tags, vals)))
+    }
+  }
+
+  #[inline]
+  fn resolve_struct_def_cached(&mut self, def: &Arc<CalcitStructDef>, call_stack: &CallStackList) -> Arc<CalcitStructDef> {
+    let key = Arc::as_ptr(def) as usize;
+    if let Some(cached) = self.resolved_struct_defs.get(&key) {
+      return Arc::clone(cached);
+    }
+    let resolved = resolve_runtime_struct_def(def, call_stack);
+    self.resolved_struct_defs.insert(key, Arc::clone(&resolved));
+    resolved
+  }
+
+  #[inline]
+  fn resolve_enum_def_cached(&mut self, def: &Arc<CalcitEnumDef>, call_stack: &CallStackList) -> Arc<CalcitEnumDef> {
+    let key = Arc::as_ptr(def) as usize;
+    if let Some(cached) = self.resolved_enum_defs.get(&key) {
+      return Arc::clone(cached);
+    }
+    let resolved = resolve_runtime_enum_def(def, call_stack);
+    self.resolved_enum_defs.insert(key, Arc::clone(&resolved));
+    resolved
+  }
+
+  #[inline]
+  fn cached_variant_tag(&mut self, variant: &EdnTag) -> Arc<Calcit> {
+    if let Some(tag) = self.variant_tags.get(variant) {
+      return Arc::clone(tag);
+    }
+    let arc = Arc::new(Calcit::Tag(variant.clone()));
+    self.variant_tags.insert(variant.clone(), Arc::clone(&arc));
+    arc
+  }
+
+  fn eval_body_sequence_in_frame(
     &mut self,
     body: &[TypedExpr],
-    scope: &CalcitScope,
+    frame_base: usize,
     current_ns: &Arc<str>,
     call_stack: &CallStackList,
   ) -> Result<EvalOutcome, CalcitErr> {
     let mut last = Calcit::Unit;
+    let len = body.len();
     for (idx, item) in body.iter().enumerate() {
-      let is_last = idx + 1 == body.len();
-      match self.eval_expr_step(item, scope, current_ns, call_stack)? {
+      let is_last = idx + 1 == len;
+      match self.eval_expr_step_in_frame(item, frame_base, current_ns, call_stack)? {
         EvalOutcome::Value(v) => last = v,
-        EvalOutcome::Recur(args) => {
+        EvalOutcome::Recur => {
           if !is_last {
+            self.recur_buf.clear();
             return Err(native_typed_ir_err_at(
               CalcitErrKind::Unexpected,
               "non-tail `recur` inside block in Typed Core IR evaluator",
@@ -709,7 +1677,7 @@ impl<'a> TypedIrEvaluator<'a> {
               item.location.as_deref().cloned(),
             ));
           }
-          return Ok(EvalOutcome::Recur(args));
+          return Ok(EvalOutcome::Recur);
         }
       }
     }
@@ -731,7 +1699,7 @@ impl<'a> TypedIrEvaluator<'a> {
     if let Some(def) = self.program.modules.get(ns.as_ref()).and_then(|m| m.defs.get(def_name.as_ref())) {
       let val = match &def.kind {
         TypedDefKind::Function(func) => self.make_closure(ns, def_name, func, &CalcitScope::default()),
-        TypedDefKind::Const(expr) => self.eval_expr(expr, &CalcitScope::default(), ns, call_stack)?,
+        TypedDefKind::Const(expr) => self.eval_expr_in_frame(expr, self.scope_stack.len(), ns, call_stack)?,
         TypedDefKind::GlobalRef { init, .. } => {
           // Prefer the live runtime Ref when already registered so `defref` identity matches
           // any `calcit.core` helpers that inspect the same global ref. If evaluating the
@@ -740,22 +1708,23 @@ impl<'a> TypedIrEvaluator<'a> {
             Ok(existing @ Calcit::Ref(..)) => existing,
             Ok(other) => other,
             Err(err) if err.kind == CalcitErrKind::Var => {
-              let init_val = self.eval_expr(init, &CalcitScope::default(), ns, call_stack)?;
+              let init_val = self.eval_expr_in_frame(init, self.scope_stack.len(), ns, call_stack)?;
               builtins::quick_build_atom(init_val)
             }
             Err(err) => return Err(err),
           }
         }
-        TypedDefKind::StructDef(s) => Calcit::StructDef(resolve_runtime_struct_def(s, call_stack)),
-        TypedDefKind::EnumDef(e) => Calcit::EnumDef(resolve_runtime_enum_def(e, call_stack)),
+        TypedDefKind::StructDef(s) => Calcit::StructDef(self.resolve_struct_def_cached(s, call_stack)),
+        TypedDefKind::EnumDef(e) => Calcit::EnumDef(self.resolve_enum_def_cached(e, call_stack)),
         TypedDefKind::TraitDef(t) => Calcit::Trait(t.clone()),
         TypedDefKind::ImplDef(impl_def) => {
           match runner::evaluate_symbol_from_program(def_name.as_ref(), ns.as_ref(), def_id, call_stack) {
             Ok(existing) => existing,
             Err(err) if err.kind == CalcitErrKind::Var => {
               let mut pairs: Vec<(EdnTag, Calcit)> = Vec::with_capacity(impl_def.methods.len());
+              let empty_base = self.scope_stack.len();
               for (method_tag, method_expr) in &impl_def.methods {
-                let method_val = self.eval_expr(method_expr, &CalcitScope::default(), ns, call_stack)?;
+                let method_val = self.eval_expr_in_frame(method_expr, empty_base, ns, call_stack)?;
                 pairs.push((method_tag.clone(), method_val));
               }
               pairs.sort_by(|a, b| a.0.ref_str().cmp(b.0.ref_str()));
@@ -778,9 +1747,15 @@ impl<'a> TypedIrEvaluator<'a> {
 
     // External (`calcit.core` or precompiled runtime) symbol bridge.
     if ns.as_ref() == CORE_NS && builtins::is_registered_proc(def_name.as_ref()) {
-      return Ok(Calcit::Registered(def_name.clone()));
+      let reg = Calcit::Registered(def_name.clone());
+      self.globals.insert(key, reg.clone());
+      return Ok(reg);
     }
-    runner::evaluate_symbol_from_program(def_name.as_ref(), ns.as_ref(), def_id, call_stack)
+    let ext = runner::evaluate_symbol_from_program(def_name.as_ref(), ns.as_ref(), def_id, call_stack)?;
+    if !matches!(ext, Calcit::Ref(..)) {
+      self.globals.insert(key, ext.clone());
+    }
+    Ok(ext)
   }
 
   fn invoke_direct(
@@ -790,21 +1765,61 @@ impl<'a> TypedIrEvaluator<'a> {
     args: &[Calcit],
     call_stack: &CallStackList,
   ) -> Result<Calcit, CalcitErr> {
-    if let Some(def) = self
+    let ptr_key = (callee_ns.as_ptr() as usize, callee_def.as_ptr() as usize);
+    if let Some((cached_key, indexed)) = self.last_direct_fn
+      && cached_key == ptr_key
+    {
+      return self.eval_typed_fn_with_meta(
+        indexed.ns,
+        indexed.name,
+        indexed.func,
+        indexed.trailing_option_count,
+        &[],
+        args,
+        call_stack,
+      );
+    }
+
+    if let Some(&indexed) = self.fn_table.get(callee_ns.as_ref()).and_then(|m| m.get(callee_def.as_ref())) {
+      self.last_direct_fn = Some((ptr_key, indexed));
+      return self.eval_typed_fn_with_meta(
+        indexed.ns,
+        indexed.name,
+        indexed.func,
+        indexed.trailing_option_count,
+        &[],
+        args,
+        call_stack,
+      );
+    }
+
+    if self
       .program
       .modules
       .get(callee_ns.as_ref())
-      .and_then(|m| m.defs.get(callee_def.as_ref()))
+      .is_some_and(|m| m.defs.contains_key(callee_def.as_ref()))
     {
-      if let TypedDefKind::Function(func) = &def.kind {
-        return self.eval_typed_fn(callee_ns, callee_def, func, &CalcitScope::default(), args, call_stack);
-      }
       let target = self.resolve_global(callee_ns, callee_def, None, call_stack)?;
       return self.invoke_value(&target, args, call_stack);
     }
 
     if callee_ns.as_ref() == CORE_NS {
       match callee_def.as_ref() {
+        ">=" | "&>=" => {
+          if let [Calcit::Number(a), Calcit::Number(b)] = args {
+            return Ok(Calcit::Bool(*a > *b || number_value_eq(*a, *b)));
+          }
+        }
+        "<=" | "&<=" => {
+          if let [Calcit::Number(a), Calcit::Number(b)] = args {
+            return Ok(Calcit::Bool(*a < *b || number_value_eq(*a, *b)));
+          }
+        }
+        "-" => {
+          if let [Calcit::Number(a)] = args {
+            return Ok(Calcit::Number(-*a));
+          }
+        }
         "&try-catch" => return self.eval_try_catch_intrinsic(args, call_stack),
         "&call-spread" => return self.eval_call_spread_intrinsic(args, call_stack),
         "&apply-proc" => return self.eval_apply_proc_intrinsic(args, call_stack),
@@ -844,12 +1859,9 @@ impl<'a> TypedIrEvaluator<'a> {
         "encode-map-as" => return eval_encode_map_as_intrinsic(args, call_stack),
         _ => {}
       }
-      if builtins::is_registered_proc(callee_def.as_ref()) {
-        return builtins::call_registered_proc(callee_def, args.to_vec(), call_stack);
-      }
     }
 
-    let callee = runner::evaluate_symbol_from_program(callee_def.as_ref(), callee_ns.as_ref(), None, call_stack)?;
+    let callee = self.resolve_global(callee_ns, callee_def, None, call_stack)?;
     self.invoke_value(&callee, args, call_stack)
   }
 
@@ -922,25 +1934,30 @@ impl<'a> TypedIrEvaluator<'a> {
       ));
     };
     let method_args = flatten_spread_args(&args[1..], "&method-spread", call_stack)?;
-    if using_stack() {
-      let next_stack = call_stack.extend(
-        Arc::from(CORE_NS),
-        method_name.clone(),
-        StackKind::Method,
-        &Calcit::Nil,
-        &method_args,
-      );
-      builtins::meta::invoke_method(method_name.as_ref(), &method_args, &next_stack)
-    } else {
-      builtins::meta::invoke_method(method_name.as_ref(), &method_args, call_stack)
-    }
+    with_frame(
+      call_stack,
+      FrameStr::Str(CORE_NS),
+      FrameStr::Arc(method_name),
+      StackKind::Method,
+      FrameCode::Nil,
+      FrameArgs::Slice(&method_args),
+      |next_stack| builtins::meta::invoke_method(method_name.as_ref(), &method_args, next_stack),
+    )
   }
 
   fn invoke_value(&mut self, callee: &Calcit, args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
     match callee {
       Calcit::Fn { id, info } => {
         if let Some(closure) = self.closures.get(id).cloned() {
-          self.eval_typed_fn(&closure.ns, &closure.name, &closure.func, &closure.captured_scope, args, call_stack)
+          self.eval_typed_fn_with_meta(
+            &closure.ns,
+            &closure.name,
+            &closure.func,
+            closure.trailing_option_count,
+            closure.captured_scope.as_slice(),
+            args,
+            call_stack,
+          )
         } else {
           runner::run_fn(args, info, call_stack)
         }
@@ -949,14 +1966,14 @@ impl<'a> TypedIrEvaluator<'a> {
       Calcit::Registered(alias) => builtins::call_registered_proc(alias, args.to_vec(), call_stack),
       Calcit::Tag(tag) => eval_tag_accessor(tag, args, call_stack),
       Calcit::StructDef(struct_def) => {
-        let resolved = resolve_runtime_struct_def(struct_def, call_stack);
+        let resolved = self.resolve_struct_def_cached(struct_def, call_stack);
         let mut call_args = Vec::with_capacity(args.len() + 1);
         call_args.push(Calcit::StructDef(resolved));
         call_args.extend_from_slice(args);
         builtins::structs::call_struct(&call_args)
       }
       Calcit::EnumDef(enum_def) => {
-        let resolved = resolve_runtime_enum_def(enum_def, call_stack);
+        let resolved = self.resolve_enum_def_cached(enum_def, call_stack);
         let mut call_args = Vec::with_capacity(args.len() + 1);
         call_args.push(Calcit::EnumDef(resolved));
         call_args.extend_from_slice(args);
@@ -982,8 +1999,7 @@ impl<'a> TypedIrEvaluator<'a> {
     let id = gen_core_id();
 
     // Synthesize a matching `Calcit::Fn` body so if this closure is passed to a
-    // `calcit.core` higher-order function (like `map`/`filter`/`foldl`), `runner::run_fn`
-    // can invoke it accurately (or raise an explicit unsupported error instead of returning Nil).
+    // `calcit.core` higher-order function, `runner::run_fn` can invoke it accurately.
     let mut arg_types: Vec<Arc<CalcitTypeAnnotation>> = func.params.iter().map(|p| p.ty.clone()).collect();
     let fn_args = if let Some(rest) = &func.rest_param {
       let mut marked: Vec<CalcitArgLabel> = func.params.iter().map(|p| CalcitArgLabel::Idx(p.idx)).collect();
@@ -1014,21 +2030,62 @@ impl<'a> TypedIrEvaluator<'a> {
       rest_type,
     });
 
+    let trailing_option_count = count_trailing_option_params(func);
     self.closures.insert(
       id.clone(),
-      TypedClosure {
+      Arc::new(TypedClosure {
         ns: ns.clone(),
         name: name.clone(),
         func: func.clone(),
+        trailing_option_count,
         captured_scope: captured_scope.clone(),
         owner: Arc::downgrade(&info),
-      },
+      }),
     );
 
     Calcit::Fn { id, info }
   }
 }
 
+#[inline]
+fn is_standard_core_option(enum_val: &CalcitEnumValue, method_name: &str) -> bool {
+  let Some(sum_type) = enum_val.sum_type.as_deref() else {
+    return false;
+  };
+  if sum_type.definition_ref().map(AsRef::as_ref) != Some("calcit.core/Option") {
+    return false;
+  }
+  enum_val.impls().iter().filter(|imp| imp.get(method_name).is_some()).count() <= 1
+}
+
+#[inline]
+fn try_fast_method_0(recv: &Calcit, method_name: &str, _call_stack: &CallStackList) -> Option<Result<Calcit, CalcitErr>> {
+  match (recv, method_name) {
+    (Calcit::List(xs), "count" | "len") => Some(Ok(Calcit::Number(xs.len() as f64))),
+    (Calcit::List(xs), "empty?") => Some(Ok(Calcit::Bool(xs.is_empty()))),
+    (Calcit::Map(m), "count" | "len") => Some(Ok(Calcit::Number(m.size() as f64))),
+    (Calcit::Map(m), "empty?") => Some(Ok(Calcit::Bool(m.is_empty()))),
+    (Calcit::Set(s), "count" | "len") => Some(Ok(Calcit::Number(s.size() as f64))),
+    (Calcit::Set(s), "empty?") => Some(Ok(Calcit::Bool(s.is_empty()))),
+    (Calcit::Number(a), "inc") => Some(Ok(Calcit::Number(a + 1.0))),
+    (Calcit::Number(a), "floor") => Some(Ok(Calcit::Number(a.floor()))),
+    (Calcit::Number(a), "ceil") => Some(Ok(Calcit::Number(a.ceil()))),
+    (Calcit::Number(a), "round") => Some(Ok(Calcit::Number(a.round()))),
+    (Calcit::Number(a), "sqrt") => Some(Ok(Calcit::Number(a.sqrt()))),
+    (Calcit::Number(a), "negate") => Some(Ok(Calcit::Number(-a))),
+    (Calcit::Enum(enum_val), "some?") if is_standard_core_option(enum_val, "some?") => Some(Ok(Calcit::Bool(matches!(
+      enum_val.tag.as_ref(),
+      Calcit::Tag(t) if t.ref_str() == "some"
+    )))),
+    (Calcit::Enum(enum_val), "none?") if is_standard_core_option(enum_val, "none?") => Some(Ok(Calcit::Bool(matches!(
+      enum_val.tag.as_ref(),
+      Calcit::Tag(t) if t.ref_str() == "none"
+    )))),
+    _ => None,
+  }
+}
+
+#[inline]
 pub(super) fn eval_literal(lit: &TypedLiteral) -> Calcit {
   match lit {
     TypedLiteral::Unit => Calcit::Unit,
@@ -1066,11 +2123,13 @@ pub(super) fn unwrap_proc_eta_lambda(func: &TypedFn) -> Option<CalcitProc> {
   Some(*proc)
 }
 
-fn bind_fn_params(
+#[inline]
+fn bind_fn_params_into(
   fn_name: &str,
   func: &TypedFn,
+  trailing_option_count: usize,
   args: &[Calcit],
-  scope: &mut CalcitScope,
+  scope_stack: &mut Vec<ScopePair>,
   call_stack: &CallStackList,
 ) -> Result<(), CalcitErr> {
   let required = func.params.len();
@@ -1083,12 +2142,34 @@ fn bind_fn_params(
       ));
     }
     for (param, val) in func.params.iter().zip(args.iter()) {
-      scope.insert_mut(param.idx, val.clone());
+      scope_stack.push(ScopePair {
+        key: param.idx,
+        value: val.clone(),
+      });
     }
     let rest_list = Calcit::from(args[required..].to_vec());
-    scope.insert_mut(rest.idx, rest_list);
+    scope_stack.push(ScopePair {
+      key: rest.idx,
+      value: rest_list,
+    });
+  } else if trailing_option_count == 0 {
+    if args.len() != required {
+      return Err(native_typed_ir_err(
+        CalcitErrKind::Arity,
+        format!(
+          "function `{fn_name}` expected {required}..={required} argument(s), got {}",
+          args.len()
+        ),
+        call_stack,
+      ));
+    }
+    for (param, val) in func.params.iter().zip(args.iter()) {
+      scope_stack.push(ScopePair {
+        key: param.idx,
+        value: val.clone(),
+      });
+    }
   } else {
-    let trailing_option_count = func.params.iter().rev().take_while(|p| p.ty.is_option_type()).count();
     let min_required = required - trailing_option_count;
     if args.len() < min_required || args.len() > required {
       return Err(native_typed_ir_err(
@@ -1103,9 +2184,12 @@ fn bind_fn_params(
     for (i, param) in func.params.iter().enumerate() {
       let val = match args.get(i) {
         Some(v) => v.clone(),
-        None => builtins::core_enum_value("Option", "none", vec![])?,
+        None => builtins::option_value::none()?,
       };
-      scope.insert_mut(param.idx, val);
+      scope_stack.push(ScopePair {
+        key: param.idx,
+        value: val,
+      });
     }
   }
   Ok(())

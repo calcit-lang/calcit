@@ -27,7 +27,7 @@ fn format_diagnostics_with_stack(outcome: &CheckOutcome) -> String {
       out.push('\n');
       out.push_str(&warning.to_string());
     }
-    for frame in err.stack.0.iter() {
+    for frame in err.stack.as_list().iter() {
       out.push('\n');
       out.push_str(&frame.to_string());
     }

@@ -327,7 +327,7 @@ pub(in crate::runner::preprocess) fn process_match(
                   "[Error] match: duplicated variant pattern `:{pat_tag}` on `{}`, later branch is unreachable, at {}/{}",
                   enum_def.name(),
                   ctx.file_ns,
-                  ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
+                  ctx.call_stack.as_list().first().map(|f| f.def.as_ref()).unwrap_or("?")
                 ),
                 "E_MATCH_SHAPE",
                 ctx.file_ns,
@@ -346,7 +346,7 @@ pub(in crate::runner::preprocess) fn process_match(
                   expected_arity,
                   actual_arity,
                   ctx.file_ns,
-                  ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
+                  ctx.call_stack.as_list().first().map(|f| f.def.as_ref()).unwrap_or("?")
                 ),
                 "E_MATCH_SHAPE",
                 ctx.file_ns,
@@ -361,7 +361,7 @@ pub(in crate::runner::preprocess) fn process_match(
                 enum_def.name(),
                 available.join(", "),
                 ctx.file_ns,
-                ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
+                ctx.call_stack.as_list().first().map(|f| f.def.as_ref()).unwrap_or("?")
               ),
               "E_ENUM_CONTRACT",
               ctx.file_ns,
@@ -495,7 +495,7 @@ pub(in crate::runner::preprocess) fn process_match(
           enum_def.name(),
           missing.iter().map(|t| format!(":{t}")).collect::<Vec<_>>().join(", "),
           ctx.file_ns,
-          ctx.call_stack.0.first().map(|f| f.def.as_ref()).unwrap_or("?")
+          ctx.call_stack.as_list().first().map(|f| f.def.as_ref()).unwrap_or("?")
         ),
         "E_MATCH_NOT_EXHAUSTIVE",
         ctx.file_ns,

@@ -41,7 +41,7 @@ pub(super) fn source_location_in_namespace(value: &Calcit, file_ns: &str) -> Opt
 /// macro internals.
 pub(super) fn let_struct_destructure_location(call_stack: &CallStackList) -> Option<NodeLocation> {
   call_stack
-    .0
+    .as_list()
     .iter()
     .find(|frame| matches!(frame.kind, StackKind::Macro) && frame.ns.as_ref() == calcit::CORE_NS && frame.def.as_ref() == "let{}")
     .and_then(|frame| find_calcit_location_matching(&frame.code, |location| location.def.as_ref() != GENERATED_DEF))
@@ -72,7 +72,7 @@ pub(super) fn warn_required_struct_field_type(
     .or_else(|| let_struct_destructure_location(call_stack));
   let generated_context = location.as_ref().is_some_and(|location| location.def.as_ref() == GENERATED_DEF)
     || find_calcit_location_matching(receiver, |location| location.def.as_ref() == GENERATED_DEF).is_some()
-    || call_stack.0.iter().any(|frame| matches!(frame.kind, StackKind::Macro));
+    || call_stack.as_list().iter().any(|frame| matches!(frame.kind, StackKind::Macro));
   if attributable_location.is_none() && generated_context {
     return;
   }

@@ -9,16 +9,19 @@ use super::core_enum_value;
 use crate::calcit::{Calcit, CalcitErr};
 
 /// `Option :some value`
+#[inline]
 pub fn some(value: Calcit) -> Result<Calcit, CalcitErr> {
-  core_enum_value::value("Option", "some", vec![value])
+  core_enum_value::value1("Option", "some", value)
 }
 
 /// `Option :none`
+#[inline]
 pub fn none() -> Result<Calcit, CalcitErr> {
-  core_enum_value::value("Option", "none", vec![])
+  core_enum_value::value0("Option", "none")
 }
 
 /// Wrap a lookup result: `Some(v)` becomes `Option :some v`, `None` becomes `Option :none`.
+#[inline]
 pub fn from_lookup(value: Option<Calcit>) -> Result<Calcit, CalcitErr> {
   match value {
     Some(v) => some(v),

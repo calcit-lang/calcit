@@ -508,6 +508,7 @@ fn lock_program_test_state() -> ProgramTestStateGuard {
 }
 
 fn reset_program_test_state() {
+  crate::calcit::data_shape::invalidate_field_write_shapes();
   PROGRAM_RUNTIME_DATA_STATE.write().expect("reset runtime data").clear();
   PROGRAM_COMPILED_DATA_STATE.write().expect("reset compiled data").clear();
   PROGRAM_CODE_DATA.write().expect("reset program code").clear();

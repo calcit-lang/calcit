@@ -553,9 +553,9 @@ pub(in crate::runner::preprocess) fn check_if_condition_is_bool(
       "List" | "Map" | "Set" => "use `empty?`; an empty collection is truthy",
       _ => "test the property you mean explicitly; this value is never nil or false",
     };
+    let frame_list = call_stack.as_list();
     let message = if head_ns == calcit::CORE_NS
-      && let Some(op) = call_stack
-        .0
+      && let Some(op) = frame_list
         .iter()
         .find(|frame| matches!(frame.kind, StackKind::Macro))
         .filter(|frame| frame.ns.as_ref() == calcit::CORE_NS && matches!(frame.def.as_ref(), "and" | "or"))

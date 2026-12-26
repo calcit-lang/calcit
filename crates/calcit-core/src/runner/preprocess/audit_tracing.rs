@@ -808,7 +808,7 @@ pub(super) fn retain_resolved_source_usage(value: Calcit, source: &Calcit, call_
     session::with_session(|s| {
       if let Some(usages) = s.audit.resolved_source_usage_trace.borrow_mut().as_mut() {
         let macro_origin = call_stack
-          .0
+          .as_list()
           .iter()
           .filter(|frame| matches!(frame.kind, StackKind::Macro))
           .map(|frame| format!("{}/{}", frame.ns, frame.def))

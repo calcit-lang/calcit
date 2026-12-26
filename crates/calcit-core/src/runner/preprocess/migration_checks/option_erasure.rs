@@ -219,7 +219,7 @@ fn macro_erasure_origin(
   is_erasure: fn(&Calcit) -> bool,
   known_location: Option<NodeLocation>,
 ) -> Option<MacroErasureOrigin> {
-  for frame in call_stack.0.iter() {
+  for frame in call_stack.as_list().iter() {
     match frame.kind {
       // Another definition compiled on demand starts here; macros further out
       // belong to the definition that referenced it.
@@ -330,7 +330,7 @@ fn report_macro_option_erased_to_nil(shape: &str, origin: MacroErasureOrigin, ca
     .map(NodeLocation::to_string)
     .or_else(|| {
       call_stack
-        .0
+        .as_list()
         .iter()
         .find(|frame| !matches!(frame.kind, StackKind::Macro))
         .map(|frame| format!("{}/{}", frame.ns, frame.def))

@@ -9,7 +9,7 @@ pub(in super::super) fn preferred_source_call_location(
     .filter(|location| location.def.as_ref() != GENERATED_DEF)
     .or_else(|| find_preferred_macro_location(call_stack).filter(|location| location.def.as_ref() != GENERATED_DEF))
     .or_else(|| {
-      call_stack.0.iter().find_map(|frame| {
+      call_stack.as_list().iter().find_map(|frame| {
         let source = |location: &NodeLocation| location.def.as_ref() != GENERATED_DEF && location.ns.as_ref() != calcit::CORE_NS;
         find_calcit_location_matching(&frame.code, source).or_else(|| {
           frame

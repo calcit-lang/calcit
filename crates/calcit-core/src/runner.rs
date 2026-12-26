@@ -9,17 +9,22 @@ use std::sync::Arc;
 use std::vec;
 
 use crate::builtins;
+use crate::calcit::data_shape::program_registry_generation;
 use crate::calcit::{
   CORE_NS, Calcit, CalcitArgLabel, CalcitCallKind, CalcitEnumValue, CalcitErr, CalcitErrKind, CalcitFn, CalcitFnArgs, CalcitImport,
   CalcitList, CalcitListView, CalcitLocal, CalcitNumberBinaryOp, CalcitProc, CalcitScope, CalcitSyntax, MethodKind, NodeLocation,
+  PooledScope,
 };
-use crate::call_stack::{CallStackList, StackKind, using_stack};
+use crate::call_stack::{CallStackList, FrameArgs, FrameCode, FrameStr, StackKind, using_stack, with_frame};
 use crate::data::cirru;
 use crate::program;
 use crate::util::string::has_ns_part;
 use cirru_edn::EdnTag;
 
-const SHUTDOWN_CHECK_INTERVAL: u16 = 256;
+/// Countdown masks: check native stack pointer every 16 recursive steps (<8 KiB vs 4 MiB margin)
+/// and host shutdown every 256 steps using a single thread-local counter.
+const SHUTDOWN_CHECK_RESET: u16 = 255;
+const STACK_CHECK_MASK: u16 = 15;
 
 /// Native stack kept free below the guarded budget, so unwinding the error and printing the
 /// Calcit call stack still has room to run after the guard trips.
@@ -80,11 +85,8 @@ pub(crate) fn check_stack_budget(call_stack: &CallStackList) -> Result<(), Calci
   let Some(guard) = STACK_GUARD.with(Cell::get) else {
     return Ok(());
   };
-  if STACK_GUARD_SUSPENDED.with(Cell::get) > 0 {
-    return Ok(());
-  }
   // stacks grow downward on every supported target, so used bytes = base - current
-  if guard.base.saturating_sub(current_stack_address()) > guard.budget {
+  if guard.base.saturating_sub(current_stack_address()) > guard.budget && STACK_GUARD_SUSPENDED.with(Cell::get) == 0 {
     Err(CalcitErr::use_msg_stack_location_with_hint(
       CalcitErrKind::Unexpected,
       format!(
@@ -114,21 +116,9 @@ fn with_shutdown_check_suspended<T>(f: impl FnOnce() -> T) -> T {
   f()
 }
 
-pub(crate) fn check_shutdown(call_stack: &CallStackList) -> Result<(), CalcitErr> {
-  if SHUTDOWN_CHECK_SUSPENDED.with(Cell::get) > 0 {
-    return Ok(());
-  }
-  let should_check = SHUTDOWN_CHECK_COUNTDOWN.with(|countdown| {
-    let remaining = countdown.get();
-    if remaining == 0 {
-      countdown.set(SHUTDOWN_CHECK_INTERVAL);
-      true
-    } else {
-      countdown.set(remaining - 1);
-      false
-    }
-  });
-  if should_check && track::shutdown_requested() {
+#[cold]
+fn check_shutdown_slow(call_stack: &CallStackList) -> Result<(), CalcitErr> {
+  if SHUTDOWN_CHECK_SUSPENDED.with(Cell::get) == 0 && track::shutdown_requested() {
     Err(CalcitErr::use_msg_stack(
       CalcitErrKind::Unexpected,
       "execution interrupted by host shutdown",
@@ -137,6 +127,49 @@ pub(crate) fn check_shutdown(call_stack: &CallStackList) -> Result<(), CalcitErr
   } else {
     Ok(())
   }
+}
+
+#[cold]
+fn check_recursion_periodic_slow(check_host_shutdown: bool, call_stack: &CallStackList) -> Result<(), CalcitErr> {
+  if check_host_shutdown {
+    check_shutdown_slow(call_stack)?;
+  }
+  check_stack_budget(call_stack)
+}
+
+/// Combined fast-path periodic check for recursive call entries:
+/// 15 out of 16 steps do only a single thread-local `u16` decrement.
+#[inline(always)]
+pub(crate) fn check_recursion_step(call_stack: &CallStackList) -> Result<(), CalcitErr> {
+  let hit = SHUTDOWN_CHECK_COUNTDOWN.with(|countdown| {
+    let remaining = countdown.get();
+    let next = if remaining == 0 { SHUTDOWN_CHECK_RESET } else { remaining - 1 };
+    countdown.set(next);
+    if (remaining & STACK_CHECK_MASK) == 0 {
+      Some(remaining == 0)
+    } else {
+      None
+    }
+  });
+  match hit {
+    Some(is_zero) => check_recursion_periodic_slow(is_zero, call_stack),
+    None => Ok(()),
+  }
+}
+
+#[inline(always)]
+pub(crate) fn check_shutdown(call_stack: &CallStackList) -> Result<(), CalcitErr> {
+  let should_check = SHUTDOWN_CHECK_COUNTDOWN.with(|countdown| {
+    let remaining = countdown.get();
+    if remaining == 0 {
+      countdown.set(SHUTDOWN_CHECK_RESET);
+      true
+    } else {
+      countdown.set(remaining - 1);
+      false
+    }
+  });
+  if should_check { check_shutdown_slow(call_stack) } else { Ok(()) }
 }
 
 fn build_runtime_cell_error(ns: &str, def: &str, call_stack: &CallStackList, cell: program::RuntimeCell) -> CalcitErr {
@@ -238,41 +271,19 @@ fn number_binary_proc(operation: CalcitNumberBinaryOp) -> CalcitProc {
   }
 }
 
-fn evaluate_number_binary_call(
-  operation: CalcitNumberBinaryOp,
-  xs: &CalcitList,
-  scope: &CalcitScope,
-  file_ns: &str,
-  call_stack: &CallStackList,
-) -> Result<Calcit, CalcitErr> {
-  debug_assert_eq!(xs.len(), 3, "specialized binary calls must contain a head and two arguments");
-
-  let evaluate_arg = |arg: &Calcit| {
-    if arg.is_expr_evaluated() {
-      Ok(arg.to_owned())
-    } else {
-      evaluate_expr(arg, scope, file_ns, call_stack)
-    }
+#[inline(always)]
+fn eval_arg_mut(arg: &Calcit, scope: &mut CalcitScope, file_ns: &str, call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  let v = if arg.is_expr_evaluated() {
+    arg.to_owned()
+  } else {
+    evaluate_expr_mut(arg, scope, file_ns, call_stack)?
   };
-  // Preserve normal call semantics: each argument is evaluated exactly once,
-  // from left to right, before the operator sees either value.
-  let values = [evaluate_arg(&xs[1])?, evaluate_arg(&xs[2])?];
+  reject_escaping_recur(&v, call_stack)?;
+  Ok(v)
+}
 
-  let result = match (&values[0], &values[1]) {
-    (Calcit::Number(a), Calcit::Number(b)) => match operation {
-      CalcitNumberBinaryOp::Add => Ok(Calcit::Number(a + b)),
-      CalcitNumberBinaryOp::Subtract => Ok(Calcit::Number(a - b)),
-      CalcitNumberBinaryOp::Multiply => Ok(Calcit::Number(a * b)),
-      CalcitNumberBinaryOp::Divide => Ok(Calcit::Number(a / b)),
-      CalcitNumberBinaryOp::Remainder => builtins::rem_numbers(*a, *b),
-      CalcitNumberBinaryOp::LessThan => Ok(Calcit::Bool(a < b)),
-      CalcitNumberBinaryOp::GreaterThan => Ok(Calcit::Bool(a > b)),
-    },
-    // Static evidence may become stale after hot reload or host interop. Keep
-    // the established dynamic error and stack behavior without re-evaluating.
-    _ => builtins::handle_proc(number_binary_proc(operation), &values, call_stack),
-  };
-
+#[inline]
+fn attach_stack_on_err(result: Result<Calcit, CalcitErr>, call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
   if using_stack() {
     result.map_err(|err| {
       if err.stack.is_empty() {
@@ -288,10 +299,127 @@ fn evaluate_number_binary_call(
   }
 }
 
+fn evaluate_number_binary_call_mut(
+  operation: CalcitNumberBinaryOp,
+  xs: &CalcitList,
+  scope: &mut CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
+  debug_assert_eq!(xs.len(), 3, "specialized binary calls must contain a head and two arguments");
+
+  // Preserve normal call semantics: each argument is evaluated exactly once,
+  // from left to right, before the operator sees either value.
+  let v0 = eval_arg_mut(&xs[1], scope, file_ns, call_stack)?;
+  let v1 = eval_arg_mut(&xs[2], scope, file_ns, call_stack)?;
+
+  let result = match (&v0, &v1) {
+    (Calcit::Number(a), Calcit::Number(b)) => match operation {
+      CalcitNumberBinaryOp::Add => return Ok(Calcit::Number(a + b)),
+      CalcitNumberBinaryOp::Subtract => return Ok(Calcit::Number(a - b)),
+      CalcitNumberBinaryOp::Multiply => return Ok(Calcit::Number(a * b)),
+      CalcitNumberBinaryOp::Divide => return Ok(Calcit::Number(a / b)),
+      CalcitNumberBinaryOp::Remainder => builtins::rem_numbers(*a, *b),
+      CalcitNumberBinaryOp::LessThan => return Ok(Calcit::Bool(a < b)),
+      CalcitNumberBinaryOp::GreaterThan => return Ok(Calcit::Bool(a > b)),
+    },
+    // Static evidence may become stale after hot reload or host interop. Keep
+    // the established dynamic error and stack behavior without re-evaluating.
+    _ => builtins::handle_proc(number_binary_proc(operation), &[v0, v1], call_stack),
+  };
+
+  attach_stack_on_err(result, call_stack)
+}
+
+#[inline]
+fn try_fast_binary_proc_mut(
+  proc: CalcitProc,
+  xs: &CalcitListView<'_>,
+  scope: &mut CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Option<Result<Calcit, CalcitErr>> {
+  if xs.len() != 3 || macro_capability::has_active_macro_context() {
+    return None;
+  }
+  use CalcitProc::*;
+  match proc {
+    NativeAdd | NativeMinus | NativeMultiply | NativeDivide | NativeNumberRem | NativeLessThan | NativeGreaterThan | NativeEquals => {
+      let a0 = match eval_arg_mut(&xs[1], scope, file_ns, call_stack) {
+        Ok(v) => v,
+        Err(e) => return Some(Err(e)),
+      };
+      let a1 = match eval_arg_mut(&xs[2], scope, file_ns, call_stack) {
+        Ok(v) => v,
+        Err(e) => return Some(Err(e)),
+      };
+      if matches!(proc, NativeEquals) {
+        return Some(Ok(Calcit::Bool(a0 == a1)));
+      }
+      if let (Calcit::Number(a), Calcit::Number(b)) = (&a0, &a1) {
+        let fast = match proc {
+          NativeAdd => Ok(Calcit::Number(a + b)),
+          NativeMinus => Ok(Calcit::Number(a - b)),
+          NativeMultiply => Ok(Calcit::Number(a * b)),
+          NativeDivide => Ok(Calcit::Number(a / b)),
+          NativeNumberRem => attach_stack_on_err(builtins::rem_numbers(*a, *b), call_stack),
+          NativeLessThan => Ok(Calcit::Bool(a < b)),
+          NativeGreaterThan => Ok(Calcit::Bool(a > b)),
+          _ => unreachable!(),
+        };
+        Some(fast)
+      } else {
+        Some(builtins::handle_proc(proc, &[a0, a1], call_stack))
+      }
+    }
+    _ => None,
+  }
+}
+
 pub fn evaluate_expr(expr: &Calcit, scope: &CalcitScope, file_ns: &str, call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
-  check_shutdown(call_stack)?;
-  check_stack_budget(call_stack)?;
-  // println!("eval code: {}", expr.lisp_str());
+  // Fast leaf dispatch avoids checking out a pooled scope buffer when no child scope mutation can occur.
+  use Calcit::*;
+  match expr {
+    Nil
+    | Unit
+    | Bool(_)
+    | Number(_)
+    | Registered(_)
+    | Tag(_)
+    | Str(_)
+    | Ref(..)
+    | Enum { .. }
+    | Buffer(..)
+    | BufList(..)
+    | CirruQuote(..)
+    | Proc(_)
+    | Macro { .. }
+    | Fn { .. }
+    | StructDef { .. }
+    | EnumDef { .. }
+    | UnionDef { .. }
+    | Trait { .. }
+    | DynTrait { .. }
+    | Impl { .. }
+    | Syntax(_, _)
+    | Method(..)
+    | AnyBox(..)
+    | AnyRef(..) => Ok(expr.to_owned()),
+    Local(CalcitLocal { idx, sym, .. }) => evaluate_symbol_from_scope(*idx, sym, scope),
+    Import(CalcitImport { ns, def, def_id, .. }) => evaluate_symbol_from_program(def, ns, *def_id, call_stack),
+    _ => {
+      let mut pooled = PooledScope::checkout_from_parent(scope, 4);
+      evaluate_expr_mut(expr, &mut pooled, file_ns, call_stack)
+    }
+  }
+}
+
+pub(crate) fn evaluate_expr_mut(
+  expr: &Calcit,
+  scope: &mut CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
   use Calcit::*;
 
   match expr {
@@ -321,39 +449,44 @@ pub fn evaluate_expr(expr: &Calcit, scope: &CalcitScope, file_ns: &str, call_sta
     | AnyBox(..)
     | AnyRef(..) => Ok(expr.to_owned()),
 
-    Thunk(thunk) => Ok(thunk.evaluated(scope, call_stack)?),
-    Symbol { sym, info, location, .. } => {
-      // println!("[Warn] slow path reading symbol: {}", sym);
-      evaluate_symbol(sym, scope, &info.at_ns, &info.at_def, location, call_stack)
-    }
     Local(CalcitLocal { idx, sym, .. }) => evaluate_symbol_from_scope(*idx, sym, scope),
     Import(CalcitImport { ns, def, def_id, .. }) => evaluate_symbol_from_program(def, ns, *def_id, call_stack),
-    List(xs) => match xs.first() {
-      None => Err(CalcitErr::use_msg_stack_location(
-        CalcitErrKind::Arity,
-        format!("cannot evaluate empty expr: {expr}"),
-        call_stack,
-        expr.get_location(),
-      )),
-      Some(x) => {
-        if let &CalcitCallKind::NumberBinary(operation) = xs.call_kind()
-          && xs.len() == 3
-          && matches!(xs.first(), Some(Calcit::Proc(proc)) if *proc == number_binary_proc(operation))
-        {
-          return evaluate_number_binary_call(operation, xs, scope, file_ns, call_stack);
-        }
-        // println!("eval expr: {}", expr.lisp_str());
-        // println!("eval expr x: {}", x);
 
-        let call = xs.view();
-        if x.is_expr_evaluated() {
-          call_expr(x, &call, scope, file_ns, call_stack, false)
-        } else {
-          let v = evaluate_expr(x, scope, file_ns, call_stack)?;
-          call_expr(&v, &call, scope, file_ns, call_stack, false)
+    Thunk(thunk) => {
+      check_recursion_step(call_stack)?;
+      thunk.evaluated(scope, call_stack)
+    }
+    Symbol { sym, info, location, .. } => {
+      check_recursion_step(call_stack)?;
+      evaluate_symbol(sym, scope, &info.at_ns, &info.at_def, location, call_stack)
+    }
+    List(xs) => {
+      check_recursion_step(call_stack)?;
+      match xs.first() {
+        None => Err(CalcitErr::use_msg_stack_location(
+          CalcitErrKind::Arity,
+          format!("cannot evaluate empty expr: {expr}"),
+          call_stack,
+          expr.get_location(),
+        )),
+        Some(x) => {
+          if let &CalcitCallKind::NumberBinary(operation) = xs.call_kind()
+            && xs.len() == 3
+            && matches!(x, Calcit::Proc(proc) if *proc == number_binary_proc(operation))
+          {
+            return evaluate_number_binary_call_mut(operation, xs, scope, file_ns, call_stack);
+          }
+
+          let call = xs.view();
+          if x.is_expr_evaluated() {
+            call_expr_mut(x, Some(expr), &call, scope, file_ns, call_stack, false)
+          } else {
+            let v = evaluate_expr_mut(x, scope, file_ns, call_stack)?;
+            call_expr_mut(&v, Some(expr), &call, scope, file_ns, call_stack, false)
+          }
         }
       }
-    },
+    }
     // a Recur value embedded in code (e.g. interpolated by a macro) is data that escaped its function
     Recur(_) => reject_escaping_recur(expr, call_stack).map(|()| expr.to_owned()),
     RawCode(_, code) => {
@@ -394,57 +527,172 @@ pub fn call_expr(
   call_stack: &CallStackList,
   spreading: bool,
 ) -> Result<Calcit, CalcitErr> {
-  // println!("calling expr: {}", xs);
+  let mut pooled = PooledScope::checkout_from_parent(scope, 4);
+  call_expr_mut(v, None, xs, &mut pooled, file_ns, call_stack, spreading)
+}
+
+pub(crate) fn call_expr_mut(
+  v: &Calcit,
+  code_expr: Option<&Calcit>,
+  xs: &CalcitListView<'_>,
+  scope: &mut CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+  spreading: bool,
+) -> Result<Calcit, CalcitErr> {
   match v {
     Calcit::Proc(p) => {
+      if !spreading {
+        if let Some(res) = try_fast_binary_proc_mut(*p, xs, scope, file_ns, call_stack) {
+          return res;
+        }
+        match xs.len() {
+          1 => return builtins::handle_proc(*p, &[], call_stack),
+          2 => {
+            let a0 = eval_arg_mut(&xs[1], scope, file_ns, call_stack)?;
+            return builtins::handle_proc(*p, &[a0], call_stack);
+          }
+          3 => {
+            let a0 = eval_arg_mut(&xs[1], scope, file_ns, call_stack)?;
+            let a1 = eval_arg_mut(&xs[2], scope, file_ns, call_stack)?;
+            return builtins::handle_proc(*p, &[a0, a1], call_stack);
+          }
+          4 => {
+            let a0 = eval_arg_mut(&xs[1], scope, file_ns, call_stack)?;
+            let a1 = eval_arg_mut(&xs[2], scope, file_ns, call_stack)?;
+            let a2 = eval_arg_mut(&xs[3], scope, file_ns, call_stack)?;
+            return builtins::handle_proc(*p, &[a0, a1, a2], call_stack);
+          }
+          5 => {
+            let a0 = eval_arg_mut(&xs[1], scope, file_ns, call_stack)?;
+            let a1 = eval_arg_mut(&xs[2], scope, file_ns, call_stack)?;
+            let a2 = eval_arg_mut(&xs[3], scope, file_ns, call_stack)?;
+            let a3 = eval_arg_mut(&xs[4], scope, file_ns, call_stack)?;
+            return builtins::handle_proc(*p, &[a0, a1, a2, a3], call_stack);
+          }
+          _ => {}
+        }
+      }
       let values = if spreading {
-        evaluate_spreaded_args_from(xs, 1, scope, file_ns, call_stack)?
+        evaluate_spreaded_args_from_mut(xs, 1, scope, file_ns, call_stack)?
       } else {
-        evaluate_args_from(xs, 1, scope, file_ns, call_stack)?
+        evaluate_args_from_mut(xs, 1, scope, file_ns, call_stack)?
       };
       builtins::handle_proc(*p, &values, call_stack)
     }
     Calcit::Syntax(s, def_ns) => {
       macro_capability::check_syntax(s, call_stack)?;
       let rest_nodes = xs.skip(1).expect("expected syntax rest nodes");
-      if using_stack() {
-        let next_stack = call_stack.extend_owned(
-          Arc::clone(def_ns),
-          s.as_ref(),
-          StackKind::Syntax,
-          Calcit::from(xs.to_vec()),
-          rest_nodes.to_vec(),
-        );
-        builtins::handle_syntax(s, &rest_nodes, scope, file_ns, &next_stack).map_err(|e| {
-          if e.stack.is_empty() {
-            let mut e2 = e;
-            call_stack.clone_into(&mut e2.stack);
-            e2
+      let frame_code = match code_expr {
+        Some(c) => FrameCode::Expr(c),
+        None => FrameCode::View(xs),
+      };
+      with_frame(
+        call_stack,
+        FrameStr::Arc(def_ns),
+        FrameStr::Str(s.as_ref()),
+        StackKind::Syntax,
+        frame_code,
+        FrameArgs::View(&rest_nodes),
+        |next_stack| {
+          let res = builtins::handle_syntax_mut(s, &rest_nodes, scope, file_ns, next_stack);
+          if using_stack() {
+            res.map_err(|e| {
+              if e.stack.is_empty() {
+                let mut e2 = e;
+                call_stack.clone_into(&mut e2.stack);
+                e2
+              } else {
+                e
+              }
+            })
           } else {
-            e
+            res
           }
-        })
-      } else {
-        builtins::handle_syntax(s, &rest_nodes, scope, file_ns, call_stack)
-      }
+        },
+      )
     }
     Calcit::Method(name, kind) => {
       macro_capability::check_method(name, kind, call_stack)?;
       if matches!(kind, MethodKind::Invoke(_)) {
-        let values = if spreading {
-          evaluate_spreaded_args_from(xs, 1, scope, file_ns, call_stack)?
-        } else {
-          evaluate_args_from(xs, 1, scope, file_ns, call_stack)?
-        };
-        if using_stack() {
-          let next_stack = call_stack.extend(file_ns, Arc::clone(name), StackKind::Method, &Calcit::Nil, &values);
-          builtins::meta::invoke_method(name, &values, &next_stack)
-        } else {
-          builtins::meta::invoke_method(name, &values, call_stack)
+        if !spreading {
+          match xs.len() {
+            2 => {
+              let a0 = [eval_arg_mut(&xs[1], scope, file_ns, call_stack)?];
+              return with_frame(
+                call_stack,
+                FrameStr::Str(file_ns),
+                FrameStr::Arc(name),
+                StackKind::Method,
+                FrameCode::Nil,
+                FrameArgs::Slice(&a0),
+                |next_stack| builtins::meta::invoke_method(name, &a0, next_stack),
+              );
+            }
+            3 => {
+              let a0 = eval_arg_mut(&xs[1], scope, file_ns, call_stack)?;
+              let a1 = eval_arg_mut(&xs[2], scope, file_ns, call_stack)?;
+              if !builtins::meta::trace_dyn_method_enabled() {
+                match (&a0, name.as_ref(), &a1) {
+                  (Calcit::Number(x), "rem", Calcit::Number(y)) => {
+                    return attach_stack_on_err(builtins::rem_numbers(*x, *y), call_stack);
+                  }
+                  (Calcit::Map(m), "get", k) => {
+                    return builtins::option_value::from_lookup(m.get(k).cloned());
+                  }
+                  (Calcit::List(list), "append", v) => {
+                    return Ok(Calcit::List(Arc::new(list.push_right(v.clone()))));
+                  }
+                  _ => {}
+                }
+              }
+              let a01 = [a0, a1];
+              return with_frame(
+                call_stack,
+                FrameStr::Str(file_ns),
+                FrameStr::Arc(name),
+                StackKind::Method,
+                FrameCode::Nil,
+                FrameArgs::Slice(&a01),
+                |next_stack| builtins::meta::invoke_method(name, &a01, next_stack),
+              );
+            }
+            4 => {
+              let a012 = [
+                eval_arg_mut(&xs[1], scope, file_ns, call_stack)?,
+                eval_arg_mut(&xs[2], scope, file_ns, call_stack)?,
+                eval_arg_mut(&xs[3], scope, file_ns, call_stack)?,
+              ];
+              return with_frame(
+                call_stack,
+                FrameStr::Str(file_ns),
+                FrameStr::Arc(name),
+                StackKind::Method,
+                FrameCode::Nil,
+                FrameArgs::Slice(&a012),
+                |next_stack| builtins::meta::invoke_method(name, &a012, next_stack),
+              );
+            }
+            _ => {}
+          }
         }
+        let values = if spreading {
+          evaluate_spreaded_args_from_mut(xs, 1, scope, file_ns, call_stack)?
+        } else {
+          evaluate_args_from_mut(xs, 1, scope, file_ns, call_stack)?
+        };
+        with_frame(
+          call_stack,
+          FrameStr::Str(file_ns),
+          FrameStr::Arc(name),
+          StackKind::Method,
+          FrameCode::Nil,
+          FrameArgs::Slice(&values),
+          |next_stack| builtins::meta::invoke_method(name, &values, next_stack),
+        )
       } else if matches!(kind, MethodKind::TagAccess) {
         if xs.len() == 2 {
-          let obj = evaluate_expr(&xs[1], scope, file_ns, call_stack)?;
+          let obj = evaluate_expr_mut(&xs[1], scope, file_ns, call_stack)?;
           if let Calcit::Struct(struct_value) = &obj {
             struct_value.get(name).cloned().ok_or_else(|| {
               CalcitErr::use_msg_stack_location(
@@ -494,23 +742,100 @@ pub fn call_expr(
       }
     }
     Calcit::Fn { info, .. } => {
-      let values = if spreading {
-        evaluate_spreaded_args_from(xs, 1, scope, file_ns, call_stack)?
-      } else {
-        evaluate_args_from(xs, 1, scope, file_ns, call_stack)?
+      let frame_code = match code_expr {
+        Some(c) => FrameCode::Expr(c),
+        None => FrameCode::View(xs),
       };
-      if using_stack() {
-        let next_stack = call_stack.extend(
-          Arc::clone(&info.def_ns),
-          Arc::clone(&info.name),
-          StackKind::Fn,
-          &Calcit::from(xs.to_vec()),
-          &values,
-        );
-        run_fn_owned(values, info, &next_stack)
-      } else {
-        run_fn_owned(values, info, call_stack)
+      if !spreading {
+        match xs.len() {
+          1 => {
+            return with_frame(
+              call_stack,
+              FrameStr::Arc(&info.def_ns),
+              FrameStr::Arc(&info.name),
+              StackKind::Fn,
+              frame_code,
+              FrameArgs::Empty,
+              |next_stack| run_fn(&[], info, next_stack),
+            );
+          }
+          2 => {
+            let a0 = [eval_arg_mut(&xs[1], scope, file_ns, call_stack)?];
+            return with_frame(
+              call_stack,
+              FrameStr::Arc(&info.def_ns),
+              FrameStr::Arc(&info.name),
+              StackKind::Fn,
+              frame_code,
+              FrameArgs::Slice(&a0),
+              |next_stack| run_fn(&a0, info, next_stack),
+            );
+          }
+          3 => {
+            let a01 = [
+              eval_arg_mut(&xs[1], scope, file_ns, call_stack)?,
+              eval_arg_mut(&xs[2], scope, file_ns, call_stack)?,
+            ];
+            return with_frame(
+              call_stack,
+              FrameStr::Arc(&info.def_ns),
+              FrameStr::Arc(&info.name),
+              StackKind::Fn,
+              frame_code,
+              FrameArgs::Slice(&a01),
+              |next_stack| run_fn(&a01, info, next_stack),
+            );
+          }
+          4 => {
+            let a012 = [
+              eval_arg_mut(&xs[1], scope, file_ns, call_stack)?,
+              eval_arg_mut(&xs[2], scope, file_ns, call_stack)?,
+              eval_arg_mut(&xs[3], scope, file_ns, call_stack)?,
+            ];
+            return with_frame(
+              call_stack,
+              FrameStr::Arc(&info.def_ns),
+              FrameStr::Arc(&info.name),
+              StackKind::Fn,
+              frame_code,
+              FrameArgs::Slice(&a012),
+              |next_stack| run_fn(&a012, info, next_stack),
+            );
+          }
+          5 => {
+            let a0123 = [
+              eval_arg_mut(&xs[1], scope, file_ns, call_stack)?,
+              eval_arg_mut(&xs[2], scope, file_ns, call_stack)?,
+              eval_arg_mut(&xs[3], scope, file_ns, call_stack)?,
+              eval_arg_mut(&xs[4], scope, file_ns, call_stack)?,
+            ];
+            return with_frame(
+              call_stack,
+              FrameStr::Arc(&info.def_ns),
+              FrameStr::Arc(&info.name),
+              StackKind::Fn,
+              frame_code,
+              FrameArgs::Slice(&a0123),
+              |next_stack| run_fn(&a0123, info, next_stack),
+            );
+          }
+          _ => {}
+        }
       }
+      let values = if spreading {
+        evaluate_spreaded_args_from_mut(xs, 1, scope, file_ns, call_stack)?
+      } else {
+        evaluate_args_from_mut(xs, 1, scope, file_ns, call_stack)?
+      };
+      with_frame(
+        call_stack,
+        FrameStr::Arc(&info.def_ns),
+        FrameStr::Arc(&info.name),
+        StackKind::Fn,
+        frame_code,
+        FrameArgs::Slice(&values),
+        |next_stack| run_fn(&values, info, next_stack),
+      )
     }
     Calcit::Macro { info, .. } => Err(CalcitErr::use_msg_stack_location(
       CalcitErrKind::Unexpected,
@@ -523,7 +848,7 @@ pub fn call_expr(
     )),
     Calcit::Tag(k) => {
       if xs.len() == 2 {
-        let v = evaluate_expr(&xs[1], scope, file_ns, call_stack)?;
+        let v = evaluate_expr_mut(&xs[1], scope, file_ns, call_stack)?;
 
         match &v {
           Calcit::Map(m) => match m.get(&Calcit::Tag(k.to_owned())) {
@@ -557,9 +882,9 @@ pub fn call_expr(
     Calcit::Registered(alias) => {
       macro_capability::check_registered(alias, call_stack)?;
       let values = if spreading {
-        evaluate_spreaded_args_from(xs, 1, scope, file_ns, call_stack)?
+        evaluate_spreaded_args_from_mut(xs, 1, scope, file_ns, call_stack)?
       } else {
-        evaluate_args_from(xs, 1, scope, file_ns, call_stack)?
+        evaluate_args_from_mut(xs, 1, scope, file_ns, call_stack)?
       };
       builtins::call_registered_proc(alias, values, call_stack).map_err(|e| {
         if e.kind == CalcitErrKind::Var {
@@ -771,22 +1096,46 @@ fn complete_trailing_option_args(values: &[Calcit], info: &CalcitFn) -> Option<V
   Some(completed)
 }
 
+#[inline]
 fn reject_native_js_implementation(info: &CalcitFn, call_stack: &CallStackList) -> Result<(), CalcitErr> {
+  let generation = program_registry_generation();
+  let has_js_ffi = match info.usage.js_ffi_check.get(generation) {
+    Some(cached) => cached,
+    None => compute_and_cache_js_ffi(info, generation),
+  };
+  if has_js_ffi {
+    Err(build_js_ffi_unavailable_error(info, call_stack))
+  } else {
+    Ok(())
+  }
+}
+
+#[cold]
+fn compute_and_cache_js_ffi(info: &CalcitFn, generation: usize) -> bool {
   let (owner_ns, owner_def) = info
     .def_ref
     .as_ref()
     .map(|def_ref| (def_ref.def_ns.as_ref(), def_ref.def_name.as_ref()))
     .unwrap_or_else(|| (info.def_ns.as_ref(), info.name.as_ref()));
-  if let Some(ffi) = program::lookup_def_ffi(owner_ns, owner_def)
-    && crate::js_ffi_source::parse_js_source(&ffi).ok().flatten().is_some()
-  {
-    return Err(CalcitErr::use_msg_stack(
-      CalcitErrKind::Type,
-      format!("JavaScript implementation `{owner_ns}/{owner_def}` is unavailable in the native runtime; compile this entry to JS"),
-      call_stack,
-    ));
-  }
-  Ok(())
+  let has_js = program::lookup_def_ffi(owner_ns, owner_def)
+    .and_then(|ffi| crate::js_ffi_source::parse_js_source(&ffi).ok().flatten())
+    .is_some();
+  info.usage.js_ffi_check.set(generation, has_js);
+  has_js
+}
+
+#[cold]
+fn build_js_ffi_unavailable_error(info: &CalcitFn, call_stack: &CallStackList) -> CalcitErr {
+  let (owner_ns, owner_def) = info
+    .def_ref
+    .as_ref()
+    .map(|def_ref| (def_ref.def_ns.as_ref(), def_ref.def_name.as_ref()))
+    .unwrap_or_else(|| (info.def_ns.as_ref(), info.name.as_ref()));
+  CalcitErr::use_msg_stack(
+    CalcitErrKind::Type,
+    format!("JavaScript implementation `{owner_ns}/{owner_def}` is unavailable in the native runtime; compile this entry to JS"),
+    call_stack,
+  )
 }
 
 pub fn run_fn(values: &[Calcit], info: &CalcitFn, call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
@@ -801,7 +1150,7 @@ pub fn run_fn(values: &[Calcit], info: &CalcitFn, call_stack: &CallStackList) ->
     }
     return crate::wasm::host_bridge::invoke_wasm_import_host_bridge(interface, symbol, values, call_stack);
   }
-  let mut body_scope = CalcitScope::from_parent(&info.scope, values.len());
+  let mut body_scope = PooledScope::checkout_from_parent(&info.scope, values.len() + 4);
   let frame_checkpoint = body_scope.frame_checkpoint();
   match &*info.args {
     CalcitFnArgs::Args(args) => {
@@ -815,27 +1164,29 @@ pub fn run_fn(values: &[Calcit], info: &CalcitFn, call_stack: &CallStackList) ->
     CalcitFnArgs::MarkedArgs(args) => bind_marked_args(&mut body_scope, args, values, call_stack)?,
   }
 
-  let v = evaluate_lines(info.body.as_slice(), &body_scope, &info.def_ns, call_stack)?;
+  let v = evaluate_lines_mut(info.body.as_slice(), &mut body_scope, &info.def_ns, call_stack)?;
 
-  if let Calcit::Recur(xs) = v {
-    let mut current_values = xs.to_vec();
+  if let Calcit::Recur(mut current_values) = v {
     loop {
       check_shutdown(call_stack)?;
-      body_scope.restore_frame(frame_checkpoint);
       match &*info.args {
         CalcitFnArgs::Args(args) => {
           if args.len() != current_values.len() {
             return Err(build_fn_arity_mismatch_error(info, &current_values, call_stack, "recur"));
           }
-          for (&arg, value) in args.iter().zip(&current_values) {
-            body_scope.insert_mut(arg, value.to_owned());
+          body_scope.restore_frame(frame_checkpoint + args.len());
+          for (offset, value) in current_values.into_iter().enumerate() {
+            body_scope.overwrite_value_at(frame_checkpoint + offset, value);
           }
         }
-        CalcitFnArgs::MarkedArgs(args) => bind_marked_args(&mut body_scope, args, &current_values, call_stack)?,
+        CalcitFnArgs::MarkedArgs(args) => {
+          body_scope.restore_frame(frame_checkpoint);
+          bind_marked_args(&mut body_scope, args, &current_values, call_stack)?;
+        }
       }
-      let v = evaluate_lines(info.body.as_slice(), &body_scope, &info.def_ns, call_stack)?;
+      let v = evaluate_lines_mut(info.body.as_slice(), &mut body_scope, &info.def_ns, call_stack)?;
       match v {
-        Calcit::Recur(xs) => current_values = xs.to_vec(),
+        Calcit::Recur(xs) => current_values = xs,
         result => return Ok(result),
       }
     }
@@ -861,7 +1212,7 @@ pub fn run_fn_owned(values: Vec<Calcit>, info: &CalcitFn, call_stack: &CallStack
     }
     return crate::wasm::host_bridge::invoke_wasm_import_host_bridge(interface, symbol, &values, call_stack);
   }
-  let mut body_scope = CalcitScope::from_parent(&info.scope, values.len());
+  let mut body_scope = PooledScope::checkout_from_parent(&info.scope, values.len() + 4);
   let frame_checkpoint = body_scope.frame_checkpoint();
   match &*info.args {
     CalcitFnArgs::Args(args) => {
@@ -875,27 +1226,29 @@ pub fn run_fn_owned(values: Vec<Calcit>, info: &CalcitFn, call_stack: &CallStack
     CalcitFnArgs::MarkedArgs(args) => bind_marked_args(&mut body_scope, args, &values, call_stack)?,
   }
 
-  let v = evaluate_lines(&info.body, &body_scope, &info.def_ns, call_stack)?;
+  let v = evaluate_lines_mut(&info.body, &mut body_scope, &info.def_ns, call_stack)?;
 
-  if let Calcit::Recur(xs) = v {
-    let mut current_values = xs.to_vec();
+  if let Calcit::Recur(mut current_values) = v {
     loop {
       check_shutdown(call_stack)?;
-      body_scope.restore_frame(frame_checkpoint);
       match &*info.args {
         CalcitFnArgs::Args(args) => {
           if args.len() != current_values.len() {
             return Err(build_fn_arity_mismatch_error(info, &current_values, call_stack, "recur"));
           }
-          for (&arg, value) in args.iter().zip(current_values) {
-            body_scope.insert_mut(arg, value);
+          body_scope.restore_frame(frame_checkpoint + args.len());
+          for (offset, value) in current_values.into_iter().enumerate() {
+            body_scope.overwrite_value_at(frame_checkpoint + offset, value);
           }
         }
-        CalcitFnArgs::MarkedArgs(args) => bind_marked_args(&mut body_scope, args, &current_values, call_stack)?,
+        CalcitFnArgs::MarkedArgs(args) => {
+          body_scope.restore_frame(frame_checkpoint);
+          bind_marked_args(&mut body_scope, args, &current_values, call_stack)?;
+        }
       }
-      let v = evaluate_lines(&info.body, &body_scope, &info.def_ns, call_stack)?;
+      let v = evaluate_lines_mut(&info.body, &mut body_scope, &info.def_ns, call_stack)?;
       match v {
-        Calcit::Recur(xs) => current_values = xs.to_vec(),
+        Calcit::Recur(xs) => current_values = xs,
         result => return Ok(result),
       }
     }
@@ -1027,9 +1380,19 @@ pub fn reject_escaping_recur(value: &Calcit, call_stack: &CallStackList) -> Resu
 }
 
 pub fn evaluate_lines(lines: &[Calcit], scope: &CalcitScope, file_ns: &str, call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  let mut pooled = PooledScope::checkout_from_parent(scope, 4);
+  evaluate_lines_mut(lines, &mut pooled, file_ns, call_stack)
+}
+
+pub(crate) fn evaluate_lines_mut(
+  lines: &[Calcit],
+  scope: &mut CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
   let mut ret: Calcit = Calcit::Nil;
   for (idx, line) in lines.iter().enumerate() {
-    let v = evaluate_expr(line, scope, file_ns, call_stack)?;
+    let v = evaluate_expr_mut(line, scope, file_ns, call_stack)?;
     if idx + 1 < lines.len() {
       // only the last form is returned, earlier results are discarded
       reject_escaping_recur(&v, call_stack)?;
@@ -1045,13 +1408,23 @@ pub fn evaluate_view_lines(
   file_ns: &str,
   call_stack: &CallStackList,
 ) -> Result<Calcit, CalcitErr> {
+  let mut pooled = PooledScope::checkout_from_parent(scope, 4);
+  evaluate_view_lines_mut(lines, &mut pooled, file_ns, call_stack)
+}
+
+pub(crate) fn evaluate_view_lines_mut(
+  lines: &CalcitListView<'_>,
+  scope: &mut CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
   if let Some(slice) = lines.as_slice() {
-    return evaluate_lines(slice, scope, file_ns, call_stack);
+    return evaluate_lines_mut(slice, scope, file_ns, call_stack);
   }
   let len = lines.len();
   let mut ret: Calcit = Calcit::Nil;
   for (idx, line) in lines.iter().enumerate() {
-    let v = evaluate_expr(line, scope, file_ns, call_stack)?;
+    let v = evaluate_expr_mut(line, scope, file_ns, call_stack)?;
     if idx + 1 < len {
       reject_escaping_recur(&v, call_stack)?;
     }
@@ -1067,17 +1440,23 @@ pub fn evaluate_args_from(
   file_ns: &str,
   call_stack: &CallStackList,
 ) -> Result<Vec<Calcit>, CalcitErr> {
+  let mut pooled = PooledScope::checkout_from_parent(scope, 2);
+  evaluate_args_from_mut(items, start, &mut pooled, file_ns, call_stack)
+}
+
+pub(crate) fn evaluate_args_from_mut(
+  items: &CalcitListView<'_>,
+  start: usize,
+  scope: &mut CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Vec<Calcit>, CalcitErr> {
   let Ok(tail) = items.skip(start) else {
     return Ok(vec![]);
   };
   let mut ret: Vec<Calcit> = Vec::with_capacity(tail.len());
   tail.traverse_result::<CalcitErr>(&mut |item| {
-    let value = if item.is_expr_evaluated() {
-      item.to_owned()
-    } else {
-      evaluate_expr(item, scope, file_ns, call_stack)?
-    };
-    reject_escaping_recur(&value, call_stack)?;
+    let value = eval_arg_mut(item, scope, file_ns, call_stack)?;
     ret.push(value);
     Ok(())
   })?;
@@ -1090,6 +1469,17 @@ pub fn evaluate_spreaded_args_from(
   items: &CalcitListView<'_>,
   start: usize,
   scope: &CalcitScope,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<Vec<Calcit>, CalcitErr> {
+  let mut pooled = PooledScope::checkout_from_parent(scope, 2);
+  evaluate_spreaded_args_from_mut(items, start, &mut pooled, file_ns, call_stack)
+}
+
+pub(crate) fn evaluate_spreaded_args_from_mut(
+  items: &CalcitListView<'_>,
+  start: usize,
+  scope: &mut CalcitScope,
   file_ns: &str,
   call_stack: &CallStackList,
 ) -> Result<Vec<Calcit>, CalcitErr> {
@@ -1128,7 +1518,7 @@ pub fn evaluate_spreaded_args_from(
             ret.push(item.to_owned());
           }
         } else {
-          let v = evaluate_expr(item, scope, file_ns, call_stack)?;
+          let v = evaluate_expr_mut(item, scope, file_ns, call_stack)?;
 
           if spreading {
             match v {
@@ -1569,5 +1959,98 @@ mod tests {
     ]);
     let value = evaluate_expr(&tail, &CalcitScope::default(), "tests.runner", &CallStackList::default()).expect("tail recur");
     assert!(matches!(value, Calcit::Recur(_)), "{value}");
+  }
+
+  #[test]
+  fn lazy_call_stack_and_in_place_let_scope_preserve_traces_and_shadowing() {
+    let x = CalcitLocal::track_sym(&Arc::from("shadow-x"));
+    let x_local = || local_value("shadow-x", x);
+    let syntax = |s: CalcitSyntax| Calcit::Syntax(s, Arc::from("tests.runner"));
+
+    // Inner `let` shadows `shadow-x = 99`, raises inside `try`, and the outer binding `shadow-x = 7`
+    // must remain intact after `ScopeCheckpointGuard` unwinds the failed `let` body.
+    let failing_inner_let = Calcit::from(vec![
+      syntax(CalcitSyntax::CoreLet),
+      Calcit::from(vec![x_local(), Calcit::Number(99.0)]),
+      Calcit::from(vec![Calcit::Proc(CalcitProc::Raise), Calcit::new_str("boom")]),
+    ]);
+    let handler_args = CalcitFnArgs::Args(vec![CalcitLocal::track_sym(&Arc::from("err"))]);
+    let handler_arg_types = vec![Arc::new(CalcitTypeAnnotation::String)];
+    let handler_shape = crate::calcit::CalcitFnCallShape::from_parts(&handler_args, &handler_arg_types, false);
+    let handler = Calcit::Fn {
+      id: Arc::from("tests.runner/handler"),
+      info: Arc::new(CalcitFn {
+        name: Arc::from("handler"),
+        def_ns: Arc::from("tests.runner"),
+        def_ref: None,
+        usage: CalcitFnUsageMeta::default(),
+        scope: Arc::new(CalcitScope::default()),
+        args: Arc::new(handler_args),
+        call_shape: handler_shape,
+        body: vec![Calcit::Number(35.0)],
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        return_type: Arc::new(CalcitTypeAnnotation::Number),
+        arg_types: handler_arg_types,
+        rest_type: None,
+      }),
+    };
+    let caught = Calcit::from(vec![syntax(CalcitSyntax::Try), failing_inner_let, handler]);
+    let outer_let = Calcit::from(vec![
+      syntax(CalcitSyntax::CoreLet),
+      Calcit::from(vec![x_local(), Calcit::Number(7.0)]),
+      Calcit::from(vec![Calcit::Proc(CalcitProc::NativeAdd), caught, x_local()]),
+    ]);
+    let val = evaluate_expr(&outer_let, &CalcitScope::default(), "tests.runner", &CallStackList::default())
+      .expect("outer let binding must survive inner let failure");
+    assert_eq!(val, Calcit::Number(42.0));
+
+    // Uncaught failure inside a nested `Fn -> CoreLet -> NativeNumberRem` must materialize
+    // the exact lazy call stack frames in inner-to-outer order.
+    let bad_rem = Calcit::from(vec![
+      Calcit::Proc(CalcitProc::NativeNumberRem),
+      Calcit::Number(10.0),
+      Calcit::Number(0.0),
+    ]);
+    let inner_body = Calcit::from(vec![
+      syntax(CalcitSyntax::CoreLet),
+      Calcit::from(vec![x_local(), Calcit::Number(1.0)]),
+      bad_rem,
+    ]);
+    let fn_args = CalcitFnArgs::Args(vec![]);
+    let callee = Calcit::Fn {
+      id: Arc::from("tests.runner/fail-fn"),
+      info: Arc::new(CalcitFn {
+        name: Arc::from("fail-fn"),
+        def_ns: Arc::from("tests.runner"),
+        def_ref: None,
+        usage: CalcitFnUsageMeta::default(),
+        scope: Arc::new(CalcitScope::default()),
+        args: Arc::new(fn_args.clone()),
+        call_shape: crate::calcit::CalcitFnCallShape::from_parts(&fn_args, &[], false),
+        body: vec![inner_body],
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        return_type: Arc::new(CalcitTypeAnnotation::Number),
+        arg_types: vec![],
+        rest_type: None,
+      }),
+    };
+    let call_form = Calcit::from(vec![callee]);
+    let err = evaluate_expr(&call_form, &CalcitScope::default(), "tests.runner", &CallStackList::default())
+      .expect_err("division by zero in rem must fail with stack");
+    let frames: Vec<(String, StackKind)> = err
+      .stack
+      .as_list()
+      .iter()
+      .map(|f| (format!("{}/{}", f.ns, f.def), f.kind))
+      .collect();
+    assert_eq!(
+      frames,
+      vec![
+        ("tests.runner/&let".to_owned(), StackKind::Syntax),
+        ("tests.runner/fail-fn".to_owned(), StackKind::Fn),
+      ]
+    );
   }
 }

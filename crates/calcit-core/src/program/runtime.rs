@@ -1,12 +1,23 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::calcit::data_shape::invalidate_field_write_shapes;
+use crate::calcit::data_shape::{invalidate_field_write_shapes, program_registry_generation};
 use crate::calcit::{Calcit, CalcitScope, CalcitThunk, CalcitThunkInfo};
 use crate::call_stack::CallStackList;
 use crate::runner;
 
 use super::*;
+
+#[derive(Default)]
+struct LocalReadyDefCache {
+  generation: usize,
+  slots: Vec<Option<Calcit>>,
+}
+
+thread_local! {
+  static LOCAL_READY_DEF_CACHE: RefCell<LocalReadyDefCache> = RefCell::new(LocalReadyDefCache::default());
+}
 
 pub(super) fn ensure_runtime_capacity(runtime: &mut ProgramRuntimeData, def_id: DefId) {
   let idx = def_id.0 as usize;
@@ -303,11 +314,49 @@ pub fn resolve_runtime_or_compiled_def(
   mode: RuntimeResolveMode,
   call_stack: &CallStackList,
 ) -> Result<Option<Calcit>, RuntimeResolveError> {
-  if let Some(value) = resolve_runtime_def_value(ns, def, def_id, mode, call_stack)? {
-    return Ok(Some(value));
+  if let Some(id) = def_id {
+    let generation = program_registry_generation();
+    let idx = id.0 as usize;
+    let fast_hit = LOCAL_READY_DEF_CACHE.with(|cell| {
+      let cache = cell.borrow();
+      if cache.generation == generation {
+        cache.slots.get(idx).and_then(Clone::clone)
+      } else {
+        None
+      }
+    });
+    if let Some(ready) = fast_hit {
+      return Ok(Some(ready));
+    }
   }
 
-  materialize_compiled_executable_payload(ns, def, call_stack)
+  let resolved = if let Some(value) = resolve_runtime_def_value(ns, def, def_id, mode, call_stack)? {
+    Some(value)
+  } else {
+    materialize_compiled_executable_payload(ns, def, call_stack)?
+  };
+
+  if let (Some(id), Some(val)) = (def_id, &resolved)
+    && !matches!(val, Calcit::Thunk(_))
+  {
+    let post_gen = program_registry_generation();
+    let idx = id.0 as usize;
+    if idx < 65_536 {
+      LOCAL_READY_DEF_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.generation != post_gen {
+          cache.generation = post_gen;
+          cache.slots.clear();
+        }
+        if cache.slots.len() <= idx {
+          cache.slots.resize(idx + 1, None);
+        }
+        cache.slots[idx] = Some(val.clone());
+      });
+    }
+  }
+
+  Ok(resolved)
 }
 
 pub(super) fn register_program_def_ids(program_data: &ProgramCodeData) {
