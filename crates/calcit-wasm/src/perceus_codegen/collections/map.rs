@@ -22,6 +22,20 @@ impl<'a> FnCodegen<'a> {
     val_ty: &CalcitTypeAnnotation,
     count_reuse: bool,
   ) -> Result<u32, PerceusCodegenError> {
+    self.emit_map_put_kv_opt_cached(map_local, key_local, val_local, key_ty, val_ty, count_reuse, None)
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  pub(in crate::perceus_codegen) fn emit_map_put_kv_opt_cached(
+    &mut self,
+    map_local: u32,
+    key_local: u32,
+    val_local: u32,
+    key_ty: &CalcitTypeAnnotation,
+    val_ty: &CalcitTypeAnnotation,
+    count_reuse: bool,
+    precomputed_idx: Option<u32>,
+  ) -> Result<u32, PerceusCodegenError> {
     let key_val_ty = wasm_val_type(key_ty);
     let val_val_ty = wasm_val_type(val_ty);
     let desc_id = map_desc_id(
@@ -29,9 +43,15 @@ impl<'a> FnCodegen<'a> {
       classify_ownership(val_ty).is_heap_managed(),
     );
 
-    let idx_tmp = self.alloc_local(ValType::I32);
-    self.emit_map_find_index_with_depth(map_local, key_local, key_ty, 0)?;
-    self.emit(Instruction::LocalTee(idx_tmp));
+    let idx_tmp = if let Some(cached_idx) = precomputed_idx {
+      self.emit(Instruction::LocalGet(cached_idx));
+      cached_idx
+    } else {
+      let tmp = self.alloc_local(ValType::I32);
+      self.emit_map_find_index_with_depth(map_local, key_local, key_ty, 0)?;
+      self.emit(Instruction::LocalTee(tmp));
+      tmp
+    };
     self.emit(Instruction::I32Const(0));
     self.emit(Instruction::I32GeS);
 
@@ -183,6 +203,15 @@ impl<'a> FnCodegen<'a> {
 
     let k_val_ty = wasm_val_type(k_acc.as_ref());
     let v_val_ty = wasm_val_type(v_acc.as_ref());
+    let single_cached_idx = if kv_args.len() == 2 && !classify_ownership(k_acc.as_ref()).is_heap_managed() {
+      if let (Some((_, m_idx)), Some((_, k_idx))) = (self.peel_local_wasm_idx(map_expr), self.peel_local_wasm_idx(&kv_args[0])) {
+        self.lookup_cached_map_index(m_idx, k_idx)
+      } else {
+        None
+      }
+    } else {
+      None
+    };
 
     self.emit_expr(map_expr)?;
     let mut map_tmp = self.alloc_local(ValType::I32);
@@ -212,8 +241,9 @@ impl<'a> FnCodegen<'a> {
       evaluated.push((k_tmp, v_tmp));
     }
 
-    for (k_tmp, v_tmp) in evaluated {
-      map_tmp = self.emit_map_put_kv(map_tmp, k_tmp, v_tmp, k_acc.as_ref(), v_acc.as_ref(), true)?;
+    for (idx, (k_tmp, v_tmp)) in evaluated.into_iter().enumerate() {
+      let cached = if idx == 0 { single_cached_idx } else { None };
+      map_tmp = self.emit_map_put_kv_opt_cached(map_tmp, k_tmp, v_tmp, k_acc.as_ref(), v_acc.as_ref(), true, cached)?;
     }
 
     self.emit(Instruction::LocalGet(map_tmp));

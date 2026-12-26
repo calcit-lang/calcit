@@ -876,6 +876,16 @@ impl<'a> FnCodegen<'a> {
               }
               NativeNumericKind::F32 => self.emit_f32_eq_locals(a, b),
             }
+          } else if self.expr_proven_safe_int_bound(&args[0]).is_some() && self.expr_proven_safe_int_bound(&args[1]).is_some() {
+            self.emit_proven_safe_i64_expr(&args[0])?;
+            let a = self.alloc_local(ValType::I64);
+            self.emit(Instruction::LocalSet(a));
+            self.emit_proven_safe_i64_expr(&args[1])?;
+            let b = self.alloc_local(ValType::I64);
+            self.emit(Instruction::LocalSet(b));
+            self.emit(Instruction::LocalGet(a));
+            self.emit(Instruction::LocalGet(b));
+            self.emit(Instruction::I64Eq);
           } else if matches!(&args[0].kind, PerceusExprKind::Literal(TypedLiteral::Number(n)) if !n.is_nan())
             || matches!(&args[1].kind, PerceusExprKind::Literal(TypedLiteral::Number(n)) if !n.is_nan())
           {

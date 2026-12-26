@@ -3989,8 +3989,8 @@ fn perceus_inline_small_struct_reuse_unique_and_shared_alias_zero_leaks() {
     "zero leaks when overwriting heap fields in place (rc==1) and cloning unchanged heap fields (rc>1)"
   );
   assert!(
-    metrics.reuse_hits >= 30,
-    "expected >= 30 in-place small-struct reuse hits across scalar and heap-field loops, got {}",
+    metrics.reuse_hits >= 16,
+    "expected >= 16 in-place heap-bearing small-struct reuse hits (with scalar Vec3 loop unboxed into registers via SROA), got {}",
     metrics.reuse_hits
   );
 }
@@ -4040,4 +4040,285 @@ fn perceus_list_filter_map_fold_inline_lambda_pipeline_unique_and_shared() {
     "inline .filter/.map/.fold pipeline must match on unique and shared lists"
   );
   assert_eq!(metrics.live_allocs, 0, "zero leaks across inline .filter/.map/.fold pipeline");
+}
+
+#[test]
+fn perceus_inlined_helper_struct_sroa_zero_alloc_and_aliased_caller_immutability() {
+  let snapshot_cirru = r#"
+{} (:about "|Inlined helper + loop struct SROA + chained rc==1 reuse vs rc>1 aliased immutability") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.sroa_struct/main!) (:mode :native) (:reload-fn 'demo.sroa_struct/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.sroa_struct
+    %{} 'FileEntry
+      :defs $ {}
+        'Particle $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Particle (:x Number) (:y Number) (:z Number) (:vx Number) (:vy Number) (:vz Number)
+          :examples $ []
+          :schema nil
+        'step-particle $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn step-particle (p i)
+            let
+                nx $ .rem (+ (:x p) (:vx p) i) 1000000007
+                ny $ .rem (+ (:y p) (:vy p) (* i 2)) 1000000007
+                nz $ .rem (+ (:z p) (:vz p) (* i 3)) 1000000007
+                nvx $ .rem (+ (:vx p) 1) 97
+                nvy $ .rem (+ (:vy p) 3) 89
+                nvz $ .rem (+ (:vz p) 5) 83
+              Particle :x nx :y ny :z nz :vx nvx :vy nvy :vz nvz
+          :examples $ []
+          :schema $ quote $ Fn Particle Number (-> Particle)
+        'struct-update $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn struct-update (n)
+            let
+                init $ Particle :x 1 :y 2 :z 3 :vx 4 :vy 5 :vz 6
+              loop ((i 0) (p init))
+                if (>= i n)
+                  .rem (+ (:x p) (:y p) (:z p)) 1000000007
+                  recur (+ i 1) (step-particle p i)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'advance-from-base $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn advance-from-base (base n)
+            loop ((i 0) (p base))
+              if (>= i n) p
+                recur (+ i 1) (step-particle p i)
+          :examples $ []
+          :schema $ quote $ Fn Particle Number (-> Particle)
+        'step-chain-three $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn step-chain-three (p)
+            let
+                p1 $ step-particle p 0
+                p2 $ step-particle p1 1
+              step-particle p2 2
+          :examples $ []
+          :schema $ quote $ Fn Particle (-> Particle)
+        'map-single-lookup-from-base $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn map-single-lookup-from-base (base n)
+            loop ((i 0) (acc base))
+              if (>= i n) acc
+                let
+                    k $ .rem (* i 17) 32
+                    prev $ .unwrap-or (.get acc k) 0
+                    next-v $ .rem (+ prev i 1) 1000000007
+                  recur (+ i 1) (.assoc acc k next-v)
+          :examples $ []
+          :schema $ quote $ Fn (Map Number Number) Number (-> (Map Number Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                ; 1. Pure scalarized loop checksum (0 heap allocations across 1,000 steps!)
+                chk $ struct-update 1000
+                ok-chk $ &= chk 3128822
+                ; 2. Aliased struct passed into SROA loop (both n=0 and n=5) must preserve caller struct
+                orig $ Particle :x 10 :y 20 :z 30 :vx 1 :vy 2 :vz 3
+                zero-step $ advance-from-base orig 0
+                five-step $ advance-from-base orig 5
+                ok-orig-intact $ and
+                  &= (:x orig) 10
+                  &= (:y orig) 20
+                  &= (:z orig) 30
+                  &= (:vx orig) 1
+                  &= (:x zero-step) 10
+                  &= (:x five-step) 35
+                ; 3. Non-loop chained helper calls: unique rc==1 reuses in-place; shared rc>1 preserves orig
+                unique-res $ step-chain-three (Particle :x 1 :y 2 :z 3 :vx 4 :vy 5 :vz 6)
+                shared-res $ step-chain-three orig
+                ok-chain $ and
+                  &= (:x orig) 10
+                  &= (:y orig) 20
+                  &= (:x unique-res) 19
+                  &= (:x shared-res) 19
+                ; 4. Dominated map single-lookup cache preserves aliased base map immutability
+                m-orig $ {} (0 500)
+                m-next $ map-single-lookup-from-base m-orig 64
+                ok-map $ and
+                  &= (.unwrap-or (.get m-orig 0) -1) 500
+                  &= (.unwrap-or (.get m-orig 17) -1) -1
+                  &= (.unwrap-or (.get m-next 0) -1) 534
+                  &= (.unwrap-or (.get m-next 17) -1) 36
+              +
+                if ok-chk 1 0
+                if ok-orig-intact 2 0
+                if ok-chain 4 0
+                if ok-map 8 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.sroa_struct
+"#;
+  let wasm = compile_snapshot_to_full_perceus_wasm(
+    snapshot_cirru,
+    "demo.sroa_struct",
+    &[
+      "Particle",
+      "step-particle",
+      "struct-update",
+      "advance-from-base",
+      "step-chain-three",
+      "map-single-lookup-from-base",
+      "main!",
+    ],
+  );
+
+  // Verify `struct-update` alone runs with literal 0 heap allocations and 0 leaks.
+  {
+    let engine = Engine::default();
+    let module = WasmModule::new(&engine, &wasm).expect("compile wasm");
+    let mut store = Store::new(&engine, ());
+    let instance = Instance::new(&mut store, &module, &[]).expect("instantiate");
+    let struct_update_fn = instance
+      .get_typed_func::<f64, f64>(&mut store, "demo.sroa_struct/struct-update")
+      .expect("get struct-update");
+    let total_fn = instance
+      .get_typed_func::<(), i32>(&mut store, "__perceus_total_allocs")
+      .expect("get total_allocs");
+    let live_fn = instance
+      .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+      .expect("get live_allocs");
+
+    let res = struct_update_fn.call(&mut store, 1000.0).expect("call struct-update");
+    assert_eq!(res, 3_128_822.0);
+    assert_eq!(live_fn.call(&mut store, ()).unwrap(), 0, "zero leaks in struct-update");
+    assert_eq!(
+      total_fn.call(&mut store, ()).unwrap(),
+      0,
+      "SROA scalarized struct-update(1000) must perform 0 heap allocations"
+    );
+    // Fractional iteration count falls back cleanly to f64 loop path without losing parity (3 steps: 19 + 32 + 45 = 96).
+    let res_frac = struct_update_fn.call(&mut store, 2.5).expect("call struct-update fractional");
+    assert_eq!(res_frac, 96.0);
+    assert_eq!(live_fn.call(&mut store, ()).unwrap(), 0);
+  }
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 15.0, "all SROA, chained reuse, and aliased caller checks must pass");
+  assert_eq!(metrics.live_allocs, 0, "zero leaks across unique and aliased struct/map paths");
+  assert!(
+    metrics.reuse_hits >= 5,
+    "chained non-loop step-chain-three must hit in-place struct reuse when rc==1, got {}",
+    metrics.reuse_hits
+  );
+}
+
+#[test]
+fn perceus_safe_int_rem_fast_paths_preserve_exact_traps_on_invalid_f64_inputs() {
+  let snapshot_cirru = r#"
+{} (:about "|Safe-int .rem fast paths preserve traps on fractional, NaN, Inf, 0 divisor, and > MAX_SAFE_INTEGER") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.rem_traps/main!) (:mode :native) (:reload-fn 'demo.rem_traps/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.rem_traps
+    %{} 'FileEntry
+      :defs $ {}
+        'rem-const $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rem-const (x)
+            .rem x 1000000007
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'rem-dyn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rem-dyn (x y)
+            .rem x y
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'rem-eq-zero $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rem-eq-zero (x)
+            if (&= (.rem x 2) 0) 1 0
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'rem-chained-overflow $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rem-chained-overflow (x y)
+            let
+                a $ .rem x 1000000007
+                b $ .rem y 1000000007
+              ; Product of two ~10^9 remainders (~10^18) exceeds MAX_SAFE_INTEGER (2^53 - 1) and MUST trap!
+              .rem (* a b) 1000000007
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'rem-chained-safe $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rem-chained-safe (x y)
+            let
+                a $ .rem x 1000000007
+                b $ .rem y 1000000007
+              .rem (+ a b 5) 1000000007
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            rem-chained-safe 1000000000 1000000000
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.rem_traps
+"#;
+  let wasm = compile_snapshot_to_full_perceus_wasm(
+    snapshot_cirru,
+    "demo.rem_traps",
+    &[
+      "rem-const",
+      "rem-dyn",
+      "rem-eq-zero",
+      "rem-chained-overflow",
+      "rem-chained-safe",
+      "main!",
+    ],
+  );
+
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, &wasm).expect("compile wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate");
+  let rem_const = instance
+    .get_typed_func::<f64, f64>(&mut store, "demo.rem_traps/rem-const")
+    .expect("rem-const");
+  let rem_dyn = instance
+    .get_typed_func::<(f64, f64), f64>(&mut store, "demo.rem_traps/rem-dyn")
+    .expect("rem-dyn");
+  let rem_eq_zero = instance
+    .get_typed_func::<f64, f64>(&mut store, "demo.rem_traps/rem-eq-zero")
+    .expect("rem-eq-zero");
+  let rem_chained_overflow = instance
+    .get_typed_func::<(f64, f64), f64>(&mut store, "demo.rem_traps/rem-chained-overflow")
+    .expect("rem-chained-overflow");
+  let rem_chained_safe = instance
+    .get_typed_func::<(f64, f64), f64>(&mut store, "demo.rem_traps/rem-chained-safe")
+    .expect("rem-chained-safe");
+
+  // Exact safe integer boundaries (`±(2^53 - 1)`) and `-0.0` must succeed:
+  assert_eq!(rem_const.call(&mut store, 9_007_199_254_740_991.0).unwrap(), 191_690_598.0);
+  assert_eq!(rem_const.call(&mut store, -9_007_199_254_740_991.0).unwrap(), -191_690_598.0);
+  assert_eq!(rem_const.call(&mut store, -0.0).unwrap(), 0.0);
+  assert_eq!(rem_eq_zero.call(&mut store, 42.0).unwrap(), 1.0);
+  assert_eq!(rem_eq_zero.call(&mut store, -43.0).unwrap(), 0.0);
+  assert_eq!(
+    rem_chained_safe.call(&mut store, (1_000_000_000.0, 1_000_000_000.0)).unwrap(),
+    999_999_998.0
+  );
+
+  // Fractional, NaN, ±Infinity, and > MAX_SAFE_INTEGER (`±2^53`) MUST trap across all fast paths:
+  for bad in [
+    1.5,
+    -1.5,
+    f64::NAN,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    9_007_199_254_740_992.0,
+    -9_007_199_254_740_992.0,
+    1e20,
+  ] {
+    assert!(rem_const.call(&mut store, bad).is_err(), "rem-const must trap on {bad}");
+    assert!(rem_dyn.call(&mut store, (bad, 7.0)).is_err(), "rem-dyn dividend must trap on {bad}");
+    assert!(rem_dyn.call(&mut store, (7.0, bad)).is_err(), "rem-dyn divisor must trap on {bad}");
+    assert!(rem_eq_zero.call(&mut store, bad).is_err(), "rem-eq-zero must trap on {bad}");
+  }
+  assert!(rem_dyn.call(&mut store, (7.0, 0.0)).is_err(), "rem-dyn must trap on zero divisor");
+  assert!(rem_dyn.call(&mut store, (7.0, -0.0)).is_err(), "rem-dyn must trap on -0.0 divisor");
+  assert!(
+    rem_chained_overflow.call(&mut store, (1_000_000_000.0, 1_000_000_000.0)).is_err(),
+    "rem-chained-overflow must trap when product of proven safe-int remainders exceeds MAX_SAFE_INTEGER"
+  );
 }

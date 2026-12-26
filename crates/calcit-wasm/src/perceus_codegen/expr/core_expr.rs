@@ -442,8 +442,17 @@ impl<'a> FnCodegen<'a> {
         let init_val_ty = wasm_val_type(init_eff.as_ref());
         let val_ty = wasm_val_type(bind_eff.as_ref());
         let local = binding.local();
-        let promoted_kind = NativeNumericKind::from_type(bind_eff.as_ref()).or_else(|| {
-          if self.promote_number_lets_to_i64 && matches!(bind_eff.as_ref(), CalcitTypeAnnotation::Number) {
+        let explicit_native_kind = NativeNumericKind::from_type(bind_eff.as_ref());
+        let init_safe_bound = if val_ty == ValType::F64 && explicit_native_kind.is_none() {
+          self.expr_proven_safe_int_bound(init)
+        } else {
+          None
+        };
+        let promoted_kind = explicit_native_kind.or_else(|| {
+          if self.promote_number_lets_to_i64
+            && matches!(bind_eff.as_ref(), CalcitTypeAnnotation::Number)
+            && init_safe_bound.is_some_and(|(_, nz)| nz)
+          {
             Some(NativeNumericKind::I64S)
           } else {
             None
@@ -453,8 +462,13 @@ impl<'a> FnCodegen<'a> {
           && val_ty == ValType::F64
           && let Some(kind) = promoted_kind
         {
-          self.emit_native_numeric_expr(init, kind)?;
+          if explicit_native_kind.is_none() && kind == NativeNumericKind::I64S && init_safe_bound.is_some() {
+            self.emit_proven_safe_i64_expr(init)?;
+          } else {
+            self.emit_native_numeric_expr(init, kind)?;
+          }
           let native_idx = self.bind_native_local(local.clone(), kind, bind_eff);
+          self.set_top_local_safe_int_bound(&local, init_safe_bound);
           self.emit(Instruction::LocalSet(native_idx));
           let res = self.emit_sequence(body);
           self.unbind_local(&local);
@@ -495,7 +509,16 @@ impl<'a> FnCodegen<'a> {
           self.unbind_local(&local);
           return res;
         }
-        self.emit_expr(init)?;
+        let prev_dom = self.let_init_dominating_depth.replace(self.block_depth);
+        let pending_base = self.pending_let_map_lookups.len();
+        let init_res = self.emit_expr(init);
+        self.let_init_dominating_depth = prev_dom;
+        if let Err(e) = init_res {
+          self.pending_let_map_lookups.truncate(pending_base);
+          return Err(e);
+        }
+        let cache_base = self.cached_map_lookups.len();
+        self.cached_map_lookups.extend(self.pending_let_map_lookups.drain(pending_base..));
         if init_val_ty != val_ty {
           match (init_val_ty, val_ty) {
             (ValType::I32, ValType::F64) => {
@@ -514,8 +537,10 @@ impl<'a> FnCodegen<'a> {
           }
         }
         let wasm_idx = self.bind_local_typed(local.clone(), val_ty, bind_eff);
+        self.set_top_local_safe_int_bound(&local, init_safe_bound);
         self.emit(Instruction::LocalSet(wasm_idx));
         let res = self.emit_sequence(body);
+        self.cached_map_lookups.truncate(cache_base);
         self.unbind_local(&local);
         res
       }
@@ -570,7 +595,15 @@ impl<'a> FnCodegen<'a> {
         let mut updates: Vec<(u32, u32)> = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
           if let Some((native_idx, kind)) = self.recur_native_params[i] {
-            self.emit_native_numeric_expr(arg, kind)?;
+            let arg_eff = self.effective_type(arg);
+            if NativeNumericKind::from_type(arg_eff.as_ref()).is_none()
+              && kind == NativeNumericKind::I64S
+              && self.expr_proven_safe_int_bound(arg).is_some()
+            {
+              self.emit_proven_safe_i64_expr(arg)?;
+            } else {
+              self.emit_native_numeric_expr(arg, kind)?;
+            }
             let tmp = self.alloc_local(kind.val_type());
             self.emit(Instruction::LocalSet(tmp));
             updates.push((tmp, native_idx));

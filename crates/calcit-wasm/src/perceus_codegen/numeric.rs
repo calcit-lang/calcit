@@ -3,6 +3,30 @@
 
 use super::*;
 
+pub(super) const SAFE_INT_MAX_U128: u128 = 9_007_199_254_740_991; // 2^53 - 1
+
+pub(super) fn safe_int_bound_from_type(ty: &CalcitTypeAnnotation) -> Option<(u128, bool)> {
+  if let Some(exp) = unwrap_schema_alias(ty) {
+    return safe_int_bound_from_type(exp.as_ref());
+  }
+  match ty {
+    CalcitTypeAnnotation::Numeric(r) => match r {
+      CalcitNumericRefinement::Int8 => Some((128, true)),
+      CalcitNumericRefinement::UInt8 => Some((255, true)),
+      CalcitNumericRefinement::Int16 => Some((32_768, true)),
+      CalcitNumericRefinement::UInt16 => Some((65_535, true)),
+      CalcitNumericRefinement::Int32 => Some((2_147_483_648, true)),
+      CalcitNumericRefinement::UInt32 | CalcitNumericRefinement::Char => Some((4_294_967_295, true)),
+      // `Int64` / `UInt64` hold full 64-bit integers (> 2^53 - 1) and use `emit_native_numeric_expr` directly.
+      CalcitNumericRefinement::Int64
+      | CalcitNumericRefinement::UInt64
+      | CalcitNumericRefinement::Float32
+      | CalcitNumericRefinement::Float64 => None,
+    },
+    _ => None,
+  }
+}
+
 /// Native WASM scalar representation for statically refined Calcit numeric types.
 ///
 /// While ABI boundaries (function calls, heap slots, closures) use canonical `f64`
@@ -399,7 +423,7 @@ impl<'a> FnCodegen<'a> {
     if self.promote_number_lets_to_i64
       && matches!(eff.as_ref(), CalcitTypeAnnotation::Number)
       && !matches!(&expr.kind, PerceusExprKind::Literal(_) | PerceusExprKind::Local { .. })
-      && self.expr_is_native_compatible(expr, NativeNumericKind::I64S)
+      && self.expr_proven_safe_int_bound(expr).is_some_and(|(_, nz)| nz)
     {
       return Some(NativeNumericKind::I64S);
     }
@@ -504,15 +528,17 @@ impl<'a> FnCodegen<'a> {
         let promoted_kind = NativeNumericKind::from_type(bind_eff.as_ref()).or_else(|| {
           if self.promote_number_lets_to_i64
             && matches!(bind_eff.as_ref(), CalcitTypeAnnotation::Number)
-            && self.expr_is_native_compatible(init, NativeNumericKind::I64S)
+            && self.expr_proven_safe_int_bound(init).is_some_and(|(_, nz)| nz)
           {
             Some(NativeNumericKind::I64S)
           } else {
             None
           }
         });
+        let init_safe_bound = self.expr_proven_safe_int_bound(init);
         let local = binding.local();
         self.local_eff_types.entry(local.clone()).or_default().push(bind_eff);
+        self.local_safe_int_bounds.entry(local.clone()).or_default().push(init_safe_bound);
         self
           .native_local_scopes
           .entry(local.clone())
@@ -520,6 +546,9 @@ impl<'a> FnCodegen<'a> {
           .push(promoted_kind.map(|k| (0, k)));
         let ok = self.expr_is_native_compatible(last, target);
         if let Some(stack) = self.local_eff_types.get_mut(&local) {
+          stack.pop();
+        }
+        if let Some(stack) = self.local_safe_int_bounds.get_mut(&local) {
           stack.pop();
         }
         if let Some(stack) = self.native_local_scopes.get_mut(&local) {
@@ -664,6 +693,18 @@ impl<'a> FnCodegen<'a> {
     if !saw_typed {
       return None;
     }
+    if args
+      .iter()
+      .any(|a| matches!(self.effective_type(a).as_ref(), CalcitTypeAnnotation::Number))
+    {
+      let (b0, nz0) = self.expr_proven_safe_int_bound(&args[0])?;
+      let (b1, nz1) = self.expr_proven_safe_int_bound(&args[1])?;
+      let sum = b0.checked_add(b1)?;
+      let nz_ok = if is_add { nz0 || nz1 } else { nz0 };
+      if sum > SAFE_INT_MAX_U128 || !nz_ok {
+        return None;
+      }
+    }
     if is_add && all_u64 {
       Some(NativeNumericKind::I64U)
     } else if all_u64 {
@@ -713,6 +754,20 @@ impl<'a> FnCodegen<'a> {
     }
     if !saw_typed {
       return None;
+    }
+    if args
+      .iter()
+      .any(|a| matches!(self.effective_type(a).as_ref(), CalcitTypeAnnotation::Number))
+    {
+      let (b0, nz0) = self.expr_proven_safe_int_bound(&args[0])?;
+      let (b1, nz1) = self.expr_proven_safe_int_bound(&args[1])?;
+      let prod = b0.checked_mul(b1)?;
+      let pos0 = exact_non_neg_zero_int_lit(&args[0]).is_some_and(|v| v > 0);
+      let pos1 = exact_non_neg_zero_int_lit(&args[1]).is_some_and(|v| v > 0);
+      let nz_ok = (nz0 && pos1) || (nz1 && pos0);
+      if prod > SAFE_INT_MAX_U128 || !nz_ok {
+        return None;
+      }
     }
     if all_u32 {
       Some(NativeNumericKind::I64U)
@@ -1077,8 +1132,17 @@ impl<'a> FnCodegen<'a> {
         let init_val_ty = wasm_val_type(init_eff.as_ref());
         let val_ty = wasm_val_type(bind_eff.as_ref());
         let local = binding.local();
-        let promoted_kind = NativeNumericKind::from_type(bind_eff.as_ref()).or_else(|| {
-          if self.promote_number_lets_to_i64 && matches!(bind_eff.as_ref(), CalcitTypeAnnotation::Number) {
+        let explicit_native_kind = NativeNumericKind::from_type(bind_eff.as_ref());
+        let init_safe_bound = if val_ty == ValType::F64 && explicit_native_kind.is_none() {
+          self.expr_proven_safe_int_bound(init)
+        } else {
+          None
+        };
+        let promoted_kind = explicit_native_kind.or_else(|| {
+          if self.promote_number_lets_to_i64
+            && matches!(bind_eff.as_ref(), CalcitTypeAnnotation::Number)
+            && init_safe_bound.is_some_and(|(_, nz)| nz)
+          {
             Some(NativeNumericKind::I64S)
           } else {
             None
@@ -1088,8 +1152,13 @@ impl<'a> FnCodegen<'a> {
           && val_ty == ValType::F64
           && let Some(kind) = promoted_kind
         {
-          self.emit_native_numeric_expr(init, kind)?;
+          if explicit_native_kind.is_none() && kind == NativeNumericKind::I64S && init_safe_bound.is_some() {
+            self.emit_proven_safe_i64_expr(init)?;
+          } else {
+            self.emit_native_numeric_expr(init, kind)?;
+          }
           let native_idx = self.bind_native_local(local.clone(), kind, bind_eff);
+          self.set_top_local_safe_int_bound(&local, init_safe_bound);
           self.emit(Instruction::LocalSet(native_idx));
         } else {
           self.emit_expr(init)?;
@@ -1111,6 +1180,7 @@ impl<'a> FnCodegen<'a> {
             }
           }
           let wasm_idx = self.bind_local_typed(local.clone(), val_ty, bind_eff);
+          self.set_top_local_safe_int_bound(&local, init_safe_bound);
           self.emit(Instruction::LocalSet(wasm_idx));
         }
         let last = body.len() - 1;
@@ -1155,6 +1225,11 @@ impl<'a> FnCodegen<'a> {
       self.emit_native_numeric_expr(&args[1], kind)?;
       self.emit(kind.cmp_instr(cmp));
       Ok(())
+    } else if self.expr_proven_safe_int_bound(&args[0]).is_some() && self.expr_proven_safe_int_bound(&args[1]).is_some() {
+      self.emit_proven_safe_i64_expr(&args[0])?;
+      self.emit_proven_safe_i64_expr(&args[1])?;
+      self.emit(NativeNumericKind::I64S.cmp_instr(cmp));
+      Ok(())
     } else {
       self.emit_f64_binop(args, f64_op, name)
     }
@@ -1186,6 +1261,32 @@ impl<'a> FnCodegen<'a> {
       for arg in args {
         self.emit_native_numeric_expr(arg, kind)?;
         let l = self.alloc_local(vt);
+        self.emit(Instruction::LocalSet(l));
+        vals.push(l);
+      }
+      self.emit(Instruction::LocalGet(vals[0]));
+      self.emit(Instruction::LocalGet(vals[1]));
+      self.emit(op.clone());
+      for pair in vals.windows(2).skip(1) {
+        self.emit(Instruction::LocalGet(pair[0]));
+        self.emit(Instruction::LocalGet(pair[1]));
+        self.emit(op.clone());
+        self.emit(Instruction::I32And);
+      }
+      return Ok(());
+    }
+    if args.iter().all(|a| self.expr_proven_safe_int_bound(a).is_some()) {
+      let op = NativeNumericKind::I64S.cmp_instr(cmp);
+      if args.len() == 2 {
+        self.emit_proven_safe_i64_expr(&args[0])?;
+        self.emit_proven_safe_i64_expr(&args[1])?;
+        self.emit(op);
+        return Ok(());
+      }
+      let mut vals = Vec::with_capacity(args.len());
+      for arg in args {
+        self.emit_proven_safe_i64_expr(arg)?;
+        let l = self.alloc_local(ValType::I64);
         self.emit(Instruction::LocalSet(l));
         vals.push(l);
       }
@@ -1262,70 +1363,420 @@ impl<'a> FnCodegen<'a> {
     self.block_depth -= 1;
   }
 
-  pub(super) fn emit_number_rem_checked(&mut self, a_expr: &PerceusExpr, b_expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
-    if let Some(kind) = self.common_native_cmp_kind(&[a_expr.clone(), b_expr.clone()])
-      && kind.is_int()
-    {
-      self.emit_native_rem_checked(a_expr, b_expr, kind)?;
-      self.emit_native_to_f64(kind);
-      return Ok(());
+  /// Statically proves that `expr` evaluates to a finite exact IEEE-754 integer `v`
+  /// (`v.fract() == 0.0`, neither `NaN` nor `±Infinity`) with `|v| <= max_abs <= 2^53 - 1`,
+  /// returning `Some((max_abs, non_neg_zero))`.
+  pub(in crate::perceus_codegen) fn expr_proven_safe_int_bound(&mut self, expr: &PerceusExpr) -> Option<(u128, bool)> {
+    let eff = self.effective_type(expr);
+    if wasm_val_type(eff.as_ref()) != ValType::F64 {
+      return None;
+    }
+    match &expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Number(n)) => {
+        if !n.is_finite() || n.fract() != 0.0 || n.abs() > (SAFE_INT_MAX_U128 as f64) {
+          return None;
+        }
+        let nz = !(*n == 0.0 && n.is_sign_negative());
+        Some(((n.abs() as i64) as u128, nz))
+      }
+      PerceusExprKind::Local { sym, idx } => {
+        let local = PerceusLocal::new(sym.clone(), *idx);
+        self
+          .lookup_local_safe_int_bound(&local)
+          .or_else(|| safe_int_bound_from_type(eff.as_ref()))
+      }
+      PerceusExprKind::CallMethod { receiver, method, args } => {
+        let clean = method.trim_start_matches('.').trim_start_matches(':');
+        let recv_eff = self.effective_type(receiver);
+        if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)) {
+          match clean {
+            "rem" if args.len() == 1 => {
+              let bound = if let Some(m) = exact_non_neg_zero_int_lit(&args[0])
+                && m != 0
+              {
+                (m.unsigned_abs() as u128).saturating_sub(1).min(SAFE_INT_MAX_U128)
+              } else if let Some((mb, _)) = self.expr_proven_safe_int_bound(&args[0]) {
+                mb.saturating_sub(1)
+              } else {
+                SAFE_INT_MAX_U128 - 1
+              };
+              return Some((bound, true));
+            }
+            "abs" if args.is_empty() => {
+              let (ba, _) = self.expr_proven_safe_int_bound(receiver)?;
+              return Some((ba, true));
+            }
+            "empty" if args.is_empty() => return Some((0, true)),
+            _ => {}
+          }
+        } else if args.is_empty() && matches!(clean, "len" | "count" | "utf8-byte-count" | "byte-length") {
+          return Some((i32::MAX as u128, true));
+        }
+        safe_int_bound_from_type(eff.as_ref())
+      }
+      PerceusExprKind::CallProc { proc, args } => self.proc_proven_safe_int_bound(*proc, args, eff.as_ref()),
+      PerceusExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if callee_ns.as_ref() == "calcit.core" => {
+        if callee_def.as_ref() == "&assert-numeric" && args.len() == 1 {
+          return safe_int_bound_from_type(eff.as_ref());
+        }
+        if let Ok(proc) = callee_def.parse::<CalcitProc>() {
+          return self.proc_proven_safe_int_bound(proc, args, eff.as_ref());
+        }
+        match CoreCallIntrinsic::from_name(callee_def.as_ref()) {
+          Some(CoreCallIntrinsic::Sub) if args.len() == 1 => {
+            let (ba, _) = self.expr_proven_safe_int_bound(&args[0])?;
+            Some((ba, false))
+          }
+          Some(CoreCallIntrinsic::Abs) if args.len() == 1 => {
+            let (ba, _) = self.expr_proven_safe_int_bound(&args[0])?;
+            Some((ba, true))
+          }
+          _ => safe_int_bound_from_type(eff.as_ref()),
+        }
+      }
+      PerceusExprKind::If {
+        then_branch, else_branch, ..
+      } => {
+        let then_never = matches!(self.effective_type(then_branch).as_ref(), CalcitTypeAnnotation::Never);
+        let else_never = matches!(self.effective_type(else_branch).as_ref(), CalcitTypeAnnotation::Never);
+        match (then_never, else_never) {
+          (true, true) => None,
+          (true, false) => self.expr_proven_safe_int_bound(else_branch),
+          (false, true) => self.expr_proven_safe_int_bound(then_branch),
+          (false, false) => {
+            let (b1, nz1) = self.expr_proven_safe_int_bound(then_branch)?;
+            let (b2, nz2) = self.expr_proven_safe_int_bound(else_branch)?;
+            Some((b1.max(b2), nz1 && nz2))
+          }
+        }
+      }
+      PerceusExprKind::Do(items) => items.last().and_then(|last| self.expr_proven_safe_int_bound(last)),
+      PerceusExprKind::Let { binding, init, body } => {
+        let last = body.last()?;
+        let init_eff = self.effective_type(init);
+        let bind_eff = merge_type_evidence(&binding.ty, &init_eff);
+        let init_bound = self.expr_proven_safe_int_bound(init);
+        let local = binding.local();
+        self.local_eff_types.entry(local.clone()).or_default().push(bind_eff);
+        self.local_safe_int_bounds.entry(local.clone()).or_default().push(init_bound);
+        let res = self.expr_proven_safe_int_bound(last);
+        if let Some(s) = self.local_eff_types.get_mut(&local) {
+          s.pop();
+        }
+        if let Some(s) = self.local_safe_int_bounds.get_mut(&local) {
+          s.pop();
+        }
+        res
+      }
+      _ => safe_int_bound_from_type(eff.as_ref()),
+    }
+  }
+
+  fn proc_proven_safe_int_bound(&mut self, proc: CalcitProc, args: &[PerceusExpr], eff: &CalcitTypeAnnotation) -> Option<(u128, bool)> {
+    match proc {
+      CalcitProc::NativeNumberRem if args.len() == 2 => {
+        let bound = if let Some(m) = exact_non_neg_zero_int_lit(&args[1])
+          && m != 0
+        {
+          (m.unsigned_abs() as u128).saturating_sub(1).min(SAFE_INT_MAX_U128)
+        } else if let Some((mb, _)) = self.expr_proven_safe_int_bound(&args[1]) {
+          mb.saturating_sub(1)
+        } else {
+          SAFE_INT_MAX_U128 - 1
+        };
+        Some((bound, true))
+      }
+      CalcitProc::NativeAdd if args.len() == 2 => {
+        let (ba, nza) = self.expr_proven_safe_int_bound(&args[0])?;
+        let (bb, nzb) = self.expr_proven_safe_int_bound(&args[1])?;
+        let sum = ba.checked_add(bb)?;
+        (sum <= SAFE_INT_MAX_U128).then_some((sum, nza || nzb))
+      }
+      CalcitProc::NativeMinus if args.len() == 1 => {
+        let (ba, _) = self.expr_proven_safe_int_bound(&args[0])?;
+        Some((ba, false))
+      }
+      CalcitProc::NativeMinus if args.len() == 2 => {
+        let (ba, nza) = self.expr_proven_safe_int_bound(&args[0])?;
+        let (bb, _) = self.expr_proven_safe_int_bound(&args[1])?;
+        let sum = ba.checked_add(bb)?;
+        (sum <= SAFE_INT_MAX_U128).then_some((sum, nza))
+      }
+      CalcitProc::NativeMultiply if args.len() == 2 => {
+        let (ba, nza) = self.expr_proven_safe_int_bound(&args[0])?;
+        let (bb, nzb) = self.expr_proven_safe_int_bound(&args[1])?;
+        let prod = ba.checked_mul(bb)?;
+        let pos_a = exact_non_neg_zero_int_lit(&args[0]).is_some_and(|v| v > 0);
+        let pos_b = exact_non_neg_zero_int_lit(&args[1]).is_some_and(|v| v > 0);
+        (prod <= SAFE_INT_MAX_U128).then_some((prod, (nza && pos_b) || (nzb && pos_a)))
+      }
+      CalcitProc::BitAnd | CalcitProc::BitOr | CalcitProc::BitXor | CalcitProc::BitShl | CalcitProc::BitShr | CalcitProc::BitNot => {
+        Some((2_147_483_648, true))
+      }
+      CalcitProc::NativeListCount
+      | CalcitProc::NativeMapCount
+      | CalcitProc::NativeSetCount
+      | CalcitProc::NativeStrCount
+      | CalcitProc::NativeStrUtf8ByteCount => Some((i32::MAX as u128, true)),
+      _ => safe_int_bound_from_type(eff),
+    }
+  }
+
+  /// Evaluates an expression already proven by [`Self::expr_proven_safe_int_bound`] directly
+  /// into a signed `i64` on the WASM stack without redundant `f64` conversions or safe-int checks.
+  pub(in crate::perceus_codegen) fn emit_proven_safe_i64_expr(&mut self, expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+    match &expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Number(n)) => {
+        self.emit(Instruction::I64Const(*n as i64));
+        return Ok(());
+      }
+      PerceusExprKind::Local { sym, idx } => {
+        let local = PerceusLocal::new(sym.clone(), *idx);
+        if let Some((native_idx, kind)) = self.lookup_native_local(&local) {
+          self.emit(Instruction::LocalGet(native_idx));
+          self.emit_native_convert(kind, NativeNumericKind::I64S);
+        } else {
+          let wasm_idx = self.lookup_local(&local)?;
+          self.emit(Instruction::LocalGet(wasm_idx));
+          self.emit(Instruction::I64TruncF64S);
+        }
+        return Ok(());
+      }
+      PerceusExprKind::CallMethod { receiver, method, args } => {
+        let clean = method.trim_start_matches('.').trim_start_matches(':');
+        let recv_eff = self.effective_type(receiver);
+        if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)) {
+          match clean {
+            "rem" if args.len() == 1 => return self.emit_number_rem_checked_i64(receiver, &args[0]),
+            "abs" if args.is_empty() => {
+              self.emit_proven_safe_i64_expr(receiver)?;
+              self.emit_native_abs_i64();
+              return Ok(());
+            }
+            _ => {}
+          }
+        }
+      }
+      PerceusExprKind::CallProc { proc, args } => match proc {
+        CalcitProc::NativeNumberRem if args.len() == 2 => return self.emit_number_rem_checked_i64(&args[0], &args[1]),
+        CalcitProc::NativeAdd if args.len() == 2 => {
+          self.emit_proven_safe_i64_expr(&args[0])?;
+          self.emit_proven_safe_i64_expr(&args[1])?;
+          self.emit(Instruction::I64Add);
+          return Ok(());
+        }
+        CalcitProc::NativeMinus if args.len() == 1 => {
+          self.emit(Instruction::I64Const(0));
+          self.emit_proven_safe_i64_expr(&args[0])?;
+          self.emit(Instruction::I64Sub);
+          return Ok(());
+        }
+        CalcitProc::NativeMinus if args.len() == 2 => {
+          self.emit_proven_safe_i64_expr(&args[0])?;
+          self.emit_proven_safe_i64_expr(&args[1])?;
+          self.emit(Instruction::I64Sub);
+          return Ok(());
+        }
+        CalcitProc::NativeMultiply if args.len() == 2 => {
+          self.emit_proven_safe_i64_expr(&args[0])?;
+          self.emit_proven_safe_i64_expr(&args[1])?;
+          self.emit(Instruction::I64Mul);
+          return Ok(());
+        }
+        _ => {}
+      },
+      PerceusExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if callee_ns.as_ref() == "calcit.core" => {
+        if callee_def.as_ref() == "&assert-numeric" && args.len() == 1 {
+          return self.emit_proven_safe_i64_expr(&args[0]);
+        }
+        if let Ok(proc) = callee_def.parse::<CalcitProc>()
+          && matches!(
+            proc,
+            CalcitProc::NativeNumberRem | CalcitProc::NativeAdd | CalcitProc::NativeMinus | CalcitProc::NativeMultiply
+          )
+        {
+          let synth = PerceusExpr {
+            kind: PerceusExprKind::CallProc { proc, args: args.clone() },
+            ty: expr.ty.clone(),
+            ownership: expr.ownership,
+            borrowed: expr.borrowed,
+          };
+          return self.emit_proven_safe_i64_expr(&synth);
+        }
+        match CoreCallIntrinsic::from_name(callee_def.as_ref()) {
+          Some(CoreCallIntrinsic::Sub) if args.len() == 1 => {
+            self.emit(Instruction::I64Const(0));
+            self.emit_proven_safe_i64_expr(&args[0])?;
+            self.emit(Instruction::I64Sub);
+            return Ok(());
+          }
+          Some(CoreCallIntrinsic::Abs) if args.len() == 1 => {
+            self.emit_proven_safe_i64_expr(&args[0])?;
+            self.emit_native_abs_i64();
+            return Ok(());
+          }
+          _ => {}
+        }
+      }
+      PerceusExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        if let Some(static_cond) = self.static_bool_condition(cond) {
+          self.emit_expr(cond)?;
+          self.emit(Instruction::Drop);
+          let live = if static_cond { then_branch } else { else_branch };
+          if matches!(self.effective_type(live).as_ref(), CalcitTypeAnnotation::Never) {
+            self.emit_expr(live)?;
+            self.emit(Instruction::Unreachable);
+          } else {
+            self.emit_proven_safe_i64_expr(live)?;
+          }
+          return Ok(());
+        }
+        self.emit_expr(cond)?;
+        self.emit(Instruction::If(BlockType::Result(ValType::I64)));
+        self.block_depth += 1;
+        if matches!(self.effective_type(then_branch).as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit_expr(then_branch)?;
+          self.emit(Instruction::Unreachable);
+        } else {
+          self.emit_proven_safe_i64_expr(then_branch)?;
+        }
+        self.emit(Instruction::Else);
+        if matches!(self.effective_type(else_branch).as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit_expr(else_branch)?;
+          self.emit(Instruction::Unreachable);
+        } else {
+          self.emit_proven_safe_i64_expr(else_branch)?;
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+        return Ok(());
+      }
+      PerceusExprKind::Do(items) if !items.is_empty() => {
+        let last = items.len() - 1;
+        for item in &items[..last] {
+          let eff = self.effective_type(item);
+          let is_heap =
+            effective_ownership(item.ownership, eff.as_ref()).is_heap_managed() && wasm_val_type(eff.as_ref()) == ValType::I32;
+          self.emit_expr(item)?;
+          if is_heap {
+            self.emit(Instruction::Call(FN_RC_DROP));
+          } else {
+            self.emit(Instruction::Drop);
+          }
+        }
+        return self.emit_proven_safe_i64_expr(&items[last]);
+      }
+      PerceusExprKind::Let { binding, init, body } if !body.is_empty() => {
+        let init_eff = self.effective_type(init);
+        let bind_eff = merge_type_evidence(&binding.ty, &init_eff);
+        let init_val_ty = wasm_val_type(init_eff.as_ref());
+        let val_ty = wasm_val_type(bind_eff.as_ref());
+        let local = binding.local();
+        let explicit_native_kind = NativeNumericKind::from_type(bind_eff.as_ref());
+        let init_safe_bound = if val_ty == ValType::F64 && explicit_native_kind.is_none() {
+          self.expr_proven_safe_int_bound(init)
+        } else {
+          None
+        };
+        let promoted_kind = explicit_native_kind.or_else(|| {
+          if self.promote_number_lets_to_i64
+            && matches!(bind_eff.as_ref(), CalcitTypeAnnotation::Number)
+            && init_safe_bound.is_some_and(|(_, nz)| nz)
+          {
+            Some(NativeNumericKind::I64S)
+          } else {
+            None
+          }
+        });
+        if init_val_ty == ValType::F64
+          && val_ty == ValType::F64
+          && let Some(kind) = promoted_kind
+        {
+          if explicit_native_kind.is_none() && kind == NativeNumericKind::I64S && init_safe_bound.is_some() {
+            self.emit_proven_safe_i64_expr(init)?;
+          } else {
+            self.emit_native_numeric_expr(init, kind)?;
+          }
+          let native_idx = self.bind_native_local(local.clone(), kind, bind_eff);
+          self.set_top_local_safe_int_bound(&local, init_safe_bound);
+          self.emit(Instruction::LocalSet(native_idx));
+        } else {
+          self.emit_expr(init)?;
+          if init_val_ty != val_ty {
+            match (init_val_ty, val_ty) {
+              (ValType::I32, ValType::F64) => {
+                if effective_ownership(init.ownership, init_eff.as_ref()).is_heap_managed() {
+                  self.emit(Instruction::Call(FN_RC_DROP));
+                } else {
+                  self.emit(Instruction::Drop);
+                }
+                self.emit(Instruction::F64Const(0.0.into()));
+              }
+              (ValType::F64, ValType::I32) => {
+                self.emit(Instruction::Drop);
+                self.emit(Instruction::I32Const(0));
+              }
+              _ => {}
+            }
+          }
+          let wasm_idx = self.bind_local_typed(local.clone(), val_ty, bind_eff);
+          self.set_top_local_safe_int_bound(&local, init_safe_bound);
+          self.emit(Instruction::LocalSet(wasm_idx));
+        }
+        let last = body.len() - 1;
+        let mut res = Ok(());
+        for item in &body[..last] {
+          let eff = self.effective_type(item);
+          let is_heap =
+            effective_ownership(item.ownership, eff.as_ref()).is_heap_managed() && wasm_val_type(eff.as_ref()) == ValType::I32;
+          if let Err(e) = self.emit_expr(item) {
+            res = Err(e);
+            break;
+          }
+          if is_heap {
+            self.emit(Instruction::Call(FN_RC_DROP));
+          } else {
+            self.emit(Instruction::Drop);
+          }
+        }
+        if res.is_ok() {
+          res = self.emit_proven_safe_i64_expr(&body[last]);
+        }
+        self.unbind_local(&local);
+        return res;
+      }
+      _ => {}
+    }
+    self.emit_expr(expr)?;
+    self.emit(Instruction::I64TruncF64S);
+    Ok(())
+  }
+
+  fn emit_expr_to_checked_safe_i64(&mut self, expr: &PerceusExpr) -> Result<u32, PerceusCodegenError> {
+    if self.expr_proven_safe_int_bound(expr).is_some() {
+      self.emit_proven_safe_i64_expr(expr)?;
+      let ai = self.alloc_local(ValType::I64);
+      self.emit(Instruction::LocalSet(ai));
+      return Ok(ai);
     }
     const MAX_SAFE_INT: i64 = 9_007_199_254_740_991; // 2^53 - 1
     const MAX_SAFE_SPAN: i64 = MAX_SAFE_INT * 2;
-    let const_safe_b: Option<i64> = match &b_expr.kind {
-      PerceusExprKind::Literal(TypedLiteral::Number(n))
-        if n.is_finite() && n.fract() == 0.0 && *n != 0.0 && n.abs() <= (MAX_SAFE_INT as f64) =>
-      {
-        Some(*n as i64)
-      }
-      _ => None,
-    };
-
-    self.emit_expr(a_expr)?;
+    self.emit_expr(expr)?;
     let a = self.alloc_local(ValType::F64);
     self.emit(Instruction::LocalSet(a));
-
-    if let Some(bi_const) = const_safe_b {
-      let ai = self.alloc_local(ValType::I64);
-      self.emit(Instruction::LocalGet(a));
-      self.emit(Instruction::I64TruncSatF64S);
-      self.emit(Instruction::LocalTee(ai));
-      self.emit(Instruction::F64ConvertI64S);
-      self.emit(Instruction::LocalGet(a));
-      self.emit(Instruction::F64Eq);
-
-      self.emit(Instruction::LocalGet(ai));
-      self.emit(Instruction::I64Const(MAX_SAFE_INT));
-      self.emit(Instruction::I64Add);
-      self.emit(Instruction::I64Const(MAX_SAFE_SPAN));
-      self.emit(Instruction::I64LeU);
-      self.emit(Instruction::I32And);
-
-      self.emit(Instruction::I32Eqz);
-      self.emit(Instruction::If(BlockType::Empty));
-      self.block_depth += 1;
-      self.emit(Instruction::Unreachable);
-      self.emit(Instruction::End);
-      self.block_depth -= 1;
-
-      if bi_const == 1 || bi_const == -1 {
-        self.emit(Instruction::F64Const(Ieee64::from(0.0)));
-      } else {
-        self.emit(Instruction::LocalGet(ai));
-        self.emit(Instruction::I64Const(bi_const));
-        self.emit(Instruction::I64RemS);
-        self.emit(Instruction::F64ConvertI64S);
-      }
-      return Ok(());
-    }
-
-    self.emit_expr(b_expr)?;
-    let b = self.alloc_local(ValType::F64);
-    self.emit(Instruction::LocalSet(b));
-
     let ai = self.alloc_local(ValType::I64);
-    let bi = self.alloc_local(ValType::I64);
-
     self.emit(Instruction::LocalGet(a));
     self.emit(Instruction::I64TruncSatF64S);
     self.emit(Instruction::LocalTee(ai));
@@ -1340,27 +1791,53 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::I64LeU);
     self.emit(Instruction::I32And);
 
-    self.emit(Instruction::LocalGet(b));
-    self.emit(Instruction::I64TruncSatF64S);
-    self.emit(Instruction::LocalTee(bi));
-    self.emit(Instruction::F64ConvertI64S);
-    self.emit(Instruction::LocalGet(b));
-    self.emit(Instruction::F64Eq);
-    self.emit(Instruction::I32And);
-
-    self.emit(Instruction::LocalGet(bi));
-    self.emit(Instruction::I64Const(MAX_SAFE_INT));
-    self.emit(Instruction::I64Add);
-    self.emit(Instruction::I64Const(MAX_SAFE_SPAN));
-    self.emit(Instruction::I64LeU);
-    self.emit(Instruction::I32And);
-
-    self.emit(Instruction::LocalGet(bi));
-    self.emit(Instruction::I64Const(0));
-    self.emit(Instruction::I64Ne);
-    self.emit(Instruction::I32And);
-
     self.emit(Instruction::I32Eqz);
+    self.emit(Instruction::If(BlockType::Empty));
+    self.block_depth += 1;
+    self.emit(Instruction::Unreachable);
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    Ok(ai)
+  }
+
+  pub(super) fn emit_number_rem_checked_i64(&mut self, a_expr: &PerceusExpr, b_expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+    const MAX_SAFE_INT: i64 = 9_007_199_254_740_991; // 2^53 - 1
+    let const_safe_b: Option<i64> = match &b_expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Number(n))
+        if n.is_finite() && n.fract() == 0.0 && *n != 0.0 && n.abs() <= (MAX_SAFE_INT as f64) =>
+      {
+        Some(*n as i64)
+      }
+      _ => None,
+    };
+
+    if let Some(bi_const) = const_safe_b {
+      if self.expr_proven_safe_int_bound(a_expr).is_some() {
+        self.emit_proven_safe_i64_expr(a_expr)?;
+        if bi_const == 1 || bi_const == -1 {
+          self.emit(Instruction::Drop);
+          self.emit(Instruction::I64Const(0));
+        } else {
+          self.emit(Instruction::I64Const(bi_const));
+          self.emit(Instruction::I64RemS);
+        }
+        return Ok(());
+      }
+      let ai = self.emit_expr_to_checked_safe_i64(a_expr)?;
+      if bi_const == 1 || bi_const == -1 {
+        self.emit(Instruction::I64Const(0));
+      } else {
+        self.emit(Instruction::LocalGet(ai));
+        self.emit(Instruction::I64Const(bi_const));
+        self.emit(Instruction::I64RemS);
+      }
+      return Ok(());
+    }
+
+    let ai = self.emit_expr_to_checked_safe_i64(a_expr)?;
+    let bi = self.emit_expr_to_checked_safe_i64(b_expr)?;
+    self.emit(Instruction::LocalGet(bi));
+    self.emit(Instruction::I64Eqz);
     self.emit(Instruction::If(BlockType::Empty));
     self.block_depth += 1;
     self.emit(Instruction::Unreachable);
@@ -1370,6 +1847,18 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalGet(ai));
     self.emit(Instruction::LocalGet(bi));
     self.emit(Instruction::I64RemS);
+    Ok(())
+  }
+
+  pub(super) fn emit_number_rem_checked(&mut self, a_expr: &PerceusExpr, b_expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+    if let Some(kind) = self.common_native_cmp_kind(&[a_expr.clone(), b_expr.clone()])
+      && kind.is_int()
+    {
+      self.emit_native_rem_checked(a_expr, b_expr, kind)?;
+      self.emit_native_to_f64(kind);
+      return Ok(());
+    }
+    self.emit_number_rem_checked_i64(a_expr, b_expr)?;
     self.emit(Instruction::F64ConvertI64S);
     Ok(())
   }
@@ -2576,26 +3065,106 @@ fn verify_body_in_bounds(expr: &PerceusExpr, bounds: &mut HashMap<PerceusLocal, 
   }
 }
 
-/// Conservatively proves that a tail-recursive scalar function's `Number` parameters
-/// and intermediate `let` / arithmetic expressions stay exact integers within
-/// IEEE-754 safe integer bounds (`<= 2^53 - 1`, free of `-0.0`) whenever all `Number`
-/// entry arguments are exact integers with `|arg| <= 2^30 - 1` (`1_073_741_823`).
+pub(super) struct BoundedI64LoopPlan {
+  pub(super) promoted_params: Vec<(usize, u128)>,
+}
+
+const MIXED_I64_LOOP_MAX_NODES: usize = 120;
+
+fn resolve_site_let_expr<'a>(mut expr: &'a PerceusExpr, enclosing_lets: &[(PerceusLocal, &'a PerceusExpr)]) -> &'a PerceusExpr {
+  for _ in 0..=enclosing_lets.len() {
+    let PerceusExprKind::Local { sym, idx } = &expr.kind else {
+      break;
+    };
+    let target = PerceusLocal::new(sym.clone(), *idx);
+    if let Some((_, init)) = enclosing_lets.iter().rev().find(|(l, _)| *l == target) {
+      expr = *init;
+    } else {
+      break;
+    }
+  }
+  expr
+}
+
+fn count_perceus_expr_nodes(expr: &PerceusExpr) -> usize {
+  1 + match &expr.kind {
+    PerceusExprKind::Literal(_)
+    | PerceusExprKind::Local { .. }
+    | PerceusExprKind::GlobalRef { .. }
+    | PerceusExprKind::TypeValue(_)
+    | PerceusExprKind::Opaque(_) => 0,
+    PerceusExprKind::Dup { body, .. } | PerceusExprKind::Drop { body, .. } | PerceusExprKind::DropReuse { body, .. } => {
+      count_perceus_expr_nodes(body)
+    }
+    PerceusExprKind::ReuseAlloc { kind, .. } => match kind {
+      ReuseAllocKind::StructUpdate { updates } => updates.iter().map(|u| count_perceus_expr_nodes(&u.value)).sum(),
+      ReuseAllocKind::StructConstruct { fields, .. } => fields.iter().map(|(_, v)| count_perceus_expr_nodes(v)).sum(),
+      ReuseAllocKind::EnumConstruct { payloads, .. } => payloads.iter().map(count_perceus_expr_nodes).sum(),
+    },
+    PerceusExprKind::Let { init, body, .. } => {
+      count_perceus_expr_nodes(init) + body.iter().map(count_perceus_expr_nodes).sum::<usize>()
+    }
+    PerceusExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => count_perceus_expr_nodes(cond) + count_perceus_expr_nodes(then_branch) + count_perceus_expr_nodes(else_branch),
+    PerceusExprKind::Do(xs)
+    | PerceusExprKind::Recur(xs)
+    | PerceusExprKind::CallDirect { args: xs, .. }
+    | PerceusExprKind::CallProc { args: xs, .. }
+    | PerceusExprKind::ListLiteral { elements: xs, .. }
+    | PerceusExprKind::SetLiteral { elements: xs, .. }
+    | PerceusExprKind::EnumConstruct { payloads: xs, .. } => xs.iter().map(count_perceus_expr_nodes).sum(),
+    PerceusExprKind::CallDynamic { callee, args } => {
+      count_perceus_expr_nodes(callee) + args.iter().map(count_perceus_expr_nodes).sum::<usize>()
+    }
+    PerceusExprKind::CallMethod { receiver, args, .. } => {
+      count_perceus_expr_nodes(receiver) + args.iter().map(count_perceus_expr_nodes).sum::<usize>()
+    }
+    PerceusExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      count_perceus_expr_nodes(trait_ref)
+        + count_perceus_expr_nodes(receiver)
+        + args.iter().map(count_perceus_expr_nodes).sum::<usize>()
+    }
+    PerceusExprKind::StructConstruct { fields, .. } => fields.iter().map(|(_, v)| count_perceus_expr_nodes(v)).sum(),
+    PerceusExprKind::StructFieldGet { target, .. }
+    | PerceusExprKind::DynBox { value: target, .. }
+    | PerceusExprKind::AnyBox { value: target, .. }
+    | PerceusExprKind::AnyDowncast { boxed: target, .. } => count_perceus_expr_nodes(target),
+    PerceusExprKind::StructFieldUpdate { target, updates } => {
+      count_perceus_expr_nodes(target) + updates.iter().map(|u| count_perceus_expr_nodes(&u.value)).sum::<usize>()
+    }
+    PerceusExprKind::MapLiteral { entries, .. } => entries
+      .iter()
+      .map(|(k, v)| count_perceus_expr_nodes(k) + count_perceus_expr_nodes(v))
+      .sum(),
+    PerceusExprKind::Match { scrutinee, arms, .. } => {
+      count_perceus_expr_nodes(scrutinee) + arms.iter().map(|a| count_perceus_expr_nodes(&a.body)).sum::<usize>()
+    }
+    PerceusExprKind::Lambda { func, .. } => func.body.iter().map(count_perceus_expr_nodes).sum(),
+    PerceusExprKind::ResetRef { target, value } => count_perceus_expr_nodes(target) + count_perceus_expr_nodes(value),
+  }
+}
+
+/// Conservatively proves that a tail-recursive function's `Number` parameters (either all
+/// scalar parameters, or self-contained invariant/induction/modulo-bounded `Number` parameters
+/// in compact mixed scalar+heap loops) stay exact integers within IEEE-754 safe integer bounds
+/// (`<= 2^53 - 1`, free of `-0.0`) whenever entry arguments satisfy `|arg| <= 2^25 - 1`.
 ///
-/// Returns the parameter indices of `Number` parameters to promote to `NativeNumericKind::I64S`
+/// Returns the parameter indices and proven magnitude bounds to promote to `NativeNumericKind::I64S`
 /// on the guarded fast path (with automatic fallback to the generic `f64` loop otherwise).
-pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Vec<usize>> {
+pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<BoundedI64LoopPlan> {
   if perceus_fn.rest_param.is_some() || perceus_fn.body.is_empty() {
     return None;
   }
-  if !classify_ownership(perceus_fn.return_ty.as_ref()).is_scalar() {
-    return None;
-  }
+  let all_scalar_sig = classify_ownership(perceus_fn.return_ty.as_ref()).is_scalar()
+    && perceus_fn.params.iter().all(|p| classify_ownership(p.ty.as_ref()).is_scalar());
   let mut num_param_indices = Vec::new();
   let mut param_set = HashSet::with_capacity(perceus_fn.params.len());
   for (i, p) in perceus_fn.params.iter().enumerate() {
-    if !classify_ownership(p.ty.as_ref()).is_scalar() {
-      return None;
-    }
     if is_number_ty(p.ty.as_ref()) {
       num_param_indices.push(i);
     }
@@ -2623,7 +3192,10 @@ pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Vec
   let mut invariant_params = HashSet::new();
   for &k in &num_param_indices {
     let p_local = perceus_fn.params[k].local();
-    if raw_sites.iter().all(|s| is_unchanged_param(&s.args[k], &p_local)) {
+    if raw_sites
+      .iter()
+      .all(|s| is_unchanged_param(resolve_site_let_expr(&s.args[k], &s.enclosing_lets), &p_local))
+    {
       invariant_params.insert(p_local);
     }
   }
@@ -2639,6 +3211,8 @@ pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Vec
   // Pass 2a: bound invariant, modulo-bounded, and guard-stepped induction `Number` parameters,
   // and deduce maximum total loop iterations from a strictly progressing (`step >= 1`) stepped parameter.
   let mut param_bounds: HashMap<PerceusLocal, u128> = HashMap::new();
+  let mut self_contained_indices: Vec<usize> = Vec::new();
+  let mut has_active_self_contained = false;
   let mut accum_indices: Vec<usize> = Vec::new();
   let mut min_max_iters: Option<u128> = None;
 
@@ -2646,15 +3220,17 @@ pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Vec
     let p_local = perceus_fn.params[k].local();
     if invariant_params.contains(&p_local) {
       param_bounds.insert(p_local, I64_FAST_LOOP_ENTRY_BOUND);
+      self_contained_indices.push(k);
       continue;
     }
-    // Modulo-bounded parameter: every recur site passes `(.rem expr M)` with `|M| <= B_ENTRY`.
+    // Modulo-bounded parameter: every recur site passes `(.rem expr M)` with `|M| <= MAX_SAFE`.
     let mut mod_bound: Option<u128> = Some(I64_FAST_LOOP_ENTRY_BOUND);
     for site in &sites {
-      if is_unchanged_param(&site.args[k], &p_local) {
+      let resolved = resolve_site_let_expr(&site.args[k], &site.enclosing_lets);
+      if is_unchanged_param(resolved, &p_local) {
         continue;
       }
-      if let Some((_, m)) = extract_rem_const_modulus(&site.args[k])
+      if let Some((_, m)) = extract_rem_const_modulus(resolved)
         && m <= I64_FAST_LOOP_MAX_SAFE
       {
         if let Some(cur) = mod_bound {
@@ -2667,6 +3243,8 @@ pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Vec
     }
     if let Some(mb) = mod_bound {
       param_bounds.insert(p_local, mb);
+      self_contained_indices.push(k);
+      has_active_self_contained = true;
       continue;
     }
 
@@ -2678,7 +3256,8 @@ pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Vec
     let mut max_step: u128 = 0;
     let mut all_step_ok = true;
     for site in &sites {
-      let Some((is_inc, step)) = match_param_linear_step(&site.args[k], &p_local) else {
+      let resolved = resolve_site_let_expr(&site.args[k], &site.enclosing_lets);
+      let Some((is_inc, step)) = match_param_linear_step(resolved, &p_local) else {
         all_step_ok = false;
         break;
       };
@@ -2706,6 +3285,8 @@ pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Vec
       && max_step > 0
     {
       param_bounds.insert(p_local, I64_FAST_LOOP_ENTRY_BOUND + max_step);
+      self_contained_indices.push(k);
+      has_active_self_contained = true;
       if let Some(min_s) = min_nonzero_step
         && min_s >= 1
       {
@@ -2719,39 +3300,72 @@ pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Vec
     accum_indices.push(k);
   }
 
-  // Pass 2b: bound linear accumulators `acc' = acc ± delta` when total loop iterations are bounded!
-  if !accum_indices.is_empty() {
-    let max_iters = min_max_iters?;
-    for &k in &accum_indices {
-      let acc_local = perceus_fn.params[k].local();
-      let mut max_delta: u128 = 0;
-      for site in &sites {
-        let mut site_bounds = param_bounds.clone();
-        for (let_local, let_init) in &site.enclosing_lets {
-          if is_number_ty(let_init.ty.as_ref()) {
-            let lb = prove_expr_bound(let_init, &mut site_bounds)?;
-            site_bounds.insert(let_local.clone(), lb);
-          } else {
-            prove_bool_or_scalar_expr(let_init, &mut site_bounds)?;
+  // Full scalar fast-loop path when all parameters & body expressions are provably safe integers.
+  if all_scalar_sig {
+    let full_ok = (|| -> Option<Vec<(usize, u128)>> {
+      let mut full_bounds = param_bounds.clone();
+      if !accum_indices.is_empty() {
+        let max_iters = min_max_iters?;
+        for &k in &accum_indices {
+          let acc_local = perceus_fn.params[k].local();
+          let mut max_delta: u128 = 0;
+          for site in &sites {
+            let mut site_bounds = full_bounds.clone();
+            for (let_local, let_init) in &site.enclosing_lets {
+              if is_number_ty(let_init.ty.as_ref()) {
+                let lb = prove_expr_bound(let_init, &mut site_bounds)?;
+                site_bounds.insert(let_local.clone(), lb);
+              } else {
+                prove_bool_or_scalar_expr(let_init, &mut site_bounds)?;
+              }
+            }
+            let resolved = resolve_site_let_expr(&site.args[k], &site.enclosing_lets);
+            let d = match_accum_delta_bound(resolved, &acc_local, &mut site_bounds)?;
+            max_delta = max_delta.max(d);
           }
+          let total_acc_bound = I64_FAST_LOOP_ENTRY_BOUND.checked_add(max_iters.checked_mul(max_delta)?)?;
+          if total_acc_bound > I64_FAST_LOOP_MAX_SAFE {
+            return None;
+          }
+          full_bounds.insert(acc_local, total_acc_bound);
         }
-        let d = match_accum_delta_bound(&site.args[k], &acc_local, &mut site_bounds)?;
-        max_delta = max_delta.max(d);
       }
-      let total_acc_bound = I64_FAST_LOOP_ENTRY_BOUND.checked_add(max_iters.checked_mul(max_delta)?)?;
-      if total_acc_bound > I64_FAST_LOOP_MAX_SAFE {
-        return None;
+      for item in &perceus_fn.body[..perceus_fn.body.len() - 1] {
+        prove_bool_or_scalar_expr(item, &mut full_bounds)?;
       }
-      param_bounds.insert(acc_local, total_acc_bound);
+      verify_body_in_bounds(&perceus_fn.body[perceus_fn.body.len() - 1], &mut full_bounds)?;
+      let promoted = num_param_indices
+        .iter()
+        .map(|&k| {
+          let b = full_bounds
+            .get(&perceus_fn.params[k].local())
+            .copied()
+            .unwrap_or(I64_FAST_LOOP_MAX_SAFE);
+          (k, b)
+        })
+        .collect();
+      Some(promoted)
+    })();
+    if let Some(promoted_params) = full_ok {
+      return Some(BoundedI64LoopPlan { promoted_params });
     }
   }
 
-  // Pass 3: verify the entire function body (including let bindings, conditions, recur args, and return exprs)
-  // only executes supported integer-preserving operations within `<= 2^53 - 1`.
-  for item in &perceus_fn.body[..perceus_fn.body.len() - 1] {
-    prove_bool_or_scalar_expr(item, &mut param_bounds)?;
+  // Mixed scalar+heap (or partially-bounded) compact loop path: promote only self-contained
+  // invariant, guard-stepped, and constant-modulo-bounded `Number` parameters.
+  if has_active_self_contained && perceus_fn.body.iter().map(count_perceus_expr_nodes).sum::<usize>() <= MIXED_I64_LOOP_MAX_NODES {
+    let promoted_params = self_contained_indices
+      .into_iter()
+      .map(|k| {
+        let b = param_bounds
+          .get(&perceus_fn.params[k].local())
+          .copied()
+          .unwrap_or(I64_FAST_LOOP_ENTRY_BOUND);
+        (k, b)
+      })
+      .collect();
+    return Some(BoundedI64LoopPlan { promoted_params });
   }
-  verify_body_in_bounds(&perceus_fn.body[perceus_fn.body.len() - 1], &mut param_bounds)?;
 
-  Some(num_param_indices)
+  None
 }
