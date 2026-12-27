@@ -2785,6 +2785,25 @@
               &hash $ &{} :a 1 :b 2 3 :c
               &hash $ &{} 3 :c :a 1 :b 2
             :tags $ #{} :core :unit
+        '&http-stream-response! $ %{} 'CodeEntry
+          :doc "|内部 HTTP 流式响应写出入口：在 --world http 由 Perceus WASI 直接编译为增量分块输出，在 Native/JS 使用内存缓冲模拟以便编写纯 Calcit :tests。"
+          :code $ quote &runtime-implementation
+          :schema $ quote $ Fn StructDef StructDef EnumDef Number (List HttpHeader)
+            Fn HttpStreamWriter
+              -> $ Result Unit String
+              :features :pass
+            -> $ Result HttpResponse String
+          :tags $ #{} :builtin :internal
+        '&http-stream-write! $ %{} 'CodeEntry (:doc "|内部 HTTP 流式响应 UTF-8 文本分块写出原语。")
+          :code $ quote &runtime-implementation
+          :schema $ quote $ Fn HttpStreamWriter String
+            -> $ Result Unit String
+          :tags $ #{} :builtin :internal
+        '&http-stream-write-bytes! $ %{} 'CodeEntry (:doc "|内部 HTTP 流式响应二进制 Buffer 分块写出原语。")
+          :code $ quote &runtime-implementation
+          :schema $ quote $ Fn HttpStreamWriter Buffer
+            -> $ Result Unit String
+          :tags $ #{} :builtin :internal
         '&impl::new $ %{} 'CodeEntry
           :doc "|internal function for creating trait impl records\nSyntax: (&impl::new trait-or-name (method value) ...)\nParams: trait-or-name (trait/tag/symbol/string), method entries (pairs)\nReturns: impl\nAccepts method key as .method, :tag, symbol, or string"
           :code $ quote &runtime-implementation
@@ -2802,27 +2821,6 @@
           :doc "|internal function for getting impl entry by index\nSyntax: (&impl:nth impl index)\nParams: impl (impl), index (number)\nReturns: any\nReturns impl entry value by index"
           :code $ quote &runtime-implementation
           :schema $ quote $ Fn Impl Number (-> Dynamic) (:open :reflect)
-          :tags $ #{} :builtin :internal
-        '&http-stream-response! $ %{} 'CodeEntry
-          :doc "|内部 HTTP 流式响应写出入口：在 --world http 由 Perceus WASI 直接编译为增量分块输出，在 Native/JS 使用内存缓冲模拟以便编写纯 Calcit :tests。"
-          :code $ quote &runtime-implementation
-          :schema $ quote $ Fn StructDef StructDef EnumDef Number (List HttpHeader)
-            Fn HttpStreamWriter
-              -> $ Result Unit String
-              :features :pass
-            -> $ Result HttpResponse String
-          :tags $ #{} :builtin :internal
-        '&http-stream-write! $ %{} 'CodeEntry
-          :doc "|内部 HTTP 流式响应 UTF-8 文本分块写出原语。"
-          :code $ quote &runtime-implementation
-          :schema $ quote $ Fn HttpStreamWriter String
-            -> $ Result Unit String
-          :tags $ #{} :builtin :internal
-        '&http-stream-write-bytes! $ %{} 'CodeEntry
-          :doc "|内部 HTTP 流式响应二进制 Buffer 分块写出原语。"
-          :code $ quote &runtime-implementation
-          :schema $ quote $ Fn HttpStreamWriter Buffer
-            -> $ Result Unit String
           :tags $ #{} :builtin :internal
         '&impl:origin $ %{} 'CodeEntry
           :doc "|Internal primitive for reading the trait origin stored on an impl: `Option :some Trait`, or `Option :none` for an inherent impl."
@@ -12717,53 +12715,50 @@
               :features :pass
             -> $ Result HttpResponse String
           :tags $ #{} :core
-          :tests $ []
-            %{} 'TestEntry (:name |streams-sse-text-and-binary-chunks-and-validates-headers)
-              :code $ quote $ let
-                  sse-headers $ []
-                    HttpHeader :name |content-type :value "|text/event-stream; charset=utf-8"
-                    HttpHeader :name |cache-control :value |no-cache
-                  sse-res $ http-stream-response! 200 sse-headers
-                    fn (w)
-                      fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
-                      match (http-stream-write! w "|event: ping\ndata: one\n\n")
-                        (:ok _) (http-stream-write! w "|event: ping\ndata: two\n\n")
-                        (:err e) (Result :err e)
-                  bin-res $ http-stream-response! 200
-                    [] $ HttpHeader :name |content-type :value |application/octet-stream
-                    fn (w)
-                      fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
-                      match
-                        http-stream-write-bytes! w $ &buffer 0xde 0xad
-                        (:ok _)
-                          http-stream-write-bytes! w $ &buffer 0xbe 0xef
-                        (:err e) (Result :err e)
-                  cl-err $ http-stream-response! 200
-                    [] $ HttpHeader :name |Content-Length :value |12
-                    fn (_w)
-                      fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
-                      Result :ok &unit
-                  nested-err $ http-stream-response! 200 ([])
-                    fn (_w)
-                      fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
-                      match
-                        http-stream-response! 200 ([])
-                          fn (_w2)
-                            fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
-                            Result :ok &unit
-                        (:ok _) (Result :err |unexpected-nested-ok)
-                        (:err msg) (Result :err msg)
-                assert=
-                  Result :ok $ HttpResponse :status 200 :headers sse-headers :body (HttpBody :text "|event: ping\ndata: one\n\nevent: ping\ndata: two\n\n")
-                  , sse-res
-                assert=
-                  Result :ok $ HttpResponse :status 200 :headers
-                    [] $ HttpHeader :name |content-type :value |application/octet-stream
-                    , :body $ HttpBody :bytes (&buffer 0xde 0xad 0xbe 0xef)
-                  , bin-res
-                assert= true $ .err? cl-err
-                assert= (Result :err "|response stream already committed") nested-err
-              :tags $ #{} :core :unit
+          :tests $ [] $ %{} 'TestEntry
+            :name |streams-sse-text-and-binary-chunks-and-validates-headers
+            :code $ quote $ let
+                sse-headers $ [] (HttpHeader :name |content-type :value "|text/event-stream; charset=utf-8") (HttpHeader :name |cache-control :value |no-cache)
+                sse-res $ http-stream-response! 200 sse-headers $ fn (w)
+                  fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                  match (http-stream-write! w "|event: ping\ndata: one\n\n")
+                    (:ok _) (http-stream-write! w "|event: ping\ndata: two\n\n")
+                    (:err e) (Result :err e)
+                bin-res $ http-stream-response! 200
+                  [] $ HttpHeader :name |content-type :value |application/octet-stream
+                  fn (w)
+                    fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                    match
+                      http-stream-write-bytes! w $ &buffer 0xde 0xad
+                      (:ok _)
+                        http-stream-write-bytes! w $ &buffer 0xbe 0xef
+                      (:err e) (Result :err e)
+                cl-err $ http-stream-response! 200
+                  [] $ HttpHeader :name |Content-Length :value |12
+                  fn (_w)
+                    fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                    Result :ok &unit
+                nested-err $ http-stream-response! 200 ([])
+                  fn (_w)
+                    fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                    match
+                      http-stream-response! 200 ([])
+                        fn (_w2)
+                          fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
+                          Result :ok &unit
+                      (:ok _) (Result :err |unexpected-nested-ok)
+                      (:err msg) (Result :err msg)
+              assert=
+                Result :ok $ HttpResponse :status 200 :headers sse-headers :body $ HttpBody :text "|event: ping\ndata: one\n\nevent: ping\ndata: two\n\n"
+                , sse-res
+              assert=
+                Result :ok $ HttpResponse :status 200 :headers
+                  [] $ HttpHeader :name |content-type :value |application/octet-stream
+                  , :body $ HttpBody :bytes (&buffer 0xde 0xad 0xbe 0xef)
+                , bin-res
+              assert= true $ .err? cl-err
+              assert= (Result :err "|response stream already committed") nested-err
+            :tags $ #{} :core :unit
         'http-stream-write! $ %{} 'CodeEntry
           :doc "|向当前活跃的 HttpStreamWriter 写入并刷写一段 UTF-8 文本（如 SSE 事件帧），返回 Result<Unit, String>。"
           :code $ quote $ defn http-stream-write! (writer chunk) (&http-stream-write! writer chunk)
@@ -13821,7 +13816,7 @@
                 assert= 13 $ transform 10
               :tags $ #{} :unit
         'let-some? $ %{} 'CodeEntry
-          :doc "|Zero-overhead early-return binding macro over Option<T>. Evaluates each binding RHS once sequentially; binds (:some x) into subsequent steps and body, or short-circuits immediately with None on (:none). Supports wildcard `_` bindings as well as empty or multiple body expressions."
+          :doc "|Zero-overhead early-return binding macro over Option<T>. Evaluates each binding RHS once sequentially; (name expr) binds (:some x) into subsequent steps and body or short-circuits with None on (:none); (:let name expr) binds a plain value directly without unwrapping. Supports wildcard `_` bindings as well as empty or multiple body expressions."
           :code $ quote $ defmacro let-some? (pairs & body)
             if
               not $ list? pairs
@@ -13834,16 +13829,16 @@
               &let
                 pair0 $ &list:nth pairs 0
                 if
-                  not $ and (list? pair0)
-                    &= 2 $ &list:count pair0
-                  raise $ str-spaced "|let-some? expects 2-element binding pair (name expr), got:" pair0
+                  and (list? pair0)
+                    &= 3 $ &list:count pair0
+                    &= :let $ &list:nth pair0 0
                   &let
-                    var0 $ &list:nth pair0 0
+                    var0 $ &list:nth pair0 1
                     if
                       not $ symbol? var0
-                      raise $ str-spaced "|let-some? expects symbol binding name, got:" var0
+                      raise $ str-spaced "|let-some? :let expects symbol binding name, got:" var0
                       let
-                          rhs0 $ &list:nth pair0 1
+                          rhs0 $ &list:nth pair0 2
                           rest-pairs $ &list:rest pairs
                           bind-var $ if (&= var0 '_) (gensym |_) var0
                           body-expr $ if
@@ -13851,9 +13846,28 @@
                             &list:nth body 0
                             quasiquote $ &let () ~@body
                           cont $ if (&list:empty? rest-pairs) body-expr $ quasiquote (let-some? ~rest-pairs ~@body)
-                        quasiquote $ match ~rhs0
-                          (:some ~bind-var) ~cont
-                          (:none) (Option :none)
+                        quasiquote $ &let (~bind-var ~rhs0) ~cont
+                  if
+                    not $ and (list? pair0)
+                      &= 2 $ &list:count pair0
+                    raise $ str-spaced "|let-some? expects binding (name expr) or (:let name expr), got:" pair0
+                    &let
+                      var0 $ &list:nth pair0 0
+                      if
+                        not $ symbol? var0
+                        raise $ str-spaced "|let-some? expects symbol binding name, got:" var0
+                        let
+                            rhs0 $ &list:nth pair0 1
+                            rest-pairs $ &list:rest pairs
+                            bind-var $ if (&= var0 '_) (gensym |_) var0
+                            body-expr $ if
+                              &= 1 $ &list:count body
+                              &list:nth body 0
+                              quasiquote $ &let () ~@body
+                            cont $ if (&list:empty? rest-pairs) body-expr $ quasiquote (let-some? ~rest-pairs ~@body)
+                          quasiquote $ match ~rhs0
+                            (:some ~bind-var) ~cont
+                            (:none) (Option :none)
           :examples $ []
             quote $ let-some?
                 a $ Some 10
@@ -13914,8 +13928,29 @@
                         Some inner
                     Some $ &+ a b
               :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-inline-let-pure-bindings)
+              :code $ quote $ do
+                assert= (Some 25)
+                  let-some?
+                      :let base 5
+                      x $ first $ [] 10 20
+                      :let total $ &+ base x
+                      :let _ $ &+ total 1
+                      y $ last $ [] 1 2 10
+                    Some $ &+ total y
+                assert= None $ let-some?
+                    :let prefix |ok
+                    _ $ assert-type None $ Option Number
+                    :let _ $ raise |unreached-pure-binding
+                  Some prefix
+                assert= (Some 12)
+                  let-some?
+                      x $ Some 4
+                      :let x $ &* x 3
+                    Some x
+              :tags $ #{} :core :unit
         'let? $ %{} 'CodeEntry
-          :doc "|Zero-overhead early-return binding macro over Result<T, E>. Evaluates each binding RHS once sequentially; binds (:ok x) into subsequent steps and body, or short-circuits immediately with (Result :err err) on (:err err). Supports wildcard `_` bindings as well as empty or multiple body expressions."
+          :doc "|Zero-overhead early-return binding macro over Result<T, E>. Evaluates each binding RHS once sequentially; (name expr) binds (:ok x) into subsequent steps and body or short-circuits with (Result :err err) on (:err err); (:let name expr) binds a plain value directly without unwrapping. Supports wildcard `_` bindings as well as empty or multiple body expressions."
           :code $ quote $ defmacro let? (pairs & body)
             if
               not $ list? pairs
@@ -13928,27 +13963,46 @@
               &let
                 pair0 $ &list:nth pairs 0
                 if
-                  not $ and (list? pair0)
-                    &= 2 $ &list:count pair0
-                  raise $ str-spaced "|let? expects 2-element binding pair (name expr), got:" pair0
+                  and (list? pair0)
+                    &= 3 $ &list:count pair0
+                    &= :let $ &list:nth pair0 0
                   &let
-                    var0 $ &list:nth pair0 0
+                    var0 $ &list:nth pair0 1
                     if
                       not $ symbol? var0
-                      raise $ str-spaced "|let? expects symbol binding name, got:" var0
+                      raise $ str-spaced "|let? :let expects symbol binding name, got:" var0
                       let
-                          rhs0 $ &list:nth pair0 1
+                          rhs0 $ &list:nth pair0 2
                           rest-pairs $ &list:rest pairs
-                          err# $ gensym |err
                           bind-var $ if (&= var0 '_) (gensym |_) var0
                           body-expr $ if
                             &= 1 $ &list:count body
                             &list:nth body 0
                             quasiquote $ &let () ~@body
                           cont $ if (&list:empty? rest-pairs) body-expr $ quasiquote (let? ~rest-pairs ~@body)
-                        quasiquote $ match ~rhs0
-                          (:ok ~bind-var) ~cont
-                          (:err ~err#) (Result :err ~err#)
+                        quasiquote $ &let (~bind-var ~rhs0) ~cont
+                  if
+                    not $ and (list? pair0)
+                      &= 2 $ &list:count pair0
+                    raise $ str-spaced "|let? expects binding (name expr) or (:let name expr), got:" pair0
+                    &let
+                      var0 $ &list:nth pair0 0
+                      if
+                        not $ symbol? var0
+                        raise $ str-spaced "|let? expects symbol binding name, got:" var0
+                        let
+                            rhs0 $ &list:nth pair0 1
+                            rest-pairs $ &list:rest pairs
+                            err# $ gensym |err
+                            bind-var $ if (&= var0 '_) (gensym |_) var0
+                            body-expr $ if
+                              &= 1 $ &list:count body
+                              &list:nth body 0
+                              quasiquote $ &let () ~@body
+                            cont $ if (&list:empty? rest-pairs) body-expr $ quasiquote (let? ~rest-pairs ~@body)
+                          quasiquote $ match ~rhs0
+                            (:ok ~bind-var) ~cont
+                            (:err ~err#) (Result :err ~err#)
           :examples $ []
             quote $ let?
                 a $ Result :ok 10
@@ -14020,6 +14074,28 @@
                           inner $ Result :ok 5
                         Result :ok inner
                     Result :ok $ &+ a b
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-inline-let-pure-bindings)
+              :code $ quote $ do
+                assert= (Result :ok 27)
+                  let?
+                      :let base 10
+                      a $ parse-float |12
+                      :let doubled $ &* a 2
+                      :let _ $ &+ base 1
+                      b $ Result :ok 3
+                    Result :ok $ &+ doubled b
+                assert= (Result :err |stop-early)
+                  let?
+                      :let prefix |ok
+                      _ $ assert-type (Result :err |stop-early) (Result Number String)
+                      :let _ $ raise |unreached-pure-binding
+                    Result :ok prefix
+                assert= (Result :ok 15)
+                  let?
+                      x $ Result :ok 5
+                      :let x $ &* x 3
+                    Result :ok x
               :tags $ #{} :core :unit
         'let[] $ %{} 'CodeEntry
           :doc "|Destructures a sequential value inside `let`, assigning each position to declared names and supporting `&` rest bindings."
