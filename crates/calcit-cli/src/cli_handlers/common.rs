@@ -282,6 +282,36 @@ pub fn format_path(path: &[usize]) -> String {
   }
 }
 
+/// Format a path optionally scoped to a named definition-attached test.
+/// Returns `"root"` / `"@3.1.2"` when `test_name` is `None`, or `"test:<name>"` / `"test:<name>@3.1.2"` when `Some`.
+pub fn format_scoped_path(test_name: Option<&str>, path: &[usize]) -> String {
+  match test_name {
+    Some(name) => {
+      if path.is_empty() {
+        format!("test:{name}")
+      } else {
+        format!("test:{name}@{}", format_path_with_separator(path, "."))
+      }
+    }
+    None => format_path(path),
+  }
+}
+
+/// Format a Snapshot section-qualified path: `"code"` / `"code@3.1.2"` for main code,
+/// or `"test:<name>"` / `"test:<name>@3.1.2"` for an attached test.
+pub fn format_snapshot_scoped_path(test_name: Option<&str>, path: &[usize]) -> String {
+  match test_name {
+    Some(name) => format_scoped_path(Some(name), path),
+    None => {
+      if path.is_empty() {
+        "code".to_owned()
+      } else {
+        format!("code{}", format_path(path))
+      }
+    }
+  }
+}
+
 /// Return the deps.cirru path next to a selected calcit.cirru snapshot.
 pub fn deps_path_for_snapshot(snapshot_path: &str) -> String {
   Path::new(snapshot_path)
@@ -490,12 +520,21 @@ pub fn emit_cli_output(content: &str, to_stderr: bool) {
   }
 }
 
-/// Parse path string like "@2.1.0" or "2.1.0" to Vec<usize>
+/// Parse path string like "@2.1.0", "code@2.1.0", or "2.1.0" to Vec<usize>
 pub fn parse_path(path_str: &str) -> Result<Vec<usize>, String> {
-  if path_str.is_empty() {
+  let trimmed = path_str.trim();
+  if trimmed.starts_with("test:") {
+    return Err(format!(
+      "Invalid path '{path_str}': 'test:<name>@...' scope is not supported here; use a command supporting attached tests."
+    ));
+  }
+  if trimmed.is_empty() || trimmed == "@" || trimmed == "root" || trimmed == "code" || trimmed == "code@" {
     return Ok(vec![]);
   }
-  let cleaned = path_str.strip_prefix('@').unwrap_or(path_str);
+  let cleaned = trimmed
+    .strip_prefix("code@")
+    .or_else(|| trimmed.strip_prefix('@'))
+    .unwrap_or(trimmed);
 
   if cleaned.contains(',') {
     return Err(format!(
@@ -507,6 +546,58 @@ pub fn parse_path(path_str: &str) -> Result<Vec<usize>, String> {
     .split('.')
     .map(|s| s.trim().parse::<usize>().map_err(|e| format!("Invalid path index '{s}': {e}")))
     .collect()
+}
+
+/// Parse a path that may target a named attached test (`test:<name>@3.1.2`, `test:<name>`, `test:<name>@`)
+/// or main definition code (`code@3.1.2`, `@3.1.2`, `3.1.2`, `code`, `root`, `@`, `""`).
+pub fn parse_scoped_path(raw: &str) -> Result<(Option<String>, Vec<usize>), String> {
+  let trimmed = raw.trim();
+  if let Some(rest) = trimmed.strip_prefix("test:") {
+    let (test_name, path_part) = match rest.split_once('@') {
+      Some((name, coords)) => (name.trim(), coords.trim()),
+      None => (rest.trim(), ""),
+    };
+    if test_name.is_empty() {
+      return Err(format!("Invalid path '{raw}': test name cannot be empty after 'test:'."));
+    }
+    let coords = if path_part.is_empty() || path_part == "root" {
+      vec![]
+    } else {
+      if path_part == "code" || path_part.starts_with("code@") || path_part.starts_with("test:") {
+        return Err(format!("Invalid path '{raw}': unexpected scope prefix inside test coordinates."));
+      }
+      parse_path(path_part)?
+    };
+    return Ok((Some(test_name.to_owned()), coords));
+  }
+  Ok((None, parse_path(trimmed)?))
+}
+
+/// Combine an explicit `--test <name>` option with a `--path` string that may itself use `test:<name>@...`.
+/// Rejects conflicting test names or combining `--test` with an explicit `code@` path.
+pub fn resolve_scoped_test_and_path(explicit_test: Option<&str>, raw_path: &str) -> Result<(Option<String>, Vec<usize>), String> {
+  let (path_test, coords) = parse_scoped_path(raw_path)?;
+  if let Some(explicit) = explicit_test {
+    let explicit_trimmed = explicit.trim();
+    if explicit_trimmed.is_empty() {
+      return Err("--test name cannot be empty.".to_owned());
+    }
+    if let Some(from_path) = &path_test
+      && from_path != explicit_trimmed
+    {
+      return Err(format!(
+        "Conflicting test targets: --test '{explicit_trimmed}' vs --path '{raw_path}' (targets test '{from_path}')."
+      ));
+    }
+    let trimmed_raw = raw_path.trim();
+    if trimmed_raw == "code" || trimmed_raw.starts_with("code@") {
+      return Err(format!(
+        "Conflicting scope: --test '{explicit_trimmed}' cannot be combined with 'code' path '{raw_path}'."
+      ));
+    }
+    return Ok((Some(explicit_trimmed.to_owned()), coords));
+  }
+  Ok((path_test, coords))
 }
 
 pub fn validate_input_sources(sources: &[bool]) -> Result<(), String> {
@@ -648,9 +739,10 @@ pub fn parse_input_to_cirru(raw: &str) -> Result<Cirru, String> {
 #[cfg(test)]
 mod tests {
   use super::{
-    GlobalTempPathKind, decode_syntax_input, format_path, format_path_with_separator, global_temp_path_guidance,
-    guard_snapshot_mutation_toolchain, markdown_fenced_block, package_version_for_snapshot, parse_input_to_cirru, parse_path,
-    parse_quoted_cirru_nodes, resolve_definition_lookup, shell_quote,
+    GlobalTempPathKind, decode_syntax_input, format_path, format_path_with_separator, format_scoped_path, format_snapshot_scoped_path,
+    global_temp_path_guidance, guard_snapshot_mutation_toolchain, markdown_fenced_block, package_version_for_snapshot,
+    parse_input_to_cirru, parse_path, parse_quoted_cirru_nodes, parse_scoped_path, resolve_definition_lookup,
+    resolve_scoped_test_and_path, shell_quote,
   };
   use crate::cli_args::SyntaxInputFormat;
   use cirru_parser::Cirru;
@@ -765,8 +857,56 @@ mod tests {
 
   #[test]
   fn parses_dot_separated_paths() {
+    assert_eq!(parse_path("").unwrap(), Vec::<usize>::new());
+    assert_eq!(parse_path("@").unwrap(), Vec::<usize>::new());
+    assert_eq!(parse_path("root").unwrap(), Vec::<usize>::new());
+    assert_eq!(parse_path("code").unwrap(), Vec::<usize>::new());
     assert_eq!(parse_path("3.2.1").unwrap(), vec![3, 2, 1]);
     assert_eq!(parse_path("@3.2.1").unwrap(), vec![3, 2, 1]);
+    assert_eq!(parse_path("code@3.2.1").unwrap(), vec![3, 2, 1]);
+  }
+
+  #[test]
+  fn parses_and_formats_scoped_test_and_code_paths() {
+    assert_eq!(
+      parse_scoped_path("test:my-case@2.1").unwrap(),
+      (Some("my-case".to_owned()), vec![2, 1])
+    );
+    assert_eq!(
+      parse_scoped_path("test:my-case@3.1.2").unwrap(),
+      (Some("my-case".to_owned()), vec![3, 1, 2])
+    );
+    assert_eq!(
+      parse_scoped_path("test:my-case").unwrap(),
+      (Some("my-case".to_owned()), Vec::<usize>::new())
+    );
+    assert_eq!(
+      parse_scoped_path("test:my-case@").unwrap(),
+      (Some("my-case".to_owned()), Vec::<usize>::new())
+    );
+    assert_eq!(parse_scoped_path("code@3.1").unwrap(), (None, vec![3, 1]));
+    assert_eq!(parse_scoped_path("@3.1").unwrap(), (None, vec![3, 1]));
+    assert_eq!(parse_scoped_path("3.1").unwrap(), (None, vec![3, 1]));
+    assert_eq!(parse_scoped_path("code").unwrap(), (None, Vec::<usize>::new()));
+    assert_eq!(parse_scoped_path("root").unwrap(), (None, Vec::<usize>::new()));
+    assert_eq!(parse_scoped_path("@").unwrap(), (None, Vec::<usize>::new()));
+
+    assert!(parse_scoped_path("test:").is_err());
+    assert!(parse_scoped_path("test:@1").is_err());
+    assert!(resolve_scoped_test_and_path(Some("a"), "test:b@1").is_err());
+    assert!(resolve_scoped_test_and_path(Some("a"), "code@1").is_err());
+    assert_eq!(
+      resolve_scoped_test_and_path(Some("a"), "test:a@1.2").unwrap(),
+      (Some("a".to_owned()), vec![1, 2])
+    );
+
+    assert_eq!(format_scoped_path(Some("my-case"), &[2, 1]), "test:my-case@2.1");
+    assert_eq!(format_scoped_path(Some("my-case"), &[]), "test:my-case");
+    assert_eq!(format_scoped_path(None, &[2, 1]), "@2.1");
+    assert_eq!(format_scoped_path(None, &[]), "root");
+    assert_eq!(format_snapshot_scoped_path(Some("my-case"), &[2, 1]), "test:my-case@2.1");
+    assert_eq!(format_snapshot_scoped_path(None, &[2, 1]), "code@2.1");
+    assert_eq!(format_snapshot_scoped_path(None, &[]), "code");
   }
 
   #[test]

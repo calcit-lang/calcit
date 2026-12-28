@@ -1,6 +1,7 @@
 //! Source-to-preprocessed AST correlation, expected type inference, and
 //! path formatting helpers for `query type-at` and static consumers.
 
+#[cfg(test)]
 use crate::cli_handlers::common::parse_path;
 use crate::cli_handlers::edit::navigate_to_path;
 use calcit_core::CalcitTypeAnnotation;
@@ -11,6 +12,7 @@ use calcit_core::{program, runner};
 use cirru_parser::Cirru;
 use std::sync::Arc;
 
+#[cfg(test)]
 pub(in super::super) fn parse_type_at_path(raw: &str) -> Result<Vec<usize>, String> {
   let path = raw.strip_prefix("code").unwrap_or(raw);
   parse_path(path)

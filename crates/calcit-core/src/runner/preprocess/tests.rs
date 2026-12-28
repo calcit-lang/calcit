@@ -916,10 +916,14 @@ fn reentrant_capture_recheck_discards_duplicate_body_warnings() {
   assert_eq!(
     warnings
       .iter()
-      .filter(|warning| warning.location().def.as_ref() == GENERATED_DEF && warning.message().contains("expected 0 args"))
+      .filter(|warning| {
+        warning.location().def.as_ref() == def
+          && warning.location().coord.as_slice() == [3]
+          && warning.message().contains("expected 0 args")
+      })
       .count(),
     1,
-    "unlocated body warnings must not be emitted twice: {warnings:?}"
+    "arity body warnings must not be emitted twice: {warnings:?}"
   );
   session::with_session(|s| {
     let trace = s.audit.source_expression_trace.borrow();
@@ -13887,5 +13891,276 @@ fn runtime_type_predicate_boundary_policy_enforces_open_reason_and_deny_flag() {
       .iter()
       .any(|w| w.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING)),
     "open-reflect W_RUNTIME_TYPE_PREDICATE must block when denied"
+  );
+}
+
+#[test]
+fn macro_provenance_promotes_caller_call_site_over_template_and_synthetic_locations_while_preserving_deeper_caller_coords() {
+  let call_site = NodeLocation::new(Arc::from("app.main"), Arc::from("comp-home"), Arc::from(vec![3, 2]));
+  let deeper_caller = NodeLocation::new(Arc::from("app.main"), Arc::from("comp-home"), Arc::from(vec![3, 2, 1]));
+  let template_loc = NodeLocation::new(Arc::from("respo.core"), Arc::from("div"), Arc::from(vec![4, 1]));
+  let same_ns_macro_loc = NodeLocation::new(Arc::from("app.main"), Arc::from("bad-add"), Arc::from(vec![3, 1]));
+  let generated_loc = NodeLocation::new(Arc::from("app.main"), Arc::from(GENERATED_DEF), Arc::from(vec![]));
+  let empty_coord_loc = NodeLocation::new(Arc::from("app.main"), Arc::from("comp-home"), Arc::from(vec![]));
+
+  // 1. Template warning promotes to caller `call_site` and preserves template origin in note.
+  let mut template_warning = LocatedWarning::new("[Error] template mismatch".to_owned(), template_loc.clone());
+  attach_macro_provenance_to_warning(&mut template_warning, "respo.core/div", Some(&call_site));
+  assert_eq!(template_warning.location(), &call_site);
+  assert!(
+    template_warning
+      .message()
+      .contains("expanded from macro `respo.core/div` at app.main/comp-home @3.2"),
+    "expected call-site provenance note, got: {}",
+    template_warning.message()
+  );
+  assert!(
+    template_warning.message().contains("template respo.core/div @4.1"),
+    "expected template origin in provenance note, got: {}",
+    template_warning.message()
+  );
+
+  // 2. Same-namespace macro template location also promotes to caller `call_site`.
+  let mut same_ns_warning = LocatedWarning::new("[Error] same-ns macro mismatch".to_owned(), same_ns_macro_loc);
+  attach_macro_provenance_to_warning(&mut same_ns_warning, "app.main/bad-add", Some(&call_site));
+  assert_eq!(same_ns_warning.location(), &call_site);
+
+  // 3. Synthetic `gen%` and empty-coord caller locations promote to caller `call_site`.
+  for loc in [generated_loc.clone(), empty_coord_loc] {
+    let mut synthetic_warning = LocatedWarning::new("[Error] synthetic mismatch".to_owned(), loc);
+    attach_macro_provenance_to_warning(&mut synthetic_warning, "app.main/wrap", Some(&call_site));
+    assert_eq!(synthetic_warning.location(), &call_site);
+  }
+
+  // 4. An already-more-specific caller coordinate (`@3.2.1` inside `@3.2`) is preserved untouched,
+  // including across nested macro expansions where the inner macro's call site is inside an outer template.
+  let mut specific_warning = LocatedWarning::new("[Error] specific arg mismatch".to_owned(), deeper_caller.clone());
+  builtins::meta::with_compiling_def("app.main", "comp-home", || {
+    attach_macro_provenance_to_warning(&mut specific_warning, "respo.core/create-element-macro", Some(&template_loc));
+    attach_macro_provenance_to_warning(&mut specific_warning, "respo.core/div", Some(&call_site));
+    Ok::<(), ()>(())
+  })
+  .expect("nested provenance attachment");
+  assert_eq!(specific_warning.location(), &deeper_caller);
+
+  // 5. Errors mirror the exact same primary location promotion and specific-caller preservation.
+  let mut template_err = CalcitErr::use_msg_stack_location(
+    CalcitErrKind::Type,
+    "template type failure",
+    &CallStackList::default(),
+    Some(template_loc.clone()),
+  );
+  attach_macro_provenance_to_error(&mut template_err, "respo.core/div", Some(&call_site), true);
+  assert_eq!(template_err.location.as_deref(), Some(&call_site));
+  assert!(template_err.msg.contains("template respo.core/div @4.1"), "{}", template_err.msg);
+
+  let mut generated_err = CalcitErr::use_msg_stack_location(
+    CalcitErrKind::Type,
+    "synthetic type failure",
+    &CallStackList::default(),
+    Some(generated_loc),
+  );
+  attach_macro_provenance_to_error(&mut generated_err, "calcit.core/let?", Some(&call_site), false);
+  assert_eq!(generated_err.location.as_deref(), Some(&call_site));
+
+  let mut specific_err = CalcitErr::use_msg_stack_location(
+    CalcitErrKind::Type,
+    "specific arg failure",
+    &CallStackList::default(),
+    Some(deeper_caller.clone()),
+  );
+  builtins::meta::with_compiling_def("app.main", "comp-home", || {
+    attach_macro_provenance_to_error(&mut specific_err, "respo.core/inner", Some(&template_loc), true);
+    attach_macro_provenance_to_error(&mut specific_err, "respo.core/div", Some(&call_site), true);
+    Ok::<(), ()>(())
+  })
+  .expect("nested error provenance attachment");
+  assert_eq!(specific_err.location.as_deref(), Some(&deeper_caller));
+}
+
+#[test]
+fn user_macro_expansion_recovers_deepest_caller_argument_or_call_site_location() {
+  let _guard = lock_preprocess_test_state();
+  let core = crate::load_core_snapshot().expect("embedded core");
+  let ui_ns = "tests.ui-macros";
+  let app_ns = "tests.ui-caller";
+
+  let make_entry = |ns: &str, def_name: &str, snippet: &str, schema: CalcitTypeAnnotation| {
+    let parsed = cirru_parser::parse(snippet).expect("parse test def");
+    let code = code_to_calcit(&parsed[0], ns, def_name, vec![]).expect("code_to_calcit test def");
+    (
+      Arc::from(def_name),
+      program::ProgramDefEntry {
+        tags: Default::default(),
+        code,
+        schema: Arc::new(schema),
+        doc: Arc::from(""),
+        examples: vec![],
+        ffi: None,
+      },
+    )
+  };
+
+  let map_tag_string = Arc::new(CalcitTypeAnnotation::Map(
+    Arc::new(CalcitTypeAnnotation::Tag),
+    Arc::new(CalcitTypeAnnotation::String),
+  ));
+
+  let nullary_macro_schema =
+    CalcitTypeAnnotation::Macro(Arc::new(strict_macro_signature(vec![], vec![], None, MacroExpansionType::Dynamic)));
+  let unary_macro_schema = CalcitTypeAnnotation::Macro(Arc::new(strict_macro_signature(
+    vec![MacroSyntaxType::Syntax],
+    vec![],
+    None,
+    MacroExpansionType::Dynamic,
+  )));
+
+  let mut ui_defs = HashMap::new();
+  ui_defs.extend([
+    make_entry(
+      ui_ns,
+      "create-box",
+      "defn create-box (tag attrs)\n  , &unit",
+      CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::Tag), map_tag_string],
+        Arc::new(CalcitTypeAnnotation::Unit),
+      ),
+    ),
+    make_entry(
+      ui_ns,
+      "div-box",
+      "defmacro div-box (attrs)\n  quasiquote $ create-box :div ~attrs",
+      unary_macro_schema.clone(),
+    ),
+    make_entry(
+      ui_ns,
+      "bad-template-add",
+      "defmacro bad-template-add (x)\n  quasiquote $ &+ ~x |oops",
+      unary_macro_schema,
+    ),
+    make_entry(
+      ui_ns,
+      "bad-box",
+      "defmacro bad-box ()\n  quasiquote $ create-box :div 999",
+      nullary_macro_schema,
+    ),
+  ]);
+
+  let app_imports = HashMap::from([
+    (
+      Arc::from("div-box"),
+      Arc::new(program::ImportRule::NsReferDef(Arc::from(ui_ns), Arc::from("div-box"))),
+    ),
+    (
+      Arc::from("bad-template-add"),
+      Arc::new(program::ImportRule::NsReferDef(Arc::from(ui_ns), Arc::from("bad-template-add"))),
+    ),
+    (
+      Arc::from("bad-box"),
+      Arc::new(program::ImportRule::NsReferDef(Arc::from(ui_ns), Arc::from("bad-box"))),
+    ),
+  ]);
+
+  let mut app_defs = HashMap::new();
+  app_defs.extend([
+    // Compound argument `({} (:color bad-color))` passed into cross-namespace macro `div-box`:
+    // `bad-color` is at `[3, 1, 1, 1]` inside `(div-box ({} (:color bad-color)))` (`[3]`).
+    make_entry(
+      app_ns,
+      "comp-card",
+      "defn comp-card (bad-color)\n  div-box\n    {} $ :color bad-color",
+      CalcitTypeAnnotation::from_function_parts(vec![Arc::new(CalcitTypeAnnotation::Number)], Arc::new(CalcitTypeAnnotation::Unit)),
+    ),
+    // Proc mismatch inside macro template (`(&+ ~x |oops)`) keeps its caller-owned macro symbol coordinate `[3, 1, 0]`.
+    make_entry(
+      app_ns,
+      "use-bad-template",
+      "defn use-bad-template (n)\n  do\n    bad-template-add n\n    , &unit",
+      CalcitTypeAnnotation::from_function_parts(vec![Arc::new(CalcitTypeAnnotation::Number)], Arc::new(CalcitTypeAnnotation::Unit)),
+    ),
+    // Function call mismatch inside macro template with no caller symbols (`(create-box :div 999)`)
+    // would otherwise fall back to `gen%` / template def; macro boundary recovery promotes caller call site `[3, 1]`.
+    make_entry(
+      app_ns,
+      "use-bad-box",
+      "defn use-bad-box ()\n  do\n    bad-box\n    , &unit",
+      CalcitTypeAnnotation::from_function_parts(vec![], Arc::new(CalcitTypeAnnotation::Unit)),
+    ),
+  ]);
+
+  {
+    let mut program_code = program::PROGRAM_CODE_DATA.write().expect("open program code");
+    program_code.extend(program::extract_program_data(&core).expect("core source"));
+    program_code.insert(
+      Arc::from(ui_ns),
+      program::ProgramFileData {
+        import_map: HashMap::new(),
+        defs: ui_defs,
+      },
+    );
+    program_code.insert(
+      Arc::from(app_ns),
+      program::ProgramFileData {
+        import_map: app_imports,
+        defs: app_defs,
+      },
+    );
+  }
+
+  let core_warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(
+    calcit::CORE_NS,
+    calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+
+  let card_warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(app_ns, "comp-card", &card_warnings, &CallStackList::default()).expect("compile comp-card");
+  let card_list = card_warnings.borrow();
+  let card_mismatch = card_list
+    .iter()
+    .find(|w| w.code() == Some("E_FN_ARG_TYPE_MISMATCH"))
+    .unwrap_or_else(|| panic!("expected E_FN_ARG_TYPE_MISMATCH for comp-card, got: {card_list:?}"));
+  assert_eq!(card_mismatch.location().ns.as_ref(), app_ns);
+  assert_eq!(card_mismatch.location().def.as_ref(), "comp-card");
+  assert_eq!(
+    card_mismatch.location().coord.as_slice(),
+    &[3, 1, 1, 1],
+    "expected deepest caller argument coordinate inside compound map arg, got: {:?}",
+    card_mismatch.location()
+  );
+
+  let template_warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(app_ns, "use-bad-template", &template_warnings, &CallStackList::default()).expect("compile use-bad-template");
+  let template_list = template_warnings.borrow();
+  let template_mismatch = template_list
+    .iter()
+    .find(|w| w.code() == Some("E_FN_ARG_TYPE_MISMATCH"))
+    .unwrap_or_else(|| panic!("expected E_FN_ARG_TYPE_MISMATCH for use-bad-template, got: {template_list:?}"));
+  assert_eq!(template_mismatch.location().ns.as_ref(), app_ns);
+  assert_eq!(template_mismatch.location().def.as_ref(), "use-bad-template");
+  assert_eq!(
+    template_mismatch.location().coord.as_slice(),
+    &[3, 1, 0],
+    "expected caller macro head coordinate in caller def rather than macro template def, got: {:?}",
+    template_mismatch.location()
+  );
+
+  let box_warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(app_ns, "use-bad-box", &box_warnings, &CallStackList::default()).expect("compile use-bad-box");
+  let box_list = box_warnings.borrow();
+  let box_mismatch = box_list
+    .iter()
+    .find(|w| w.code() == Some("E_FN_ARG_TYPE_MISMATCH"))
+    .unwrap_or_else(|| panic!("expected E_FN_ARG_TYPE_MISMATCH for use-bad-box, got: {box_list:?}"));
+  assert_eq!(box_mismatch.location().ns.as_ref(), app_ns);
+  assert_eq!(box_mismatch.location().def.as_ref(), "use-bad-box");
+  assert_eq!(
+    box_mismatch.location().coord.as_slice(),
+    &[3, 1],
+    "expected macro call-site coordinate `[3, 1]` promoted over `gen%` / template def, got: {:?}",
+    box_mismatch.location()
   );
 }

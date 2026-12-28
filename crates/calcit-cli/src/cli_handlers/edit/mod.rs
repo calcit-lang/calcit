@@ -59,6 +59,10 @@ pub(crate) use namespace::extract_require_rules;
 use namespace::{handle_add_import, handle_add_ns, handle_imports, handle_rm_import, handle_rm_ns};
 
 use apply::handle_apply;
+pub(super) use apply_verify::{
+  ApplyVerificationReport, ApplyVerifyOptions, format_human_verification_lines, format_verification_rollback_error,
+  verify_staged_snapshot,
+};
 use transaction::handle_transaction;
 pub(crate) use transaction::{
   StagedFixReport, TransactionOperationReport, run_staged_fix_transaction, run_staged_transaction_with_options,
@@ -220,11 +224,17 @@ fn maintain_cursor_after_edit(cmd: &EditCommand, snapshot_file: &str, def_stored
       )
     }
     EditSubcommand::Meta(opts) if !opts.dry_run => {
-      maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift)
+      maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, None, &TreeCursorMutation::NoPathShift)
     }
-    EditSubcommand::Schema(opts) => maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift),
-    EditSubcommand::Ffi(opts) => maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift),
-    EditSubcommand::AddTest(opts) => maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift),
+    EditSubcommand::Schema(opts) => {
+      maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, None, &TreeCursorMutation::NoPathShift)
+    }
+    EditSubcommand::Ffi(opts) => {
+      maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, None, &TreeCursorMutation::NoPathShift)
+    }
+    EditSubcommand::AddTest(opts) => {
+      maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, None, &TreeCursorMutation::NoPathShift)
+    }
     EditSubcommand::Transaction(opts) if !opts.dry_run => {
       maintain_cursor_after_any_mutation(snapshot_file, "validated after edit transaction")
     }

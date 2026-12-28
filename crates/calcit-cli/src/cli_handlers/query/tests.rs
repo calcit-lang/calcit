@@ -389,6 +389,7 @@ mod type_query_tests {
       command: "search".to_string(),
       pattern: "true".to_string(),
       filter: Some("app.main/main!".to_string()),
+      test: None,
       exact: true,
       regex: false,
       max_depth: 0,
@@ -417,6 +418,7 @@ mod type_query_tests {
     let mut type_at = QueryCommand {
       subcommand: QuerySubcommand::TypeAt(QueryTypeAtCommand {
         target: "@cursor".to_string(),
+        test: None,
         path: vec!["@cursor".to_string()],
         all_bindings: false,
         format: "json".to_string(),
@@ -442,6 +444,7 @@ mod type_query_tests {
     let snapshot = load_main_snapshot(&snapshot_path).expect("query cursor fixture should load");
     let options = SearchCommonOpts {
       filter: Some("app.main/main!"),
+      test: None,
       loose: false,
       regex: false,
       max_depth: 0,
@@ -1570,6 +1573,7 @@ mod examples_cirru_tests {
         pattern: "main".to_string(),
         filter: None,
         ns: Some("app.main".to_string()),
+        test: None,
         exact: false,
         regex: false,
         max_depth: 0,
@@ -1595,6 +1599,7 @@ mod examples_cirru_tests {
         pattern: "main".to_string(),
         filter: Some("app.main".to_string()),
         ns: Some("app.other".to_string()),
+        test: None,
         exact: false,
         regex: false,
         max_depth: 0,
@@ -2014,6 +2019,80 @@ mod examples_cirru_tests {
       assert!(build_refs_query_envelope(&snapshot, &refs_opts("app.schema/User:nonexistent")).is_err());
       assert!(build_refs_query_envelope(&snapshot, &refs_opts("app.schema/Action:nonexistent")).is_err());
       assert!(build_refs_query_envelope(&snapshot, &refs_opts("app.schema/Render:.nonexistent")).is_err());
+    });
+  }
+
+  #[test]
+  fn query_search_and_type_at_support_attached_test_addressing() {
+    let project = crate::cli_handlers::test_support::TestProject::minimal();
+    let snapshot_path = project.snapshot_string();
+    let mut snapshot = crate::cli_handlers::edit::load_snapshot(&snapshot_path).expect("load fixture");
+    snapshot
+      .files
+      .get_mut("app.main")
+      .expect("app.main")
+      .defs
+      .get_mut("main!")
+      .expect("main!")
+      .tests
+      .push(snapshot::TestEntry {
+        name: "basic".to_string(),
+        code: Cirru::List(vec![
+          Cirru::leaf("assert="),
+          Cirru::List(vec![Cirru::leaf("+"), Cirru::leaf("40"), Cirru::leaf("2")]),
+          Cirru::leaf("42"),
+        ]),
+        tags: Default::default(),
+        expect_trap: None,
+      });
+    crate::cli_handlers::edit::save_snapshot(&snapshot, &snapshot_path).expect("save fixture with test");
+
+    let snapshot_loaded = load_main_snapshot(&snapshot_path).expect("reload main snapshot");
+    let options = SearchCommonOpts {
+      filter: Some("app.main/main!"),
+      test: Some("basic"),
+      loose: false,
+      regex: false,
+      max_depth: 0,
+      entry: None,
+      source: SearchSource::Project,
+      detail_offset: 0,
+      parent_path: true,
+      format: QueryRenderFormat::Json,
+      set_cursor: None,
+      compact_output: false,
+      summary_only: false,
+    };
+    let results = vec![("app.main".to_string(), "main!".to_string(), vec![(vec![1, 1], Cirru::leaf("40"))])];
+    let sources = snapshot_search_sources(&snapshot_loaded, SearchSource::Project, None);
+    let catalog = SearchCatalog {
+      snapshot: Cow::Owned(snapshot_loaded),
+      sources,
+    };
+    let json = format_search_results_json("query.search", "40", false, None, &options, &catalog, &results)
+      .expect("test-scoped search JSON should format");
+    let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+    assert_eq!(parsed["data"]["filters"]["test"], "basic");
+    assert_eq!(parsed["data"]["definitions"][0]["test"], "basic");
+    assert_eq!(parsed["data"]["definitions"][0]["matches"][0]["path"], "test:basic@1.1");
+    assert_eq!(parsed["data"]["definitions"][0]["matches"][0]["parent_path"], "test:basic@1");
+
+    crate::cli_handlers::test_support::on_program_test_lock_and_stack(move || {
+      let _keep_project = project;
+      super::handle_query_command(
+        &QueryCommand {
+          subcommand: QuerySubcommand::TypeAt(QueryTypeAtCommand {
+            target: "app.main/main!".to_string(),
+            test: None,
+            path: vec!["test:basic@1".to_string()],
+            all_bindings: false,
+            format: "json".to_string(),
+          }),
+        },
+        &snapshot_path,
+        None,
+      )
+      .expect("query type-at --path test:basic@1 should succeed");
     });
   }
 }

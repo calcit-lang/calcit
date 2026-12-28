@@ -4,7 +4,10 @@ use super::{
   QueryRenderFormat, detailed_window, expression_and_parent_preview, is_core_namespace, load_main_snapshot, load_module_silent,
   preview_node_oneline, print_detail_window_hint, semantic_revision,
 };
-use crate::cli_handlers::common::{cirru_to_json_value, format_path, markdown_fenced_block, parse_path};
+use crate::cli_handlers::common::{
+  cirru_to_json_value, format_path, format_scoped_path, format_snapshot_scoped_path, markdown_fenced_block,
+  resolve_scoped_test_and_path,
+};
 use crate::cli_handlers::cursor::{CursorLastQuery, set_cursor_from_query_match};
 use crate::cli_handlers::edit::navigate_to_path;
 use crate::cli_handlers::stdout::cli_println as println;
@@ -22,8 +25,10 @@ use std::path::Path;
 /// Type alias for search results: (namespace, definition, matches)
 pub(super) type SearchResults = Vec<(String, String, Vec<(Vec<usize>, Cirru)>)>;
 
+#[derive(Clone)]
 pub(super) struct SearchCommonOpts<'a> {
   pub(super) filter: Option<&'a str>,
+  pub(super) test: Option<&'a str>,
   pub(super) loose: bool,
   pub(super) regex: bool,
   pub(super) max_depth: usize,
@@ -212,11 +217,14 @@ pub(super) fn load_snapshot_for_search(input_path: &str, options: &SearchCommonO
   })
 }
 
-fn snapshot_code_path(path: &[usize]) -> String {
-  if path.is_empty() {
-    "code".to_owned()
-  } else {
-    format!("code{}", format_path(path))
+fn snapshot_scoped_path(test_name: Option<&str>, path: &[usize]) -> String {
+  format_snapshot_scoped_path(test_name, path)
+}
+
+fn entry_target_root<'a>(entry: &'a snapshot::CodeEntry, test_name: Option<&str>) -> Option<&'a Cirru> {
+  match test_name {
+    None => Some(&entry.code),
+    Some(name) => entry.tests.iter().find(|t| t.name == name).map(|t| &t.code),
   }
 }
 
@@ -259,15 +267,20 @@ fn build_search_results_value(
         .sources
         .get(namespace)
         .ok_or_else(|| format!("Source origin disappeared while formatting search results: {namespace}/{definition}"))?;
+      let target_root = entry_target_root(code_entry, common_opts.test).unwrap_or(&code_entry.code);
       if common_opts.summary_only {
-        return Ok(serde_json::json!({
+        let mut item = serde_json::json!({
           "id": format!("{namespace}/{definition}"),
           "source": source,
           "origin": origin,
           "match_count": matches.len(),
-        }));
+        });
+        if let Some(test_name) = common_opts.test {
+          item["test"] = serde_json::Value::String(test_name.to_owned());
+        }
+        return Ok(item);
       }
-      Ok(serde_json::json!({
+      let mut item = serde_json::json!({
         "id": format!("{namespace}/{definition}"),
         "namespace": namespace,
         "name": definition,
@@ -281,20 +294,24 @@ fn build_search_results_value(
             if path.is_empty() {
               None
             } else {
-              Some(snapshot_code_path(&path[..path.len() - 1]))
+              Some(snapshot_scoped_path(common_opts.test, &path[..path.len() - 1]))
             }
           }).flatten();
           serde_json::json!({
             "cursor_index": current_cursor_index,
-            "path": snapshot_code_path(path),
+            "path": snapshot_scoped_path(common_opts.test, path),
             "parent_path": parent_path,
-            "node_kind": search_node_kind(&code_entry.code, path, node),
+            "node_kind": search_node_kind(target_root, path, node),
             "tree": cirru_to_json_value(node),
             "source": source,
             "origin": origin,
           })
         }).collect::<Vec<_>>(),
-      }))
+      });
+      if let Some(test_name) = common_opts.test {
+        item["test"] = serde_json::Value::String(test_name.to_owned());
+      }
+      Ok(item)
     })
     .collect::<Result<Vec<_>, String>>()?;
 
@@ -302,6 +319,7 @@ fn build_search_results_value(
     command.to_owned(),
     pattern.to_owned(),
     common_opts.filter.unwrap_or_default().to_owned(),
+    common_opts.test.unwrap_or_default().to_owned(),
     common_opts.source.as_str().to_owned(),
     start_path.unwrap_or_default().to_owned(),
   ];
@@ -315,22 +333,27 @@ fn build_search_results_value(
   }
   let revision_refs = revision_parts.iter().map(String::as_str).collect::<Vec<_>>();
 
+  let mut filters = serde_json::json!({
+    "definition": common_opts.filter,
+    "exact": !common_opts.loose,
+    "regex": common_opts.regex,
+    "max_depth": common_opts.max_depth,
+    "start_path": start_path,
+    "entry": common_opts.entry,
+    "source": common_opts.source,
+    "pattern_is_json": pattern_is_json,
+  });
+  if let Some(test_name) = common_opts.test {
+    filters["test"] = serde_json::Value::String(test_name.to_owned());
+  }
+
   let envelope = serde_json::json!({
     "schema_version": 1,
     "command": command,
     "revision": semantic_revision(&revision_refs),
     "data": {
       "pattern": pattern,
-      "filters": {
-        "definition": common_opts.filter,
-        "exact": !common_opts.loose,
-        "regex": common_opts.regex,
-        "max_depth": common_opts.max_depth,
-        "start_path": start_path,
-        "entry": common_opts.entry,
-        "source": common_opts.source,
-        "pattern_is_json": pattern_is_json,
-      },
+      "filters": filters,
       "summary": {
         "definitions": results.len(),
         "matches": total_matches,
@@ -378,9 +401,11 @@ pub(super) fn maybe_set_cursor_from_search_results(
             "Search match #{selected_index} belongs to dependency or builtin namespace '{namespace}', which cannot become a project edit cursor. Narrow the search with `--filter <project-namespace>` and choose its displayed cursor index."
           ));
         }
+        let target_test = last_query.test.clone();
         return set_cursor_from_query_match(
           input_path,
           &format!("{namespace}/{definition}"),
+          target_test,
           path.clone(),
           selected_index,
           last_query,
@@ -414,6 +439,7 @@ fn cursor_last_query(
     command: command.to_string(),
     pattern: pattern.to_string(),
     filter: common_opts.filter.map(str::to_string),
+    test: common_opts.test.map(str::to_string),
     exact: !common_opts.loose,
     regex: common_opts.regex,
     max_depth: common_opts.max_depth,
@@ -426,10 +452,25 @@ fn cursor_last_query(
   })
 }
 
-fn parse_search_start_path(start_path: Option<&str>) -> Result<Option<Vec<usize>>, String> {
-  start_path
-    .map(|path| parse_path(path).map_err(|error| format!("Invalid start path '{path}': {error}")))
-    .transpose()
+fn parse_search_test_and_start_path(
+  explicit_test: Option<&str>,
+  start_path: Option<&str>,
+) -> Result<(Option<String>, Option<Vec<usize>>), String> {
+  match start_path {
+    Some(raw) => {
+      let (test, coords) =
+        resolve_scoped_test_and_path(explicit_test, raw).map_err(|error| format!("Invalid start path '{raw}': {error}"))?;
+      Ok((test, Some(coords)))
+    }
+    None => {
+      if let Some(explicit) = explicit_test
+        && explicit.trim().is_empty()
+      {
+        return Err("--test name cannot be empty.".to_owned());
+      }
+      Ok((explicit_test.map(|s| s.trim().to_owned()), None))
+    }
+  }
 }
 
 fn parse_search_filter(filter: Option<&str>) -> Result<(Option<&str>, Option<&str>), String> {
@@ -451,12 +492,33 @@ fn collect_search_results<F>(
   snapshot: &snapshot::Snapshot,
   start_path: Option<&[usize]>,
   filter: Option<&str>,
+  test_name: Option<&str>,
   mut search: F,
 ) -> Result<SearchResults, String>
 where
   F: FnMut(&Cirru, &[usize]) -> Vec<(Vec<usize>, Cirru)>,
 {
   let (filter_ns, filter_def) = parse_search_filter(filter)?;
+  if let (Some(ns), Some(def), Some(requested_test)) = (filter_ns, filter_def, test_name) {
+    let entry = snapshot
+      .files
+      .get(ns)
+      .ok_or_else(|| format!("Namespace '{ns}' not found"))?
+      .defs
+      .get(def)
+      .ok_or_else(|| format!("Definition '{def}' not found in namespace '{ns}'"))?;
+    if !entry.tests.iter().any(|t| t.name == requested_test) {
+      let available: Vec<&str> = entry.tests.iter().map(|t| t.name.as_str()).collect();
+      return if available.is_empty() {
+        Err(format!("Test '{requested_test}' not found on '{ns}/{def}' (no tests attached)"))
+      } else {
+        Err(format!(
+          "Test '{requested_test}' not found on '{ns}/{def}'. Available tests: {}",
+          available.join(", ")
+        ))
+      };
+    }
+  }
   let mut all_results: SearchResults = Vec::new();
 
   for (ns, file_data) in &snapshot.files {
@@ -467,8 +529,11 @@ where
       if filter_def.is_some_and(|filter_definition| def_name != filter_definition) {
         continue;
       }
+      let Some(entry_root) = entry_target_root(code_entry, test_name) else {
+        continue;
+      };
       let owned_search_root = if let Some(path) = start_path {
-        match navigate_to_path(&code_entry.code, path) {
+        match navigate_to_path(entry_root, path) {
           Ok(node) => Some(node),
           Err(error) => {
             eprintln!(
@@ -484,7 +549,7 @@ where
       } else {
         None
       };
-      let search_root = owned_search_root.as_ref().unwrap_or(&code_entry.code);
+      let search_root = owned_search_root.as_ref().unwrap_or(entry_root);
       let results = search(search_root, start_path.unwrap_or(&[]));
       if !results.is_empty() {
         all_results.push((ns.clone(), def_name.clone(), results));
@@ -530,12 +595,17 @@ fn print_search_results_human(
         format!("{}:{origin_label}", source.as_str())
       })
       .unwrap_or_else(|| "unknown".to_owned());
-    println!("## `{ns}/{def_name}`\n\n- Matches: {}\n- Source: `{source_label}`\n", results.len());
+    let heading_suffix = common_opts.test.map(|name| format!(" (test `{name}`)")).unwrap_or_default();
+    println!(
+      "## `{ns}/{def_name}`{heading_suffix}\n\n- Matches: {}\n- Source: `{source_label}`\n",
+      results.len()
+    );
     print_detail_window_hint(results.len(), common_opts.detail_offset, "matches");
 
     if let Some(file_data) = snapshot.files.get(ns)
       && let Some(code_entry) = file_data.defs.get(def_name)
     {
+      let preview_root = entry_target_root(code_entry, common_opts.test).unwrap_or(&code_entry.code);
       let total = results.len();
       let (start, end) = detailed_window(common_opts.detail_offset, total);
       let detailed_count = end.saturating_sub(start);
@@ -543,17 +613,18 @@ fn print_search_results_human(
       for (local_index, (path, node)) in results.iter().enumerate().skip(start).take(detailed_count) {
         let cursor_index = definition_offset + local_index;
         if path.is_empty() {
-          let (content, truncated) = preview_node_oneline(&code_entry.code, 110);
+          let (content, truncated) = preview_node_oneline(preview_root, 110);
+          let root_label = format_scoped_path(common_opts.test, path);
           println!(
-            "### Match #{cursor_index}\n\n- Path: `root`{}\n\n{}",
+            "### Match #{cursor_index}\n\n- Path: `{root_label}`{}\n\n{}",
             if truncated { "\n- Preview: truncated" } else { "" },
             markdown_fenced_block("cirru", &content)
           );
         } else {
-          let path_str = format_path(path);
+          let path_str = format_scoped_path(common_opts.test, path);
           let path_label = if display.bracket_path { format!("[{path_str}]") } else { path_str };
           let ((expr_preview, expr_truncated), parent_previews) =
-            expression_and_parent_preview(&code_entry.code, path, node, None, common_opts.loose);
+            expression_and_parent_preview(preview_root, path, node, None, common_opts.loose);
           let (display_preview, display_truncated) = parent_previews
             .first()
             .map(|(text, truncated)| (text.as_str(), *truncated))
@@ -564,7 +635,7 @@ fn print_search_results_human(
             markdown_fenced_block("cirru", display_preview)
           );
           if display.show_parent_path && common_opts.parent_path {
-            let parent_path_str = snapshot_code_path(&path[..path.len() - 1]);
+            let parent_path_str = snapshot_scoped_path(common_opts.test, &path[..path.len() - 1]);
             println!("- Parent: `{parent_path_str}`\n");
           }
         }
@@ -683,19 +754,22 @@ pub(super) fn handle_search_leaf(
   start_path: Option<&str>,
   common_opts: &SearchCommonOpts,
 ) -> Result<(), String> {
-  let catalog = load_snapshot_for_search(input_path, common_opts)?;
-  let parsed_start_path = parse_search_start_path(start_path)?;
+  let (resolved_test, parsed_start_path) = parse_search_test_and_start_path(common_opts.test, start_path)?;
+  let mut effective_opts = common_opts.clone();
+  effective_opts.test = resolved_test.as_deref();
+  let catalog = load_snapshot_for_search(input_path, &effective_opts)?;
   let all_results = collect_search_results(
     &catalog.snapshot,
     parsed_start_path.as_deref(),
-    common_opts.filter,
+    effective_opts.filter,
+    effective_opts.test,
     |search_root, base_path| {
       search_leaf_nodes(
         search_root,
         pattern,
-        common_opts.loose,
-        common_opts.regex,
-        common_opts.max_depth,
+        effective_opts.loose,
+        effective_opts.regex,
+        effective_opts.max_depth,
         base_path,
       )
     },
@@ -705,7 +779,7 @@ pub(super) fn handle_search_leaf(
     input_path,
     &catalog,
     &all_results,
-    common_opts,
+    &effective_opts,
     SearchCommandInfo {
       envelope_command: "query.search",
       cursor_command: "search",
@@ -728,8 +802,10 @@ pub(super) fn handle_search_expr(
   start_path: Option<&str>,
   common_opts: &SearchCommonOpts,
 ) -> Result<(), String> {
-  let catalog = load_snapshot_for_search(input_path, common_opts)?;
-  let parsed_start_path = parse_search_start_path(start_path)?;
+  let (resolved_test, parsed_start_path) = parse_search_test_and_start_path(common_opts.test, start_path)?;
+  let mut effective_opts = common_opts.clone();
+  effective_opts.test = resolved_test.as_deref();
+  let catalog = load_snapshot_for_search(input_path, &effective_opts)?;
 
   let pattern_node = if json {
     let json_val: serde_json::Value = serde_json::from_str(pattern).map_err(|e| format!("Failed to parse JSON pattern: {e}"))?;
@@ -745,15 +821,24 @@ pub(super) fn handle_search_expr(
   let all_results = collect_search_results(
     &catalog.snapshot,
     parsed_start_path.as_deref(),
-    common_opts.filter,
-    |search_root, base_path| search_expr_nodes(search_root, &pattern_node, common_opts.loose, common_opts.max_depth, base_path),
+    effective_opts.filter,
+    effective_opts.test,
+    |search_root, base_path| {
+      search_expr_nodes(
+        search_root,
+        &pattern_node,
+        effective_opts.loose,
+        effective_opts.max_depth,
+        base_path,
+      )
+    },
   )?;
 
   finish_search_results(
     input_path,
     &catalog,
     &all_results,
-    common_opts,
+    &effective_opts,
     SearchCommandInfo {
       envelope_command: "query.search-expr",
       cursor_command: "search-expr",

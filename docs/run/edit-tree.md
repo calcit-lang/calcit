@@ -66,7 +66,7 @@ calcit edit def app.util/double --input-format cirru --code 'quote $ defn double
 
 核心 `defimpl Type Trait` 的第二个元素是接收者类型。编辑时用目标路径指定实现的 definition key，源码中继续写接收者和 trait，例如 `calcit edit def app.model/PointLabelImpl --overwrite --code 'quote $ defimpl Point Label (.label (fn (self) |point))'`。 `edit rename`、`edit mv-def` 和语义重命名同样只处理实现的定义键，保留接收者和 trait。跨命名空间移动时，目标必须是接收者或 trait 的声明命名空间，且源码引用在目标中仍须指向原定义。
 
-此检查不展开宏，也不替代类型检查；宏返回的表达式仍需后续检查验证。编辑后运行 `calcit --check-only` 与项目测试。不要把带标题或围栏的 Markdown 查询输出直接交给 `edit def`。
+此检查不展开宏，也不替代类型检查；宏返回的表达式仍需后续检查验证。需要写盘前单步内存类型预检时，可显式加上 `--verify`（默认关闭，不产生额外常态开销；失败时拒绝落盘并返回诊断）。编辑后运行 `calcit --check-only` 与项目测试。不要把带标题或围栏的 Markdown 查询输出直接交给 `edit def`。
 
 ### Schema 缺省与显式 Dynamic
 
@@ -113,6 +113,8 @@ For a sequence of edits in one complex expression, `calcit cursor` stores the ac
 
 ```bash
 calcit calcit.cirru cursor set app.main/render! --path @3.2.1
+calcit calcit.cirru cursor set app.main/render! --test smoke --path @1.0
+calcit calcit.cirru cursor set app.main/render! --path 'test:smoke@1.0'
 calcit calcit.cirru cursor show
 calcit calcit.cirru cursor move parent
 calcit calcit.cirru cursor move child             # first child
@@ -572,9 +574,14 @@ calcit tree search-replace app.main/main! --pattern '1' --input-format cirru --c
 You can use numeric paths to locate deep nodes:
 
 ```bash
-# Replace the node at path @1.2.0
+# Replace the node at path @1.2.0 (also accepts diagnostic/query `code@1.2.0` directly)
 calcit tree replace app.main/main! --path '@1.2.0' \
   --expect 'quote old-value' --input-format cirru --code 'quote $ + 1 2'
+
+# Inspect or mutate a named definition-attached `:tests` entry symmetrically
+calcit tree show app.main/main! --test smoke --path '@1.0'
+calcit tree replace app.main/main! --path 'test:smoke@1.0' \
+  --input-format cirru --code 'quote $ assert= 2 (+ 1 1)' --verify
 
 # Insert before a node (--at before|after|prepend-child|append-child)
 calcit tree insert app.main/main! --at before --path '@1.0' \
@@ -586,6 +593,8 @@ calcit tree swap app.main/main! --with next --path '@1.0'
 # Delete a node
 calcit tree delete app.main/main! --path '@1.0' --expect 'quote (render-page)'
 ```
+
+`--path` 同时支持 `@1.2.0`、`1.2.0`、`root`，以及编译器诊断和 `query` 直接输出的 `code@1.2.0` / `code` 与挂载测试路径 `test:<name>@1.2.0`（等价于 `--test <name> --path '@1.2.0'`）；当同时传入 `--test` 与 `test:<name>@...` 且名称冲突时命令会明确报错拒绝。所有 `tree` 修改子命令均提供默认关闭的 `--verify` 开关，开启后在写盘前对内存中的暂存 Snapshot 执行预处理与类型检查，检查失败时保留原文件不变。
 
 `tree insert --at prepend-child|append-child` treat the path as the parent list. The earlier leaves `tree insert-before`, `insert-after`, `insert-child`, `append-child`, `swap-next` and `swap-prev` were removed in 0.31.0; calling one fails with a message that names the `tree insert --at` / `tree swap --with` form. See [升级手册](upgrade.md).
 

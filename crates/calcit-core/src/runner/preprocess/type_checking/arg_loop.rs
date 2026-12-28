@@ -322,7 +322,7 @@ pub(super) fn check_host_value_identity(
       ValueIdentityRole::SetMember => format!("hashes arg {} as a Set member", idx + 1),
       ValueIdentityRole::MapKey => format!("hashes arg {} as a Map key", idx + 1),
     };
-    let warning_location = arg.get_location().or_else(|| call.call_location.clone());
+    let warning_location = super::super::preferred_argument_diagnostic_location(arg, file_ns, call.call_location.clone());
     gen_check_warning_code_at(
       format!(
         "[Error] `{head_name}` {position}, but `{}` is a host value with no value equality or hash; compare host references with `identical?` or decode the host value into Calcit data first, at {file_ns}/{def_name}",
@@ -401,7 +401,7 @@ pub(super) fn check_hashable_collection_keys(
       ValueIdentityRole::MapKey => format!("hashes arg {} as a Map key", idx + 1),
       ValueIdentityRole::Equality => unreachable!("Equality skipped above"),
     };
-    let warning_location = arg.get_location().or_else(|| call.call_location.clone());
+    let warning_location = super::super::preferred_argument_diagnostic_location(arg, file_ns, call.call_location.clone());
     gen_check_warning_code_at(
       format!(
         "[Error] `{head_name}` {position}, but `{}` is function-valued and does not implement structural `Eq`/`Hash`; use a hashable key (e.g. `Tag`, `String`, `Number`, or nominal `Struct`/`Enum`) instead, at {file_ns}/{def_name}",

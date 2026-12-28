@@ -1066,6 +1066,7 @@ fn edit_def_can_incrementally_migrate_one_of_two_legacy_nil_defs() {
     input_format: SyntaxInputFormat::Cirru,
     overwrite: true,
     allow_unknown_head: false,
+    verify: false,
   };
   super::handle_def(&def_opts, &path_str).expect("edit def must save incrementally while sibling def still has legacy Nil");
 
@@ -1502,6 +1503,7 @@ fn edit_def_canonicalizes_opaque_defimpl_keys_and_preserves_semantic_keys() {
       input_format: SyntaxInputFormat::Cirru,
       overwrite: false,
       allow_unknown_head: false,
+      verify: false,
     }),
   };
   super::handle_edit_command(&create_opaque, &path).expect("create defimpl with opaque key");
@@ -1518,6 +1520,7 @@ fn edit_def_canonicalizes_opaque_defimpl_keys_and_preserves_semantic_keys() {
       input_format: SyntaxInputFormat::Cirru,
       overwrite: false,
       allow_unknown_head: false,
+      verify: false,
     }),
   };
   super::handle_edit_command(&create_semantic, &path).expect("create defimpl with semantic key");
@@ -1546,6 +1549,7 @@ fn edit_def_canonicalizes_opaque_defimpl_keys_and_preserves_semantic_keys() {
       input_format: SyntaxInputFormat::Cirru,
       overwrite: true,
       allow_unknown_head: false,
+      verify: false,
     }),
   };
   super::handle_edit_command(&overwrite_opaque, &path).expect("overwrite opaque defimpl key");
@@ -1553,4 +1557,52 @@ fn edit_def_canonicalizes_opaque_defimpl_keys_and_preserves_semantic_keys() {
   assert!(!migrated.files["app.main"].defs.contains_key("%legacy-impl"));
   let migrated_entry = migrated.files["app.main"].defs.get("Box:Show").expect("migrated to Box:Show");
   assert_eq!(migrated_entry.doc, "preserve me");
+}
+
+#[test]
+fn edit_def_verify_rejects_type_error_without_writing_disk_and_accepts_valid_def() {
+  use crate::cli_args::{EditCommand, EditDefCommand, EditSubcommand, SyntaxInputFormat};
+  use crate::cli_handlers::test_support::on_program_test_lock_and_stack;
+
+  on_program_test_lock_and_stack(|| {
+    let fixture = TestSnapshot::minimal();
+    let path = fixture.snapshot_string();
+    let disk_before = std::fs::read_to_string(&path).expect("read snapshot before failed verify");
+
+    let broken = EditCommand {
+      subcommand: EditSubcommand::Def(EditDefCommand {
+        target: "app.main/broken-sum".to_owned(),
+        code: Some("quote $ defn broken-sum ()\n  fn-type $ Fn (-> Number)\n  + 1 |bad".to_owned()),
+        file: None,
+        input_format: SyntaxInputFormat::Cirru,
+        overwrite: false,
+        allow_unknown_head: false,
+        verify: true,
+      }),
+    };
+    let err = super::handle_edit_command(&broken, &path).expect_err("type-broken edit def must fail --verify");
+    assert!(err.contains("E_APPLY_VERIFY_FAILED"), "error: {err}");
+    assert!(err.contains("was not modified"), "error: {err}");
+    assert_eq!(
+      std::fs::read_to_string(&path).expect("read snapshot after failed verify"),
+      disk_before,
+      "disk snapshot must remain unchanged after failed --verify"
+    );
+
+    let valid = EditCommand {
+      subcommand: EditSubcommand::Def(EditDefCommand {
+        target: "app.main/good-sum".to_owned(),
+        code: Some("quote $ defn good-sum ()\n  fn-type $ Fn (-> Number)\n  + 1 2".to_owned()),
+        file: None,
+        input_format: SyntaxInputFormat::Cirru,
+        overwrite: false,
+        allow_unknown_head: false,
+        verify: true,
+      }),
+    };
+    super::handle_edit_command(&valid, &path).expect("valid edit def --verify must succeed");
+    let reloaded = load_snapshot(&path).expect("reload snapshot");
+    assert!(reloaded.files["app.main"].defs.contains_key("good-sum"));
+    assert!(!reloaded.files["app.main"].defs.contains_key("broken-sum"));
+  });
 }

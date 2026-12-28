@@ -569,3 +569,94 @@ fn parses_edit_merge_positional_and_setup_git_forms() {
   assert_eq!(opts.base.as_deref(), Some("base.cirru"));
   assert_eq!(opts.theirs.as_deref(), Some("theirs.cirru"));
 }
+
+#[test]
+fn parses_opt_in_verify_and_test_addressing_flags() {
+  let default_replace = ToplevelCalcit::from_args(
+    &["calcit"],
+    &["tree", "replace", "app.main/demo", "--path", "test:basic@1", "--code", "quote 2"],
+  )
+  .expect("parse default tree replace");
+  let Some(CalcitCommand::Tree(TreeCommand {
+    subcommand: TreeSubcommand::Replace(opts),
+  })) = default_replace.subcommand
+  else {
+    panic!("expected tree replace");
+  };
+  assert!(!opts.verify, "--verify must default to false");
+  assert_eq!(opts.path, "test:basic@1");
+
+  let verified_replace = ToplevelCalcit::from_args(
+    &["calcit"],
+    &["tree", "replace", "app.main/demo", "--path", "@1", "--code", "quote 2", "--verify"],
+  )
+  .expect("parse tree replace --verify");
+  let Some(CalcitCommand::Tree(TreeCommand {
+    subcommand: TreeSubcommand::Replace(opts),
+  })) = verified_replace.subcommand
+  else {
+    panic!("expected tree replace");
+  };
+  assert!(opts.verify);
+
+  let default_def = ToplevelCalcit::from_args(&["calcit"], &["edit", "def", "app.main/demo", "--code", "quote $ def demo 1"])
+    .expect("parse default edit def");
+  let Some(CalcitCommand::Edit(EditCommand {
+    subcommand: EditSubcommand::Def(def_opts),
+  })) = default_def.subcommand
+  else {
+    panic!("expected edit def");
+  };
+  assert!(!def_opts.verify, "edit def --verify must default to false");
+
+  let verified_def = ToplevelCalcit::from_args(
+    &["calcit"],
+    &["edit", "def", "app.main/demo", "--code", "quote $ def demo 1", "--verify"],
+  )
+  .expect("parse edit def --verify");
+  let Some(CalcitCommand::Edit(EditCommand {
+    subcommand: EditSubcommand::Def(def_opts),
+  })) = verified_def.subcommand
+  else {
+    panic!("expected edit def");
+  };
+  assert!(def_opts.verify);
+
+  let search_expr = ToplevelCalcit::from_args(
+    &["calcit"],
+    &[
+      "query",
+      "search-expr",
+      "+ 1 2",
+      "--filter",
+      "app.main/demo",
+      "--test",
+      "basic",
+      "--set-cursor",
+      "0",
+    ],
+  )
+  .expect("parse query search-expr --test");
+  let Some(CalcitCommand::Query(QueryCommand {
+    subcommand: QuerySubcommand::SearchExpr(search_opts),
+  })) = search_expr.subcommand
+  else {
+    panic!("expected query search-expr");
+  };
+  assert_eq!(search_opts.test.as_deref(), Some("basic"));
+  assert_eq!(search_opts.set_cursor, Some(0));
+
+  let cursor_set = ToplevelCalcit::from_args(
+    &["calcit"],
+    &["cursor", "set", "app.main/demo", "--test", "basic", "--path", "@2.1"],
+  )
+  .expect("parse cursor set --test");
+  let Some(CalcitCommand::Cursor(CursorCommand {
+    subcommand: CursorSubcommand::Set(set_opts),
+  })) = cursor_set.subcommand
+  else {
+    panic!("expected cursor set");
+  };
+  assert_eq!(set_opts.test.as_deref(), Some("basic"));
+  assert_eq!(set_opts.path, "@2.1");
+}

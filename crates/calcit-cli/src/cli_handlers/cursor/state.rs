@@ -5,17 +5,19 @@ use md5::{Digest, Md5};
 use std::collections::BTreeMap;
 
 use super::storage::{load_cursor_document, save_cursor_document};
-use crate::cli_handlers::common::{cirru_to_json_value, format_path};
+use crate::cli_handlers::common::{cirru_to_json_value, format_scoped_path};
 use crate::cli_handlers::edit::{load_snapshot, navigate_to_path, parse_target};
 
 pub(super) const DEFAULT_CURSOR: &str = "default";
 pub(super) const CURSOR_HISTORY_LIMIT: usize = 32;
 pub(super) const CURSOR_MARK_LIMIT: usize = 16;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct CursorState {
   pub(super) snapshot: String,
   pub(super) target: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(super) test: Option<String>,
   pub(super) path: Vec<usize>,
   pub(super) definition_revision: String,
   pub(super) fingerprint: String,
@@ -35,6 +37,7 @@ pub(crate) struct CursorLastQuery {
   pub command: String,
   pub pattern: String,
   pub filter: Option<String>,
+  pub test: Option<String>,
   pub exact: bool,
   pub regex: bool,
   pub max_depth: usize,
@@ -66,8 +69,35 @@ pub(super) fn push_bounded<T>(items: &mut Vec<T>, value: T, limit: usize) {
   items.push(value);
 }
 
-pub(super) fn concrete_cursor_path(path: &[usize]) -> String {
-  if path.is_empty() { String::new() } else { format_path(path) }
+pub(super) fn concrete_cursor_path(test: Option<&str>, path: &[usize]) -> String {
+  match test {
+    Some(name) => format_scoped_path(Some(name), path),
+    None => {
+      if path.is_empty() {
+        String::new()
+      } else {
+        format_scoped_path(None, path)
+      }
+    }
+  }
+}
+
+pub(super) fn resolve_cursor_entry_tree<'a>(
+  entry: &'a snapshot::CodeEntry,
+  test: Option<&str>,
+  target: &str,
+) -> Result<&'a Cirru, String> {
+  match test {
+    None => Ok(&entry.code),
+    Some(name) => entry.tests.iter().find(|t| t.name == name).map(|t| &t.code).ok_or_else(|| {
+      let available: Vec<&str> = entry.tests.iter().map(|t| t.name.as_str()).collect();
+      if available.is_empty() {
+        format!("Test '{name}' not found on '{target}' (no tests attached)")
+      } else {
+        format!("Test '{name}' not found on '{target}'. Available tests: {}", available.join(", "))
+      }
+    }),
+  }
 }
 
 pub(super) fn node_fingerprint(node: &Cirru) -> String {
@@ -77,7 +107,12 @@ pub(super) fn node_fingerprint(node: &Cirru) -> String {
   format!("md5:{}", hex::encode(hasher.finalize()))
 }
 
-pub(super) fn read_cursor_context(snapshot_file: &str, target: &str, path: &[usize]) -> Result<(Cirru, Cirru, String), String> {
+pub(super) fn read_cursor_context(
+  snapshot_file: &str,
+  target: &str,
+  test: Option<&str>,
+  path: &[usize],
+) -> Result<(Cirru, Cirru, String), String> {
   let (namespace, definition_name) = parse_target(target)?;
   let snapshot = load_snapshot(snapshot_file)?;
   let file = snapshot
@@ -88,17 +123,28 @@ pub(super) fn read_cursor_context(snapshot_file: &str, target: &str, path: &[usi
     .defs
     .get(definition_name)
     .ok_or_else(|| format!("Cursor definition '{target}' no longer exists."))?;
-  let node = navigate_to_path(&entry.code, path)
-    .map_err(|error| format!("Cursor path {} is no longer valid in '{}': {error}", format_path(path), target))?;
-  Ok((entry.code.clone(), node, snapshot::definition_revision(entry)?))
+  let root = resolve_cursor_entry_tree(entry, test, target)?;
+  let node = navigate_to_path(root, path).map_err(|error| {
+    format!(
+      "Cursor path {} is no longer valid in '{}': {error}",
+      format_scoped_path(test, path),
+      target
+    )
+  })?;
+  Ok((root.clone(), node, snapshot::definition_revision(entry)?))
 }
 
-pub(super) fn read_cursor_target(snapshot_file: &str, target: &str, path: &[usize]) -> Result<(Cirru, String), String> {
-  let (_, node, revision) = read_cursor_context(snapshot_file, target, path)?;
+pub(super) fn read_cursor_target(
+  snapshot_file: &str,
+  target: &str,
+  test: Option<&str>,
+  path: &[usize],
+) -> Result<(Cirru, String), String> {
+  let (_, node, revision) = read_cursor_context(snapshot_file, target, test, path)?;
   Ok((node, revision))
 }
 
-pub(super) fn read_cursor_definition(snapshot_file: &str, target: &str) -> Result<(Cirru, String), String> {
+pub(super) fn read_cursor_definition(snapshot_file: &str, target: &str, test: Option<&str>) -> Result<(Cirru, String), String> {
   let (namespace, definition) = parse_target(target)?;
   let snapshot = load_snapshot(snapshot_file)?;
   let file = snapshot
@@ -109,7 +155,8 @@ pub(super) fn read_cursor_definition(snapshot_file: &str, target: &str) -> Resul
     .defs
     .get(definition)
     .ok_or_else(|| format!("Cursor definition '{target}' no longer exists."))?;
-  Ok((entry.code.clone(), snapshot::definition_revision(entry)?))
+  let root = resolve_cursor_entry_tree(entry, test, target)?;
+  Ok((root.clone(), snapshot::definition_revision(entry)?))
 }
 
 pub(super) fn refresh_cursor_state(state: &mut CursorState, snapshot_file: &str) -> Result<(), String> {
@@ -131,10 +178,11 @@ pub(super) fn refresh_cursor_state_from_snapshot(
     .defs
     .get(definition_name)
     .ok_or_else(|| format!("Cursor definition '{}' no longer exists.", state.target))?;
-  let node = navigate_to_path(&entry.code, &state.path).map_err(|error| {
+  let root = resolve_cursor_entry_tree(entry, state.test.as_deref(), &state.target)?;
+  let node = navigate_to_path(root, &state.path).map_err(|error| {
     format!(
       "Cursor path {} is no longer valid in '{}': {error}",
-      format_path(&state.path),
+      format_scoped_path(state.test.as_deref(), &state.path),
       state.target
     )
   })?;
@@ -161,8 +209,9 @@ pub(super) fn validate_cursor_with_status(snapshot_file: &str, announce: bool) -
     .defs
     .get(definition)
     .ok_or_else(|| format!("Cursor definition '{}' no longer exists.", state.target))?;
+  let root = resolve_cursor_entry_tree(entry, state.test.as_deref(), &state.target)?;
 
-  if let Ok(node) = navigate_to_path(&entry.code, &state.path)
+  if let Ok(node) = navigate_to_path(root, &state.path)
     && node_fingerprint(&node) == state.fingerprint
   {
     let revision = snapshot::definition_revision(entry)?;
@@ -181,7 +230,7 @@ pub(super) fn validate_cursor_with_status(snapshot_file: &str, announce: bool) -
   }
 
   let mut matches = vec![];
-  collect_fingerprint_paths(&entry.code, &state.fingerprint, &mut vec![], &mut matches);
+  collect_fingerprint_paths(root, &state.fingerprint, &mut vec![], &mut matches);
   if matches.len() == 1 {
     let old_path = state.path.clone();
     state.path = matches.remove(0);
@@ -192,15 +241,15 @@ pub(super) fn validate_cursor_with_status(snapshot_file: &str, announce: bool) -
       eprintln!(
         "{} Cursor relocated: {} → {} after external tree changes",
         "[Cursor]".cyan().bold(),
-        format_path(&old_path),
-        format_path(&state.path)
+        format_scoped_path(state.test.as_deref(), &old_path),
+        format_scoped_path(state.test.as_deref(), &state.path)
       );
     }
     Ok((state, "relocated"))
   } else {
     Err(format!(
       "Cursor is stale: saved node at {} in '{}' has {} fingerprint match(es). Refusing to guess; run `calcit cursor set <target> --path <path>`.",
-      format_path(&state.path),
+      format_scoped_path(state.test.as_deref(), &state.path),
       state.target,
       matches.len()
     ))
@@ -218,15 +267,15 @@ fn relocate_saved_state_from_snapshot(
   snapshot: &snapshot::Snapshot,
 ) -> Result<CursorState, String> {
   let (namespace, definition_name) = parse_target(&state.target)?;
-  let definition = &snapshot
+  let entry = snapshot
     .files
     .get(namespace)
     .ok_or_else(|| format!("Saved cursor namespace '{namespace}' no longer exists."))?
     .defs
     .get(definition_name)
-    .ok_or_else(|| format!("Saved cursor definition '{}' no longer exists.", state.target))?
-    .code;
-  if let Ok(node) = navigate_to_path(definition, &state.path)
+    .ok_or_else(|| format!("Saved cursor definition '{}' no longer exists.", state.target))?;
+  let root = resolve_cursor_entry_tree(entry, state.test.as_deref(), &state.target)?;
+  if let Ok(node) = navigate_to_path(root, &state.path)
     && node_fingerprint(&node) == state.fingerprint
   {
     refresh_cursor_state_from_snapshot(&mut state, snapshot_file, snapshot)?;
@@ -234,11 +283,11 @@ fn relocate_saved_state_from_snapshot(
   }
 
   let mut matches = vec![];
-  collect_fingerprint_paths(definition, &state.fingerprint, &mut vec![], &mut matches);
+  collect_fingerprint_paths(root, &state.fingerprint, &mut vec![], &mut matches);
   if matches.len() != 1 {
     return Err(format!(
       "Saved cursor location {} in '{}' has {} fingerprint match(es); refusing to restore ambiguously.",
-      format_path(&state.path),
+      format_scoped_path(state.test.as_deref(), &state.path),
       state.target,
       matches.len()
     ));

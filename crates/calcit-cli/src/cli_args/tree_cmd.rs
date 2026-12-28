@@ -35,6 +35,9 @@ pub struct TreeShowCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition (edit/show that test's AST instead of the definition code)
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the node (dot-separated preferred; e.g. "@2.1.0"); omit to show from root
   #[argh(option)]
   pub path: Option<String>,
@@ -74,6 +77,9 @@ pub struct TreeStructuralCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the node (dot-separated coordinates, e.g. "@2.1.0")
   #[argh(option)]
   pub path: String,
@@ -92,6 +98,9 @@ pub struct TreeStructuralCommand {
   /// max depth for result preview (0 = unlimited, default 2)
   #[argh(option, default = "2")]
   pub depth: usize,
+  /// verify the mutated in-memory snapshot before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
 }
 
 /// find unique leaf node and replace it; if multiple found, returns error with helpful hints
@@ -101,6 +110,9 @@ pub struct TreeSearchReplaceCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// pattern to search for (exact match on leaf nodes by default; use --regex for regex matching)
   #[argh(option, long = "pattern")]
   pub pattern: String,
@@ -126,6 +138,9 @@ pub struct TreeSearchReplaceCommand {
   /// e.g. "path heading def {} :name |add nth 2 heading let nth 0"
   #[argh(option, long = "selector")]
   pub selector: Option<String>,
+  /// verify the mutated in-memory snapshot before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
 }
 
 /// replace node at specific path
@@ -135,6 +150,9 @@ pub struct TreeReplaceCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the node (dot-separated coordinates, e.g. "@2.1.0")
   #[argh(option)]
   pub path: String,
@@ -153,6 +171,9 @@ pub struct TreeReplaceCommand {
   /// max depth for result preview (0 = unlimited, default 2)
   #[argh(option, default = "2")]
   pub depth: usize,
+  /// verify the mutated in-memory snapshot before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
 }
 
 /// find and replace all matching leaf nodes in definition (no path needed)
@@ -162,6 +183,9 @@ pub struct TreeReplaceLeafCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// pattern to search for (exact match on leaf nodes by default; use --regex for regex matching)
   #[argh(option, long = "pattern")]
   pub pattern: String,
@@ -180,6 +204,9 @@ pub struct TreeReplaceLeafCommand {
   /// max depth for result preview (0 = unlimited, default 2)
   #[argh(option, default = "2")]
   pub depth: usize,
+  /// verify the mutated in-memory snapshot before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
 }
 
 /// delete node at specific path
@@ -189,6 +216,9 @@ pub struct TreeDeleteCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the node (dot-separated coordinates, e.g. "@2.1.0")
   #[argh(option)]
   pub path: String,
@@ -198,6 +228,9 @@ pub struct TreeDeleteCommand {
   /// max depth for result preview (0 = unlimited, default 2)
   #[argh(option, default = "2")]
   pub depth: usize,
+  /// verify the mutated in-memory snapshot before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
 }
 
 /// insert node relative to the target at a path: --at before, after, prepend-child, or append-child
@@ -207,6 +240,9 @@ pub struct TreeInsertCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the anchor node (dot-separated coordinates, e.g. "@2.1.0")
   #[argh(option)]
   pub path: String,
@@ -228,6 +264,9 @@ pub struct TreeInsertCommand {
   /// max depth for result preview (0 = unlimited, default 2)
   #[argh(option, default = "2")]
   pub depth: usize,
+  /// verify the mutated in-memory snapshot before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
 }
 
 /// swap node with a sibling: --with next or prev
@@ -237,6 +276,9 @@ pub struct TreeSwapCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the node (dot-separated coordinates, e.g. "@2.1.0")
   #[argh(option)]
   pub path: String,
@@ -246,6 +288,9 @@ pub struct TreeSwapCommand {
   /// max depth for result preview (0 = unlimited, default 2)
   #[argh(option, default = "2")]
   pub depth: usize,
+  /// verify the mutated in-memory snapshot before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
 }
 
 /// splice all children of a node into its parent (inverse of wrap/rewrite)
@@ -255,12 +300,18 @@ pub struct TreeUnwrapCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the node to unwrap (dot-separated coordinates, e.g. "@2.1.0")
   #[argh(option)]
   pub path: String,
   /// max depth for result preview (0 = unlimited, default 2)
   #[argh(option, default = "2")]
   pub depth: usize,
+  /// verify the mutated in-memory snapshot before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
 }
 
 /// replace the parent node with this child node (Paredit raise-sexp)
@@ -270,12 +321,18 @@ pub struct TreeRaiseCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the child node to raise (must have at least one element; its parent will be replaced)
   #[argh(option)]
   pub path: String,
   /// max depth for result preview (0 = unlimited, default 2)
   #[argh(option, default = "2")]
   pub depth: usize,
+  /// verify the mutated in-memory snapshot before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
 }
 
 /// wrap the node at path inside a new expression, using `self` as placeholder for the original node
@@ -285,6 +342,9 @@ pub struct TreeWrapCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the node to wrap (dot-separated coordinates, e.g. "@2.1.0")
   #[argh(option)]
   pub path: String,
@@ -300,6 +360,9 @@ pub struct TreeWrapCommand {
   /// max depth for result preview (0 = unlimited, default 2)
   #[argh(option, default = "2")]
   pub depth: usize,
+  /// verify the mutated in-memory snapshot before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
 }
 
 // ========================================================================
@@ -331,7 +394,10 @@ pub struct CursorSetCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
-  /// path to the selected node (dot-separated, e.g. "@2.1.0")
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
+  /// path to the selected node (dot-separated, e.g. "@2.1.0" or "test:<name>@2.1.0")
   #[argh(option)]
   pub path: String,
 }
@@ -393,4 +459,7 @@ pub struct CursorApplyCommand {
   /// position of the new copy for `duplicate`: before or after (default)
   #[argh(option)]
   pub at: Option<String>,
+  /// verify the mutated in-memory snapshot before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
 }

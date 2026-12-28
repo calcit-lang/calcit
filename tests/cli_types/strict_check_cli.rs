@@ -5121,7 +5121,7 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
     ),
     ("first & $ [] 42 99", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
     ("get & $ [] 42", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
-    ("let ((pred first)) (do (pred 42 99) &unit)", "E_ARITY", vec![]),
+    ("let ((pred first)) (do (pred 42 99) &unit)", "E_ARITY", vec![3, 2, 1]),
   ] {
     let form = format!("quote $ defn probe () $ {expr}");
     assert_success(

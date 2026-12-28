@@ -229,7 +229,9 @@ pub(super) fn reject_strict_unproven_specialized_contract(
     ),
     "E_ERASED_GENERIC_RELATION",
     call_stack,
-    argument.and_then(Calcit::get_location).or_else(|| head.get_location()),
+    argument
+      .and_then(|arg| preferred_argument_diagnostic_location(arg, file_ns, head.get_location()))
+      .or_else(|| head.get_location()),
   ))
 }
 
@@ -814,6 +816,32 @@ pub(super) fn source_argument_location(argument: &Calcit, owner: Option<&NodeLoc
   })
 }
 
+fn resolve_schema_argument_diagnostic_location(
+  argument: Option<&Calcit>,
+  head: &Calcit,
+  file_ns: &str,
+  call_location: Option<NodeLocation>,
+) -> Option<NodeLocation> {
+  let head_or_call = head.get_location().or_else(|| call_location.clone());
+  if let Some(arg) = argument {
+    if let Some(owner) = head_or_call.as_ref().filter(|loc| is_caller_owned_source_location(loc, file_ns))
+      && let Some(loc) = source_argument_location(arg, Some(owner))
+      && is_caller_owned_source_location(&loc, file_ns)
+    {
+      return Some(loc);
+    }
+    if let Some(loc) = find_caller_argument_location(arg, file_ns) {
+      return Some(loc);
+    }
+  }
+  if let Some(loc) = head_or_call.as_ref().filter(|loc| is_caller_owned_source_location(loc, file_ns)) {
+    return Some(loc.clone());
+  }
+  argument
+    .and_then(|arg| source_argument_location(arg, head_or_call.as_ref()))
+    .or(head_or_call)
+}
+
 /// A variant payload is a concrete parameter of its constructor. Apply the
 /// shared call-argument proof so open Dynamic evidence cannot become a closed
 /// payload such as `EdnValue :number` without decoding or narrowing first.
@@ -930,10 +958,7 @@ pub(super) fn reject_strict_unproven_generic_relation(
           ),
           "E_CALL_ARGUMENT_UNPROVEN",
           call_stack,
-          operand
-            .and_then(|operand| source_argument_location(operand, head.get_location().or_else(|| call_location.clone()).as_ref()))
-            .or_else(|| head.get_location())
-            .or(call_location),
+          resolve_schema_argument_diagnostic_location(operand, head, file_ns, call_location),
         ));
       }
       Err(_) => None,
@@ -1005,10 +1030,7 @@ pub(super) fn reject_strict_unproven_generic_relation(
       message,
       "E_FN_ARG_TYPE_MISMATCH",
       call_stack,
-      argument
-        .and_then(|argument| source_argument_location(argument, head.get_location().or_else(|| call_location.clone()).as_ref()))
-        .or_else(|| head.get_location())
-        .or(call_location),
+      resolve_schema_argument_diagnostic_location(argument, head, file_ns, call_location),
     );
     if let Some(mismatch) = effect_mismatch {
       error.hint = Some(mismatch.hint.into_boxed_str());
@@ -1046,10 +1068,7 @@ pub(super) fn reject_strict_unproven_generic_relation(
       "E_ERASED_GENERIC_RELATION"
     },
     call_stack,
-    argument
-      .and_then(|argument| source_argument_location(argument, head.get_location().or_else(|| call_location.clone()).as_ref()))
-      .or_else(|| head.get_location())
-      .or(call_location),
+    resolve_schema_argument_diagnostic_location(argument, head, file_ns, call_location),
   );
   if audit && let CalcitTypeAnnotation::Fn(contract) = expected.as_ref() {
     let mut features = contract
@@ -1245,7 +1264,7 @@ pub(super) fn reject_strict_dynamic_nominal_argument(
         ),
         "E_CALL_ARGUMENT_UNPROVEN",
         call_stack,
-        arg.get_location().or_else(|| head.get_location()),
+        preferred_argument_diagnostic_location(arg, file_ns, head.get_location()),
       ));
     }
   }

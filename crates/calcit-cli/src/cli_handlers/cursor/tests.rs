@@ -29,10 +29,11 @@ fn stale_anchor_does_not_block_other_cursor_positions() {
   let fixture = TestCursorSnapshot::from_fixture();
   let snapshot_file = fixture.snapshot_string();
   let path = vec![fixture.main_tail, 1];
-  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", &path).expect("target exists");
+  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", None, &path).expect("target exists");
   let valid = CursorState {
     snapshot: snapshot_file.clone(),
     target: "app.main/main!".to_string(),
+    test: None,
     path,
     definition_revision: revision,
     fingerprint: node_fingerprint(&node),
@@ -53,8 +54,10 @@ fn stale_anchor_does_not_block_other_cursor_positions() {
     clipboard: None,
   };
   let snapshot = load_snapshot(&snapshot_file).expect("fixture snapshot");
-  transform_auxiliary_positions(&mut document, "app.main/main!", &snapshot_file, &snapshot, |path| path.to_vec())
-    .expect("stale anchor must not prevent maintenance");
+  transform_auxiliary_positions(&mut document, "app.main/main!", None, &snapshot_file, &snapshot, |path| {
+    path.to_vec()
+  })
+  .expect("stale anchor must not prevent maintenance");
   assert_eq!(document.anchor, Some(stale.clone()));
   assert_eq!(document.marks.get("valid"), Some(&valid));
   retarget_auxiliary_positions(&mut document, "app.main/main!", "app.main/test-fn", &snapshot_file, &snapshot)
@@ -103,10 +106,11 @@ fn cursor_state_round_trips_as_cirru_edn() {
   let fixture = TestCursorSnapshot::from_fixture();
   let snapshot_file = fixture.snapshot_string();
   let path = vec![fixture.main_tail, 1];
-  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", &path).expect("fixture cursor target should exist");
+  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", None, &path).expect("fixture cursor target should exist");
   let state = CursorState {
     snapshot: snapshot_file.clone(),
     target: "app.main/main!".to_string(),
+    test: None,
     path,
     definition_revision: revision,
     fingerprint: node_fingerprint(&node),
@@ -170,10 +174,11 @@ fn persisted_cursor_moves_after_insertion_before_it() {
   let snapshot_file = fixture.snapshot_string();
   let cursor_path = vec![fixture.main_tail, 1];
   let (node, revision) =
-    read_cursor_target(&snapshot_file, "app.main/main!", &cursor_path).expect("fixture cursor target should exist");
+    read_cursor_target(&snapshot_file, "app.main/main!", None, &cursor_path).expect("fixture cursor target should exist");
   let state = CursorState {
     snapshot: snapshot_file.clone(),
     target: "app.main/main!".to_string(),
+    test: None,
     path: cursor_path,
     definition_revision: revision,
     fingerprint: node_fingerprint(&node),
@@ -212,6 +217,7 @@ fn persisted_cursor_moves_after_insertion_before_it() {
   maintain_cursor_after_tree_mutation(
     &snapshot_file,
     "app.main/main!",
+    None,
     &TreeCursorMutation::InsertBefore {
       path: vec![fixture.main_tail, 1],
     },
@@ -229,7 +235,7 @@ fn persisted_cursor_moves_after_insertion_before_it() {
     Some([fixture.main_tail, 2].as_slice())
   );
   assert_eq!(
-    read_cursor_target(&snapshot_file, "app.main/main!", &updated.path)
+    read_cursor_target(&snapshot_file, "app.main/main!", None, &updated.path)
       .expect("updated cursor target should exist")
       .0,
     cirru_parser::Cirru::leaf("true")
@@ -241,10 +247,11 @@ fn cursor_maintenance_isolates_stale_mark_and_saves_valid_updates() {
   let fixture = TestCursorSnapshot::from_fixture();
   let snapshot_file = fixture.snapshot_string();
   let anchor_path = vec![fixture.main_tail, 1];
-  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", &anchor_path).expect("target should exist");
+  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", None, &anchor_path).expect("target should exist");
   let valid_state = CursorState {
     snapshot: snapshot_file.clone(),
     target: "app.main/main!".to_string(),
+    test: None,
     path: anchor_path,
     definition_revision: revision.clone(),
     fingerprint: node_fingerprint(&node),
@@ -252,6 +259,7 @@ fn cursor_maintenance_isolates_stale_mark_and_saves_valid_updates() {
   let stale_mark = CursorState {
     snapshot: snapshot_file.clone(),
     target: "app.main/main!".to_string(),
+    test: None,
     path: vec![fixture.main_tail, 99],
     definition_revision: revision,
     fingerprint: "stale".to_string(),
@@ -287,6 +295,7 @@ fn cursor_maintenance_isolates_stale_mark_and_saves_valid_updates() {
   maintain_cursor_after_tree_mutation(
     &snapshot_file,
     "app.main/main!",
+    None,
     &TreeCursorMutation::InsertBefore {
       path: vec![fixture.main_tail, 1],
     },
@@ -311,20 +320,22 @@ fn cursor_document_round_trips_named_cursors_history_stack_and_clipboard() {
   let fixture = TestCursorSnapshot::from_fixture();
   let snapshot_file = fixture.snapshot_string();
   let path = vec![fixture.main_tail, 1];
-  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", &path).expect("fixture cursor target should exist");
+  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", None, &path).expect("fixture cursor target should exist");
   let state = CursorState {
     snapshot: snapshot_file.clone(),
     target: "app.main/main!".to_string(),
+    test: None,
     path: path.clone(),
     definition_revision: revision,
     fingerprint: node_fingerprint(&node),
   };
   let inactive_path = vec![fixture.main_tail, 0];
   let (inactive_node, inactive_revision) =
-    read_cursor_target(&snapshot_file, "app.main/main!", &inactive_path).expect("inactive cursor target should exist");
+    read_cursor_target(&snapshot_file, "app.main/main!", None, &inactive_path).expect("inactive cursor target should exist");
   let inactive_state = CursorState {
     snapshot: snapshot_file.clone(),
     target: "app.main/main!".to_string(),
+    test: None,
     path: inactive_path,
     definition_revision: inactive_revision,
     fingerprint: node_fingerprint(&inactive_node),
@@ -341,6 +352,7 @@ fn cursor_document_round_trips_named_cursors_history_stack_and_clipboard() {
       command: "search".to_string(),
       pattern: "true".to_string(),
       filter: Some("app.main/main!".to_string()),
+      test: None,
       exact: true,
       regex: false,
       max_depth: 0,
@@ -372,10 +384,11 @@ fn oversized_cursor_clipboard_is_rejected_before_writing() {
   let fixture = TestCursorSnapshot::from_fixture();
   let snapshot_file = fixture.snapshot_string();
   let path = vec![fixture.main_tail, 1];
-  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", &path).expect("fixture cursor target should exist");
+  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", None, &path).expect("fixture cursor target should exist");
   let state = CursorState {
     snapshot: snapshot_file,
     target: "app.main/main!".to_string(),
+    test: None,
     path: path.clone(),
     definition_revision: revision,
     fingerprint: node_fingerprint(&node),
@@ -416,10 +429,11 @@ fn legacy_v1_cursor_document_loads_with_empty_extensions() {
   let fixture = TestCursorSnapshot::from_fixture();
   let snapshot_file = fixture.snapshot_string();
   let path = vec![fixture.main_tail, 1];
-  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", &path).expect("fixture cursor target should exist");
+  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", None, &path).expect("fixture cursor target should exist");
   let state = CursorState {
     snapshot: snapshot_file.clone(),
     target: "app.main/main!".to_string(),
+    test: None,
     path,
     definition_revision: revision,
     fingerprint: node_fingerprint(&node),
@@ -453,10 +467,11 @@ fn focused_preview_preserves_definition_signature() {
   let fixture = TestCursorSnapshot::from_fixture();
   let snapshot_file = fixture.snapshot_string();
   let path = vec![fixture.main_tail, 1];
-  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", &path).expect("fixture cursor target should exist");
+  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", None, &path).expect("fixture cursor target should exist");
   let state = CursorState {
     snapshot: snapshot_file.clone(),
     target: "app.main/main!".to_string(),
+    test: None,
     path,
     definition_revision: revision,
     fingerprint: node_fingerprint(&node),
@@ -479,12 +494,13 @@ fn cursor_follows_moved_subtree_even_when_fingerprint_is_duplicated() {
   let fixture = TestCursorSnapshot::from_fixture();
   let snapshot_file = fixture.snapshot_string();
   let path = vec![fixture.main_tail, 1];
-  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", &path).expect("fixture cursor target should exist");
+  let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", None, &path).expect("fixture cursor target should exist");
   save_cursor_state(
     &snapshot_file,
     &CursorState {
       snapshot: snapshot_file.clone(),
       target: "app.main/main!".to_string(),
+      test: None,
       path: path.clone(),
       definition_revision: revision,
       fingerprint: node_fingerprint(&node),
@@ -509,6 +525,7 @@ fn cursor_follows_moved_subtree_even_when_fingerprint_is_duplicated() {
   maintain_cursor_after_node_move(
     &snapshot_file,
     "app.main/main!",
+    None,
     &[fixture.main_tail, 1],
     &[fixture.main_tail, 0],
     TreeOperation::InsertAfter,
@@ -580,6 +597,7 @@ fn cursor_native_swap_paredit_and_duplicate_keep_selection_attached() {
       input_format: crate::cli_args::SyntaxInputFormat::Auto,
       depth: 2,
       at: None,
+      verify: false,
     },
   )
   .expect("cursor-native swap should succeed");
@@ -592,7 +610,7 @@ fn cursor_native_swap_paredit_and_duplicate_keep_selection_attached() {
   slurp_next(&snapshot_file).expect("selected list should slurp its next sibling");
   assert_eq!(load_cursor_state(&snapshot_file).expect("slurped cursor should load").path, vec![1]);
   assert_eq!(
-    read_cursor_target(&snapshot_file, "app.main/main!", &[1])
+    read_cursor_target(&snapshot_file, "app.main/main!", None, &[1])
       .expect("slurped list should exist")
       .0,
     Cirru::List(vec![Cirru::leaf("b"), Cirru::leaf("a"), Cirru::leaf("tail")])
@@ -606,7 +624,7 @@ fn cursor_native_swap_paredit_and_duplicate_keep_selection_attached() {
     vec![0]
   );
   assert_eq!(
-    read_cursor_target(&snapshot_file, "app.main/main!", &[0])
+    read_cursor_target(&snapshot_file, "app.main/main!", None, &[0])
       .expect("backward-slurped list should exist")
       .0,
     Cirru::List(vec![Cirru::leaf("head"), Cirru::leaf("b"), Cirru::leaf("a")])
@@ -623,7 +641,7 @@ fn cursor_native_swap_paredit_and_duplicate_keep_selection_attached() {
     vec![2]
   );
   assert_eq!(
-    read_cursor_target(&snapshot_file, "app.main/main!", &[])
+    read_cursor_target(&snapshot_file, "app.main/main!", None, &[])
       .expect("duplicated definition should exist")
       .0,
     Cirru::List(vec![
@@ -732,6 +750,7 @@ fn cursor_native_edits_reject_invalid_boundaries_without_changing_snapshot() {
       input_format: crate::cli_args::SyntaxInputFormat::Auto,
       depth: 2,
       at: None,
+      verify: false,
     },
   )
   .expect_err("code should be rejected for a code-free operation");
@@ -756,4 +775,104 @@ fn cursor_native_edits_reject_invalid_boundaries_without_changing_snapshot() {
     fs::read_to_string(&snapshot_file).expect("cursor boundary fixture should reread"),
     original
   );
+}
+
+#[test]
+fn search_expr_test_cursor_and_cursor_apply_replace_mutate_test_ast_only() {
+  use crate::cli_args::{CursorCommand, CursorSetCommand, CursorSubcommand, QueryCommand, QuerySearchExprCommand, QuerySubcommand};
+
+  let fixture = TestCursorSnapshot::from_fixture();
+  let snapshot_file = fixture.snapshot_string();
+  let mut snapshot = load_snapshot(&snapshot_file).expect("load fixture");
+  let entry = snapshot
+    .files
+    .get_mut("app.main")
+    .and_then(|file| file.defs.get_mut("main!"))
+    .expect("app.main/main!");
+  entry.tests.push(calcit_core::snapshot::TestEntry {
+    name: "basic".to_string(),
+    code: Cirru::List(vec![
+      Cirru::leaf("assert="),
+      Cirru::List(vec![Cirru::leaf("+"), Cirru::leaf("1"), Cirru::leaf("2")]),
+      Cirru::leaf("3"),
+    ]),
+    tags: Default::default(),
+    expect_trap: None,
+  });
+  let original_main_code = entry.code.clone();
+  save_snapshot(&snapshot, &snapshot_file).expect("save fixture with test");
+
+  // Select test expression via `query search-expr --test basic --set-cursor 0`.
+  crate::cli_handlers::query::handle_query_command(
+    &QueryCommand {
+      subcommand: QuerySubcommand::SearchExpr(QuerySearchExprCommand {
+        pattern: "+ 1 2".to_string(),
+        filter: Some("app.main/main!".to_string()),
+        ns: None,
+        test: Some("basic".to_string()),
+        exact: true,
+        max_depth: 0,
+        start_path: None,
+        json: false,
+        entry: None,
+        detail_offset: 0,
+        summary_only: true,
+        format: "human".to_string(),
+        set_cursor: Some(0),
+      }),
+    },
+    &snapshot_file,
+    None,
+  )
+  .expect("query search-expr --test basic --set-cursor 0 should set cursor");
+
+  let selected = load_cursor_state(&snapshot_file).expect("cursor state should load");
+  assert_eq!(selected.target, "app.main/main!");
+  assert_eq!(selected.test.as_deref(), Some("basic"));
+  assert_eq!(selected.path, vec![1]);
+
+  // Apply replacement at cursor: mutates test AST while leaving main code untouched.
+  super::handle_cursor_command(
+    &CursorCommand {
+      subcommand: CursorSubcommand::Apply(CursorApplyCommand {
+        operation: "replace".to_string(),
+        file: None,
+        code: Some("quote $ + 2 1".to_string()),
+        input_format: crate::cli_args::SyntaxInputFormat::Cirru,
+        depth: 2,
+        at: None,
+        verify: false,
+      }),
+    },
+    &snapshot_file,
+  )
+  .expect("cursor apply replace on test should succeed");
+
+  let reloaded = load_snapshot(&snapshot_file).expect("reload snapshot");
+  let reloaded_entry = &reloaded.files["app.main"].defs["main!"];
+  assert_eq!(reloaded_entry.code, original_main_code, "main code must remain untouched");
+  assert_eq!(
+    reloaded_entry.tests[0].code,
+    Cirru::List(vec![
+      Cirru::leaf("assert="),
+      Cirru::List(vec![Cirru::leaf("+"), Cirru::leaf("2"), Cirru::leaf("1")]),
+      Cirru::leaf("3"),
+    ])
+  );
+
+  // Also verify `cursor set --path test:basic@2` round-trips cleanly.
+  super::handle_cursor_command(
+    &CursorCommand {
+      subcommand: CursorSubcommand::Set(CursorSetCommand {
+        target: "app.main/main!".to_string(),
+        test: None,
+        path: "test:basic@2".to_string(),
+      }),
+    },
+    &snapshot_file,
+  )
+  .expect("cursor set --path test:basic@2 should succeed");
+  let reset_state = load_cursor_state(&snapshot_file).expect("reload cursor state");
+  assert_eq!(reset_state.test.as_deref(), Some("basic"));
+  assert_eq!(reset_state.path, vec![2]);
 }

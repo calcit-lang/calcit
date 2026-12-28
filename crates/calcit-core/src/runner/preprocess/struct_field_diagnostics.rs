@@ -21,6 +21,72 @@ pub(super) fn find_calcit_location_matching(value: &Calcit, predicate: fn(&NodeL
   }
 }
 
+pub(in crate::runner::preprocess) fn is_placeholder_def_name(name: &str) -> bool {
+  name.is_empty() || name == "??" || name == "fn" || name == GENERATED_DEF || name.ends_with('%')
+}
+
+/// Cold-path check: whether `location` points to a real caller-owned editable
+/// source coordinate in `file_ns` rather than a placeholder/synthetic symbol,
+/// empty coordinate, or macro template definition.
+pub(in crate::runner::preprocess) fn is_caller_owned_source_location(location: &NodeLocation, file_ns: &str) -> bool {
+  if location.ns.as_ref() != file_ns || is_placeholder_def_name(location.def.as_ref()) || location.coord.is_empty() {
+    return false;
+  }
+  let active_caller_def = builtins::meta::CURRENT_COMPILING_DEF.with(|cell| {
+    let borrowed = cell.borrow();
+    let full = borrowed.as_deref()?;
+    let (ns, def) = full.split_once('/')?;
+    (ns == file_ns && !is_placeholder_def_name(def)).then(|| def.to_owned())
+  });
+  if let Some(caller_def) = active_caller_def {
+    location.def.as_ref() == caller_def
+  } else {
+    !matches!(
+      program::lookup_def_schema(&location.ns, &location.def).as_ref(),
+      CalcitTypeAnnotation::Macro(_)
+    )
+  }
+}
+
+/// Cold-path search inside an argument expression for a caller-owned editable
+/// source coordinate in `file_ns`. Runs only when constructing a diagnostic.
+pub(in crate::runner::preprocess) fn find_caller_argument_location(arg: &Calcit, file_ns: &str) -> Option<NodeLocation> {
+  match arg {
+    Calcit::List(items) => {
+      if let Some(derived) = derive_list_call_expr_location(items)
+        && is_caller_owned_source_location(&derived, file_ns)
+      {
+        return Some(derived);
+      }
+      items.iter().find_map(|item| find_caller_argument_location(item, file_ns))
+    }
+    Calcit::Recur(items) => items.iter().find_map(|item| find_caller_argument_location(item, file_ns)),
+    _ => arg
+      .get_location()
+      .filter(|location| is_caller_owned_source_location(location, file_ns)),
+  }
+}
+
+/// Cold-path location selector for argument mismatch diagnostics:
+/// prefers a real caller-owned coordinate on or inside `arg` in `file_ns`,
+/// then a caller-owned `fallback`, and otherwise retains `fallback` / `arg`
+/// so macro-boundary provenance recovery can promote it to the macro call site.
+pub(in crate::runner::preprocess) fn preferred_argument_diagnostic_location(
+  arg: &Calcit,
+  file_ns: &str,
+  fallback: Option<NodeLocation>,
+) -> Option<NodeLocation> {
+  if let Some(arg_loc) = find_caller_argument_location(arg, file_ns) {
+    return Some(arg_loc);
+  }
+  if let Some(ref fb) = fallback
+    && is_caller_owned_source_location(fb, file_ns)
+  {
+    return Some(fb.clone());
+  }
+  fallback.or_else(|| arg.get_location())
+}
+
 /// Find a source coordinate of the current namespace inside an unexpanded
 /// receiver. Expanding a literal receiver such as `({} (:k v))` drops symbol
 /// locations, so a field access nested in a macro body (e.g. `fn`) would

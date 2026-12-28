@@ -8,8 +8,10 @@ mod resolve;
 mod type_at;
 mod type_info;
 
+#[cfg(test)]
+pub(super) use correlate::parse_type_at_path;
 #[allow(unused_imports)]
-pub(super) use correlate::{calcit_expression_source_path, expected_type_at_path, parse_type_at_path, semantic_code_path};
+pub(super) use correlate::{calcit_expression_source_path, expected_type_at_path, semantic_code_path};
 pub(crate) use correlate::{find_preprocessed_node_at_path, infer_type_at_target};
 pub use correlate::{format_cirru_expression, source_expression_type_at};
 

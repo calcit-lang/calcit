@@ -9,11 +9,14 @@ use std::sync::Arc;
 
 use super::super::common::{
   ERR_CODE_INPUT_REQUIRED, decode_mutation_syntax_input, guard_snapshot_mutation_toolchain, parse_path, print_cli_warning_block,
-  read_code_input, resolve_definition_lookup,
+  read_code_input, resolve_definition_lookup, resolve_scoped_test_and_path,
 };
 use super::super::cursor::maintain_cursor_after_node_move;
 use super::super::tips::{Tips, command_guidance_enabled};
 use super::super::tree_mutation::{TreeOperation, adjusted_source_path_after_insertion, path_is_strict_descendant};
+use super::apply_verify::{
+  ApplyVerifyOptions, format_human_verification_lines, format_verification_rollback_error, verify_staged_snapshot,
+};
 use super::tree_ops::{apply_operation_at_path, navigate_to_path};
 use super::{check_ns_editable, load_snapshot, parse_target, save_snapshot};
 
@@ -313,6 +316,25 @@ pub(super) fn handle_def(opts: &EditDefCommand, snapshot_file: &str) -> Result<S
     true,
   )?;
 
+  let verification = if opts.verify {
+    let touched = vec![format!("def:{namespace}/{stored_definition}")];
+    let report = verify_staged_snapshot(
+      &snapshot,
+      snapshot_file,
+      &touched,
+      ApplyVerifyOptions {
+        verify: true,
+        verify_tests: false,
+      },
+    )?;
+    if !report.passed() {
+      return Err(format_verification_rollback_error(snapshot_file, &report));
+    }
+    Some(report)
+  } else {
+    None
+  };
+
   save_snapshot(&snapshot, snapshot_file)?;
 
   let resolved_definition = stored_definition.as_str();
@@ -325,6 +347,9 @@ pub(super) fn handle_def(opts: &EditDefCommand, snapshot_file: &str) -> Result<S
     resolved_definition.cyan(),
     namespace
   );
+  if let Some(report) = &verification {
+    println!("{}", format_human_verification_lines(report).trim_end());
+  }
   if command_guidance_enabled() {
     println!();
     println!("{}", "Next steps:".blue().bold());
@@ -430,12 +455,13 @@ fn map_at_to_operation(at: &str) -> Result<TreeOperation, String> {
     .ok_or_else(|| format!("Unsupported position '{at}'. Use: before, after, prepend-child, append-child, replace"))
 }
 
-/// Move one AST node inside a definition; used by `cursor apply` paredit rewrites.
+/// Move one AST node inside a definition (or named attached test); used by `cursor apply` paredit rewrites.
 pub(crate) fn move_node(target: &str, from: &str, path: &str, at: &str, snapshot_file: &str) -> Result<(), String> {
   guard_snapshot_mutation_toolchain(snapshot_file)?;
   let (namespace, definition) = parse_target(target)?;
-  let from_path = parse_path(from)?;
-  let to_path = parse_path(path)?;
+  let (from_test, from_path) = resolve_scoped_test_and_path(None, from)?;
+  let (to_test, to_path) = resolve_scoped_test_and_path(from_test.as_deref(), path)?;
+  let effective_test = from_test.or(to_test);
 
   if from_path.is_empty() {
     return Err("Cannot move root node".to_string());
@@ -465,9 +491,19 @@ pub(crate) fn move_node(target: &str, from: &str, path: &str, at: &str, snapshot
     .get_mut(resolved_definition.as_str())
     .expect("resolved definition exists");
 
-  let source_node = navigate_to_path(&code_entry.code, &from_path)?;
+  let target_tree = match effective_test.as_deref() {
+    None => &code_entry.code,
+    Some(name) => code_entry
+      .tests
+      .iter()
+      .find(|t| t.name == name)
+      .map(|t| &t.code)
+      .ok_or_else(|| format!("Test '{name}' not found on '{namespace}/{resolved_definition}'"))?,
+  };
+
+  let source_node = navigate_to_path(target_tree, &from_path)?;
   let append_index = if operation == TreeOperation::AppendChild {
-    match navigate_to_path(&code_entry.code, &to_path)? {
+    match navigate_to_path(target_tree, &to_path)? {
       Cirru::List(children) => children.len(),
       Cirru::Leaf(_) => 0,
     }
@@ -475,16 +511,27 @@ pub(crate) fn move_node(target: &str, from: &str, path: &str, at: &str, snapshot
     0
   };
 
-  let after_insert = apply_operation_at_path(&code_entry.code, &to_path, operation, Some(&source_node))?;
+  let after_insert = apply_operation_at_path(target_tree, &to_path, operation, Some(&source_node))?;
   let adjusted_from = adjusted_source_path_after_insertion(&from_path, &to_path, operation);
   let final_code = apply_operation_at_path(&after_insert, &adjusted_from, TreeOperation::Delete, None)?;
-  code_entry.code = final_code;
+  match effective_test.as_deref() {
+    None => code_entry.code = final_code,
+    Some(name) => {
+      code_entry
+        .tests
+        .iter_mut()
+        .find(|t| t.name == name)
+        .expect("resolved test exists")
+        .code = final_code;
+    }
+  }
 
   save_snapshot(&snapshot, snapshot_file)?;
 
   maintain_cursor_after_node_move(
     snapshot_file,
     &format!("{namespace}/{resolved_definition}"),
+    effective_test.as_deref(),
     &from_path,
     &to_path,
     operation,

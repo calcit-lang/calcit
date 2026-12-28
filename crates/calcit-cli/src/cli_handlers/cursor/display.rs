@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use super::state::{CURSOR_MARK_LIMIT, CursorDocument, CursorState, read_cursor_context, validate_cursor_with_status};
 use super::storage::{cursor_file_path, load_cursor_document};
-use crate::cli_handlers::common::{cirru_to_json_value, format_path};
+use crate::cli_handlers::common::{cirru_to_json_value, format_scoped_path};
 use crate::cli_handlers::edit::apply_operation_at_path;
 use crate::cli_handlers::structured_output::StructuredOutputFormat;
 use crate::cli_handlers::tree_mutation::TreeOperation;
@@ -38,29 +38,29 @@ pub(super) fn handle_cursor_show(snapshot_file: &str, format: &str, view: &str) 
   }
   let (state, status) = validate_cursor_with_status(snapshot_file, true)?;
   let document = load_cursor_document(snapshot_file)?;
-  let (definition, node, _) = read_cursor_context(snapshot_file, &state.target, &state.path)?;
+  let (definition, node, _) = read_cursor_context(snapshot_file, &state.target, state.test.as_deref(), &state.path)?;
   let preview = build_cursor_preview_from_tree(&definition, &node, &state.path, view)?;
 
   if format != StructuredOutputFormat::Human {
-    format.print_value(&serde_json::json!({
+    let mut payload = serde_json::json!({
       "schema_version": 3,
       "command": "cursor.show",
       "status": status,
       "view": view,
       "target": state.target,
-      "path": format_path(&state.path),
+      "path": format_scoped_path(state.test.as_deref(), &state.path),
       "definition_revision": state.definition_revision,
       "fingerprint": state.fingerprint,
       "state_file": cursor_file_path(snapshot_file),
       "anchor": document.anchor.as_ref().map(|anchor| serde_json::json!({
         "target": anchor.target,
-        "path": format_path(&anchor.path),
+        "path": format_scoped_path(anchor.test.as_deref(), &anchor.path),
         "fingerprint": anchor.fingerprint,
       })),
       "marks": document.marks.iter().map(|(name, mark)| serde_json::json!({
         "name": name,
         "target": mark.target,
-        "path": format_path(&mark.path),
+        "path": format_scoped_path(mark.test.as_deref(), &mark.path),
         "fingerprint": mark.fingerprint,
       })).collect::<Vec<_>>(),
       "last_query": document.last_query.as_ref().map(|query| serde_json::json!({
@@ -72,7 +72,11 @@ pub(super) fn handle_cursor_show(snapshot_file: &str, format: &str, view: &str) 
       })),
       "tree": cirru_to_json_value(&node),
       "preview_tree": cirru_to_json_value(&preview),
-    }))?;
+    });
+    if let Some(test_name) = &state.test {
+      payload["test"] = serde_json::Value::String(test_name.clone());
+    }
+    format.print_value(&payload)?;
   } else {
     println!("{}", render_cursor_human(&state, &document, status, &preview)?);
   }
@@ -80,7 +84,7 @@ pub(super) fn handle_cursor_show(snapshot_file: &str, format: &str, view: &str) 
 }
 
 pub(super) fn build_cursor_preview(snapshot_file: &str, state: &CursorState, view: &str) -> Result<Cirru, String> {
-  let (definition, node, _) = read_cursor_context(snapshot_file, &state.target, &state.path)?;
+  let (definition, node, _) = read_cursor_context(snapshot_file, &state.target, state.test.as_deref(), &state.path)?;
   build_cursor_preview_from_tree(&definition, &node, &state.path, view)
 }
 
@@ -111,7 +115,7 @@ fn render_cursor_human(state: &CursorState, document: &CursorDocument, status: &
     "Target".green().bold(),
     state.target,
     "Path".green().bold(),
-    format_path(&state.path),
+    format_scoped_path(state.test.as_deref(), &state.path),
     "Revision".green().bold(),
     state.definition_revision,
     "Status".green().bold(),
@@ -120,7 +124,7 @@ fn render_cursor_human(state: &CursorState, document: &CursorDocument, status: &
     document
       .anchor
       .as_ref()
-      .map(|anchor| format!("{} {}", anchor.target, format_path(&anchor.path)))
+      .map(|anchor| format!("{} {}", anchor.target, format_scoped_path(anchor.test.as_deref(), &anchor.path)))
       .unwrap_or_else(|| "(none)".to_string()),
     "Marks".green().bold(),
     document.marks.len(),
@@ -151,7 +155,7 @@ pub(super) fn emit_cursor_after(snapshot_file: &str, state: &CursorState, detail
         "{} {} {} — {detail}",
         "[Cursor]".cyan().bold(),
         state.target,
-        format_path(&state.path)
+        format_scoped_path(state.test.as_deref(), &state.path)
       );
       Ok(())
     }
@@ -166,7 +170,7 @@ pub(super) fn emit_cursor_after(snapshot_file: &str, state: &CursorState, detail
         "{} {} {} — {detail}\n{}",
         "[Cursor]".cyan().bold(),
         state.target,
-        format_path(&state.path),
+        format_scoped_path(state.test.as_deref(), &state.path),
         rendered
       );
       Ok(())
