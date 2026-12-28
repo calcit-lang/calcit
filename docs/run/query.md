@@ -402,10 +402,10 @@ calcit query search-expr '["fn",["x"]]' --json --filter app.main/main! --format 
 entry (`--entry` selects a different complete entry configuration). Source filtering happens before deterministic
 definition ordering and global `cursor_index` assignment.
 
-结构化搜索结果包含摘要、带 `code@...` 路径的定义，以及匹配的 Cirru 树。每条定义与匹配都包含
+结构化搜索结果包含摘要、带 `code@...`（或传入 `--test <name>` 时带 `test:<name>@...`）路径的定义，以及匹配的 Cirru 树。每条定义与匹配都包含
 `source` 和表示 package/module 路径的 `origin`。`node_kind` 区分 `leaf`、`call` 和 `expr`，
 因此裸 `Option` 叶子与 `(Result :ok 1)` 这类调用中的被调用项不必再靠父树猜测。`--parent-path` 可返回叶子匹配的
-可编辑父路径。EDN stdout 是单个带版本的 envelope；JSON 只作为显式互操作投影。默认 source 且未显式
+可编辑父路径；`--set-cursor N` 在 `--test <name>` 下同样会把持久化 cursor 定位到对应挂载测试的节点。EDN stdout 是单个带版本的 envelope；JSON 只作为显式互操作投影。默认 source 且未显式
 指定 `--entry` 时，project/core namespace 过滤仍沿用浅加载，不会装载无关依赖模块。
 
 两个搜索命令支持 `--summary-only`，只返回总命中数和每个定义的命中数、来源；结构化结果保留 revision、过滤条件和定义来源，但省略单个匹配的路径、树和 cursor index。盘点范围时可先使用汇总，再去掉该选项查看精确坐标；`--detail-offset` 和 `--parent-path` 只影响完整结果的展示。该选项不改变搜索范围、排序或默认输出。
@@ -452,6 +452,9 @@ calcit query type-at test-struct.main/sum-point --path code@3.1
 
 # Machine-readable evidence envelope
 calcit query type-at test-struct.main/sum-point --path code@3.1 --format edn
+
+# Inspect an expression inside a definition-attached `:tests` entry
+calcit query type-at app.main/sum-point --path 'test:smoke@1.2' --format edn
 ```
 
 `query type-at` statically preprocesses the selected definition and reports:
