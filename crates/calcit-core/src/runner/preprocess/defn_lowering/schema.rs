@@ -302,19 +302,16 @@ pub(super) struct ResolvedFnContract {
 /// Build the callable signature an unannotated lambda actually receives for
 /// redundant-hint comparison.
 ///
-/// Contextual callback slots strip `:features` and `:async`, and unannotated
-/// nested lambdas never inherit `:io`, `:state`, `:pass`, or `:async` from
-/// either the enclosing scope or `tail_expected`. Only non-effect, non-async
-/// lexical capabilities already active in the enclosing `CURRENT_FN_FEATURES`
-/// (such as `:js-ffi`) are inherited without an explicit `fn-type`.
+/// Non-`:pass` contextual callback slots already carry propagated `:state` /
+/// `:io` features on `expected`, while `:pass` and `:async` are never inherited.
+/// Non-effect, non-async lexical capabilities already active in the enclosing
+/// `CURRENT_FN_FEATURES` (such as `:js-ffi`) are additionally inherited when
+/// the expected slot also declares them.
 fn expected_signature_for_redundant_hint(
   expected: &Arc<CalcitFnTypeAnnotation>,
   tail_expected: Option<&tail_context::Expected>,
   file_ns: &str,
 ) -> Arc<CalcitFnTypeAnnotation> {
-  if !expected.features.is_empty() {
-    return expected.clone();
-  }
   let Some(tail) = tail_expected else {
     return expected.clone();
   };
@@ -344,7 +341,9 @@ fn expected_signature_for_redundant_hint(
     expected.clone()
   } else {
     let mut updated = expected.as_ref().clone();
-    updated.features = Arc::new(allowed);
+    let mut merged = updated.features.as_ref().clone();
+    merged.extend(allowed);
+    updated.features = Arc::new(merged);
     Arc::new(updated)
   }
 }

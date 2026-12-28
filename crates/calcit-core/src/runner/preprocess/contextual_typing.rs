@@ -104,7 +104,9 @@ impl DefinitionContextScope {
   }
 }
 
-/// A callee supplies contextual types, never lexical permissions or async syntax.
+/// A callee supplies contextual types and allowed callback effect features
+/// (`:state` / `:io` on non-`:pass` slots), never lexical capabilities
+/// (such as `:js-ffi`), `:pass`, or async invocation syntax.
 pub(super) fn callback_parameter_context(
   signature: Arc<CalcitFnTypeAnnotation>,
   member_inputs: bool,
@@ -112,10 +114,24 @@ pub(super) fn callback_parameter_context(
 ) -> ExpectedFunctionContext {
   let signature = if signature.features.is_empty() {
     signature
-  } else {
+  } else if signature.is_pass_callback() {
     let mut context = signature.as_ref().clone();
     context.features = Arc::new(HashSet::new());
     Arc::new(context)
+  } else {
+    let inherited_effects: HashSet<EdnTag> = signature
+      .features
+      .iter()
+      .filter(|feature| matches!(feature.ref_str(), "state" | "io"))
+      .cloned()
+      .collect();
+    if inherited_effects.len() == signature.features.len() {
+      signature
+    } else {
+      let mut context = signature.as_ref().clone();
+      context.features = Arc::new(inherited_effects);
+      Arc::new(context)
+    }
   };
   ExpectedFunctionContext {
     signature,
@@ -473,7 +489,9 @@ pub(super) fn preprocess_expected_form(
 pub(super) fn offered_call_result() -> Option<Arc<CalcitTypeAnnotation>> {
   tail_context::peek_for_current()
     .map(|expected| expected.annotation)
-    .filter(|offered| contextual_generic_typing_enabled() && !offered.contains_type_var() && !contains_dynamic_type(offered.as_ref()))
+    .filter(|offered| {
+      contextual_generic_typing_enabled() && !offered.contains_type_var() && !matches!(offered.as_ref(), CalcitTypeAnnotation::Dynamic)
+    })
 }
 
 /// Match a callee's result pattern against the offered call result. The
@@ -488,10 +506,11 @@ pub(super) fn offered_result_bindings(
     return None;
   }
   let mut bindings = HashMap::new();
-  offered
-    .prove_with_bindings(pattern.as_ref(), &mut bindings)
-    .is_proven()
-    .then_some(bindings)
+  if !offered.prove_with_bindings(pattern.as_ref(), &mut bindings).is_proven() {
+    return None;
+  }
+  bindings.retain(|_, value| !matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic));
+  (!bindings.is_empty()).then_some(bindings)
 }
 
 /// The result a callback parameter is expected to produce once the offered

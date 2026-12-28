@@ -3955,3 +3955,109 @@ fn trait_callable_field_preserves_lexical_generics_while_qualifying_nominal_refs
     sig.return_type
   );
 }
+
+#[test]
+fn bidirectional_inline_fn_lowers_concrete_types_in_typed_ir() {
+  let snapshot = r#"{} (:package |bidir-typed-ir)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.bidir/main!) (:mode :js) (:reload-fn 'demo.bidir/main!) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.bidir
+    %{} 'FileEntry
+      :defs $ {}
+        '*counter $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *counter 0
+          :schema $ quote $ Ref Number
+        'Event $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct Event (:value String)
+          :schema $ quote StructDef
+        'WebOp $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defenum WebOp (:states (List String) String) (:noop)
+          :schema $ quote EnumDef
+        'Dispatch $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ deftype Dispatch (Fn WebOp (-> Unit) (:features :io :state))
+        'DomProps $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct DomProps
+            :on-click $ Option (Fn Event Dispatch (-> Unit) (:features :io :state))
+          :schema $ quote StructDef
+        'register-handler $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn register-handler (f) &unit
+          :schema $ quote $ Fn (Fn Number String (-> Unit) (:features :io :state)) (-> Unit)
+        'bind-state-op $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bind-state-op (state mk)
+            mk ([] |a) state
+          :schema $ quote $ Fn S (Fn (List String) S (-> O)) (-> O) (:generics S O)
+        'build-click $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn build-click ()
+            DomProps :on-click $ Some $ fn (e d!)
+              d! $ WebOp :states ([] |a) (:value e)
+          :schema $ quote $ Fn (-> DomProps)
+        'build-hof $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn build-hof ()
+            register-handler $ fn (n s)
+              let ((_args (get-args)) (_len (.len s)))
+                reset! *counter n
+                , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'build-generic $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn build-generic ()
+            bind-state-op |hello $ fn (cursor next-state)
+              WebOp :states cursor next-state
+          :schema $ quote $ Fn (-> WebOp)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            let
+                _ $ build-click
+                _ $ build-hof
+                _ $ build-generic
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.bidir
+"#;
+  let _guard = crate::program::lock_program_test_state();
+  let edn = cirru_edn::parse(snapshot).expect("parse bidir snapshot");
+  let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load bidir snapshot");
+  let core = crate::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let prev = crate::program::PROGRAM_CODE_DATA.read().expect("read program").clone();
+  {
+    let mut prgm = crate::program::PROGRAM_CODE_DATA.write().expect("write program");
+    *prgm = crate::program::extract_program_data(&snap).expect("extract program");
+  }
+  let warnings = std::cell::RefCell::new(vec![]);
+  let call_stack = crate::call_stack::CallStackList::default();
+  let typed_result = (|| -> Result<TypedProgram, String> {
+    crate::runner::preprocess::ensure_ns_def_compiled("demo.bidir", "main!", &warnings, &call_stack).map_err(|err| err.msg)?;
+    let compiled = crate::program::clone_compiled_program_snapshot().expect("clone compiled");
+    let ns_set = HashSet::from(["demo.bidir".to_owned()]);
+    lower_compiled_program(&compiled, Some(&ns_set))
+  })();
+  *crate::program::PROGRAM_CODE_DATA.write().expect("restore program") = prev;
+
+  let demo_warnings: Vec<_> = warnings
+    .borrow()
+    .iter()
+    .filter(|w| w.location().ns.as_ref() == "demo.bidir")
+    .cloned()
+    .collect();
+  assert!(
+    demo_warnings.is_empty(),
+    "expected 0 demo.bidir preprocess warnings, got: {demo_warnings:?}"
+  );
+  let typed = typed_result.expect("lower bidir typed program");
+  let audit = audit_static_core_ir(&typed);
+  assert!(
+    audit.is_clean_static_core(),
+    "unannotated inline callbacks must not erase to Dynamic in typed-ir, got: {audit:?}"
+  );
+  let (_lint_report, js_errs) = crate::typed_ir_lint::lint_typed_program_for_js(&typed);
+  assert!(
+    js_errs.is_empty(),
+    "JS target CoreLint must accept bidirectional inline callbacks, got: {js_errs:?}"
+  );
+}

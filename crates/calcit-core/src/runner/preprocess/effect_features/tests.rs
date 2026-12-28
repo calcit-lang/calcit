@@ -1371,3 +1371,141 @@ fn effect_feature_diagnostics_include_callee_and_schema_snippet_hint() {
     "hint should show exact (:features :state) snippet for local fn-type: {state_hint}"
   );
 }
+
+#[test]
+fn bidirectional_inline_fn_effect_and_contract_boundaries() {
+  let snapshot = r#"
+{}
+  :package |demo
+  :entries $ {}
+    :default $ {}
+      :description |
+      :init-fn 'demo.bidir/main!
+      :mode :native
+      :reload-fn 'demo.bidir/main!
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.bidir $ %{} 'FileEntry
+      :defs $ {}
+        '*counter $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *counter 0
+          :schema $ quote $ Ref Number
+        'Event $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct Event (:value String)
+          :schema $ quote StructDef
+        'Dispatch $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ deftype Dispatch (Fn String (-> Unit) (:features :io :state))
+        'DomProps $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct DomProps
+            :on-click $ Option (Fn Event Dispatch (-> Unit) (:features :io :state))
+          :schema $ quote StructDef
+        'register-io-state $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn register-io-state (f) &unit
+          :schema $ quote $ Fn (Fn Number String (-> Unit) (:features :io :state)) (-> Unit)
+        'register-io-only $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn register-io-only (f) &unit
+          :schema $ quote $ Fn (Fn Number (-> Unit) (:features :io)) (-> Unit)
+        'ok-hof-effects $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn ok-hof-effects ()
+            register-io-state $ fn (n s)
+              let ((_args (get-args)) (_len (.len s)))
+                reset! *counter n
+                , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'ok-struct-some $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn ok-struct-some ()
+            DomProps :on-click $ Some $ fn (e d!)
+              d! (:value e)
+          :schema $ quote $ Fn (-> DomProps)
+        'ok-return-factory $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn ok-return-factory ()
+            fn (n)
+              let ((_args (get-args)) (_m (+ n 1)))
+                , &unit
+          :schema $ quote $ Fn (-> (Fn Number (-> Unit) (:features :io)))
+        'bad-disallowed-state-in-io-slot $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-disallowed-state-in-io-slot ()
+            register-io-only $ fn (n)
+              reset! *counter n
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'bad-pass-slot-io-in-pure-caller $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-pass-slot-io-in-pure-caller (xs)
+            map xs $ fn (x)
+              let ((_args (get-args)))
+                + x 1
+          :schema $ quote $ Fn (List Number) (-> (List Number))
+        'bad-wrong-return-type $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-wrong-return-type ()
+            register-io-only $ fn (n)
+              + n 1
+          :schema $ quote $ Fn (-> Unit)
+        'bad-explicit-fn-type-disallowed-effect $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-explicit-fn-type-disallowed-effect ()
+            register-io-only $ fn (n)
+              fn-type $ Fn Number (-> Unit) (:features :io :state)
+              reset! *counter n
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.bidir
+"#;
+  let _guard = load_test_snapshot(snapshot);
+  program::configure_entry_feature_policy(&HashMap::new());
+
+  let compile_all = |def: &str| -> (Vec<LocatedWarning>, Vec<LocatedWarning>) {
+    let _ = super::super::take_advisories();
+    let preprocess_warnings = RefCell::new(vec![]);
+    let stack = CallStackList::default();
+    super::super::ensure_ns_def_compiled("demo.bidir", def, &preprocess_warnings, &stack).expect("definition should compile");
+    let _ = super::super::take_advisories();
+    let compiled = crate::program::lookup_compiled_def("demo.bidir", def).expect("compiled def");
+    let effect_warnings = check_definition("demo.bidir", def, &compiled.preprocessed_code);
+    let demo_prep: Vec<LocatedWarning> = preprocess_warnings
+      .into_inner()
+      .into_iter()
+      .filter(|w| w.location().ns.as_ref() == "demo.bidir" && !w.message().contains("calcit.core/"))
+      .collect();
+    (demo_prep, effect_warnings)
+  };
+
+  for ok_def in ["ok-hof-effects", "ok-struct-some", "ok-return-factory"] {
+    let (prep, eff) = compile_all(ok_def);
+    assert!(
+      prep.is_empty() && eff.is_empty(),
+      "{ok_def} should compile cleanly with propagated types and effects, got prep={prep:?} eff={eff:?}"
+    );
+  }
+
+  let (_prep, state_eff) = compile_all("bad-disallowed-state-in-io-slot");
+  let state_err_codes = warning_codes(&state_eff);
+  assert!(
+    state_err_codes.iter().any(|code| code == STATE_FEATURE_ERROR),
+    "unannotated callback in :io-only slot using :state must fail with E_STATE_FEATURE_REQUIRED, got: {state_err_codes:?}"
+  );
+
+  let (_prep, pass_eff) = compile_all("bad-pass-slot-io-in-pure-caller");
+  let pass_err_codes = warning_codes(&pass_eff);
+  assert!(
+    pass_err_codes.iter().any(|code| code == IO_FEATURE_ERROR),
+    "unannotated callback in :pass slot (map) inside pure caller must still fail with E_IO_FEATURE_REQUIRED, got: {pass_err_codes:?}, code={:?}",
+    crate::program::lookup_compiled_def("demo.bidir", "bad-pass-slot-io-in-pure-caller").map(|c| c.preprocessed_code.to_string())
+  );
+
+  let (wrong_ret_prep, _eff) = compile_all("bad-wrong-return-type");
+  assert!(
+    !wrong_ret_prep.is_empty(),
+    "unannotated callback returning Number instead of Unit must still be rejected strictly"
+  );
+
+  let (explicit_hint_prep, _eff) = compile_all("bad-explicit-fn-type-disallowed-effect");
+  assert!(
+    !explicit_hint_prep.is_empty(),
+    "explicit fn-type declaring :state for an :io-only slot must still be rejected strictly"
+  );
+}
