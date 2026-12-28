@@ -24,6 +24,14 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.80.7：冷路径宏展开定位、测试树对称寻址、`--verify`、`try-map`/`try-fold` 与 `:let` 绑定
+
+补丁版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），整合 PR #3825–#3828 的语言、CLI 与 WASI 体验改进：
+- **冷路径源码坐标与宏展开调用点还原**：为 `E_ARITY` 保留精确调用点坐标，并在诊断冷路径下将缺失、合成（`gen%`/`??`/`fn`）或宏模板坐标还原为调用方源码中最深可编辑 `NodeLocation`，同时在提示中保留宏展开溯源，对合法代码与热路径零性能开销。
+- **定义与挂载 `:tests` 对称寻址及可选 `--verify`**：`tree`、`query`（`search`/`search-expr`/`type-at`）与 `cursor` 统一接受 `code@...` 与 `test:<name>@...` / `--test <name>`；`edit def` 与全部 `tree` 修改子命令新增默认关闭的 `--verify` 写盘前内存类型预检。
+- **`try-map` / `try-fold` 与 `let?` / `let-some?` 内联 `:let`**：新增 `calcit.core/try-map`、`try-fold` 及 `List` 方法 `.try-map` / `.try-fold`（覆盖 Native / JS / WASM）；`let?` 与 `let-some?` 支持内联 `(:let name expr)` 纯绑定。
+- **WASI 组件 `:sha256` 校验与 `-w/--watch`**：`calcit wasi` / `calcit wasm` 支持 `-w`/`--watch` 监听重编，并在组件合成阶段强制校验声明的 `:sha256` 摘要。
+
 ## 0.80.6：WASI HTTP 实时流式响应/SSE、完整 REST 出站方法、可读 WASM 函数符号表与 Native 动态宿主自动发现
 
 补丁版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），完整交付 PR #3823 的四项 WASI HTTP 与跨后端调试/宿主体验增强：
