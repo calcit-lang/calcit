@@ -81,7 +81,7 @@ fn preprocess_list_call_at(
   let (head_form, args) = resolve_call_head(xs, head, &mut ctx)?;
   let (head_form, args, prepared_receiver, direct_method_call) = unwrap_direct_invoke_method(head_form, args, &mut ctx)?;
   let args = prepare_nominal_decl_args(&head_form, args, &mut ctx)?;
-  let def_name = derive_call_def_name(head, &args, direct_method_call, ctx.call_location.as_ref());
+  let def_name = derive_call_def_name(head, &args, direct_method_call, ctx.call_location.as_ref(), ctx.call_stack);
 
   // `struct-match` expands all nominal branches before runtime guards select
   // one. Branch locals can temporarily carry the scrutinee's type while the
@@ -366,17 +366,42 @@ fn prepare_nominal_decl_args(head_form: &Calcit, args: CalcitList, ctx: &mut Pre
   }
 }
 
-fn derive_call_def_name(head: &Calcit, args: &CalcitList, direct_method_call: bool, call_location: Option<&NodeLocation>) -> Arc<str> {
+fn is_placeholder_def_name(name: &str) -> bool {
+  name.is_empty() || name == "??" || name == "fn" || name == GENERATED_DEF || name.ends_with('%')
+}
+
+fn derive_call_def_name(
+  head: &Calcit,
+  args: &CalcitList,
+  direct_method_call: bool,
+  call_location: Option<&NodeLocation>,
+  call_stack: &CallStackList,
+) -> Arc<str> {
   let mut def_name = grab_def_name(head);
-  if def_name.as_ref() == "??"
+  if is_placeholder_def_name(def_name.as_ref())
     && direct_method_call
     && let Some(location) = call_location
+    && !is_placeholder_def_name(location.def.as_ref())
   {
     def_name = location.def.clone();
-  } else if def_name.as_ref() == "??"
+  } else if is_placeholder_def_name(def_name.as_ref())
     && let Some(receiver) = args.first()
   {
     def_name = grab_def_name(receiver);
+  }
+  if is_placeholder_def_name(def_name.as_ref())
+    && let Some(location) = call_location
+    && !is_placeholder_def_name(location.def.as_ref())
+  {
+    def_name = location.def.clone();
+  }
+  if is_placeholder_def_name(def_name.as_ref())
+    && let Some(frame) = call_stack
+      .as_list()
+      .iter()
+      .find(|frame| !is_placeholder_def_name(frame.def.as_ref()))
+  {
+    def_name = frame.def.clone();
   }
   def_name
 }

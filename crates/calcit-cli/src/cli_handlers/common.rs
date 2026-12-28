@@ -492,10 +492,14 @@ pub fn emit_cli_output(content: &str, to_stderr: bool) {
 
 /// Parse path string like "@2.1.0" or "2.1.0" to Vec<usize>
 pub fn parse_path(path_str: &str) -> Result<Vec<usize>, String> {
-  if path_str.is_empty() {
+  let trimmed = path_str.trim();
+  if trimmed.is_empty() || trimmed == "@" || trimmed == "root" || trimmed == "code" || trimmed == "code@" {
     return Ok(vec![]);
   }
-  let cleaned = path_str.strip_prefix('@').unwrap_or(path_str);
+  let cleaned = trimmed
+    .strip_prefix("code@")
+    .or_else(|| trimmed.strip_prefix('@'))
+    .unwrap_or(trimmed);
 
   if cleaned.contains(',') {
     return Err(format!(
@@ -765,8 +769,13 @@ mod tests {
 
   #[test]
   fn parses_dot_separated_paths() {
+    assert_eq!(parse_path("").unwrap(), Vec::<usize>::new());
+    assert_eq!(parse_path("@").unwrap(), Vec::<usize>::new());
+    assert_eq!(parse_path("root").unwrap(), Vec::<usize>::new());
+    assert_eq!(parse_path("code").unwrap(), Vec::<usize>::new());
     assert_eq!(parse_path("3.2.1").unwrap(), vec![3, 2, 1]);
     assert_eq!(parse_path("@3.2.1").unwrap(), vec![3, 2, 1]);
+    assert_eq!(parse_path("code@3.2.1").unwrap(), vec![3, 2, 1]);
   }
 
   #[test]

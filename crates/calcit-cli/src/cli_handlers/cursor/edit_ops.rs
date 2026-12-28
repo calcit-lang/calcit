@@ -33,6 +33,7 @@ pub(super) fn apply_at_cursor(snapshot_file: &str, opts: &CursorApplyCommand) ->
   let subcommand = match opts.operation.as_str() {
     "delete" => TreeSubcommand::Delete(TreeDeleteCommand {
       target,
+      test: None,
       path,
       expect: None,
       depth: opts.depth,
@@ -55,6 +56,7 @@ pub(super) fn apply_at_cursor(snapshot_file: &str, opts: &CursorApplyCommand) ->
     }),
     "replace" => TreeSubcommand::Replace(TreeReplaceCommand {
       target,
+      test: None,
       path,
       file: opts.file.clone(),
       code: opts.code.clone(),
@@ -72,6 +74,7 @@ pub(super) fn apply_at_cursor(snapshot_file: &str, opts: &CursorApplyCommand) ->
     }),
     "insert-before" => TreeSubcommand::Insert(TreeInsertCommand {
       target,
+      test: None,
       path,
       at: "before".to_owned(),
       file: opts.file.clone(),
@@ -82,6 +85,7 @@ pub(super) fn apply_at_cursor(snapshot_file: &str, opts: &CursorApplyCommand) ->
     }),
     "insert-after" => TreeSubcommand::Insert(TreeInsertCommand {
       target,
+      test: None,
       path,
       at: "after".to_owned(),
       file: opts.file.clone(),
@@ -92,6 +96,7 @@ pub(super) fn apply_at_cursor(snapshot_file: &str, opts: &CursorApplyCommand) ->
     }),
     "insert-child" => TreeSubcommand::Insert(TreeInsertCommand {
       target,
+      test: None,
       path,
       at: "prepend-child".to_owned(),
       file: opts.file.clone(),
@@ -102,6 +107,7 @@ pub(super) fn apply_at_cursor(snapshot_file: &str, opts: &CursorApplyCommand) ->
     }),
     "append-child" => TreeSubcommand::Insert(TreeInsertCommand {
       target,
+      test: None,
       path,
       at: "append-child".to_owned(),
       file: opts.file.clone(),

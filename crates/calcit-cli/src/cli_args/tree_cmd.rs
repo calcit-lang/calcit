@@ -35,6 +35,9 @@ pub struct TreeShowCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition (edit/show that test's AST instead of the definition code)
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the node (dot-separated preferred; e.g. "@2.1.0"); omit to show from root
   #[argh(option)]
   pub path: Option<String>,
@@ -74,6 +77,9 @@ pub struct TreeStructuralCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the node (dot-separated coordinates, e.g. "@2.1.0")
   #[argh(option)]
   pub path: String,
@@ -101,6 +107,9 @@ pub struct TreeSearchReplaceCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// pattern to search for (exact match on leaf nodes by default; use --regex for regex matching)
   #[argh(option, long = "pattern")]
   pub pattern: String,
@@ -135,6 +144,9 @@ pub struct TreeReplaceCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the node (dot-separated coordinates, e.g. "@2.1.0")
   #[argh(option)]
   pub path: String,
@@ -162,6 +174,9 @@ pub struct TreeReplaceLeafCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// pattern to search for (exact match on leaf nodes by default; use --regex for regex matching)
   #[argh(option, long = "pattern")]
   pub pattern: String,
@@ -189,6 +204,9 @@ pub struct TreeDeleteCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the node (dot-separated coordinates, e.g. "@2.1.0")
   #[argh(option)]
   pub path: String,
@@ -207,6 +225,9 @@ pub struct TreeInsertCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// path to the anchor node (dot-separated coordinates, e.g. "@2.1.0")
   #[argh(option)]
   pub path: String,

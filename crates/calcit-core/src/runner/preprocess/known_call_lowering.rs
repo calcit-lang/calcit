@@ -641,10 +641,28 @@ pub(super) fn preprocess_known_function_call(
   let call_location = call_info.call_location.clone();
   match &*info.args {
     CalcitFnArgs::MarkedArgs(xs) => {
-      check_fn_marked_args(xs, &info.arg_types, &args, file_ns, &info.name, def_name, check_warnings);
+      check_fn_marked_args(
+        xs,
+        &info.arg_types,
+        &args,
+        file_ns,
+        &info.name,
+        def_name,
+        call_location.clone(),
+        check_warnings,
+      );
     }
     CalcitFnArgs::Args(xs) => {
-      check_fn_args(xs, &info.arg_types, &args, file_ns, &info.name, def_name, check_warnings);
+      check_fn_args(
+        xs,
+        &info.arg_types,
+        &args,
+        file_ns,
+        &info.name,
+        def_name,
+        call_location.clone(),
+        check_warnings,
+      );
     }
   }
   let mut ys = CalcitList::new_inner_from(std::slice::from_ref(&head_form));
@@ -1646,6 +1664,7 @@ pub(super) fn preprocess_known_function_call(
   Ok(Calcit::from(CalcitList::from(ys)))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn check_fn_marked_args(
   defined_args: &[CalcitArgLabel],
   arg_types: &[Arc<CalcitTypeAnnotation>],
@@ -1653,6 +1672,7 @@ pub(super) fn check_fn_marked_args(
   file_ns: &str,
   f_name: &str,
   def_name: &str,
+  call_location: Option<NodeLocation>,
   check_warnings: &RefCell<Vec<LocatedWarning>>,
 ) {
   let param_len = defined_args.iter().filter(|arg| matches!(arg, CalcitArgLabel::Idx(_))).count();
@@ -1661,6 +1681,7 @@ pub(super) fn check_fn_marked_args(
     return;
   }
 
+  let loc = call_location.unwrap_or_else(|| NodeLocation::new(Arc::from(file_ns), Arc::from(def_name), Arc::from(vec![])));
   let mut i = 0;
   let mut j = 0;
 
@@ -1679,19 +1700,19 @@ pub(super) fn check_fn_marked_args(
         return;
       }
       (Some(_), None) => {
-        gen_check_warning_code(
+        gen_check_warning_with_location_code(
           format!("[Error] lack of args in {f_name} `{defined_args:?}` with `{params}`, at {file_ns}/{def_name}"),
           "E_ARITY",
-          file_ns,
+          loc,
           check_warnings,
         );
         return;
       }
       (None, Some(_)) => {
-        gen_check_warning_code(
+        gen_check_warning_with_location_code(
           format!("[Error] too many args for {f_name} `{defined_args:?}` with `{params}`, at {file_ns}/{def_name}"),
           "E_ARITY",
-          file_ns,
+          loc,
           check_warnings,
         );
         return;
@@ -1706,6 +1727,7 @@ pub(super) fn check_fn_marked_args(
 }
 
 /// quick path check function without marks
+#[allow(clippy::too_many_arguments)]
 pub(super) fn check_fn_args(
   defined_args: &[u16],
   arg_types: &[Arc<CalcitTypeAnnotation>],
@@ -1713,19 +1735,21 @@ pub(super) fn check_fn_args(
   file_ns: &str,
   f_name: &str,
   def_name: &str,
+  call_location: Option<NodeLocation>,
   check_warnings: &RefCell<Vec<LocatedWarning>>,
 ) {
   let expected_size = defined_args.len();
   let actual_size = params.len();
+  let loc = call_location.unwrap_or_else(|| NodeLocation::new(Arc::from(file_ns), Arc::from(def_name), Arc::from(vec![])));
 
   for (idx, item) in params.iter().enumerate() {
     if let Calcit::Syntax(CalcitSyntax::ArgSpread, _) = item {
       if expected_size < (idx + 1) {
         let args = CalcitLocal::display_args(defined_args);
-        gen_check_warning_code(
+        gen_check_warning_with_location_code(
           format!("[Error] expected {expected_size} args in {f_name} `{args}`, got spreading form `{params}`, at {file_ns}/{def_name}"),
           "E_ARITY",
-          file_ns,
+          loc,
           check_warnings,
         );
       }
@@ -1735,11 +1759,40 @@ pub(super) fn check_fn_args(
 
   let accepts_omission = calcit::accepts_trailing_option_omission(arg_types, expected_size, false, actual_size);
   if expected_size != actual_size && !accepts_omission {
-    gen_check_warning_code(
+    gen_check_warning_with_location_code(
       format!("[Error] expected {expected_size} args in {f_name} `{defined_args:?}` with `{params}`, at {file_ns}/{def_name}"),
       "E_ARITY",
-      file_ns,
+      loc,
       check_warnings,
     );
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn check_fn_args_preserves_call_location_instead_of_generated_def() {
+    let warnings = RefCell::new(vec![]);
+    let loc = NodeLocation::new(Arc::from("app.main"), Arc::from("caller"), Arc::from(vec![3, 1, 2]));
+    let params = CalcitList::from(&[Calcit::Number(1.0)][..]);
+    check_fn_args(&[1, 2], &[], &params, "app.main", "callee", "caller", Some(loc.clone()), &warnings);
+    let list = warnings.borrow();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].location(), &loc);
+    assert_eq!(list[0].code(), Some("E_ARITY"));
+  }
+
+  #[test]
+  fn check_fn_args_falls_back_to_enclosing_def_name_when_coord_absent() {
+    let warnings = RefCell::new(vec![]);
+    let params = CalcitList::from(&[Calcit::Number(1.0)][..]);
+    check_fn_args(&[1, 2], &[], &params, "app.main", "callee", "caller", None, &warnings);
+    let list = warnings.borrow();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].location().ns.as_ref(), "app.main");
+    assert_eq!(list[0].location().def.as_ref(), "caller");
+    assert_ne!(list[0].location().def.as_ref(), GENERATED_DEF);
   }
 }

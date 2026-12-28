@@ -28,20 +28,88 @@ use super::edit::{
 use super::query::resolve_path_expression;
 use super::tree_mutation::{TreeCursorMutation, TreeOperation};
 
+/// Resolve the target Cirru tree: either the definition's main code or a named attached test.
+fn resolve_target_tree<'a>(
+  entry: &'a calcit_core::snapshot::CodeEntry,
+  test_name: Option<&str>,
+  target_label: &str,
+) -> Result<&'a Cirru, String> {
+  match test_name {
+    None => Ok(&entry.code),
+    Some(name) => entry.tests.iter().find(|t| t.name == name).map(|t| &t.code).ok_or_else(|| {
+      let available: Vec<&str> = entry.tests.iter().map(|t| t.name.as_str()).collect();
+      if available.is_empty() {
+        format!("Test '{name}' not found on '{target_label}' (no tests attached)")
+      } else {
+        format!(
+          "Test '{name}' not found on '{target_label}'. Available tests: {}",
+          available.join(", ")
+        )
+      }
+    }),
+  }
+}
+
+/// Update either the definition's main code or a named attached test's code.
+fn set_target_tree(
+  entry: &mut calcit_core::snapshot::CodeEntry,
+  test_name: Option<&str>,
+  target_label: &str,
+  new_tree: Cirru,
+) -> Result<(), String> {
+  match test_name {
+    None => {
+      entry.code = new_tree;
+      Ok(())
+    }
+    Some(name) => {
+      if let Some(test_entry) = entry.tests.iter_mut().find(|t| t.name == name) {
+        test_entry.code = new_tree;
+        return Ok(());
+      }
+      let available: Vec<&str> = entry.tests.iter().map(|t| t.name.as_str()).collect();
+      if available.is_empty() {
+        Err(format!("Test '{name}' not found on '{target_label}' (no tests attached)"))
+      } else {
+        Err(format!(
+          "Test '{name}' not found on '{target_label}'. Available tests: {}",
+          available.join(", ")
+        ))
+      }
+    }
+  }
+}
+
 /// Validate the changed root without blocking repairs to unrelated old source.
 fn save_definition_tree(
   snapshot: &calcit_core::snapshot::Snapshot,
   snapshot_file: &str,
   namespace: &str,
   definition: &str,
+  test_name: Option<&str>,
 ) -> Result<(), String> {
   let entry = snapshot
     .files
     .get(namespace)
     .and_then(|file| file.defs.get(definition))
     .ok_or_else(|| format!("Definition '{namespace}/{definition}' not found"))?;
-  calcit_core::snapshot::validate_definition_root(&entry.code, &format!("{namespace}/{definition}"))?;
+  if test_name.is_none() {
+    calcit_core::snapshot::validate_definition_root(&entry.code, &format!("{namespace}/{definition}"))?;
+  }
   save_snapshot(snapshot, snapshot_file)
+}
+
+fn tree_command_has_test(cmd: &TreeCommand) -> bool {
+  match &cmd.subcommand {
+    TreeSubcommand::Show(opts) => opts.test.is_some(),
+    TreeSubcommand::Replace(opts) => opts.test.is_some(),
+    TreeSubcommand::ReplaceLeaf(opts) => opts.test.is_some(),
+    TreeSubcommand::Delete(opts) => opts.test.is_some(),
+    TreeSubcommand::Insert(opts) => opts.test.is_some(),
+    TreeSubcommand::SearchReplace(opts) => opts.test.is_some(),
+    TreeSubcommand::Rewrite(opts) => opts.test.is_some(),
+    _ => false,
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -70,7 +138,11 @@ pub fn handle_tree_command(cmd: &TreeCommand, snapshot_file: &str) -> Result<(),
   }
   let mut resolved = cmd.clone();
   resolve_tree_cursor_references(&mut resolved, snapshot_file)?;
-  let cursor_mutation = prepare_cursor_mutation(&resolved, snapshot_file)?;
+  let cursor_mutation = if tree_command_has_test(&resolved) {
+    None
+  } else {
+    prepare_cursor_mutation(&resolved, snapshot_file)?
+  };
 
   let result = match &resolved.subcommand {
     TreeSubcommand::Show(opts) => handle_show(opts, snapshot_file),
@@ -480,13 +552,15 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
     .get(resolved_definition.as_str())
     .expect("resolved definition exists");
 
+  let target_root = resolve_target_tree(code_entry, opts.test.as_deref(), &resolved_target)?;
+
   // Try to navigate to path, provide enhanced error message on failure
-  let mut node = match navigate_to_path(&code_entry.code, &path) {
+  let mut node = match navigate_to_path(target_root, &path) {
     Ok(n) => n,
     Err(original_error) => {
       // Find the longest valid path
       let mut valid_depth = 0;
-      let mut current = &code_entry.code;
+      let mut current = target_root;
 
       for (depth, &idx) in path.iter().enumerate() {
         match current {
@@ -507,7 +581,7 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
 
       // Get the node at the longest valid path
       let valid_path = &path[..valid_depth];
-      let valid_node = navigate_to_path(&code_entry.code, valid_path).unwrap();
+      let valid_node = navigate_to_path(target_root, valid_path).unwrap();
 
       // Format the valid path display
       let valid_path_display = format_path(valid_path);
@@ -769,20 +843,23 @@ fn handle_replace(opts: &TreeReplaceCommand, snapshot_file: &str) -> Result<(), 
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
+  let target_root = resolve_target_tree(code_entry, opts.test.as_deref(), &opts.target)?;
   // Save original for comparison
-  let old_node = navigate_to_path(&code_entry.code, &path)?;
+  let old_node = navigate_to_path(target_root, &path)?;
   verify_expected_node(&old_node, opts.expect.as_deref(), &path)?;
   // Tips: root-edit guidance
-  if let Some(t) = tip_root_edit(path.is_empty()) {
+  if opts.test.is_none()
+    && let Some(t) = tip_root_edit(path.is_empty())
+  {
     let mut tips = Tips::new();
     tips.add_with_priority(TipPriority::High, t);
     tips.print();
   }
 
-  let new_code = apply_operation_at_path(&code_entry.code, &path, TreeOperation::Replace, Some(&new_node))?;
-  code_entry.code = new_code.clone();
+  let new_code = apply_operation_at_path(target_root, &path, TreeOperation::Replace, Some(&new_node))?;
+  set_target_tree(code_entry, opts.test.as_deref(), &opts.target, new_code.clone())?;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition)?;
+  save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref())?;
 
   let replaced_node = navigate_to_path(&new_code, &path)?;
 
@@ -836,26 +913,29 @@ fn handle_rewrite(opts: &TreeStructuralCommand, snapshot_file: &str) -> Result<(
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
-  let original_node = navigate_to_path(&code_entry.code, &path)?;
+  let target_root = resolve_target_tree(code_entry, opts.test.as_deref(), &opts.target)?;
+  let original_node = navigate_to_path(target_root, &path)?;
   let references = parse_with_references(&opts.with, &original_node)?;
   let processed_node = process_node_with_references(&new_node, &references)?;
 
   // Save original for comparison
-  let old_node = navigate_to_path(&code_entry.code, &path)?;
+  let old_node = navigate_to_path(target_root, &path)?;
 
   // Show diff preview
   println!("{}", show_diff_preview(&old_node, &processed_node, "rewrite", &path));
   // Tips: root-edit guidance
-  if let Some(t) = tip_root_edit(path.is_empty()) {
+  if opts.test.is_none()
+    && let Some(t) = tip_root_edit(path.is_empty())
+  {
     let mut tips = Tips::new();
     tips.add_with_priority(TipPriority::High, t);
     tips.print();
   }
 
-  let new_code = apply_operation_at_path(&code_entry.code, &path, TreeOperation::Replace, Some(&processed_node))?;
-  code_entry.code = new_code;
+  let new_code = apply_operation_at_path(target_root, &path, TreeOperation::Replace, Some(&processed_node))?;
+  set_target_tree(code_entry, opts.test.as_deref(), &opts.target, new_code)?;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition)?;
+  save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref())?;
 
   println!("\n## Result\n\n- status: `applied`");
   Ok(())
@@ -882,8 +962,9 @@ fn handle_replace_leaf(opts: &TreeReplaceLeafCommand, snapshot_file: &str) -> Re
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
+  let target_root = resolve_target_tree(code_entry, opts.test.as_deref(), &opts.target)?;
   // Find all leaf nodes that match the pattern
-  let matches = find_all_leaf_matches(&code_entry.code, &opts.pattern, opts.regex, &[]);
+  let matches = find_all_leaf_matches(target_root, &opts.pattern, opts.regex, &[]);
 
   if matches.is_empty() {
     println!("{}", "No matches found.".yellow());
@@ -893,6 +974,9 @@ fn handle_replace_leaf(opts: &TreeReplaceLeafCommand, snapshot_file: &str) -> Re
   println!("# Tree mutation\n");
   println!("- operation: `replace-leaf`");
   println!("- target: `{}`", opts.target);
+  if let Some(test_name) = &opts.test {
+    println!("- test: `{test_name}`");
+  }
   println!("- matches: `{}`", matches.len());
   println!("- changed: `true`\n");
   println!("## Matched paths\n");
@@ -908,7 +992,7 @@ fn handle_replace_leaf(opts: &TreeReplaceLeafCommand, snapshot_file: &str) -> Re
   println!();
 
   // Replace all matches (from end to beginning to maintain path validity)
-  let mut new_code = code_entry.code.clone();
+  let mut new_code = target_root.clone();
   let mut replaced_count = 0;
 
   // Sort paths in reverse order to replace from deepest/rightmost first
@@ -927,9 +1011,9 @@ fn handle_replace_leaf(opts: &TreeReplaceLeafCommand, snapshot_file: &str) -> Re
     }
   }
 
-  // Update the code entry
-  code_entry.code = new_code;
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition)?;
+  // Update the target tree
+  set_target_tree(code_entry, opts.test.as_deref(), &opts.target, new_code)?;
+  save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref())?;
 
   println!("- replaced: `{replaced_count}`\n");
   print_preview_block("Replacement", &replacement_node, 0, "green");
@@ -957,13 +1041,14 @@ fn handle_search_replace(opts: &TreeSearchReplaceCommand, snapshot_file: &str) -
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
+  let target_root = resolve_target_tree(code_entry, opts.test.as_deref(), &opts.target)?;
   // L3: resolve search scope via --selector
   let (search_root_path, search_root) = if let Some(selector) = &opts.selector {
-    let path = resolve_path_expression(&code_entry.code, selector)?;
-    let root = navigate_to_path(&code_entry.code, &path)?;
+    let path = resolve_path_expression(target_root, selector)?;
+    let root = navigate_to_path(target_root, &path)?;
     (path, root)
   } else {
-    (vec![], code_entry.code.clone())
+    (vec![], target_root.clone())
   };
 
   // Find all leaf nodes that match the pattern within the search scope
@@ -996,9 +1081,9 @@ fn handle_search_replace(opts: &TreeSearchReplaceCommand, snapshot_file: &str) -
       let old_node = Cirru::Leaf(old_value.to_string().into());
       println!("{}", show_diff_preview(&old_node, &replacement_node, "search-replace", &full_path));
 
-      let new_code = apply_operation_at_path(&code_entry.code, &full_path, TreeOperation::Replace, Some(&replacement_node))?;
-      code_entry.code = new_code;
-      save_definition_tree(&snapshot, snapshot_file, namespace, definition)?;
+      let new_code = apply_operation_at_path(target_root, &full_path, TreeOperation::Replace, Some(&replacement_node))?;
+      set_target_tree(code_entry, opts.test.as_deref(), &opts.target, new_code)?;
+      save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref())?;
       println!("{} Replaced occurrence [{}]", "✓".green(), pick_index);
       return Ok(());
     }
@@ -1006,6 +1091,9 @@ fn handle_search_replace(opts: &TreeSearchReplaceCommand, snapshot_file: &str) -
     // No --pick: show candidates with context
     println!("# Search-replace candidates\n");
     println!("- target: `{}`", opts.target);
+    if let Some(test_name) = &opts.test {
+      println!("- test: `{test_name}`");
+    }
     println!("- pattern: `{}`", opts.pattern);
     println!("- matches: `{}`", matches.len());
     println!("- changed: `false`");
@@ -1027,13 +1115,14 @@ fn handle_search_replace(opts: &TreeSearchReplaceCommand, snapshot_file: &str) -
       // Show context: get the parent node for a quick preview
       if !full_path.is_empty() {
         let parent_path = &full_path[..full_path.len() - 1];
-        if let Ok(parent) = navigate_to_path(&code_entry.code, parent_path) {
+        if let Ok(parent) = navigate_to_path(target_root, parent_path) {
           print_preview_block("Context", &parent, 6, "");
         }
       }
+      let test_arg = opts.test.as_deref().map(|name| format!(" --test '{name}'")).unwrap_or_default();
       println!(
-        "\n- command: `calcit tree search-replace {} --pattern '{}' {} --pick {}`",
-        opts.target, opts.pattern, replacement_arg, i
+        "\n- command: `calcit tree search-replace {}{} --pattern '{}' {} --pick {}`",
+        opts.target, test_arg, opts.pattern, replacement_arg, i
       );
     }
 
@@ -1063,10 +1152,10 @@ fn handle_search_replace(opts: &TreeSearchReplaceCommand, snapshot_file: &str) -
   // Show diff preview
   println!("{}", show_diff_preview(&old_node, &replacement_node, "search-replace", &full_path));
 
-  let new_code = apply_operation_at_path(&code_entry.code, &full_path, TreeOperation::Replace, Some(&replacement_node))?;
-  code_entry.code = new_code;
+  let new_code = apply_operation_at_path(target_root, &full_path, TreeOperation::Replace, Some(&replacement_node))?;
+  set_target_tree(code_entry, opts.test.as_deref(), &opts.target, new_code)?;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition)?;
+  save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref())?;
 
   println!("{} Replaced unique occurrence", "✓".green());
 
@@ -1171,20 +1260,23 @@ fn handle_delete(opts: &TreeDeleteCommand, snapshot_file: &str) -> Result<(), St
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
+  let target_root = resolve_target_tree(code_entry, opts.test.as_deref(), &opts.target)?;
   // Save original node and parent for comparison
-  let old_node = navigate_to_path(&code_entry.code, &path)?;
+  let old_node = navigate_to_path(target_root, &path)?;
   verify_expected_node(&old_node, opts.expect.as_deref(), &path)?;
   let parent_path: Vec<usize> = if path.is_empty() { vec![] } else { path[..path.len() - 1].to_vec() };
-  if let Some(t) = tip_root_edit(path.is_empty()) {
+  if opts.test.is_none()
+    && let Some(t) = tip_root_edit(path.is_empty())
+  {
     let mut tips = Tips::new();
     tips.add_with_priority(TipPriority::High, t);
     tips.print();
   }
 
-  let new_code = apply_operation_at_path(&code_entry.code, &path, TreeOperation::Delete, None)?;
-  code_entry.code = new_code.clone();
+  let new_code = apply_operation_at_path(target_root, &path, TreeOperation::Delete, None)?;
+  set_target_tree(code_entry, opts.test.as_deref(), &opts.target, new_code.clone())?;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition)?;
+  save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref())?;
 
   println!("# Tree mutation\n");
   println!("- operation: `delete`");
@@ -1258,6 +1350,9 @@ trait InsertOperation {
   fn code(&self) -> &Option<String>;
   fn input_format(&self) -> SyntaxInputFormat;
   fn expect(&self) -> Option<&str>;
+  fn test(&self) -> Option<&str> {
+    None
+  }
   fn with(&self) -> &[String] {
     &[]
   }
@@ -1275,6 +1370,9 @@ impl InsertOperation for TreeInsertCommand {
   }
   fn expect(&self) -> Option<&str> {
     self.expect.as_deref()
+  }
+  fn test(&self) -> Option<&str> {
+    self.test.as_deref()
   }
 }
 
@@ -1341,15 +1439,16 @@ fn generic_insert_handler<T: InsertOperation>(
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
+  let target_root = resolve_target_tree(code_entry, opts.test(), target)?;
   let processed_node = if opts.with().is_empty() {
     new_node
   } else {
-    let original_node = navigate_to_path(&code_entry.code, &path)?;
+    let original_node = navigate_to_path(target_root, &path)?;
     let references = parse_with_references(opts.with(), &original_node)?;
     process_node_with_references(&new_node, &references)?
   };
 
-  let anchor_node = navigate_to_path(&code_entry.code, &path)?;
+  let anchor_node = navigate_to_path(target_root, &path)?;
   verify_expected_node(&anchor_node, opts.expect(), &path)?;
 
   let parent_path: Vec<usize> = if path.is_empty() { vec![] } else { path[..path.len() - 1].to_vec() };
@@ -1358,16 +1457,18 @@ fn generic_insert_handler<T: InsertOperation>(
     TreeOperation::InsertBefore | TreeOperation::InsertAfter => &parent_path,
     _ => unreachable!("generic_insert_handler only accepts insert operations"),
   };
-  if let Some(t) = tip_root_edit(path.is_empty()) {
+  if opts.test().is_none()
+    && let Some(t) = tip_root_edit(path.is_empty())
+  {
     let mut tips = Tips::new();
     tips.add_with_priority(TipPriority::High, t);
     tips.print();
   }
 
-  let new_code = apply_operation_at_path(&code_entry.code, &path, operation, Some(&processed_node))?;
-  code_entry.code = new_code.clone();
+  let new_code = apply_operation_at_path(target_root, &path, operation, Some(&processed_node))?;
+  set_target_tree(code_entry, opts.test(), target, new_code.clone())?;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition)?;
+  save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test())?;
 
   println!("# Tree mutation\n");
   println!("- operation: `{}`", operation.as_str());
@@ -1471,7 +1572,7 @@ fn generic_swap_handler(
   let new_code = apply_operation_at_path(&code_entry.code, &path, operation, None)?;
   code_entry.code = new_code.clone();
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition)?;
+  save_definition_tree(&snapshot, snapshot_file, namespace, definition, None)?;
 
   println!("# Tree mutation\n");
   println!("- operation: `{}`", operation.as_str());
@@ -1606,7 +1707,7 @@ fn handle_unwrap(opts: &TreeUnwrapCommand, snapshot_file: &str) -> Result<(), St
   };
   code_entry.code = new_code;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition)?;
+  save_definition_tree(&snapshot, snapshot_file, namespace, definition, None)?;
 
   println!("# Tree mutation\n");
   println!("- operation: `unwrap`");
@@ -1650,7 +1751,7 @@ fn handle_raise(opts: &TreeRaiseCommand, snapshot_file: &str) -> Result<(), Stri
   let new_code = apply_operation_at_path(&code_entry.code, parent_path, TreeOperation::Replace, Some(&child_node))?;
   code_entry.code = new_code;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition)?;
+  save_definition_tree(&snapshot, snapshot_file, namespace, definition, None)?;
 
   println!("# Tree mutation\n");
   println!("- operation: `raise`");
@@ -1695,7 +1796,7 @@ fn handle_wrap(opts: &TreeWrapCommand, snapshot_file: &str) -> Result<(), String
   let new_code = apply_operation_at_path(&code_entry.code, &path, TreeOperation::Replace, Some(&new_node))?;
   code_entry.code = new_code;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition)?;
+  save_definition_tree(&snapshot, snapshot_file, namespace, definition, None)?;
 
   println!("# Tree mutation\n");
   println!("- operation: `wrap`");
@@ -1726,6 +1827,7 @@ mod tests {
   fn search_replace(pattern: &str, regex: bool) -> TreeSearchReplaceCommand {
     TreeSearchReplaceCommand {
       target: "app.main/demo".to_string(),
+      test: None,
       pattern: pattern.to_string(),
       regex,
       file: None,
@@ -1754,6 +1856,42 @@ mod tests {
     assert!(error.contains("E_TREE_SEARCH_REPLACE_LEAF_NOT_FOUND"));
     assert!(error.contains("search-replace searches leaf nodes only"));
     assert!(error.contains("No changes were written"));
+  }
+
+  #[test]
+  fn resolve_and_set_target_tree_supports_named_tests_and_reports_missing() {
+    let mut entry = calcit_core::snapshot::CodeEntry {
+      doc: String::new(),
+      examples: vec![],
+      tests: vec![calcit_core::snapshot::TestEntry {
+        name: "basic".to_string(),
+        code: list(vec![leaf("assert="), leaf("1"), leaf("1")]),
+        tags: Default::default(),
+        expect_trap: None,
+      }],
+      tags: Default::default(),
+      code: list(vec![leaf("defn"), leaf("f"), list(vec![]), leaf("0")]),
+      schema: std::sync::Arc::new(calcit_core::calcit::CalcitTypeAnnotation::Dynamic),
+      ffi: None,
+    };
+
+    assert_eq!(
+      super::resolve_target_tree(&entry, None, "app.main/f").unwrap(),
+      &list(vec![leaf("defn"), leaf("f"), list(vec![]), leaf("0")])
+    );
+    assert_eq!(
+      super::resolve_target_tree(&entry, Some("basic"), "app.main/f").unwrap(),
+      &list(vec![leaf("assert="), leaf("1"), leaf("1")])
+    );
+
+    let missing_err = super::resolve_target_tree(&entry, Some("nope"), "app.main/f").unwrap_err();
+    assert!(missing_err.contains("Test 'nope' not found on 'app.main/f'"));
+    assert!(missing_err.contains("Available tests: basic"));
+
+    let updated = list(vec![leaf("assert="), leaf("2"), leaf("2")]);
+    super::set_target_tree(&mut entry, Some("basic"), "app.main/f", updated.clone()).unwrap();
+    assert_eq!(entry.tests[0].code, updated);
+    assert_eq!(entry.code, list(vec![leaf("defn"), leaf("f"), list(vec![]), leaf("0")]));
   }
 
   #[test]
