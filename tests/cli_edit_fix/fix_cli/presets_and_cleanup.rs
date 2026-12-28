@@ -791,8 +791,13 @@ fn redundant_hint_fn_rule_preserves_effectful_async_and_empty_container_hints_an
   let base = ["--rule", "redundant-hint-fn-v1", "--format", "json"];
   let report = run_fix_json(&snapshot, &base, "preview soundness cases");
   let suggestions = report["data"]["suggestions"].as_array().unwrap();
-  assert_eq!(suggestions.len(), 1, "only pure-redundant should be flagged: {report}");
-  assert_eq!(suggestions[0]["definition"], "demo.main/pure-redundant");
+  let mut flagged_defs: Vec<&str> = suggestions.iter().map(|item| item["definition"].as_str().unwrap()).collect();
+  flagged_defs.sort();
+  assert_eq!(
+    flagged_defs,
+    vec!["demo.main/as-prompt-task", "demo.main/main!", "demo.main/pure-redundant"],
+    "matching effectful callbacks and pure-redundant should be flagged while async/empty-container hints are preserved: {report}"
+  );
   assert_eq!(report["data"]["validation"]["status"], "passed");
 
   apply_fix_json(&snapshot, &base, report["revision"].as_str().unwrap(), "apply pure redundant hint");

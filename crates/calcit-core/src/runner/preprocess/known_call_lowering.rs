@@ -210,7 +210,7 @@ pub(super) fn stage_contextual_bindings(
 ) -> bool {
   match (offered.as_ref(), pattern.as_ref()) {
     (_, CalcitTypeAnnotation::TypeVar(name)) => {
-      if offered.contains_type_var() || contains_dynamic_type(offered.as_ref()) {
+      if offered.contains_type_var() || matches!(offered.as_ref(), CalcitTypeAnnotation::Dynamic) {
         return true;
       }
       if let Some(prev) = bindings.get(name) {

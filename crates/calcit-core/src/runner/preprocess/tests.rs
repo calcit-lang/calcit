@@ -13224,8 +13224,13 @@ defn if-branch-on-click (flag)
   defs.sort();
   assert_eq!(
     defs,
-    vec![format!("{app_ns}/pure-on-click")],
-    "only pure callback duplicating context should be redundant, got: {sites:?}"
+    vec![
+      format!("{app_ns}/as-prompt-task"),
+      format!("{app_ns}/if-branch-on-click"),
+      format!("{app_ns}/if-branch-on-click"),
+      format!("{app_ns}/matching-on-click"),
+    ],
+    "callbacks duplicating expected signature and propagated :io/:state effects should be redundant, while weaker/pure/extra-feature/async hints are kept, got: {sites:?}"
   );
   clear_redundant_hint_sites();
 }

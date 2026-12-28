@@ -3,121 +3,188 @@
   :about "|Machine-generated snapshot. Do not edit directly — changes will be overwritten. Use `calcit query` to inspect and `calcit edit`/`calcit tree` to modify. Run `calcit docs agents --contract` before mutations; use `--full` for first orientation or changed contract digest. Manual edits must follow format and schema conventions, then run `calcit edit format`."
   :package |test-types-inference
   :entries $ {} $ :default
-    {} (:description |) (:init-fn 'test-types-inference.main/main!) (:mode :native) (:reload-fn 'test-types-inference.main/reload!)
-      :feature-policy $ {}
+    {} (:init-fn 'test-types-inference.main/main!) (:mode :native) (:reload-fn 'test-types-inference.main/reload!)
       :modules $ []
-      :type-slots $ {}
   :files $ {}
+    'test-types-inference.inline-fn $ %{} 'FileEntry
+      :defs $ {}
+        '*last-count $ %{} 'CodeEntry
+          :code $ quote $ defref *last-count 0
+          :schema $ quote $ Ref Number
+        'ButtonProps $ %{} 'CodeEntry
+          :code $ quote $ defstruct ButtonProps
+            :on-click $ Option $ Fn ClickEvent DispatchOp (-> Unit) (:features :io :state)
+          :schema $ quote StructDef
+        'ClickEvent $ %{} 'CodeEntry
+          :code $ quote $ defstruct ClickEvent (:value String)
+          :schema $ quote StructDef
+        'DispatchOp $ %{} 'CodeEntry $ :code
+          quote $ deftype DispatchOp $ Fn UiOp (-> Unit) (:features :io :state)
+        'UiOp $ %{} 'CodeEntry
+          :code $ quote $ defenum UiOp
+            :states (List String) String
+            :noop
+          :schema $ quote EnumDef
+        'bind-state-op $ %{} 'CodeEntry
+          :code $ quote $ defn bind-state-op (state mk)
+            mk ([] |root) state
+          :schema $ quote $ Fn S
+            Fn (List String) S $ -> O
+            -> O
+            :generics S O
+        'build-button-props $ %{} 'CodeEntry
+          :code $ quote $ defn build-button-props ()
+            ButtonProps :on-click $ Some $ fn (e d!)
+              d! $ UiOp :states ([] |btn) (:value e)
+          :schema $ quote $ Fn (-> ButtonProps)
+          :tests $ [] $ %{} 'TestEntry (:name |struct-some-propagates-types-and-effects)
+            :code $ quote $ let
+                *seen $ ref $ UiOp :noop
+                props $ build-button-props
+              match (:on-click props)
+                (:some cb)
+                  cb (ClickEvent :value |hello)
+                    fn (op) (reset! *seen op) &unit
+                (:none) (raise |missing-handler)
+              assert=
+                UiOp :states ([] |btn) |hello
+                , @*seen
+            :tags $ #{} :unit
+        'build-effectful-handler $ %{} 'CodeEntry
+          :code $ quote $ defn build-effectful-handler ()
+            store-handler $ fn (n s)
+              reset! *last-count $ &+ n $ .len s
+              , @*last-count
+          :schema $ quote $ Fn
+            -> $ Fn Number String (-> Number) (:features :io :state)
+          :tests $ [] $ %{} 'TestEntry (:name |hof-propagates-types-and-effects)
+            :code $ quote $ let
+                handler $ build-effectful-handler
+              assert= 13 $ handler 10 |abc
+              assert= 13 @*last-count
+            :tags $ #{} :unit
+        'build-generic-ops $ %{} 'CodeEntry
+          :code $ quote $ defn build-generic-ops (xs)
+            let
+                op $ bind-state-op |ok $ fn (cursor next-state) (UiOp :states cursor next-state)
+                mapped $ map xs $ fn (x) (&+ x 1)
+                try-mapped $ try-map xs $ fn (x)
+                  Result :ok $ &+ x 2
+                try-folded $ try-fold xs 0 $ fn (acc x)
+                  Result :ok $ &+ acc x
+              [] op mapped try-mapped try-folded
+          :schema $ quote $ Fn (List Number)
+            -> $ Tuple UiOp (List Number)
+              Result (List Number) String
+              Result Number String
+          :tests $ [] $ %{} 'TestEntry (:name |generic-hof-inline-fn-inference)
+            :code $ quote $ let
+                res $ build-generic-ops $ [] 1 2 3
+              assert=
+                []
+                  UiOp :states ([] |root) |ok
+                  [] 2 3 4
+                  Result :ok $ [] 3 4 5
+                  Result :ok 6
+                , res
+            :tags $ #{} :unit
+        'store-handler $ %{} 'CodeEntry
+          :code $ quote $ defn store-handler (f) f
+          :schema $ quote $ Fn
+            Fn Number String (-> Number) (:features :io :state)
+            -> $ Fn Number String (-> Number) (:features :io :state)
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns test-types-inference.inline-fn
     'test-types-inference.main $ %{} 'FileEntry
       :defs $ {}
-        '*dynamic-ref $ %{} 'CodeEntry (:doc |)
+        '*dynamic-ref $ %{} 'CodeEntry
           :code $ quote $ defref *dynamic-ref (make-dynamic-value)
-          :examples $ []
           :schema $ quote $ Ref Dynamic
           :tests $ [] $ %{} 'TestEntry (:name |dynamic-atom-deref)
             :code $ quote $ do
               assert-type *dynamic-ref $ Ref Dynamic
               assert= 1 $ deref *dynamic-ref
               assert= 1 @*dynamic-ref
-        'Address $ %{} 'CodeEntry (:doc |)
+        'Address $ %{} 'CodeEntry
           :code $ quote $ defstruct Address (:city String)
-          :examples $ []
           :schema $ quote StructDef
-        'CallbackEnvelope $ %{} 'CodeEntry (:doc |)
+        'CallbackEnvelope $ %{} 'CodeEntry
           :code $ quote $ defstruct CallbackEnvelope (:generics T)
             :holder $ test-types-inference.main/CallbackHolder T
-          :examples $ []
           :schema $ quote StructDef
-        'CallbackHolder $ %{} 'CodeEntry (:doc |)
+        'CallbackHolder $ %{} 'CodeEntry
           :code $ quote $ defstruct CallbackHolder (:generics T)
             :callback $ Fn
               Fn T $ -> Number
               -> Number
-          :examples $ []
           :schema $ quote StructDef
-        'EmptyFieldBox $ %{} 'CodeEntry (:doc |)
+        'EmptyFieldBox $ %{} 'CodeEntry
           :code $ quote $ defstruct EmptyFieldBox (:generics T S)
             :items $ List T
             :seed S
-          :examples $ []
           :schema $ quote StructDef
-        'EmptyMarker $ %{} 'CodeEntry (:doc |)
+        'EmptyMarker $ %{} 'CodeEntry
           :code $ quote $ defstruct EmptyMarker (:impls Emptyable)
-          :examples $ []
           :schema $ quote StructDef
-        'EmptyMarkerImpl $ %{} 'CodeEntry (:doc |)
+        'EmptyMarkerImpl $ %{} 'CodeEntry
           :code $ quote $ defimpl EmptyMarker Emptyable
             .empty $ fn (value)
               fn-type $ Fn EmptyMarker $ -> EmptyMarker
               , value
-          :examples $ []
           :schema $ quote Impl
-        'Job $ %{} 'CodeEntry (:doc |)
+        'Job $ %{} 'CodeEntry
           :code $ quote $ defstruct Job (:title String) (:status Status)
-          :examples $ []
           :schema $ quote StructDef
-        'NamedEntries $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftype NamedEntries (Map Tag String)
-          :examples $ []
-        'NamedLabels $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftype NamedLabels (List String)
-          :examples $ []
-        'NominalAbsenceFields $ %{} 'CodeEntry (:doc |)
+        'NamedEntries $ %{} 'CodeEntry $ :code
+          quote $ deftype NamedEntries $ Map Tag String
+        'NamedLabels $ %{} 'CodeEntry $ :code
+          quote $ deftype NamedLabels $ List String
+        'NominalAbsenceFields $ %{} 'CodeEntry
           :code $ quote $ defstruct NominalAbsenceFields
             :number $ Option Number
             :text $ Option String
             :result $ Result Number String
-          :examples $ []
           :schema $ quote StructDef
-        'Outcome $ %{} 'CodeEntry (:doc |)
+        'Outcome $ %{} 'CodeEntry
           :code $ quote $ defenum Outcome (:status Status) (:none)
-          :examples $ []
           :schema $ quote EnumDef
-        'Person $ %{} 'CodeEntry (:doc |)
+        'Person $ %{} 'CodeEntry
           :code $ quote $ defstruct Person (:name String) (:age Number)
             :address $ :: Address
-          :examples $ []
           :schema $ quote StructDef
-        'PersonWrap $ %{} 'CodeEntry (:doc |)
+        'PersonWrap $ %{} 'CodeEntry
           :code $ quote $ defenum PersonWrap
             :person $ :: Person
             :none
-          :examples $ []
           :schema $ quote EnumDef
-        'SliceReceiver $ %{} 'CodeEntry (:doc |)
+        'SliceReceiver $ %{} 'CodeEntry
           :code $ quote $ defstruct SliceReceiver (:n Number) (:impls Sliceable)
             :end $ Option Number
-          :examples $ []
           :schema $ quote StructDef
-        'SliceReceiverImpl $ %{} 'CodeEntry (:doc |)
+        'SliceReceiverImpl $ %{} 'CodeEntry
           :code $ quote $ defimpl SliceReceiver Sliceable
             .slice $ fn (self start end)
               fn-type $ Fn SliceReceiver Number (Option Number) (-> SliceReceiver)
               struct-with self
                 :n $ + (:n self) start
                 :end end
-          :examples $ []
           :schema $ quote Impl
-        'SliceReceiverWithMethods $ %{} 'CodeEntry (:doc |)
+        'SliceReceiverWithMethods $ %{} 'CodeEntry
           :code $ quote $ def SliceReceiverWithMethods SliceReceiver
-          :examples $ []
           :schema $ quote StructDef
-        'Status $ %{} 'CodeEntry (:doc |)
+        'Status $ %{} 'CodeEntry
           :code $ quote $ defenum Status (:ok Number) (:err String)
-          :examples $ []
           :schema $ quote EnumDef
-        'bounded-forward $ %{} 'CodeEntry (:doc |)
+        'bounded-forward $ %{} 'CodeEntry
           :code $ quote $ defn bounded-forward (value) (bounded-identity value)
-          :examples $ []
           :schema $ quote $ Fn C (-> C) (:generics C)
             :where $ C Sliceable
           :tests $ [] $ %{} 'TestEntry (:name |forwards-the-same-variable)
             :code $ quote $ assert= ([] |a |b)
               bounded-forward $ [] |a |b
             :tags $ #{} :bounded-binder :generic :lexical-binder :unit
-        'bounded-identity $ %{} 'CodeEntry (:doc |)
+        'bounded-identity $ %{} 'CodeEntry
           :code $ quote $ defn bounded-identity (value) value
-          :examples $ []
           :schema $ quote $ Fn C (-> C) (:generics C)
             :where $ C Sliceable
           :tests $ []
@@ -132,7 +199,7 @@
               :code $ quote $ assert= ([])
                 bounded-identity $ []
               :tags $ #{} :bounded-binder :generic :lexical-binder :unit
-        'bounded-local-map $ %{} 'CodeEntry (:doc |)
+        'bounded-local-map $ %{} 'CodeEntry
           :code $ quote $ defn bounded-local-map (value)
             let
                 shorten $ fn (item)
@@ -140,7 +207,6 @@
                     :where $ T Sliceable
                   .slice item 0 $ Some 1
               shorten value
-          :examples $ []
           :schema $ quote $ Fn C (-> C) (:generics C)
             :where $ C Sliceable
           :tests $ []
@@ -151,14 +217,13 @@
             %{} 'TestEntry (:name |local-map-keeps-string)
               :code $ quote $ assert= |a (bounded-local-map |ab)
               :tags $ #{} :bounded-binder :generic :lexical-binder :unit
-        'bounded-map $ %{} 'CodeEntry (:doc |)
+        'bounded-map $ %{} 'CodeEntry
           :code $ quote $ defn bounded-map (value)
             map ([] value)
               fn (item)
                 fn-type $ Fn T (-> T) (:generics T)
                   :where $ T Sliceable
                 , item
-          :examples $ []
           :schema $ quote $ Fn C
             -> $ List C
             :generics C
@@ -172,18 +237,17 @@
             %{} 'TestEntry (:name |bounded-callback-keeps-string)
               :code $ quote $ assert= ([] |ab) (bounded-map |ab)
               :tags $ #{} :bounded-binder :generic :lexical-binder :unit
-        'bounded-multiple $ %{} 'CodeEntry (:doc |)
+        'bounded-multiple $ %{} 'CodeEntry
           :code $ quote $ defn bounded-multiple (value)
             assert-type (.debug value) String
             .slice value 0 $ Some 1
-          :examples $ []
           :schema $ quote $ Fn C (-> C) (:generics C)
             :where $ C Debug Sliceable
           :tests $ [] $ %{} 'TestEntry (:name |both-capabilities-keep-one-identity)
             :code $ quote $ assert= ([] 1)
               bounded-multiple $ [] 1 2
             :tags $ #{} :bounded-binder :generic :lexical-binder :unit
-        'bounded-shadow-capture $ %{} 'CodeEntry (:doc |)
+        'bounded-shadow-capture $ %{} 'CodeEntry
           :code $ quote $ defn bounded-shadow-capture (value)
             let
                 describe $ fn (other)
@@ -191,7 +255,6 @@
                   .debug value
               assert-type (describe 1) String
               , value
-          :examples $ []
           :schema $ quote $ Fn T (-> T) (:generics T)
             :where $ T Debug
           :tests $ []
@@ -201,10 +264,9 @@
             %{} 'TestEntry (:name |shadowing-retains-captured-string-bound)
               :code $ quote $ assert= |outer (bounded-shadow-capture |outer)
               :tags $ #{} :bounded-binder :generic :lexical-binder :unit
-        'bounded-slice $ %{} 'CodeEntry (:doc |)
+        'bounded-slice $ %{} 'CodeEntry
           :code $ quote $ defn bounded-slice (value)
             value .slice 0 $ Some 1
-          :examples $ []
           :schema $ quote $ Fn C (-> C) (:generics C)
             :where $ C Sliceable
           :tests $ []
@@ -215,16 +277,14 @@
             %{} 'TestEntry (:name |method-keeps-unicode-string)
               :code $ quote $ assert= "|你" (bounded-slice "|你好")
               :tags $ #{} :bounded-binder :generic :lexical-binder :unit
-        'branch-field-box $ %{} 'CodeEntry (:doc |)
+        'branch-field-box $ %{} 'CodeEntry
           :code $ quote $ defn branch-field-box (flag seed)
             if flag (empty-field-box seed) (empty-field-box seed)
-          :examples $ []
           :schema $ quote $ Fn Bool String
             -> $ EmptyFieldBox Number String
-        'call-callback-envelope $ %{} 'CodeEntry (:doc |)
+        'call-callback-envelope $ %{} 'CodeEntry
           :code $ quote $ defn call-callback-envelope (dispatch! envelope)
             call-callback-holder dispatch! $ :holder envelope
-          :examples $ []
           :schema $ quote $ Fn
             Fn T $ -> Number
             CallbackEnvelope T
@@ -238,10 +298,9 @@
                   &+ n 1
                 CallbackEnvelope :holder $ CallbackHolder :callback $ fn (dispatch!) (dispatch! 7)
             :tags $ #{} :nominal-callback-context :unit
-        'call-callback-holder $ %{} 'CodeEntry (:doc |)
+        'call-callback-holder $ %{} 'CodeEntry
           :code $ quote $ defn call-callback-holder (dispatch! holder)
             (:callback holder) dispatch!
-          :examples $ []
           :schema $ quote $ Fn
             Fn T $ -> Number
             CallbackHolder T
@@ -255,12 +314,11 @@
                   &+ n 1
                 CallbackHolder :callback $ fn (dispatch!) (dispatch! 7)
             :tags $ #{} :nominal-callback-context :unit
-        'consume-number-callback-map $ %{} 'CodeEntry (:doc |)
+        'consume-number-callback-map $ %{} 'CodeEntry
           :code $ quote $ defn consume-number-callback-map (callbacks)
             match (get callbacks :click)
               (:none) 0
               (:some callback) (callback 7)
-          :examples $ []
           :schema $ quote $ Fn
             Map Tag $ Fn Number $ -> Number
             -> Number
@@ -268,13 +326,12 @@
             :code $ quote $ assert= 8
               consume-number-callback-map $ &{} :click $ fn (n) (&+ n 1)
             :tags $ #{} :map-callback-context :unit
-        'consume-number-field-box $ %{} 'CodeEntry (:doc |)
+        'consume-number-field-box $ %{} 'CodeEntry
           :code $ quote $ defn consume-number-field-box (box)
             assert= 0 $ .len $ :items box
             assert= |seed $ :seed box
-          :examples $ []
           :schema $ quote $ Fn (EmptyFieldBox Number String) (-> Unit)
-        'crossed-binder-first $ %{} 'CodeEntry (:doc |)
+        'crossed-binder-first $ %{} 'CodeEntry
           :code $ quote $ defn crossed-binder-first (head-value other-value)
             fn-type $ Fn D C (-> D) (:generics C D)
             let
@@ -282,7 +339,6 @@
                   fn-type $ Fn D $ -> D
                   , item
               pass-value head-value
-          :examples $ []
           :schema $ quote $ Fn C D (-> C) (:generics C D)
           :tests $ []
             %{} 'TestEntry (:name |preserves-number-before-string)
@@ -303,22 +359,19 @@
           :doc "|Top-level def holding an anonymous function with schema"
           :code $ quote $ def def-fn-square
             fn (x) (&* x x)
-          :examples $ []
           :schema $ quote $ Fn Number (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |def-fn-receives-schema-parameter-context)
             :code $ quote $ do
               assert= 25 $ def-fn-square 5
             :tags $ #{} :core :types :unit
-        'dynamic-last-compat $ %{} 'CodeEntry (:doc |)
+        'dynamic-last-compat $ %{} 'CodeEntry
           :code $ quote $ defn dynamic-last-compat (value) (.last value)
-          :examples $ []
           :schema $ quote $ Fn Dynamic
             -> $ Option Dynamic
         'empty-field-box $ %{} 'CodeEntry
           :doc "|空列表字段保留泛型工厂的元素合同；调用处由断言、实参或返回值的期望类型实例化本次调用，输入 seed 的类型和外围泛型身份仍须独立证明。"
           :code $ quote $ defn empty-field-box (seed)
             EmptyFieldBox :items ([]) :seed seed
-          :examples $ []
           :schema $ quote $ Fn S
             -> $ EmptyFieldBox T S
             :generics T S
@@ -360,9 +413,8 @@
                   factory empty-field-box
                 consume-number-field-box $ factory |seed
               :tags $ #{} :empty-field-struct :return-only-generic :unit
-        'find-last-matching-index $ %{} 'CodeEntry (:doc |)
+        'find-last-matching-index $ %{} 'CodeEntry
           :code $ quote $ defn find-last-matching-index (xs item) (.last-index-of xs item)
-          :examples $ []
           :schema $ quote $ Fn (List T) T
             -> $ Option Number
             :generics T
@@ -375,10 +427,9 @@
                 find-last-matching-index ([] |a |target |target) |target
               assert= None $ find-last-matching-index ([] |a |b) |target
             :tags $ #{} :list-reverse-index :unit
-        'find-last-positive-index $ %{} 'CodeEntry (:doc |)
+        'find-last-positive-index $ %{} 'CodeEntry
           :code $ quote $ defn find-last-positive-index (xs)
             .find-last-index xs $ fn (value) (> value 0)
-          :examples $ []
           :schema $ quote $ Fn (List Number)
             -> $ Option Number
           :tests $ []
@@ -408,9 +459,8 @@
                       &= value 3
                 assert= ([] 0 4 3) (deref seen)
               :tags $ #{} :list-reverse-index :unit
-        'first-rest-value $ %{} 'CodeEntry (:doc |)
+        'first-rest-value $ %{} 'CodeEntry
           :code $ quote $ defn first-rest-value (label values) (first values)
-          :examples $ []
           :schema $ quote $ Fn String (List String)
             -> $ Option String
           :tests $ []
@@ -449,25 +499,23 @@
                   first-rest-value |prefix $ supply
                 assert= 1 $ deref calls
               :tags $ #{} :unit
-        'frame-or-option $ %{} 'CodeEntry (:doc |)
+        'frame-or-option $ %{} 'CodeEntry
           :code $ quote $ defn frame-or-option (build fallback)
             match fallback
               (:some value) value
               (:none) (build)
-          :examples $ []
           :schema $ quote $ Fn
             Fn $ -> T
             Option T
             -> T
             :generics T
-        'guarded-identity $ %{} 'CodeEntry (:doc |)
+        'guarded-identity $ %{} 'CodeEntry
           :code $ quote $ defn guarded-identity (x)
             if (list? x)
               let
                   y x
                 , y
               , x
-          :examples $ []
           :schema $ quote $ Fn T (-> T) (:generics T) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |keeps-guarded-input-contract)
             :code $ quote $ let
@@ -478,16 +526,15 @@
               assert= ([] 1 2) items
               assert= |a text
             :tags $ #{} :generic :lexical-binder :unit
-        'infer-later-dynamic-generic $ %{} 'CodeEntry (:doc |)
+        'infer-later-dynamic-generic $ %{} 'CodeEntry
           :code $ quote $ defn infer-later-dynamic-generic (value) (same-type-second 7 value)
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> Dynamic)
           :tests $ [] $ %{} 'TestEntry (:name |dynamic-second-is-returned)
             :code $ quote $ do
               assert= |hello $ infer-later-dynamic-generic |hello
               assert= 4 $ infer-later-dynamic-generic 4
             :tags $ #{} :unit
-        'infer-match-raise $ %{} 'CodeEntry (:doc |)
+        'infer-match-raise $ %{} 'CodeEntry
           :code $ quote $ defn infer-match-raise (enabled)
             let
                 parsed $ if enabled (Result :ok 1) (Result :err |missing)
@@ -495,7 +542,6 @@
                   (:ok n) (Some n)
                   (:err error) (raise error)
               value .unwrap
-          :examples $ []
           :schema $ quote $ Fn Bool (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-live-option-and-error)
             :code $ quote $ do
@@ -503,50 +549,44 @@
               assert= true $ try (infer-match-raise false)
                 fn (error) (= error |missing)
             :tags $ #{} :unit
-        'infer-named-none-fallback $ %{} 'CodeEntry (:doc |)
+        'infer-named-none-fallback $ %{} 'CodeEntry
           :code $ quote $ defn infer-named-none-fallback () (.unwrap-or None 7)
-          :examples $ []
           :schema $ quote $ Fn (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |named-none-fallback)
             :code $ quote $ assert= 7 (infer-named-none-fallback)
             :tags $ #{} :unit
-        'infer-named-result-err-fallback $ %{} 'CodeEntry (:doc |)
+        'infer-named-result-err-fallback $ %{} 'CodeEntry
           :code $ quote $ defn infer-named-result-err-fallback ()
             result:unwrap-or (Result :err 3) 7
-          :examples $ []
           :schema $ quote $ Fn (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |named-err-fallback-number)
             :code $ quote $ assert= 7 (infer-named-result-err-fallback)
             :tags $ #{} :unit
-        'infer-named-result-ok-concrete $ %{} 'CodeEntry (:doc |)
+        'infer-named-result-ok-concrete $ %{} 'CodeEntry
           :code $ quote $ defn infer-named-result-ok-concrete ()
             result:unwrap-or (Result :ok 9) 7
-          :examples $ []
           :schema $ quote $ Fn (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |retains-named-concrete-success)
             :code $ quote $ assert= 9 (infer-named-result-ok-concrete)
             :tags $ #{} :unit
-        'infer-named-result-ok-open $ %{} 'CodeEntry (:doc |)
+        'infer-named-result-ok-open $ %{} 'CodeEntry
           :code $ quote $ defn infer-named-result-ok-open (value)
             result:unwrap-or (Result :ok value) 7
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> Dynamic)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-named-success-payload)
             :code $ quote $ do
               assert= |hello $ infer-named-result-ok-open |hello
               assert= 4 $ infer-named-result-ok-open 4
             :tags $ #{} :unit
-        'infer-none-fallback $ %{} 'CodeEntry (:doc |)
+        'infer-none-fallback $ %{} 'CodeEntry
           :code $ quote $ defn infer-none-fallback () (.unwrap-or None 7)
-          :examples $ []
           :schema $ quote $ Fn (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |none-fallback-number)
             :code $ quote $ assert= 7 (infer-none-fallback)
             :tags $ #{} :unit
-        'infer-option-none-predicate $ %{} 'CodeEntry (:doc |)
+        'infer-option-none-predicate $ %{} 'CodeEntry
           :code $ quote $ defn infer-option-none-predicate ()
             .none? $ Some 1
-          :examples $ []
           :schema $ quote $ Fn (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |predicate-contract)
             :code $ quote $ assert= false (infer-option-none-predicate)
@@ -559,7 +599,6 @@
               match value
                 (:some n) n
                 (:none) 0
-          :examples $ []
           :schema $ quote $ Fn Bool (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |option-presence-without-nil)
             :code $ quote $ do
@@ -570,20 +609,18 @@
               assert= 7 $ .unwrap-or None 7
               assert= 1 $ .unwrap-or (Some 1) 7
             :tags $ #{} :unit
-        'infer-option-some-predicate $ %{} 'CodeEntry (:doc |)
+        'infer-option-some-predicate $ %{} 'CodeEntry
           :code $ quote $ defn infer-option-some-predicate ()
             .some? $ Some 1
-          :examples $ []
           :schema $ quote $ Fn (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |predicate-contract)
             :code $ quote $ assert= true (infer-option-some-predicate)
             :tags $ #{} :unit
-        'infer-raise-left $ %{} 'CodeEntry (:doc |)
+        'infer-raise-left $ %{} 'CodeEntry
           :code $ quote $ defn infer-raise-left (enabled)
             let
                 value $ if enabled (raise |missing-left) (Some 2)
               value .unwrap
-          :examples $ []
           :schema $ quote $ Fn Bool (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |retains-option-and-raise)
             :code $ quote $ do
@@ -591,12 +628,11 @@
               assert= true $ try (infer-raise-left true)
                 fn (error) true
             :tags $ #{} :unit
-        'infer-raise-right $ %{} 'CodeEntry (:doc |)
+        'infer-raise-right $ %{} 'CodeEntry
           :code $ quote $ defn infer-raise-right (enabled)
             let
                 value $ if enabled (Some 1) (raise |missing-right)
               value .unwrap
-          :examples $ []
           :schema $ quote $ Fn Bool (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |retains-option-and-raise)
             :code $ quote $ do
@@ -604,55 +640,49 @@
               assert= true $ try (infer-raise-right false)
                 fn (error) true
             :tags $ #{} :unit
-        'infer-result-err-fallback $ %{} 'CodeEntry (:doc |)
+        'infer-result-err-fallback $ %{} 'CodeEntry
           :code $ quote $ defn infer-result-err-fallback ()
             result:unwrap-or (Result :err 3) 7
-          :examples $ []
           :schema $ quote $ Fn (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |err-fallback-number)
             :code $ quote $ assert= 7 (infer-result-err-fallback)
             :tags $ #{} :unit
-        'infer-result-err-predicate $ %{} 'CodeEntry (:doc |)
+        'infer-result-err-predicate $ %{} 'CodeEntry
           :code $ quote $ defn infer-result-err-predicate ()
             result:err? $ Result :ok 1
-          :examples $ []
           :schema $ quote $ Fn (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |predicate-contract)
             :code $ quote $ assert= false (infer-result-err-predicate)
             :tags $ #{} :unit
-        'infer-result-ok-concrete $ %{} 'CodeEntry (:doc |)
+        'infer-result-ok-concrete $ %{} 'CodeEntry
           :code $ quote $ defn infer-result-ok-concrete ()
             result:unwrap-or (Result :ok 9) 7
-          :examples $ []
           :schema $ quote $ Fn (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |retains-concrete-success)
             :code $ quote $ assert= 9 (infer-result-ok-concrete)
             :tags $ #{} :unit
-        'infer-result-ok-open $ %{} 'CodeEntry (:doc |)
+        'infer-result-ok-open $ %{} 'CodeEntry
           :code $ quote $ defn infer-result-ok-open (value)
             result:unwrap-or (Result :ok value) 7
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> Dynamic)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-success-payload)
             :code $ quote $ do
               assert= |hello $ infer-result-ok-open |hello
               assert= 4 $ infer-result-ok-open 4
             :tags $ #{} :unit
-        'infer-result-ok-predicate $ %{} 'CodeEntry (:doc |)
+        'infer-result-ok-predicate $ %{} 'CodeEntry
           :code $ quote $ defn infer-result-ok-predicate ()
             result:ok? $ Result :ok 1
-          :examples $ []
           :schema $ quote $ Fn (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |predicate-contract)
             :code $ quote $ assert= true (infer-result-ok-predicate)
             :tags $ #{} :unit
-        'inherited-rest-binders $ %{} 'CodeEntry (:doc |)
+        'inherited-rest-binders $ %{} 'CodeEntry
           :code $ quote $ defn inherited-rest-binders (head-value others)
             fn-type $ {}
               :args $ [] 'T $ :: 'List 'U
               :generics $ [] 'T 'U
             , others
-          :examples $ []
           :schema $ quote $ Fn C (List D)
             -> $ List D
             :generics D C
@@ -681,7 +711,6 @@
                     x $ &list:nth xs i
                   recur (inc i)
                     if (&= x excluded) acc $ &list:append acc x
-          :examples $ []
           :schema $ quote $ Fn (List T) T
             -> $ List T
             :generics T
@@ -701,26 +730,23 @@
             quasiquote $ fn ()
               fn-type $ Fn $ -> T
               , ~captured
-          :examples $ []
           :schema $ quote $ Macro Syntax
             -> $ Expr Dynamic
-        'lexical-field-box $ %{} 'CodeEntry (:doc |)
+        'lexical-field-box $ %{} 'CodeEntry
           :code $ quote $ defn lexical-field-box (seed)
             let
                 box $ empty-field-box seed
               , box
-          :examples $ []
           :schema $ quote $ Fn S
             -> $ EmptyFieldBox Number S
             :generics S
-        'lexical-generic-capture $ %{} 'CodeEntry (:doc |)
+        'lexical-generic-capture $ %{} 'CodeEntry
           :code $ quote $ defn lexical-generic-capture (value)
             let
                 callback $ fn ()
                   fn-type $ Fn $ -> T
                   , value
               callback
-          :examples $ []
           :schema $ quote $ Fn T (-> T) (:generics T)
           :tests $ []
             %{} 'TestEntry (:name |preserves-outer-number)
@@ -733,7 +759,7 @@
               :code $ quote $ assert= ([] |outer)
                 lexical-generic-capture $ [] |outer
               :tags $ #{} :generic :lexical-binder :unit
-        'lexical-generic-empty-collections $ %{} 'CodeEntry (:doc |)
+        'lexical-generic-empty-collections $ %{} 'CodeEntry
           :code $ quote $ defn lexical-generic-empty-collections (value)
             let
                 empty-list $ fn (item)
@@ -755,7 +781,6 @@
               assert= ({}) (empty-map value)
               assert= (#{}) (empty-set value)
               empty-list value
-          :examples $ []
           :schema $ quote $ Fn T
             -> $ List T
             :generics T
@@ -771,13 +796,12 @@
               :code $ quote $ assert= ([])
                 lexical-generic-empty-collections $ [] |outer
               :tags $ #{} :generic :lexical-binder :unit
-        'lexical-generic-grid $ %{} 'CodeEntry (:doc |)
+        'lexical-generic-grid $ %{} 'CodeEntry
           :code $ quote $ defn lexical-generic-grid (x y f)
             -> (range x)
               mapcat $ fn (xi)
                 -> (range y)
                   map $ fn (yi) (f xi yi)
-          :examples $ []
           :schema $ quote $ Fn Number Number
             Fn Number Number $ -> T
             -> $ List T
@@ -797,14 +821,13 @@
                 assert= ([]) (lexical-generic-grid 0 2 +)
                 assert= ([]) (lexical-generic-grid 2 0 +)
               :tags $ #{} :generic :lexical-binder :unit
-        'lexical-generic-identity $ %{} 'CodeEntry (:doc |)
+        'lexical-generic-identity $ %{} 'CodeEntry
           :code $ quote $ defn lexical-generic-identity (value)
             let
                 callback $ fn (other)
                   fn-type $ Fn T (-> T) (:generics T)
                   , other
               &+ (callback 1) 1
-          :examples $ []
           :schema $ quote $ Fn T (-> Number) (:generics T)
           :tests $ []
             %{} 'TestEntry (:name |independent-string-capture)
@@ -814,26 +837,24 @@
               :code $ quote $ assert= 2
                 lexical-generic-identity $ [] |outer
               :tags $ #{} :generic :lexical-binder :unit
-        'lexical-generic-identity-renamed $ %{} 'CodeEntry (:doc |)
+        'lexical-generic-identity-renamed $ %{} 'CodeEntry
           :code $ quote $ defn lexical-generic-identity-renamed (value)
             let
                 callback $ fn (other)
                   fn-type $ Fn U (-> U) (:generics U)
                   , other
               &+ (callback 1) 1
-          :examples $ []
           :schema $ quote $ Fn T (-> Number) (:generics T)
           :tests $ [] $ %{} 'TestEntry (:name |independent-renamed-binder)
             :code $ quote $ assert= 2 (lexical-generic-identity-renamed |outer)
             :tags $ #{} :generic :lexical-binder :unit
-        'lexical-generic-open-identity $ %{} 'CodeEntry (:doc |)
+        'lexical-generic-open-identity $ %{} 'CodeEntry
           :code $ quote $ defn lexical-generic-open-identity (value)
             let
                 callback $ fn (item)
                   fn-type $ Fn T (-> T) (:generics T)
                   , item
               callback value
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> Dynamic)
           :tests $ []
             %{} 'TestEntry (:name |generic-instantiation-preserves-open-number)
@@ -846,7 +867,7 @@
               :code $ quote $ assert= ([] |outer)
                 lexical-generic-open-identity $ [] |outer
               :tags $ #{} :generic :lexical-binder :unit
-        'lexical-generic-shadow-capture $ %{} 'CodeEntry (:doc |)
+        'lexical-generic-shadow-capture $ %{} 'CodeEntry
           :code $ quote $ defn lexical-generic-shadow-capture (outer)
             fn-type $ Fn T $ -> T
             let
@@ -862,7 +883,6 @@
                   , outer
               assert= 1 $ inner 1
               outer-capture
-          :examples $ []
           :schema $ quote $ Fn T (-> T) (:generics T)
           :tests $ []
             %{} 'TestEntry (:name |nearest-binder-and-restored-outer-string)
@@ -878,15 +898,13 @@
             quasiquote $ fn (other)
               fn-type $ Fn T (-> T) (:generics T)
               , other
-          :examples $ []
           :schema $ quote $ Macro
             -> $ Expr Dynamic
-        'lexical-macro-capture $ %{} 'CodeEntry (:doc |)
+        'lexical-macro-capture $ %{} 'CodeEntry
           :code $ quote $ defn lexical-macro-capture (value)
             let
                 capture $ lexical-capture-callback value
               capture
-          :examples $ []
           :schema $ quote $ Fn T (-> T) (:generics T)
           :tests $ []
             %{} 'TestEntry (:name |preserves-outer-number)
@@ -895,13 +913,12 @@
             %{} 'TestEntry (:name |preserves-outer-string)
               :code $ quote $ assert= |outer (lexical-macro-capture |outer)
               :tags $ #{} :generic :lexical-binder :unit
-        'lexical-macro-identity $ %{} 'CodeEntry (:doc |)
+        'lexical-macro-identity $ %{} 'CodeEntry
           :code $ quote $ defn lexical-macro-identity (value)
             let
                 local-id $ lexical-identity-callback
               &+ (local-id 1)
                 count $ local-id $ [] value
-          :examples $ []
           :schema $ quote $ Fn T (-> Number) (:generics T)
           :tests $ [] $ %{} 'TestEntry (:name |instantiates-generated-binder-per-call)
             :code $ quote $ assert= 2 (lexical-macro-identity |outer)
@@ -910,7 +927,6 @@
           :doc "|Native `&=` against a Number literal narrows the open value to Number."
           :code $ quote $ defn literal-equality-number (x)
             if (&= x 1) (&+ x 1) 0
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |narrows-number-native-equality)
             :code $ quote $ do
@@ -921,7 +937,6 @@
           :doc "|Equality narrows in either operand order; the String branch uses string operations."
           :code $ quote $ defn literal-equality-string (x)
             if (&= |a x) (&str:concat x |!) |none
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> String)
           :tests $ [] $ %{} 'TestEntry (:name |narrows-string-equality-either-order)
             :code $ quote $ do
@@ -932,7 +947,6 @@
           :doc "|Equality with a Tag literal narrows the open value to Tag in the true branch."
           :code $ quote $ defn literal-equality-tag (x)
             if (&= x :a) x :b
-          :examples $ []
           :schema $ quote $ Fn Dynamic (-> Tag)
           :tests $ [] $ %{} 'TestEntry (:name |narrows-tag-equality)
             :code $ quote $ do
@@ -940,9 +954,8 @@
               assert= :b $ literal-equality-tag |a
               assert= :b $ literal-equality-tag 1
             :tags $ #{} :literal-equality :unit
-        'lookup-named-entry $ %{} 'CodeEntry (:doc |)
+        'lookup-named-entry $ %{} 'CodeEntry
           :code $ quote $ defn lookup-named-entry (entries key) (get entries key)
-          :examples $ []
           :schema $ quote $ Fn NamedEntries Tag
             -> $ Option String
           :tests $ [] $ %{} 'TestEntry (:name |map-alias-keeps-optional-payload)
@@ -951,10 +964,9 @@
               assert= (Some |demo) (lookup-named-entry entries :name)
               assert= None $ lookup-named-entry entries :missing
             :tags $ #{} :unit
-        'lookup-named-labels $ %{} 'CodeEntry (:doc |)
+        'lookup-named-labels $ %{} 'CodeEntry
           :code $ quote $ defn lookup-named-labels (labels)
             [] (first labels) (last labels) (nth labels 1) (get labels 0)
-          :examples $ []
           :schema $ quote $ Fn NamedLabels
             -> $ List $ Option String
           :tests $ [] $ %{} 'TestEntry (:name |list-alias-keeps-optional-access)
@@ -965,21 +977,18 @@
               assert= ([] None None None None)
                 lookup-named-labels $ []
             :tags $ #{} :unit
-        'main! $ %{} 'CodeEntry (:doc |)
+        'main! $ %{} 'CodeEntry
           :code $ quote $ defn main! () (println "|Testing type inference...") (test-list-inference) (test-legacy-optional-inference) (test-count-inference) (test-fn-inference) (test-map-inference) (test-filter-map-kv-inference) (test-set-inference) (test-ref-inference) (test-struct-inference) (test-type-ref-combos) (test-generics-identity) (infer-raise-right true) (infer-raise-left false)
             assert= 2 $ recur-types-safe
               Person :name |Ada :age 3 :address $ Address :city |X
               , 0
-          :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-        'make-dynamic-value $ %{} 'CodeEntry (:doc |)
+        'make-dynamic-value $ %{} 'CodeEntry
           :code $ quote $ defn make-dynamic-value () 1
-          :examples $ []
           :schema $ quote $ Fn (-> Dynamic)
-        'map-through-callback $ %{} 'CodeEntry (:doc |)
+        'map-through-callback $ %{} 'CodeEntry
           :code $ quote $ defn map-through-callback (xs f)
             map xs $ fn (value) (f value)
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T $ -> U
             -> $ List U
@@ -1011,10 +1020,9 @@
                 assert= 2 $ .len result
                 assert= 2 $ .len method-result
               :tags $ #{} :contextual-map-output :unit
-        'map-through-method $ %{} 'CodeEntry (:doc |)
+        'map-through-method $ %{} 'CodeEntry
           :code $ quote $ defn map-through-method (xs f)
             .map xs $ fn (value) (f value)
-          :examples $ []
           :schema $ quote $ Fn (List T)
             Fn T $ -> MapOutput
             -> $ List MapOutput
@@ -1036,17 +1044,15 @@
                   map-through-method ([])
                     fn (_value) |unused
               :tags $ #{} :contextual-map-output :unit
-        'number-field-box $ %{} 'CodeEntry (:doc |)
+        'number-field-box $ %{} 'CodeEntry
           :code $ quote $ defn number-field-box (seed) (empty-field-box seed)
-          :examples $ []
           :schema $ quote $ Fn String
             -> $ EmptyFieldBox Number String
-        'option-recur-sum $ %{} 'CodeEntry (:doc |)
+        'option-recur-sum $ %{} 'CodeEntry
           :code $ quote $ defn option-recur-sum (n acc)
             if (&<= n 0) (acc.unwrap-or 0)
               recur (dec n)
                 Some $ &+ (acc.unwrap-or 0) n
-          :examples $ []
           :schema $ quote $ Fn Number (Option Number) (-> Number)
           :tests $ []
             %{} 'TestEntry (:name |omitted-option-preserves-recursion)
@@ -1088,11 +1094,10 @@
                   , 3 $ Some 10
                 , &unit
               :tags $ #{} :option-call-arity :unit
-        'option-recursive-count $ %{} 'CodeEntry (:doc |)
+        'option-recursive-count $ %{} 'CodeEntry
           :code $ quote $ defn option-recursive-count (n acc)
             if (&<= n 0) (acc.unwrap-or 7)
               &+ 1 $ option-recursive-count $ dec n
-          :examples $ []
           :schema $ quote $ Fn Number (Option Number) (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |omitted-option-preserves-recursion)
             :code $ quote $ do
@@ -1101,14 +1106,12 @@
               assert= 9 $ option-recursive-count 2 $ Some 99
               , &unit
             :tags $ #{} :option-call-arity :unit
-        'read-tag-number-map $ %{} 'CodeEntry (:doc |)
+        'read-tag-number-map $ %{} 'CodeEntry
           :code $ quote $ defn read-tag-number-map (m) (count m)
-          :examples $ []
           :schema $ quote $ Fn (Map Tag V) (-> Number) (:generics V)
-        'recur-types-safe $ %{} 'CodeEntry (:doc |)
+        'recur-types-safe $ %{} 'CodeEntry
           :code $ quote $ defn recur-types-safe (person index)
             if (>= index 2) index $ recur person $ inc index
-          :examples $ []
           :schema $ quote $ Fn Person Number (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |keeps-typed-recur-parameters)
             :code $ quote $ assert= 2
@@ -1116,11 +1119,10 @@
                 Person :name |Ada :age 3 :address $ Address :city |X
                 , 0
             :tags $ #{} :type-inference :unit
-        'reload! $ %{} 'CodeEntry (:doc |)
+        'reload! $ %{} 'CodeEntry
           :code $ quote $ defn reload! () &unit
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
-        'renamed-captured-option-payload $ %{} 'CodeEntry (:doc |)
+        'renamed-captured-option-payload $ %{} 'CodeEntry
           :code $ quote $ defn renamed-captured-option-payload (value)
             fn-type $ {}
               :args $ [] 'T
@@ -1130,7 +1132,6 @@
                   fn-type $ Fn T $ -> (Option T)
                   Some other
               wrap-value value
-          :examples $ []
           :schema $ quote $ Fn C
             -> $ Option C
             :generics C
@@ -1149,13 +1150,12 @@
             %{} 'TestEntry (:name |preserves-nested-absence)
               :code $ quote $ assert= (Some None) (renamed-captured-option-payload None)
               :tags $ #{} :function-contract :generic :lexical-binder :unit
-        'renamed-inherited-count $ %{} 'CodeEntry (:doc |)
+        'renamed-inherited-count $ %{} 'CodeEntry
           :code $ quote $ defn renamed-inherited-count (value)
             fn-type $ {}
               :args $ [] 'T
               :generics $ [] 'T
             .count value
-          :examples $ []
           :schema $ quote $ Fn C (-> Number) (:generics C)
             :where $ C Countable
           :tests $ []
@@ -1170,13 +1170,12 @@
               :code $ quote $ assert= 0
                 renamed-inherited-count $ []
               :tags $ #{} :function-contract :generic :lexical-binder :unit
-        'renamed-inherited-empty $ %{} 'CodeEntry (:doc |)
+        'renamed-inherited-empty $ %{} 'CodeEntry
           :code $ quote $ defn renamed-inherited-empty (value)
             fn-type $ {}
               :args $ [] 'T
               :generics $ [] 'T
             .empty value
-          :examples $ []
           :schema $ quote $ Fn C (-> C) (:generics C)
             :where $ C Emptyable
           :tests $ []
@@ -1197,13 +1196,12 @@
                 assert= value $ renamed-inherited-empty value
                 assert= value $ .empty value
               :tags $ #{} :function-contract :generic :lexical-binder :unit
-        'renamed-option-payload $ %{} 'CodeEntry (:doc |)
+        'renamed-option-payload $ %{} 'CodeEntry
           :code $ quote $ defn renamed-option-payload (value)
             fn-type $ {}
               :args $ [] 'T
               :generics $ [] 'T
             Some value
-          :examples $ []
           :schema $ quote $ Fn C
             -> $ Option C
             :generics C
@@ -1222,9 +1220,8 @@
             %{} 'TestEntry (:name |preserves-nested-absence)
               :code $ quote $ assert= (Some None) (renamed-option-payload None)
               :tags $ #{} :function-contract :generic :lexical-binder :unit
-        'run-frame $ %{} 'CodeEntry (:doc |)
+        'run-frame $ %{} 'CodeEntry
           :code $ quote $ defn run-frame (build) (build)
-          :examples $ []
           :schema $ quote $ Fn
             Fn $ -> Value
             -> Value
@@ -1294,13 +1291,12 @@
                     count x
                 assert= 1 $ use-map $ frame build
               :tags $ #{} :unit
-        'same-named-inherited-count $ %{} 'CodeEntry (:doc |)
+        'same-named-inherited-count $ %{} 'CodeEntry
           :code $ quote $ defn same-named-inherited-count (value)
             fn-type $ {}
               :args $ [] 'T
               :generics $ [] 'T
             .count value
-          :examples $ []
           :schema $ quote $ Fn T (-> Number) (:generics T)
             :where $ T Countable
           :tests $ []
@@ -1315,7 +1311,7 @@
               :code $ quote $ assert= 0
                 same-named-inherited-count $ []
               :tags $ #{} :function-contract :generic :lexical-binder :unit
-        'same-nominal-absence-fields $ %{} 'CodeEntry (:doc |)
+        'same-nominal-absence-fields $ %{} 'CodeEntry
           :code $ quote $ defn same-nominal-absence-fields (fields)
             let
                 expected-number None
@@ -1328,7 +1324,6 @@
                 = expected-number $ :number fields
                 = expected-text $ :text fields
                 = expected-result $ :result fields
-          :examples $ []
           :schema $ quote $ Fn NominalAbsenceFields (-> Bool)
           :tests $ []
             %{} 'TestEntry (:name |same-typed-nominal-fields)
@@ -1351,9 +1346,8 @@
               :code $ quote $ assert= false
                 same-nominal-absence-fields $ NominalAbsenceFields :number None :text None :result $ Result :err |error
               :tags $ #{} :unit
-        'same-type-second $ %{} 'CodeEntry (:doc |)
+        'same-type-second $ %{} 'CodeEntry
           :code $ quote $ defn same-type-second (left right) right
-          :examples $ []
           :schema $ quote $ Fn T T (-> T) (:generics T)
           :tests $ []
             %{} 'TestEntry (:name |empty-option-before-payload)
@@ -1434,9 +1428,8 @@
                 assert= false $ = (Result :ok 1) (Result :err |bad) (Result :ok 2)
                 assert= false $ = (Result :err |bad) (Result :ok 1) (Result :err |other)
               :tags $ #{} :bottom :generic :unit
-        'slice-with-contract $ %{} 'CodeEntry (:doc |)
+        'slice-with-contract $ %{} 'CodeEntry
           :code $ quote $ defn slice-with-contract (value start end) (slice value start end)
-          :examples $ []
           :schema $ quote $ Fn C Number (Option Number) (-> C) (:generics C)
             :where $ C Sliceable
           :tests $ []
@@ -1477,7 +1470,6 @@
           :doc "|Sort list of numbers using anonymous comparator with inferred parameters"
           :code $ quote $ defn sort-numbers-descending (xs)
             sort xs $ fn (a b) (&- b a)
-          :examples $ []
           :schema $ quote $ Fn (List Number)
             -> $ List Number
           :tests $ [] $ %{} 'TestEntry (:name |sort-comparator-infers-item-parameter-types)
@@ -1485,20 +1477,18 @@
               assert= ([] 3 2 1)
                 sort-numbers-descending $ [] 1 3 2
             :tags $ #{} :core :types :unit
-        'spread-first-rest $ %{} 'CodeEntry (:doc |)
+        'spread-first-rest $ %{} 'CodeEntry
           :code $ quote $ defn spread-first-rest (items) (first-rest-value |prefix items)
-          :examples $ []
           :schema $ quote $ Fn (List String)
             -> $ Option String
-        'test-count-inference $ %{} 'CodeEntry (:doc |)
+        'test-count-inference $ %{} 'CodeEntry
           :code $ quote $ defn test-count-inference ()
             assert-type
               count $ [] 1 2 3
               , Number
             assert-type (count |abc) Number
-          :examples $ []
           :schema $ quote $ Fn (-> Number)
-        'test-filter-map-kv-inference $ %{} 'CodeEntry (:doc |)
+        'test-filter-map-kv-inference $ %{} 'CodeEntry
           :code $ quote $ defn test-filter-map-kv-inference ()
             let
                 output $ filter-map-kv
@@ -1509,7 +1499,6 @@
                       MapEntryDecision :drop
               assert-type output $ Map String Number
               &inspect-type output
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tests $ [] $ %{} 'TestEntry (:name |pipeline-filter-map-kv-into-map-and-foldl)
             :code $ quote $ do
@@ -1529,7 +1518,7 @@
                 assert-type joined String
                 assert= 2 $ count mapped
             :tags $ #{} :types :unit
-        'test-fn-inference $ %{} 'CodeEntry (:doc |)
+        'test-fn-inference $ %{} 'CodeEntry
           :code $ quote $ defn test-fn-inference ()
             let
                 f $ fn (x)
@@ -1537,7 +1526,6 @@
                   + x 1
               assert-type (f 1) Number
               &inspect-type f
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tests $ []
             %{} 'TestEntry (:name |type-predicates-evaluate-once-in-order)
@@ -1679,7 +1667,7 @@
                     , &unit
                 run!
               :tags $ #{} :callback-arity :unit
-        'test-generics-identity $ %{} 'CodeEntry (:doc |)
+        'test-generics-identity $ %{} 'CodeEntry
           :code $ quote $ defn test-generics-identity ()
             let
                 n $ identity 42
@@ -1696,7 +1684,6 @@
                 (:ok _) (raise |Expected-parse-error)
                 (:err error)
                   assert= true $ starts-with? error |b
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'test-legacy-optional-inference $ %{} 'CodeEntry
           :doc "|Pins assert-type and inferred types for Option and absence-returning core lookups."
@@ -1834,9 +1821,8 @@
               &inspect-type string-hit
               &inspect-type map-hit
               &inspect-type map-miss
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
-        'test-list-inference $ %{} 'CodeEntry (:doc |)
+        'test-list-inference $ %{} 'CodeEntry
           :code $ quote $ defn test-list-inference ()
             let
                 nested $ [] ([] 1 2) ([] 3)
@@ -1855,7 +1841,6 @@
                   rest-xs $ rest xs
                 assert-type rest-xs $ List Number
                 &inspect-type rest-xs
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tests $ []
             %{} 'TestEntry (:name |method-infers-list-accumulator-context)
@@ -1979,7 +1964,7 @@
                   assert= (#{} 0 2 4) via-include
                   assert= (Some 3) via-option
               :tags $ #{} :types :unit
-        'test-map-inference $ %{} 'CodeEntry (:doc |)
+        'test-map-inference $ %{} 'CodeEntry
           :code $ quote $ defn test-map-inference ()
             let
                 m $ {}
@@ -1994,7 +1979,6 @@
                 &inspect-type m4
                 assert-type m5 $ Map String Number
                 &inspect-type m5
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tests $ [] $ %{} 'TestEntry
             :name |pipeline-map-filter-map-foldl-preserves-closed-types
@@ -2013,7 +1997,7 @@
                 assert-type total Number
                 assert= 50 total
             :tags $ #{} :types :unit
-        'test-ref-inference $ %{} 'CodeEntry (:doc |)
+        'test-ref-inference $ %{} 'CodeEntry
           :code $ quote $ defn test-ref-inference ()
             let
                 r $ ref 1
@@ -2023,9 +2007,8 @@
                 assert-type x Number
                 &inspect-type r
                 &inspect-type x
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
-        'test-set-inference $ %{} 'CodeEntry (:doc |)
+        'test-set-inference $ %{} 'CodeEntry
           :code $ quote $ defn test-set-inference ()
             let
                 s $ #{}
@@ -2034,9 +2017,8 @@
                   xs $ &set:to-list s
                 &inspect-type s
                 &inspect-type xs
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
-        'test-struct-inference $ %{} 'CodeEntry (:doc |)
+        'test-struct-inference $ %{} 'CodeEntry
           :code $ quote $ defn test-struct-inference ()
             let
                 addr $ Address :city |sh
@@ -2054,9 +2036,8 @@
                 assert-type city-v String
                 &inspect-type top-name-v
                 &inspect-type city-v
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
-        'test-type-ref-combos $ %{} 'CodeEntry (:doc |)
+        'test-type-ref-combos $ %{} 'CodeEntry
           :code $ quote $ defn test-type-ref-combos ()
             let
                 addr $ Address :city |sh
@@ -2073,7 +2054,6 @@
                 assert-type outcome Outcome
                 &inspect-type wrapped
                 &inspect-type outcome
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'unit-value-as-annotation $ %{} 'CodeEntry
           :doc "||Calcit::Unit used as a type annotation resolves to Unit, not an opaque Custom value (#1553, #1554)."
@@ -2082,25 +2062,22 @@
                 u &unit
               assert-type u &unit
               , u
-          :examples $ []
           :schema $ quote $ Fn (-> Unit)
           :tests $ [] $ %{} 'TestEntry (:name |unit-value-annotation-proves-unit)
             :code $ quote $ assert= &unit (unit-value-as-annotation)
             :tags $ #{} :unit
-        'wrap-via-frame $ %{} 'CodeEntry (:doc |)
+        'wrap-via-frame $ %{} 'CodeEntry
           :code $ quote $ defn wrap-via-frame (value)
             run-frame $ fn () $ {} (:a value)
-          :examples $ []
           :schema $ quote $ Fn T
             -> $ Map Tag T
             :generics T
-        'write-nominal-absence-fields $ %{} 'CodeEntry (:doc |)
+        'write-nominal-absence-fields $ %{} 'CodeEntry
           :code $ quote $ defn write-nominal-absence-fields (fields number text result)
             -> fields
               .assoc :number $ Some number
               .assoc :text $ Some text
               .assoc :result result
-          :examples $ []
           :schema $ quote $ Fn NominalAbsenceFields Number String (Result Number String) (-> NominalAbsenceFields)
           :tests $ []
             %{} 'TestEntry (:name |option-and-result-fields)
@@ -2131,50 +2108,45 @@
                   {} $ :number value
                   , changed-map
               :tags $ #{} :unit
-      :ns $ %{} 'NsEntry (:doc |)
-        :code $ quote $ ns test-types-inference.main
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns test-types-inference.main
     'test-types-inference.shadow $ %{} 'FileEntry
       :defs $ {}
-        'Option $ %{} 'CodeEntry (:doc |)
+        'Option $ %{} 'CodeEntry
           :code $ quote $ defenum Option (:generics T) (:none) (:some T)
-          :examples $ []
           :schema $ quote EnumDef
           :tests $ [] $ %{} 'TestEntry (:name |same-name-is-not-core-option)
             :code $ quote $ assert= true
               test-types-inference.shadow/foreign-option-is-none $ test-types-inference.shadow/Option :none
             :tags $ #{} :unit
-        'Result $ %{} 'CodeEntry (:doc |)
+        'Result $ %{} 'CodeEntry
           :code $ quote $ defenum Result (:ok Number) (:err String)
-          :examples $ []
           :schema $ quote EnumDef
           :tests $ [] $ %{} 'TestEntry (:name |same-name-is-not-core-result)
             :code $ quote $ assert= true
               test-types-inference.shadow/foreign-result-is-ok $ test-types-inference.shadow/Result :ok 1
             :tags $ #{} :unit
-        'ShadowFields $ %{} 'CodeEntry (:doc |)
+        'ShadowFields $ %{} 'CodeEntry
           :code $ quote $ defstruct ShadowFields
             :option $ test-types-inference.shadow/Option Number
             :other-option $ test-types-inference.shadow/Option Number
             :result test-types-inference.shadow/Result
             :other-result test-types-inference.shadow/Result
-          :examples $ []
           :schema $ quote StructDef
-        'foreign-option-is-none $ %{} 'CodeEntry (:doc |)
+        'foreign-option-is-none $ %{} 'CodeEntry
           :code $ quote $ defn foreign-option-is-none (value)
             assert-type value $ Option Number
             match value
               (:none) true
               (:some _) false
-          :examples $ []
           :schema $ quote $ Fn (Option Number) (-> Bool)
-        'foreign-result-is-ok $ %{} 'CodeEntry (:doc |)
+        'foreign-result-is-ok $ %{} 'CodeEntry
           :code $ quote $ defn foreign-result-is-ok (value) (assert-type value 'Result)
             match value
               (:ok _) true
               (:err _) false
-          :examples $ []
           :schema $ quote $ Fn Result (-> Bool)
-        'same-shadow-fields $ %{} 'CodeEntry (:doc |)
+        'same-shadow-fields $ %{} 'CodeEntry
           :code $ quote $ defn same-shadow-fields (fields)
             let
                 expected-option $ :other-option fields
@@ -2184,7 +2156,6 @@
               and
                 = expected-option $ :option fields
                 = expected-result $ :result fields
-          :examples $ []
           :schema $ quote $ Fn ShadowFields (-> Bool)
           :tests $ []
             %{} 'TestEntry (:name |same-shadow-nominal-fields)
@@ -2195,5 +2166,5 @@
               :code $ quote $ assert= false
                 test-types-inference.shadow/same-shadow-fields $ test-types-inference.shadow/ShadowFields :option (test-types-inference.shadow/Option :some 8) :other-option (test-types-inference.shadow/Option :some 7) :result (test-types-inference.shadow/Result :ok 1) :other-result $ test-types-inference.shadow/Result :ok 1
               :tags $ #{} :unit
-      :ns $ %{} 'NsEntry (:doc |)
-        :code $ quote $ ns test-types-inference.shadow
+      :ns $ %{} 'NsEntry $ :code
+        quote $ ns test-types-inference.shadow
