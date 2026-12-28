@@ -648,7 +648,7 @@ fn let_try_and_let_some_reject_mismatched_err_types_and_wrong_shapes() {
       "malformed-binding-pair",
       concat!("quote $ defn main! ()\n", "  let?\n", "      bad\n", "    Result :ok 1",),
       "quote $ Fn (-> (Result Number String))",
-      "expects 2-element binding pair",
+      "let? expects binding (name expr) or (:let name expr)",
     ),
     (
       "non-symbol-binding-name",

@@ -96,7 +96,10 @@ pub(crate) fn check_proc_arg_types(
         ),
         "E_FN_ARG_TYPE_MISMATCH",
         file_ns,
-        args.get(1).and_then(Calcit::get_location).or(call_location),
+        args
+          .get(1)
+          .and_then(|rhs| super::super::preferred_argument_diagnostic_location(rhs, file_ns, call_location))
+          .or_else(|| args.get(1).and_then(Calcit::get_location)),
         check_warnings,
       );
     }
@@ -140,7 +143,7 @@ pub(crate) fn check_proc_arg_types(
         ),
         "E_TUPLE_INDEX",
         file_ns,
-        index.get_location().or_else(|| call_location.clone()),
+        super::super::preferred_argument_diagnostic_location(index, file_ns, call_location),
         check_warnings,
       );
     }
@@ -223,7 +226,7 @@ pub(crate) fn check_proc_arg_types(
     && let Some(enum_type) = resolve_type_value(enum_arg, scope_types)
     && let Some(actual_type) = resolve_type_value(val_arg, scope_types)
   {
-    let val_loc = val_arg.get_location().or_else(|| call_location.clone());
+    let val_loc = || super::super::preferred_argument_diagnostic_location(val_arg, file_ns, call_location.clone());
     let lit_idx = super::super::type_inference::non_negative_int_literal(idx_arg);
     if lit_idx == Some(0) {
       let expanded = CalcitTypeAnnotation::expand_schema_alias(&enum_type);
@@ -238,7 +241,7 @@ pub(crate) fn check_proc_arg_types(
           ),
           "E_FN_ARG_TYPE_MISMATCH",
           file_ns,
-          val_loc,
+          val_loc(),
           check_warnings,
         );
       }
@@ -253,7 +256,7 @@ pub(crate) fn check_proc_arg_types(
           ),
           "E_FN_ARG_TYPE_MISMATCH",
           file_ns,
-          idx_arg.get_location().or_else(|| call_location.clone()),
+          super::super::preferred_argument_diagnostic_location(idx_arg, file_ns, call_location.clone()),
           check_warnings,
         );
       } else {
@@ -277,7 +280,7 @@ pub(crate) fn check_proc_arg_types(
             ),
             "E_FN_ARG_TYPE_MISMATCH",
             file_ns,
-            val_loc,
+            val_loc(),
             check_warnings,
           );
         }
@@ -367,7 +370,7 @@ pub(crate) fn check_proc_arg_types(
       message,
       "E_FN_ARG_TYPE_MISMATCH",
       file_ns,
-      arg.get_location().or_else(|| call_location.clone()),
+      super::super::preferred_argument_diagnostic_location(arg, file_ns, call_location.clone()),
       expected_str,
       actual_str,
       effect_mismatch.map(|mismatch| mismatch.hint),
@@ -550,7 +553,7 @@ pub(crate) fn check_core_fn_arg_types(
       && !actual_type.as_ref().is_compatible_with(expected_type.as_ref())
     {
       let actual_str = diagnostic_type_string(actual_type.as_ref());
-      let warning_location = arg.get_location().or_else(|| call_location.clone());
+      let warning_location = super::super::preferred_argument_diagnostic_location(arg, file_ns, call_location.clone());
       gen_check_warning_code_at(
         append_option_migration_hint(
           format!(

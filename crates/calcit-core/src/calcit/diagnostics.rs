@@ -172,6 +172,10 @@ impl LocatedWarning {
     &self.location
   }
 
+  pub fn set_location(&mut self, location: NodeLocation) {
+    self.location = location;
+  }
+
   pub fn hint(&self) -> Option<&str> {
     self.hint.as_deref()
   }

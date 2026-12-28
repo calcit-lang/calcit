@@ -91,7 +91,7 @@ pub(in super::super) fn reject_strict_unsupported_fold_collection_receiver(
       format!("call to `{head}` {reason}"),
       "E_FN_ARG_TYPE_MISMATCH",
       call_stack,
-      arg.get_location().or(call_location),
+      super::super::preferred_argument_diagnostic_location(arg, file_ns, call_location),
     ));
   }
   Ok(())
@@ -156,7 +156,8 @@ pub(in super::super) fn check_collection_update_call(
       args.iter().map(|arg| format!("{arg}")).collect::<Vec<_>>().join(" ")
     )
   };
-  let receiver_location = || receiver.get_location().or_else(|| call_info.call_location.clone());
+  let receiver_location =
+    || super::super::preferred_argument_diagnostic_location(receiver, call_info.file_ns, call_info.call_location.clone());
   let emit_receiver_error = |expected_desc: &str| {
     let actual_str = diagnostic_type_string(receiver_type.as_ref());
     gen_check_warning_code_at(
@@ -239,7 +240,7 @@ pub(in super::super) fn check_collection_update_call(
         ),
         "E_FN_ARG_TYPE_MISMATCH",
         call_info.file_ns,
-        key_arg.get_location().or_else(|| call_info.call_location.clone()),
+        super::super::preferred_argument_diagnostic_location(key_arg, call_info.file_ns, call_info.call_location.clone()),
         check_warnings,
       );
       return true;

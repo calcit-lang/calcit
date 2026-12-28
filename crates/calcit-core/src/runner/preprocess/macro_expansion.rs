@@ -277,26 +277,32 @@ pub(super) fn process_macro_source(
     }
     let _post_preprocess_timer =
       runner::macro_metrics::PhaseTimer::start(&macro_name, runner::macro_metrics::MacroMetricPhase::PostPreprocess);
-    let processed = phase
-      .process(
-        &lowered,
-        PreprocessContext {
-          scope_defs: ctx.scope_defs,
-          scope_types: ctx.scope_types,
-          file_ns: ctx.file_ns,
-          check_warnings: ctx.check_warnings,
-          call_stack: &next_stack,
-          call_location: ctx.call_location.clone(),
-        },
-      )
-      .map_err(|mut error| {
-        if error.location.is_none()
-          && let Some(site) = ctx.call_location.clone().or_else(|| derive_list_call_expr_location(source))
-        {
-          error.location = Some(Arc::new(site));
+    let warnings_start = ctx.check_warnings.borrow().len();
+    let processed_result = phase.process(
+      &lowered,
+      PreprocessContext {
+        scope_defs: ctx.scope_defs,
+        scope_types: ctx.scope_types,
+        file_ns: ctx.file_ns,
+        check_warnings: ctx.check_warnings,
+        call_stack: &next_stack,
+        call_location: ctx.call_location.clone(),
+      },
+    );
+    if matches!(phase, MacroSourcePhase::Check) && ctx.check_warnings.borrow().len() > warnings_start {
+      for warning in ctx.check_warnings.borrow_mut().iter_mut().skip(warnings_start) {
+        recover_core_macro_synthetic_warning_location(warning, macro_call_site.as_ref());
+      }
+    }
+    let processed = match processed_result {
+      Ok(processed) => processed,
+      Err(mut error) => {
+        if error_owned_by_macro_expansion(&error, info) {
+          attach_macro_provenance_to_error(&mut error, &macro_name, macro_call_site.as_ref(), false);
         }
-        error
-      })?;
+        return Err(error);
+      }
+    };
     if matches!(phase, MacroSourcePhase::Check) {
       validate_macro_expansion_result(
         info.name.as_ref(),
@@ -305,7 +311,7 @@ pub(super) fn process_macro_source(
         ctx.scope_types,
         macro_type_bindings,
         &next_stack,
-        ctx.call_location,
+        macro_call_site.or(ctx.call_location),
       )?;
     }
     return Ok(processed);
@@ -440,15 +446,23 @@ pub(super) fn process_macro_source(
       call_location: ctx.call_location.clone(),
     },
   );
-  if matches!(phase, MacroSourcePhase::Check) && is_user_macro {
+  if matches!(phase, MacroSourcePhase::Check) && ctx.check_warnings.borrow().len() > warnings_start {
     for warning in ctx.check_warnings.borrow_mut().iter_mut().skip(warnings_start) {
-      attach_macro_provenance_to_warning(warning, &macro_name, macro_call_site.as_ref());
+      if is_user_macro {
+        if warning_owned_by_macro_expansion(warning, info, &expansion.code, macro_call_site.as_ref()) {
+          attach_macro_provenance_to_warning(warning, &macro_name, macro_call_site.as_ref());
+        }
+      } else {
+        recover_core_macro_synthetic_warning_location(warning, macro_call_site.as_ref());
+      }
     }
   }
   let processed = match processed_result {
     Ok(processed) => processed,
     Err(mut error) => {
-      attach_macro_provenance_to_error(&mut error, &macro_name, macro_call_site.as_ref(), is_user_macro);
+      if error_owned_by_macro_expansion(&error, info) {
+        attach_macro_provenance_to_error(&mut error, &macro_name, macro_call_site.as_ref(), is_user_macro);
+      }
       return Err(error);
     }
   };
@@ -490,10 +504,161 @@ pub(super) fn format_macro_provenance_note(macro_name: &str, call_site: Option<&
   }
 }
 
+fn format_macro_provenance_note_with_template(
+  macro_name: &str,
+  call_site: Option<&NodeLocation>,
+  replaced_template: Option<&NodeLocation>,
+) -> String {
+  match (call_site, replaced_template) {
+    (Some(location), Some(template)) => {
+      format!(" (expanded from macro `{macro_name}` at {location}, template {template})")
+    }
+    _ => format_macro_provenance_note(macro_name, call_site),
+  }
+}
+
+fn is_valid_macro_call_site(site: &NodeLocation) -> bool {
+  if site.ns.is_empty() || is_placeholder_def_name(site.def.as_ref()) || site.coord.is_empty() {
+    return false;
+  }
+  builtins::meta::CURRENT_COMPILING_DEF.with(|cell| {
+    let borrowed = cell.borrow();
+    let Some(full) = borrowed.as_deref() else {
+      return true;
+    };
+    let Some((ns, def)) = full.split_once('/') else {
+      return true;
+    };
+    if is_placeholder_def_name(def) {
+      return true;
+    }
+    site.ns.as_ref() == ns && site.def.as_ref() == def
+  })
+}
+
+fn is_active_compiling_caller_location(location: &NodeLocation) -> bool {
+  if location.ns.is_empty() || is_placeholder_def_name(location.def.as_ref()) || location.coord.is_empty() {
+    return false;
+  }
+  builtins::meta::CURRENT_COMPILING_DEF.with(|cell| {
+    let borrowed = cell.borrow();
+    let Some(full) = borrowed.as_deref() else {
+      return false;
+    };
+    let Some((ns, def)) = full.split_once('/') else {
+      return false;
+    };
+    !is_placeholder_def_name(def) && location.ns.as_ref() == ns && location.def.as_ref() == def
+  })
+}
+
+fn should_promote_to_macro_call_site(current: Option<&NodeLocation>, site: &NodeLocation) -> bool {
+  if !is_valid_macro_call_site(site) {
+    return false;
+  }
+  let Some(loc) = current else {
+    return true;
+  };
+  if loc.ns.is_empty() || is_placeholder_def_name(loc.def.as_ref()) || loc.coord.is_empty() {
+    return true;
+  }
+  if loc.ns == site.ns && loc.def == site.def {
+    return false;
+  }
+  if is_active_compiling_caller_location(loc) && !is_active_compiling_caller_location(site) {
+    return false;
+  }
+  true
+}
+
+fn non_synthetic_template_location(loc: &NodeLocation) -> Option<NodeLocation> {
+  (!loc.ns.is_empty() && !is_placeholder_def_name(loc.def.as_ref()) && !loc.coord.is_empty()).then(|| loc.clone())
+}
+
+fn calcit_contains_def_location(value: &Calcit, target_ns: &str, target_def: &str) -> bool {
+  match value {
+    Calcit::List(items) => items.iter().any(|item| calcit_contains_def_location(item, target_ns, target_def)),
+    Calcit::Recur(items) => items.iter().any(|item| calcit_contains_def_location(item, target_ns, target_def)),
+    _ => value
+      .get_location()
+      .is_some_and(|loc| loc.ns.as_ref() == target_ns && loc.def.as_ref() == target_def),
+  }
+}
+
+fn warning_owned_by_macro_expansion(
+  warning: &LocatedWarning,
+  info: &CalcitMacro,
+  expanded_code: &Calcit,
+  call_site: Option<&NodeLocation>,
+) -> bool {
+  let loc = warning.location();
+  if loc.ns.is_empty() || is_placeholder_def_name(loc.def.as_ref()) || loc.coord.is_empty() {
+    return true;
+  }
+  if loc.ns == info.def_ns && loc.def == info.name {
+    return true;
+  }
+  if call_site.is_some_and(|site| loc.ns == site.ns && loc.def == site.def) || is_active_compiling_caller_location(loc) {
+    return true;
+  }
+  calcit_contains_def_location(expanded_code, &loc.ns, &loc.def)
+}
+
+fn error_owned_by_macro_expansion(error: &CalcitErr, info: &CalcitMacro) -> bool {
+  let Some(loc) = error.location.as_deref() else {
+    return true;
+  };
+  if loc.ns.is_empty() || is_placeholder_def_name(loc.def.as_ref()) || loc.coord.is_empty() {
+    return true;
+  }
+  if loc.ns == info.def_ns && loc.def == info.name {
+    return true;
+  }
+  if !is_active_compiling_caller_location(loc)
+    && error
+      .stack
+      .as_list()
+      .iter()
+      .any(|frame| frame.kind == StackKind::Fn && frame.ns == loc.ns && frame.def == loc.def)
+  {
+    return false;
+  }
+  true
+}
+
+fn recover_core_macro_synthetic_warning_location(warning: &mut LocatedWarning, call_site: Option<&NodeLocation>) {
+  let Some(site) = call_site.filter(|site| is_valid_macro_call_site(site)) else {
+    return;
+  };
+  let loc = warning.location();
+  if loc.ns.is_empty()
+    || is_placeholder_def_name(loc.def.as_ref())
+    || (loc.coord.is_empty() && loc.ns == site.ns && loc.def == site.def)
+  {
+    warning.set_location(site.clone());
+  }
+}
+
+pub(super) fn recover_macro_warning_location(warning: &mut LocatedWarning, call_site: Option<&NodeLocation>) -> Option<NodeLocation> {
+  let site = call_site?;
+  if should_promote_to_macro_call_site(Some(warning.location()), site) {
+    let replaced = non_synthetic_template_location(warning.location());
+    warning.set_location(site.clone());
+    replaced
+  } else {
+    None
+  }
+}
+
 pub(super) fn attach_macro_provenance_to_warning(warning: &mut LocatedWarning, macro_name: &str, call_site: Option<&NodeLocation>) {
+  let replaced_template = recover_macro_warning_location(warning, call_site);
   let marker = format!("expanded from macro `{macro_name}`");
   if !warning.message().contains(&marker) {
-    warning.append_message(&format_macro_provenance_note(macro_name, call_site));
+    warning.append_message(&format_macro_provenance_note_with_template(
+      macro_name,
+      call_site,
+      replaced_template.as_ref(),
+    ));
   }
 }
 
@@ -503,15 +668,21 @@ pub(super) fn attach_macro_provenance_to_error(
   call_site: Option<&NodeLocation>,
   is_user_macro: bool,
 ) {
-  if error.location.is_none()
-    && let Some(location) = call_site
+  let mut replaced_template = None;
+  if let Some(site) = call_site
+    && should_promote_to_macro_call_site(error.location.as_deref(), site)
   {
-    error.location = Some(Arc::new(location.clone()));
+    replaced_template = error.location.as_deref().and_then(non_synthetic_template_location);
+    error.location = Some(Arc::new(site.clone()));
   }
   if is_user_macro {
     let marker = format!("expanded from macro `{macro_name}`");
     if !error.msg.contains(&marker) {
-      error.msg.push_str(&format_macro_provenance_note(macro_name, call_site));
+      error.msg.push_str(&format_macro_provenance_note_with_template(
+        macro_name,
+        call_site,
+        replaced_template.as_ref(),
+      ));
     }
   }
 }

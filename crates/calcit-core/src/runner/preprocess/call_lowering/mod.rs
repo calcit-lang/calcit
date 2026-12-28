@@ -366,8 +366,8 @@ fn prepare_nominal_decl_args(head_form: &Calcit, args: CalcitList, ctx: &mut Pre
   }
 }
 
-fn is_placeholder_def_name(name: &str) -> bool {
-  name.is_empty() || name == "??" || name == "fn" || name == GENERATED_DEF || name.ends_with('%')
+fn is_unresolved_call_def_name(name: &str) -> bool {
+  name.is_empty() || name == "??" || name == "fn"
 }
 
 fn derive_call_def_name(
@@ -378,28 +378,28 @@ fn derive_call_def_name(
   call_stack: &CallStackList,
 ) -> Arc<str> {
   let mut def_name = grab_def_name(head);
-  if is_placeholder_def_name(def_name.as_ref())
+  if is_unresolved_call_def_name(def_name.as_ref())
     && direct_method_call
     && let Some(location) = call_location
     && !is_placeholder_def_name(location.def.as_ref())
   {
     def_name = location.def.clone();
-  } else if is_placeholder_def_name(def_name.as_ref())
+  } else if is_unresolved_call_def_name(def_name.as_ref())
     && let Some(receiver) = args.first()
   {
     def_name = grab_def_name(receiver);
   }
-  if is_placeholder_def_name(def_name.as_ref())
+  if is_unresolved_call_def_name(def_name.as_ref())
     && let Some(location) = call_location
     && !is_placeholder_def_name(location.def.as_ref())
   {
     def_name = location.def.clone();
   }
-  if is_placeholder_def_name(def_name.as_ref())
+  if is_unresolved_call_def_name(def_name.as_ref())
     && let Some(frame) = call_stack
       .as_list()
       .iter()
-      .find(|frame| !is_placeholder_def_name(frame.def.as_ref()))
+      .find(|frame| !matches!(frame.kind, StackKind::Macro) && !is_placeholder_def_name(frame.def.as_ref()))
   {
     def_name = frame.def.clone();
   }

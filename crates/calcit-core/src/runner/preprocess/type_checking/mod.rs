@@ -327,7 +327,7 @@ impl<'a> CheckContext<'a> {
     let warning_location = self
       .args
       .get(arg_idx - 1)
-      .and_then(Calcit::get_location)
+      .and_then(|arg| super::preferred_argument_diagnostic_location(arg, self.file_ns, self.call_location.clone()))
       .or_else(|| self.call_location.clone());
     let mut message = append_js_ffi_type_hint(
       append_option_migration_hint(
