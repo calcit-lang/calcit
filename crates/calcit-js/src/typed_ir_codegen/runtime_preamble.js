@@ -358,6 +358,8 @@ function $callMethod(receiver, method, ...args) {
       case "fold":
       case "foldl":
       case "reduce": return $listFoldl(receiver, args[0], args[1]);
+      case "try-map": return $listTryMap(receiver, args[0]);
+      case "try-fold": return $listTryFold(receiver, args[0], args[1]);
       case "each": return $each(receiver, args[0]);
       case "find": return $listFind(receiver, args[0]);
       case "find-index": return $listFindIndex(receiver, args[0]);
@@ -3216,6 +3218,26 @@ function $listFindMap(xs, f) {
     if (res && res.tag === "some") return res;
   }
   return $none;
+}
+
+function $listTryMap(xs, f) {
+  const out = [];
+  for (const item of xs) {
+    const res = f(item);
+    if (res && res.tag === "err") return res;
+    out.push(res.fields[0]);
+  }
+  return $ok(out);
+}
+
+function $listTryFold(xs, init, f) {
+  let acc = init;
+  for (const item of xs) {
+    const res = f(acc, item);
+    if (res && res.tag === "err") return res;
+    acc = res.fields[0];
+  }
+  return $ok(acc);
 }
 
 function $listPartition(xs, pred) {

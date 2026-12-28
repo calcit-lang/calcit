@@ -224,6 +224,8 @@ pub(super) fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::
     "each" => ("$each", EXACT_2),
     "find" => ("$listFind", EXACT_2),
     "find-map" => ("$listFindMap", EXACT_2),
+    "try-map" => ("$listTryMap", EXACT_2),
+    "try-fold" => ("$listTryFold", EXACT_3),
     "find-index" => ("$listFindIndex", EXACT_2),
     "partition" => ("$listPartition", EXACT_2),
     "index-of" => ("$listIndexOf", EXACT_2),

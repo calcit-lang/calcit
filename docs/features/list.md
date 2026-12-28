@@ -43,7 +43,7 @@ leads_to:
 - **受检读取**：`xs .get 0`、`xs .first`、`xs .last`（均返回 `Option<T>`）、`xs .len`
 - **判定**：`xs .contains-index? i`（检查下标越界）、`xs .includes? val`（检查成员存在）
 - **更新拼接**：`xs .append v`、`prepend xs v`、`assoc xs i v`、`dissoc xs i`、`xs .concat ys`
-- **转换聚合**：`.map`、`.filter`、`.find-map`、`.partition`、`.chunks`、`.windows`、`.split-at`、`.zip`、`.unzip`、`.enumerate`、`.frequencies`、`.distinct`、`.dedup`、`.min-by`、`.max-by`、`.take-while`、`.drop-while`、`.fold`、`fold-while`、`zip-with`、`group-by`、`&list:sort-by`
+- **转换聚合**：`.map`、`.filter`、`.find-map`、`.try-map`、`.partition`、`.chunks`、`.windows`、`.split-at`、`.zip`、`.unzip`、`.enumerate`、`.frequencies`、`.distinct`、`.dedup`、`.min-by`、`.max-by`、`.take-while`、`.drop-while`、`.fold`、`.try-fold`、`fold-while`、`zip-with`、`group-by`、`&list:sort-by`
 
 ## 1. 构造、受检读取与成员判定
 
