@@ -1172,7 +1172,7 @@
           :tags $ #{} :internal
         '&core-list-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-list-methods
-            &impl::new :&core-list-methods (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :drop drop) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten) (:: :chunks chunks) (:: :zip zip) (:: :enumerate enumerate) (:: :find-map find-map) (:: :partition partition) (:: :frequencies frequencies) (:: :distinct distinct) (:: :take-while take-while) (:: :drop-while drop-while) (:: :unzip unzip) (:: :min-by list:min-by) (:: :max-by list:max-by) (:: :split-at list:split-at) (:: :windows list:windows) (:: :dedup list:dedup)
+            &impl::new :&core-list-methods (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :drop drop) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten) (:: :chunks chunks) (:: :zip zip) (:: :enumerate enumerate) (:: :find-map find-map) (:: :partition partition) (:: :frequencies frequencies) (:: :distinct distinct) (:: :take-while take-while) (:: :drop-while drop-while) (:: :unzip unzip) (:: :min-by list:min-by) (:: :max-by list:max-by) (:: :split-at list:split-at) (:: :windows list:windows) (:: :dedup list:dedup) (:: :try-map try-map) (:: :try-fold try-fold)
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-map-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for map")
@@ -18616,6 +18616,80 @@
                   Result :err "|decode-map-as failed at $[1]: expected number, got string"
                   try-decode-map-as ([] 1 |wrong) (List Number)
               :tags $ #{} :core :unit
+        'try-fold $ %{} 'CodeEntry
+          :doc "|按顺序从左到右折叠 List<T>，每步向 reducer 传入当前累积值与元素并期望返回 Result<U, E>；全部成功时返回 Result :ok 最终累积值（空列表返回 Result :ok initial），遇到第一个 :err 时立即短路停止并返回该 Result :err。"
+          :code $ quote $ defn try-fold (xs0 initial reducer)
+            loop
+                acc initial
+                xs xs0
+              fn-type $ Fn U (List T)
+                -> $ Result U E
+              if (&list:empty? xs) (Result :ok acc)
+                match
+                  reducer acc $ &list:nth xs 0
+                  (:ok next)
+                    recur next $ &list:rest xs
+                  (:err err) (Result :err err)
+          :examples $ [] $ quote
+            try-fold ([] 1 2 3) 0 $ fn (acc x)
+              if (> x 0)
+                Result :ok $ + acc x
+                Result :err |non-positive
+          :schema $ quote $ Fn (List T) U
+            Fn U T
+              -> $ Result U E
+              :features :pass
+            -> $ Result U E
+            :generics T U E
+          :tests $ []
+            %{} 'TestEntry (:name |folds-ok-and-short-circuits-on-err)
+              :code $ quote $ let
+                  ok-res $ try-fold ([] 1 2 3 4) 0 $ fn (acc x)
+                    if (> x 0)
+                      Result :ok $ + acc x
+                      Result :err |non-positive
+                  err-res $ try-fold ([] 1 2 3 4) 0 $ fn (acc x)
+                    cond
+                        < x 3
+                        Result :ok $ + acc x
+                      (= x 3)
+                        Result :err $ str |at: acc
+                      true $ raise |try-fold-must-short-circuit
+                  empty-res $ try-fold
+                    assert-type ([]) (List Number)
+                    , 42 $ fn (acc _x) (raise |empty-try-fold)
+                      if true (Result :ok acc) (Result :err |never)
+                  str-res $ try-fold ([] 1 2 3) |init $ fn (acc x)
+                    if (> x 0)
+                      Result :ok $ str acc |- x
+                      Result :err x
+                assert-type ok-res $ Result Number String
+                assert-type err-res $ Result Number String
+                assert-type empty-res $ Result Number String
+                assert-type str-res $ Result String Number
+                assert= (Result :ok 10) ok-res
+                assert= (Result :err |at:3) err-res
+                assert= (Result :ok 42) empty-res
+                assert= (Result :ok |init-1-2-3) str-res
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-list-method-syntax)
+              :code $ quote $ let
+                  ok-res $ .try-fold ([] 1 2 3) 10 $ fn (acc x)
+                    if (> x 0)
+                      Result :ok $ + acc x
+                      Result :err |neg
+                  err-res $ .try-fold ([] 1 -2 3) 10 $ fn (acc x)
+                    cond
+                        = x 3
+                        raise |method-try-fold-must-short-circuit
+                      (> x 0)
+                        Result :ok $ + acc x
+                      true $ Result :err x
+                assert-type ok-res $ Result Number String
+                assert-type err-res $ Result Number Number
+                assert= (Result :ok 16) ok-res
+                assert= (Result :err -2) err-res
+              :tags $ #{} :core :unit
         'try-js $ %{} 'CodeEntry
           :doc "|Capture JavaScript host exceptions (synchronous throws, host property getter throws, and async `calcit.js/js-await` Promise rejections) inside a `:js-ffi` adapter and return `Result<T, String>`. Syntax: (try-js body). Unavailable on Native, WASM/WASI, and `--static-core`."
           :code $ quote &runtime-implementation
@@ -18626,6 +18700,84 @@
             :generics T
             :features :js-ffi
           :tags $ #{} :builtin :control :interop :js-ffi :syntax
+        'try-map $ %{} 'CodeEntry
+          :doc "|按顺序对 List<T> 的每个元素调用返回 Result<U, E> 的函数 f；全部成功时返回 Result :ok (List<U>)，遇到第一个 :err 时立即短路停止并返回该 Result :err。"
+          :code $ quote $ defn try-map (xs0 f)
+            loop
+                acc $ []
+                xs xs0
+              fn-type $ Fn (List U) (List T)
+                -> $ Result (List U) E
+              if (&list:empty? xs) (Result :ok acc)
+                match
+                  f $ &list:nth xs 0
+                  (:ok value)
+                    recur (append acc value) (&list:rest xs)
+                  (:err err) (Result :err err)
+          :examples $ [] $ quote
+            try-map ([] 1 2 3)
+              fn (x)
+                if (> x 0)
+                  Result :ok $ * x 10
+                  Result :err |non-positive
+          :schema $ quote $ Fn (List T)
+            Fn T
+              -> $ Result U E
+              :features :pass
+            -> $ Result (List U) E
+            :generics T U E
+          :tests $ []
+            %{} 'TestEntry (:name |maps-ok-and-short-circuits-on-err)
+              :code $ quote $ let
+                  ok-res $ try-map ([] 1 2 3)
+                    fn (x)
+                      if (> x 0)
+                        Result :ok $ * x 10
+                        Result :err |non-positive
+                  err-res $ try-map ([] 1 2 3 4)
+                    fn (x)
+                      cond
+                          < x 3
+                          Result :ok $ * x 10
+                        (= x 3) (Result :err |stop-at-3)
+                        true $ raise |try-map-must-short-circuit
+                  empty-res $ try-map
+                    assert-type ([]) (List Number)
+                    fn (_x) (raise |empty-try-map)
+                      if true (Result :ok 0) (Result :err |never)
+                assert-type ok-res $ Result (List Number) String
+                assert-type err-res $ Result (List Number) String
+                assert-type empty-res $ Result (List Number) String
+                assert=
+                  Result :ok $ [] 10 20 30
+                  , ok-res
+                assert= (Result :err |stop-at-3) err-res
+                assert=
+                  Result :ok $ []
+                  , empty-res
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-list-method-syntax)
+              :code $ quote $ let
+                  ok-res $ .try-map ([] 1 2 3)
+                    fn (x)
+                      if (> x 0)
+                        Result :ok $ str |# x
+                        Result :err x
+                  err-res $ .try-map ([] 1 -2 3)
+                    fn (x)
+                      cond
+                          = x 3
+                          raise |method-try-map-must-short-circuit
+                        (> x 0)
+                          Result :ok $ str |# x
+                        true $ Result :err x
+                assert-type ok-res $ Result (List String) Number
+                assert-type err-res $ Result (List String) Number
+                assert=
+                  Result :ok $ [] |#1 |#2 |#3
+                  , ok-res
+                assert= (Result :err -2) err-res
+              :tags $ #{} :core :unit
         'try-parse-cirru $ %{} 'CodeEntry
           :doc "|Parse Cirru as Result<CirruQuote,String>; errors are returned instead of raised. Prefer the .parse-cirru String method in user code."
           :code $ quote $ defn try-parse-cirru (source) (&try-parse-cirru Result source)
