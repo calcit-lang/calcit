@@ -7,7 +7,7 @@ use super::state::{
   relocate_saved_state, validate_cursor,
 };
 use super::storage::{load_cursor_document, save_cursor_document};
-use crate::cli_handlers::common::format_path;
+use crate::cli_handlers::common::{format_path, format_scoped_path};
 use crate::cli_handlers::edit::navigate_to_path;
 
 #[derive(Clone, Copy)]
@@ -27,6 +27,7 @@ where
 
 fn commit_cursor_move(snapshot_file: &str, old_state: CursorState, mut state: CursorState) -> Result<(), String> {
   let old_path = old_state.path.clone();
+  let old_test = old_state.test.clone();
   refresh_cursor_state(&mut state, snapshot_file)?;
   let mut document = load_cursor_document(snapshot_file)?;
   push_bounded(&mut document.history, old_state, CURSOR_HISTORY_LIMIT);
@@ -35,8 +36,8 @@ fn commit_cursor_move(snapshot_file: &str, old_state: CursorState, mut state: Cu
   println!(
     "{} Cursor moved: {} → {}",
     "✓".green(),
-    format_path(&old_path),
-    format_path(&state.path)
+    format_scoped_path(old_test.as_deref(), &old_path),
+    format_scoped_path(state.test.as_deref(), &state.path)
   );
   emit_focus_after_cursor_action(snapshot_file, &state, "cursor moved")
 }
@@ -47,7 +48,7 @@ pub(super) fn move_cursor_to_child(snapshot_file: &str, index: Option<usize>, la
   }
   let mut state = validate_cursor(snapshot_file, true)?;
   let old_state = state.clone();
-  let (node, _) = read_cursor_target(snapshot_file, &state.target, &state.path)?;
+  let (node, _) = read_cursor_target(snapshot_file, &state.target, state.test.as_deref(), &state.path)?;
   let Cirru::List(children) = node else {
     return Err("Selected leaf has no children.".to_string());
   };
@@ -78,7 +79,7 @@ pub(super) fn move_cursor_across_siblings(snapshot_file: &str, count: usize, for
     ));
   };
   let parent_path = &state.path[..state.path.len() - 1];
-  let (parent, _) = read_cursor_target(snapshot_file, &state.target, parent_path)?;
+  let (parent, _) = read_cursor_target(snapshot_file, &state.target, state.test.as_deref(), parent_path)?;
   let Cirru::List(siblings) = parent else {
     return Err("Cursor parent is not a list and has no sibling sequence.".to_string());
   };
@@ -144,13 +145,13 @@ pub(super) fn move_cursor_depth_first(snapshot_file: &str, count: usize, forward
   }
   let mut state = validate_cursor(snapshot_file, true)?;
   let old_state = state.clone();
-  let (definition, _) = read_cursor_definition(snapshot_file, &state.target)?;
+  let (definition, _) = read_cursor_definition(snapshot_file, &state.target, state.test.as_deref())?;
   for completed in 0..count {
     let Some(next) = depth_first_step(&definition, &state.path, forward)? else {
       return Err(format!(
         "Cannot move {} {count} structural node(s) from {}; reached the definition {} after {completed} step(s).",
         if forward { "forward" } else { "backward" },
-        format_path(&old_state.path),
+        format_scoped_path(old_state.test.as_deref(), &old_state.path),
         if forward { "end" } else { "start" }
       ));
     };
@@ -191,7 +192,7 @@ pub(super) fn restore_cursor(snapshot_file: &str, source: RestoreSource, count: 
     "✓".green(),
     if count == 1 { String::new() } else { format!(" {count} steps") },
     restored.target,
-    format_path(&restored.path)
+    format_scoped_path(restored.test.as_deref(), &restored.path)
   );
   emit_focus_after_cursor_action(snapshot_file, &restored, "cursor restored")
 }

@@ -465,6 +465,7 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
     QuerySubcommand::Search(opts) => {
       let common_opts = SearchCommonOpts {
         filter: opts.effective_filter()?,
+        test: opts.test.as_deref(),
         loose: !opts.exact,
         regex: opts.regex,
         max_depth: opts.max_depth,
@@ -482,6 +483,7 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
     QuerySubcommand::SearchExpr(opts) => {
       let common_opts = SearchCommonOpts {
         filter: opts.effective_filter()?,
+        test: opts.test.as_deref(),
         loose: !opts.exact,
         regex: false,
         max_depth: opts.max_depth,

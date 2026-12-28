@@ -70,6 +70,47 @@ impl ApplyVerificationReport {
   }
 }
 
+pub(crate) fn format_human_verification_lines(verification: &ApplyVerificationReport) -> String {
+  use colored::Colorize as _;
+  use std::fmt::Write as _;
+
+  let mut out = String::new();
+  let _ = writeln!(
+    &mut out,
+    "- verification ({}): **{}** ({} error(s), {} warning(s))",
+    verification.mode,
+    verification.status.to_uppercase(),
+    verification.error_count,
+    verification.warning_count
+  );
+  if let Some(tests) = &verification.tests {
+    let _ = writeln!(
+      &mut out,
+      "- tests: `{}` selected, `{}` executed, `{}` passed, `{}` failed",
+      tests.selected, tests.executed, tests.passed, tests.failed
+    );
+  }
+  for diag in &verification.diagnostics {
+    let loc = diag
+      .test
+      .as_deref()
+      .or(diag.location.as_deref())
+      .map(|s| format!(" ({s})"))
+      .unwrap_or_default();
+    let _ = writeln!(&mut out, "  {} [{}]{loc}: {}", "✗".red(), diag.code, diag.message);
+  }
+  out
+}
+
+pub(crate) fn format_verification_rollback_error(snapshot_file: &str, verification: &ApplyVerificationReport) -> String {
+  format!(
+    "[E_APPLY_VERIFY_FAILED] Verification failed ({} error(s), {} warning(s)); changes were rolled back and '{snapshot_file}' was not modified.\n{}",
+    verification.error_count,
+    verification.warning_count,
+    format_human_verification_lines(verification).trim_end()
+  )
+}
+
 #[derive(Debug, Clone)]
 struct RunnableTest {
   namespace: String,

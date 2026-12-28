@@ -4,9 +4,9 @@ use std::fmt::Write as _;
 
 use super::chunk_display::{ChunkDisplayOptions, ChunkedDisplay, fragment_nesting_level, maybe_chunk_node};
 use super::common::{
-  ERR_CODE_INPUT_REQUIRED, cirru_to_json_value, decode_mutation_syntax_input, emit_cli_output, format_path,
+  ERR_CODE_INPUT_REQUIRED, cirru_to_json_value, decode_mutation_syntax_input, emit_cli_output, format_path, format_scoped_path,
   guard_snapshot_mutation_toolchain, markdown_cirru_section, markdown_fenced_block, parse_input_to_cirru, parse_path,
-  print_cli_warning_block, read_code_input, resolve_definition_lookup, shell_quote,
+  print_cli_warning_block, read_code_input, resolve_definition_lookup, resolve_scoped_test_and_path, shell_quote,
 };
 use super::cursor::{
   maintain_cursor_after_tree_mutation, resolve_active_cursor_reference, resolve_cursor_path_argument, resolve_cursor_target_argument,
@@ -22,8 +22,9 @@ use crate::cli_args::{
 
 // Import shared functions from edit module
 use super::edit::{
-  apply_operation_at_path, check_ns_editable, load_snapshot, navigate_to_path, parse_target, process_node_with_references,
-  save_snapshot,
+  ApplyVerificationReport, ApplyVerifyOptions, apply_operation_at_path, check_ns_editable, format_human_verification_lines,
+  format_verification_rollback_error, load_snapshot, navigate_to_path, parse_target, process_node_with_references, save_snapshot,
+  verify_staged_snapshot,
 };
 use super::query::resolve_path_expression;
 use super::tree_mutation::{TreeCursorMutation, TreeOperation};
@@ -80,14 +81,15 @@ fn set_target_tree(
   }
 }
 
-/// Validate the changed root without blocking repairs to unrelated old source.
+/// Validate the changed root (and optionally run in-memory incremental verification) before persisting.
 fn save_definition_tree(
   snapshot: &calcit_core::snapshot::Snapshot,
   snapshot_file: &str,
   namespace: &str,
   definition: &str,
   test_name: Option<&str>,
-) -> Result<(), String> {
+  verify: bool,
+) -> Result<Option<ApplyVerificationReport>, String> {
   let entry = snapshot
     .files
     .get(namespace)
@@ -96,19 +98,27 @@ fn save_definition_tree(
   if test_name.is_none() {
     calcit_core::snapshot::validate_definition_root(&entry.code, &format!("{namespace}/{definition}"))?;
   }
-  save_snapshot(snapshot, snapshot_file)
+  let verification = if verify {
+    let touched = vec![format!("def:{namespace}/{definition}")];
+    let options = ApplyVerifyOptions {
+      verify: true,
+      verify_tests: test_name.is_some(),
+    };
+    let report = verify_staged_snapshot(snapshot, snapshot_file, &touched, options)?;
+    if !report.passed() {
+      return Err(format_verification_rollback_error(snapshot_file, &report));
+    }
+    Some(report)
+  } else {
+    None
+  };
+  save_snapshot(snapshot, snapshot_file)?;
+  Ok(verification)
 }
 
-fn tree_command_has_test(cmd: &TreeCommand) -> bool {
-  match &cmd.subcommand {
-    TreeSubcommand::Show(opts) => opts.test.is_some(),
-    TreeSubcommand::Replace(opts) => opts.test.is_some(),
-    TreeSubcommand::ReplaceLeaf(opts) => opts.test.is_some(),
-    TreeSubcommand::Delete(opts) => opts.test.is_some(),
-    TreeSubcommand::Insert(opts) => opts.test.is_some(),
-    TreeSubcommand::SearchReplace(opts) => opts.test.is_some(),
-    TreeSubcommand::Rewrite(opts) => opts.test.is_some(),
-    _ => false,
+fn print_verification_if_present(verification: &Option<ApplyVerificationReport>) {
+  if let Some(report) = verification {
+    println!("{}", format_human_verification_lines(report).trim_end());
   }
 }
 
@@ -138,11 +148,7 @@ pub fn handle_tree_command(cmd: &TreeCommand, snapshot_file: &str) -> Result<(),
   }
   let mut resolved = cmd.clone();
   resolve_tree_cursor_references(&mut resolved, snapshot_file)?;
-  let cursor_mutation = if tree_command_has_test(&resolved) {
-    None
-  } else {
-    prepare_cursor_mutation(&resolved, snapshot_file)?
-  };
+  let cursor_mutation = prepare_cursor_mutation(&resolved, snapshot_file)?;
 
   let result = match &resolved.subcommand {
     TreeSubcommand::Show(opts) => handle_show(opts, snapshot_file),
@@ -165,8 +171,8 @@ pub fn handle_tree_command(cmd: &TreeCommand, snapshot_file: &str) -> Result<(),
     }
     return Err(error);
   }
-  if let Some((target, mutation)) = cursor_mutation {
-    maintain_cursor_after_tree_mutation(snapshot_file, &target, &mutation)?;
+  if let Some((target, effective_test, mutation)) = cursor_mutation {
+    maintain_cursor_after_tree_mutation(snapshot_file, &target, effective_test.as_deref(), &mutation)?;
   }
   Ok(())
 }
@@ -247,42 +253,41 @@ fn resolve_tree_cursor_references(cmd: &mut TreeCommand, snapshot_file: &str) ->
   Ok(())
 }
 
-fn prepare_cursor_mutation(cmd: &TreeCommand, snapshot_file: &str) -> Result<Option<(String, TreeCursorMutation)>, String> {
+fn prepare_cursor_mutation(
+  cmd: &TreeCommand,
+  snapshot_file: &str,
+) -> Result<Option<(String, Option<String>, TreeCursorMutation)>, String> {
   let prepared = match &cmd.subcommand {
     TreeSubcommand::Show(_) => return Ok(None),
-    TreeSubcommand::Replace(opts) => (
-      opts.target.clone(),
-      TreeCursorMutation::Replace {
-        path: parse_path(&opts.path)?,
-      },
-    ),
-    TreeSubcommand::ReplaceLeaf(opts) => (opts.target.clone(), TreeCursorMutation::NoPathShift),
-    TreeSubcommand::Delete(opts) => (
-      opts.target.clone(),
-      TreeCursorMutation::Delete {
-        path: parse_path(&opts.path)?,
-      },
-    ),
+    TreeSubcommand::Replace(opts) => {
+      let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
+      (opts.target.clone(), effective_test, TreeCursorMutation::Replace { path })
+    }
+    TreeSubcommand::ReplaceLeaf(opts) => (opts.target.clone(), opts.test.clone(), TreeCursorMutation::NoPathShift),
+    TreeSubcommand::Delete(opts) => {
+      let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
+      (opts.target.clone(), effective_test, TreeCursorMutation::Delete { path })
+    }
     TreeSubcommand::Insert(opts) => {
-      let path = parse_path(&opts.path)?;
+      let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
       let mutation = match insert_operation(&opts.at)? {
         TreeOperation::InsertBefore => TreeCursorMutation::InsertBefore { path },
         TreeOperation::InsertAfter => TreeCursorMutation::InsertAfter { path },
         TreeOperation::InsertChild => TreeCursorMutation::InsertChild { path },
         _ => TreeCursorMutation::NoPathShift,
       };
-      (opts.target.clone(), mutation)
+      (opts.target.clone(), effective_test, mutation)
     }
     TreeSubcommand::Swap(opts) => {
-      let path = parse_path(&opts.path)?;
+      let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
       let mutation = match swap_operation(&opts.with)? {
         TreeOperation::SwapNextSibling => TreeCursorMutation::SwapNext { path },
         _ => TreeCursorMutation::SwapPrev { path },
       };
-      (opts.target.clone(), mutation)
+      (opts.target.clone(), effective_test, mutation)
     }
     TreeSubcommand::Unwrap(opts) => {
-      let path = parse_path(&opts.path)?;
+      let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
       let (namespace, definition) = parse_target(&opts.target)?;
       let snapshot = load_snapshot(snapshot_file)?;
       let entry = snapshot
@@ -290,31 +295,30 @@ fn prepare_cursor_mutation(cmd: &TreeCommand, snapshot_file: &str) -> Result<Opt
         .get(namespace)
         .and_then(|file| file.defs.get(definition))
         .ok_or_else(|| format!("Definition '{}' not found", opts.target))?;
-      let child_count = match navigate_to_path(&entry.code, &path)? {
+      let target_root = resolve_target_tree(entry, effective_test.as_deref(), &opts.target)?;
+      let child_count = match navigate_to_path(target_root, &path)? {
         Cirru::List(children) => children.len(),
         Cirru::Leaf(_) => 0,
       };
-      (opts.target.clone(), TreeCursorMutation::Unwrap { path, child_count })
+      (
+        opts.target.clone(),
+        effective_test,
+        TreeCursorMutation::Unwrap { path, child_count },
+      )
     }
-    TreeSubcommand::Raise(opts) => (
-      opts.target.clone(),
-      TreeCursorMutation::Raise {
-        path: parse_path(&opts.path)?,
-      },
-    ),
-    TreeSubcommand::Wrap(opts) => (
-      opts.target.clone(),
-      TreeCursorMutation::Wrap {
-        path: parse_path(&opts.path)?,
-      },
-    ),
-    TreeSubcommand::SearchReplace(opts) => (opts.target.clone(), TreeCursorMutation::NoPathShift),
-    TreeSubcommand::Rewrite(opts) => (
-      opts.target.clone(),
-      TreeCursorMutation::Replace {
-        path: parse_path(&opts.path)?,
-      },
-    ),
+    TreeSubcommand::Raise(opts) => {
+      let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
+      (opts.target.clone(), effective_test, TreeCursorMutation::Raise { path })
+    }
+    TreeSubcommand::Wrap(opts) => {
+      let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
+      (opts.target.clone(), effective_test, TreeCursorMutation::Wrap { path })
+    }
+    TreeSubcommand::SearchReplace(opts) => (opts.target.clone(), opts.test.clone(), TreeCursorMutation::NoPathShift),
+    TreeSubcommand::Rewrite(opts) => {
+      let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
+      (opts.target.clone(), effective_test, TreeCursorMutation::Replace { path })
+    }
   };
   Ok(Some(prepared))
 }
@@ -517,16 +521,17 @@ fn annotate_paths(node: &mut Cirru, current_path: &[usize], annotate_root: bool)
 fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String> {
   let output_format = StructuredOutputFormat::parse(&opts.format, "tree show")?;
   let (namespace, definition) = parse_target(&opts.target)?;
-  let path = match &opts.path {
-    Some(p) => parse_path(p)?,
+  let (effective_test, path) = match &opts.path {
+    Some(p) => resolve_scoped_test_and_path(opts.test.as_deref(), p)?,
     None => {
       eprintln!(
         "{}",
         "[Warn] No --path specified; showing from root. Use --path '0' to start from a child node.".yellow()
       );
-      vec![]
+      (opts.test.clone(), vec![])
     }
   };
+  let formatted_path = format_scoped_path(effective_test.as_deref(), &path);
 
   let snapshot = if opts.expanded {
     super::query::load_snapshot_for_static_analysis(snapshot_file, None)?
@@ -552,7 +557,7 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
     .get(resolved_definition.as_str())
     .expect("resolved definition exists");
 
-  let target_root = resolve_target_tree(code_entry, opts.test.as_deref(), &resolved_target)?;
+  let target_root = resolve_target_tree(code_entry, effective_test.as_deref(), &resolved_target)?;
 
   // Try to navigate to path, provide enhanced error message on failure
   let mut node = match navigate_to_path(target_root, &path) {
@@ -584,7 +589,7 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
       let valid_node = navigate_to_path(target_root, valid_path).unwrap();
 
       // Format the valid path display
-      let valid_path_display = format_path(valid_path);
+      let valid_path_display = format_scoped_path(effective_test.as_deref(), valid_path);
 
       let node_preview = format_preview(&valid_node, 6);
       let node_kind = match &valid_node {
@@ -603,11 +608,7 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
       match &valid_node {
         Cirru::Leaf(_) => {
           eprintln!("\nThis is a leaf node and cannot be navigated further.\n");
-          eprintln!(
-            "- View it with: `calcit tree show '{}' --path '{}'`",
-            resolved_target,
-            format_path(valid_path)
-          );
+          eprintln!("- View it with: `calcit tree show '{resolved_target}' --path '{valid_path_display}'`");
         }
         Cirru::List(items) => {
           eprintln!(
@@ -615,11 +616,7 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
             items.len(),
             items.len().saturating_sub(1)
           );
-          eprintln!(
-            "- View it with: `calcit tree show '{}' --path '{}'`",
-            resolved_target,
-            format_path(valid_path)
-          );
+          eprintln!("- View it with: `calcit tree show '{resolved_target}' --path '{valid_path_display}'`");
 
           // Show first few children as hints
           if !items.is_empty() {
@@ -627,11 +624,9 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
             eprintln!("## First children\n");
             for (i, item) in items.iter().enumerate().take(3) {
               let child_preview = format_child_preview(item);
-              let child_path = if valid_path.is_empty() {
-                i.to_string()
-              } else {
-                format!("{}.{}", format_path(valid_path), i)
-              };
+              let mut child_coords = valid_path.to_vec();
+              child_coords.push(i);
+              let child_path = format_scoped_path(effective_test.as_deref(), &child_coords);
               eprintln!("- [{i}] `{child_preview}` → `--path '{child_path}'`");
             }
             if items.len() > 3 {
@@ -665,11 +660,11 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
     let tree = cirru_to_json_value(&node);
     if let Some(expansion) = expansion {
       let expanded_tree = cirru_to_json_value(&expansion.expanded);
-      return output_format.print_value(&serde_json::json!({
+      let mut obj = serde_json::json!({
         "schema_version": 1,
         "command": "tree.show",
         "target": resolved_target,
-        "path": format_path(&path),
+        "path": formatted_path,
         "type": if matches!(node, Cirru::Leaf(_)) { "leaf" } else { "list" },
         "tree": tree,
         "source": tree,
@@ -678,22 +673,30 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
         "changed": expansion.changed,
         "expansion_steps": expansion.expansion_steps,
         "macros_applied": expansion.macros_applied,
-      }));
+      });
+      if let Some(test_name) = &effective_test {
+        obj["test"] = serde_json::Value::String(test_name.clone());
+      }
+      return output_format.print_value(&obj);
     }
-    return output_format.print_value(&serde_json::json!({
+    let mut obj = serde_json::json!({
       "schema_version": 1,
       "command": "tree.show",
       "target": resolved_target,
-      "path": format_path(&path),
+      "path": formatted_path,
       "type": if matches!(node, Cirru::Leaf(_)) { "leaf" } else { "list" },
       "tree": tree,
-    }));
+    });
+    if let Some(test_name) = &effective_test {
+      obj["test"] = serde_json::Value::String(test_name.clone());
+    }
+    return output_format.print_value(&obj);
   }
 
   if let Some(expansion) = expansion {
     let mut out = String::new();
     let _ = writeln!(&mut out, "# Tree node `{resolved_target}` (expanded)\n");
-    let _ = writeln!(&mut out, "- Path: `{}`", format_path(&path));
+    let _ = writeln!(&mut out, "- Path: `{formatted_path}`");
     let _ = writeln!(
       &mut out,
       "- Type: `{}`",
@@ -748,7 +751,7 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
 
       let mut out = String::new();
       let _ = writeln!(&mut out, "# Tree node `{resolved_target}`\n");
-      let _ = writeln!(&mut out, "- Path: `{}`", format_path(&path));
+      let _ = writeln!(&mut out, "- Path: `{formatted_path}`");
       let _ = writeln!(&mut out, "- Type: `list`");
       let _ = writeln!(&mut out, "- Items: {}\n", items.len());
       let shown_fragments = if let Some(display) = chunked_display {
@@ -798,7 +801,7 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
   if matches!(node_type, "leaf") {
     let mut out = String::new();
     let _ = writeln!(&mut out, "# Tree node `{resolved_target}`\n");
-    let _ = writeln!(&mut out, "- Path: `{}`", format_path(&path));
+    let _ = writeln!(&mut out, "- Path: `{formatted_path}`");
     let _ = writeln!(&mut out, "- Type: `leaf`\n");
     if let Cirru::Leaf(s) = &node {
       let _ = writeln!(&mut out, "## Value\n");
@@ -822,7 +825,7 @@ fn handle_show(opts: &TreeShowCommand, snapshot_file: &str) -> Result<(), String
 
 fn handle_replace(opts: &TreeReplaceCommand, snapshot_file: &str) -> Result<(), String> {
   let (namespace, definition) = parse_target(&opts.target)?;
-  let path = parse_path(&opts.path)?;
+  let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
 
   let code_input = read_code_input(&opts.file, &opts.code)?;
 
@@ -843,12 +846,25 @@ fn handle_replace(opts: &TreeReplaceCommand, snapshot_file: &str) -> Result<(), 
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
-  let target_root = resolve_target_tree(code_entry, opts.test.as_deref(), &opts.target)?;
+  let target_root = resolve_target_tree(code_entry, effective_test.as_deref(), &opts.target)?;
   // Save original for comparison
   let old_node = navigate_to_path(target_root, &path)?;
   verify_expected_node(&old_node, opts.expect.as_deref(), &path)?;
+
+  let new_code = apply_operation_at_path(target_root, &path, TreeOperation::Replace, Some(&new_node))?;
+  set_target_tree(code_entry, effective_test.as_deref(), &opts.target, new_code.clone())?;
+
+  let verification = save_definition_tree(
+    &snapshot,
+    snapshot_file,
+    namespace,
+    definition,
+    effective_test.as_deref(),
+    opts.verify,
+  )?;
+
   // Tips: root-edit guidance
-  if opts.test.is_none()
+  if effective_test.is_none()
     && let Some(t) = tip_root_edit(path.is_empty())
   {
     let mut tips = Tips::new();
@@ -856,18 +872,15 @@ fn handle_replace(opts: &TreeReplaceCommand, snapshot_file: &str) -> Result<(), 
     tips.print();
   }
 
-  let new_code = apply_operation_at_path(target_root, &path, TreeOperation::Replace, Some(&new_node))?;
-  set_target_tree(code_entry, opts.test.as_deref(), &opts.target, new_code.clone())?;
-
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref())?;
-
   let replaced_node = navigate_to_path(&new_code, &path)?;
 
   println!("# Tree mutation\n");
   println!("- operation: `replace`");
   println!("- target: `{}`", opts.target);
-  println!("- path: `{}`", format_path(&path));
-  println!("- changed: `true`\n");
+  println!("- path: `{}`", format_scoped_path(effective_test.as_deref(), &path));
+  println!("- changed: `true`");
+  print_verification_if_present(&verification);
+  println!();
   print_preview_block("Before", &old_node, opts.depth, "yellow");
   println!();
   print_preview_block("After", &replaced_node, opts.depth, "green");
@@ -892,7 +905,7 @@ fn handle_rewrite(opts: &TreeStructuralCommand, snapshot_file: &str) -> Result<(
   }
 
   let (namespace, definition) = parse_target(&opts.target)?;
-  let path = parse_path(&opts.path)?;
+  let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
 
   let code_input = read_code_input(&opts.file, &opts.code)?;
 
@@ -913,7 +926,7 @@ fn handle_rewrite(opts: &TreeStructuralCommand, snapshot_file: &str) -> Result<(
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
-  let target_root = resolve_target_tree(code_entry, opts.test.as_deref(), &opts.target)?;
+  let target_root = resolve_target_tree(code_entry, effective_test.as_deref(), &opts.target)?;
   let original_node = navigate_to_path(target_root, &path)?;
   let references = parse_with_references(&opts.with, &original_node)?;
   let processed_node = process_node_with_references(&new_node, &references)?;
@@ -921,21 +934,29 @@ fn handle_rewrite(opts: &TreeStructuralCommand, snapshot_file: &str) -> Result<(
   // Save original for comparison
   let old_node = navigate_to_path(target_root, &path)?;
 
+  let new_code = apply_operation_at_path(target_root, &path, TreeOperation::Replace, Some(&processed_node))?;
+  set_target_tree(code_entry, effective_test.as_deref(), &opts.target, new_code)?;
+
+  let verification = save_definition_tree(
+    &snapshot,
+    snapshot_file,
+    namespace,
+    definition,
+    effective_test.as_deref(),
+    opts.verify,
+  )?;
+
   // Show diff preview
   println!("{}", show_diff_preview(&old_node, &processed_node, "rewrite", &path));
+  print_verification_if_present(&verification);
   // Tips: root-edit guidance
-  if opts.test.is_none()
+  if effective_test.is_none()
     && let Some(t) = tip_root_edit(path.is_empty())
   {
     let mut tips = Tips::new();
     tips.add_with_priority(TipPriority::High, t);
     tips.print();
   }
-
-  let new_code = apply_operation_at_path(target_root, &path, TreeOperation::Replace, Some(&processed_node))?;
-  set_target_tree(code_entry, opts.test.as_deref(), &opts.target, new_code)?;
-
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref())?;
 
   println!("\n## Result\n\n- status: `applied`");
   Ok(())
@@ -971,32 +992,12 @@ fn handle_replace_leaf(opts: &TreeReplaceLeafCommand, snapshot_file: &str) -> Re
     return Ok(());
   }
 
-  println!("# Tree mutation\n");
-  println!("- operation: `replace-leaf`");
-  println!("- target: `{}`", opts.target);
-  if let Some(test_name) = &opts.test {
-    println!("- test: `{test_name}`");
-  }
-  println!("- matches: `{}`", matches.len());
-  println!("- changed: `true`\n");
-  println!("## Matched paths\n");
-
-  // Show preview of matches
-  for (i, (path, old_value)) in matches.iter().enumerate().take(20) {
-    println!("{}. `{}`: `{old_value}`", i + 1, format_path(path));
-  }
-
-  if matches.len() > 20 {
-    println!("\n_... and {} more._", matches.len() - 20);
-  }
-  println!();
-
   // Replace all matches (from end to beginning to maintain path validity)
   let mut new_code = target_root.clone();
   let mut replaced_count = 0;
 
   // Sort paths in reverse order to replace from deepest/rightmost first
-  let mut sorted_matches = matches;
+  let mut sorted_matches = matches.clone();
   sorted_matches.sort_by(|a, b| b.0.cmp(&a.0));
 
   for (path, _) in sorted_matches {
@@ -1013,8 +1014,29 @@ fn handle_replace_leaf(opts: &TreeReplaceLeafCommand, snapshot_file: &str) -> Re
 
   // Update the target tree
   set_target_tree(code_entry, opts.test.as_deref(), &opts.target, new_code)?;
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref())?;
+  let verification = save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref(), opts.verify)?;
 
+  println!("# Tree mutation\n");
+  println!("- operation: `replace-leaf`");
+  println!("- target: `{}`", opts.target);
+  if let Some(test_name) = &opts.test {
+    println!("- test: `{test_name}`");
+  }
+  println!("- matches: `{}`", matches.len());
+  println!("- changed: `true`");
+  print_verification_if_present(&verification);
+  println!();
+  println!("## Matched paths\n");
+
+  // Show preview of matches
+  for (i, (path, old_value)) in matches.iter().enumerate().take(20) {
+    println!("{}. `{}`: `{old_value}`", i + 1, format_scoped_path(opts.test.as_deref(), path));
+  }
+
+  if matches.len() > 20 {
+    println!("\n_... and {} more._", matches.len() - 20);
+  }
+  println!();
   println!("- replaced: `{replaced_count}`\n");
   print_preview_block("Replacement", &replacement_node, 0, "green");
   Ok(())
@@ -1079,11 +1101,12 @@ fn handle_search_replace(opts: &TreeSearchReplaceCommand, snapshot_file: &str) -
       let (path, old_value) = &matches[pick_index];
       let full_path = compose_path(path);
       let old_node = Cirru::Leaf(old_value.to_string().into());
-      println!("{}", show_diff_preview(&old_node, &replacement_node, "search-replace", &full_path));
 
       let new_code = apply_operation_at_path(target_root, &full_path, TreeOperation::Replace, Some(&replacement_node))?;
       set_target_tree(code_entry, opts.test.as_deref(), &opts.target, new_code)?;
-      save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref())?;
+      let verification = save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref(), opts.verify)?;
+      println!("{}", show_diff_preview(&old_node, &replacement_node, "search-replace", &full_path));
+      print_verification_if_present(&verification);
       println!("{} Replaced occurrence [{}]", "✓".green(), pick_index);
       return Ok(());
     }
@@ -1108,7 +1131,7 @@ fn handle_search_replace(opts: &TreeSearchReplaceCommand, snapshot_file: &str) -
 
     for (i, (path, value)) in matches.iter().enumerate().take(20) {
       let full_path = compose_path(path);
-      let path_str = format_path(&full_path);
+      let path_str = format_scoped_path(opts.test.as_deref(), &full_path);
       println!("\n## Candidate {i}\n");
       println!("- path: `{path_str}`");
       println!("- value: `{value}`");
@@ -1149,13 +1172,14 @@ fn handle_search_replace(opts: &TreeSearchReplaceCommand, snapshot_file: &str) -
   let full_path = compose_path(path);
   let old_node = Cirru::Leaf(old_value.to_string().into());
 
-  // Show diff preview
-  println!("{}", show_diff_preview(&old_node, &replacement_node, "search-replace", &full_path));
-
   let new_code = apply_operation_at_path(target_root, &full_path, TreeOperation::Replace, Some(&replacement_node))?;
   set_target_tree(code_entry, opts.test.as_deref(), &opts.target, new_code)?;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref())?;
+  let verification = save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref(), opts.verify)?;
+
+  // Show diff preview
+  println!("{}", show_diff_preview(&old_node, &replacement_node, "search-replace", &full_path));
+  print_verification_if_present(&verification);
 
   println!("{} Replaced unique occurrence", "✓".green());
 
@@ -1245,7 +1269,7 @@ pub(crate) fn find_all_leaf_matches(node: &Cirru, pattern: &str, regex: bool, cu
 
 fn handle_delete(opts: &TreeDeleteCommand, snapshot_file: &str) -> Result<(), String> {
   let (namespace, definition) = parse_target(&opts.target)?;
-  let path = parse_path(&opts.path)?;
+  let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
 
   let mut snapshot = load_snapshot(snapshot_file)?;
   check_ns_editable(&snapshot, namespace)?;
@@ -1260,12 +1284,25 @@ fn handle_delete(opts: &TreeDeleteCommand, snapshot_file: &str) -> Result<(), St
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
-  let target_root = resolve_target_tree(code_entry, opts.test.as_deref(), &opts.target)?;
+  let target_root = resolve_target_tree(code_entry, effective_test.as_deref(), &opts.target)?;
   // Save original node and parent for comparison
   let old_node = navigate_to_path(target_root, &path)?;
   verify_expected_node(&old_node, opts.expect.as_deref(), &path)?;
   let parent_path: Vec<usize> = if path.is_empty() { vec![] } else { path[..path.len() - 1].to_vec() };
-  if opts.test.is_none()
+
+  let new_code = apply_operation_at_path(target_root, &path, TreeOperation::Delete, None)?;
+  set_target_tree(code_entry, effective_test.as_deref(), &opts.target, new_code.clone())?;
+
+  let verification = save_definition_tree(
+    &snapshot,
+    snapshot_file,
+    namespace,
+    definition,
+    effective_test.as_deref(),
+    opts.verify,
+  )?;
+
+  if effective_test.is_none()
     && let Some(t) = tip_root_edit(path.is_empty())
   {
     let mut tips = Tips::new();
@@ -1273,16 +1310,13 @@ fn handle_delete(opts: &TreeDeleteCommand, snapshot_file: &str) -> Result<(), St
     tips.print();
   }
 
-  let new_code = apply_operation_at_path(target_root, &path, TreeOperation::Delete, None)?;
-  set_target_tree(code_entry, opts.test.as_deref(), &opts.target, new_code.clone())?;
-
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test.as_deref())?;
-
   println!("# Tree mutation\n");
   println!("- operation: `delete`");
   println!("- target: `{}`", opts.target);
-  println!("- path: `{}`", format_path(&path));
-  println!("- changed: `true`\n");
+  println!("- path: `{}`", format_scoped_path(effective_test.as_deref(), &path));
+  println!("- changed: `true`");
+  print_verification_if_present(&verification);
+  println!();
   print_preview_block("Deleted node", &old_node, opts.depth, "yellow");
   println!();
   let new_parent = if parent_path.is_empty() {
@@ -1302,9 +1336,9 @@ fn handle_delete(opts: &TreeDeleteCommand, snapshot_file: &str) -> Result<(), St
     );
     println!(
       "   Example: path {}.{} is now {}.{}",
-      format_path(&parent_path),
+      format_scoped_path(effective_test.as_deref(), &parent_path),
       deleted_index + 1,
-      format_path(&parent_path),
+      format_scoped_path(effective_test.as_deref(), &parent_path),
       deleted_index
     );
     println!(
@@ -1353,6 +1387,9 @@ trait InsertOperation {
   fn test(&self) -> Option<&str> {
     None
   }
+  fn verify(&self) -> bool {
+    false
+  }
   fn with(&self) -> &[String] {
     &[]
   }
@@ -1374,6 +1411,9 @@ impl InsertOperation for TreeInsertCommand {
   fn test(&self) -> Option<&str> {
     self.test.as_deref()
   }
+  fn verify(&self) -> bool {
+    self.verify
+  }
 }
 
 impl InsertOperation for TreeSearchReplaceCommand {
@@ -1388,6 +1428,12 @@ impl InsertOperation for TreeSearchReplaceCommand {
   }
   fn expect(&self) -> Option<&str> {
     None
+  }
+  fn test(&self) -> Option<&str> {
+    self.test.as_deref()
+  }
+  fn verify(&self) -> bool {
+    self.verify
   }
 }
 
@@ -1404,6 +1450,12 @@ impl InsertOperation for TreeStructuralCommand {
   fn expect(&self) -> Option<&str> {
     None
   }
+  fn test(&self) -> Option<&str> {
+    self.test.as_deref()
+  }
+  fn verify(&self) -> bool {
+    self.verify
+  }
   fn with(&self) -> &[String] {
     &self.with
   }
@@ -1418,7 +1470,7 @@ fn generic_insert_handler<T: InsertOperation>(
   depth: usize,
 ) -> Result<(), String> {
   let (namespace, definition) = parse_target(target)?;
-  let path = parse_path(path_str)?;
+  let (effective_test, path) = resolve_scoped_test_and_path(opts.test(), path_str)?;
 
   let code_input = read_code_input(opts.file(), opts.code())?;
 
@@ -1439,7 +1491,7 @@ fn generic_insert_handler<T: InsertOperation>(
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
-  let target_root = resolve_target_tree(code_entry, opts.test(), target)?;
+  let target_root = resolve_target_tree(code_entry, effective_test.as_deref(), target)?;
   let processed_node = if opts.with().is_empty() {
     new_node
   } else {
@@ -1457,7 +1509,20 @@ fn generic_insert_handler<T: InsertOperation>(
     TreeOperation::InsertBefore | TreeOperation::InsertAfter => &parent_path,
     _ => unreachable!("generic_insert_handler only accepts insert operations"),
   };
-  if opts.test().is_none()
+
+  let new_code = apply_operation_at_path(target_root, &path, operation, Some(&processed_node))?;
+  set_target_tree(code_entry, effective_test.as_deref(), target, new_code.clone())?;
+
+  let verification = save_definition_tree(
+    &snapshot,
+    snapshot_file,
+    namespace,
+    definition,
+    effective_test.as_deref(),
+    opts.verify(),
+  )?;
+
+  if effective_test.is_none()
     && let Some(t) = tip_root_edit(path.is_empty())
   {
     let mut tips = Tips::new();
@@ -1465,16 +1530,13 @@ fn generic_insert_handler<T: InsertOperation>(
     tips.print();
   }
 
-  let new_code = apply_operation_at_path(target_root, &path, operation, Some(&processed_node))?;
-  set_target_tree(code_entry, opts.test(), target, new_code.clone())?;
-
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition, opts.test())?;
-
   println!("# Tree mutation\n");
   println!("- operation: `{}`", operation.as_str());
   println!("- target: `{target}`");
-  println!("- path: `{}`", format_path(&path));
-  println!("- changed: `true`\n");
+  println!("- path: `{}`", format_scoped_path(effective_test.as_deref(), &path));
+  println!("- changed: `true`");
+  print_verification_if_present(&verification);
+  println!();
   print_preview_block("Inserted node", &processed_node, depth, "cyan");
   println!();
   let new_parent = if context_path.is_empty() {
@@ -1535,18 +1597,28 @@ fn generic_insert_handler<T: InsertOperation>(
 
 fn handle_swap(opts: &TreeSwapCommand, snapshot_file: &str) -> Result<(), String> {
   let operation = swap_operation(&opts.with)?;
-  generic_swap_handler(&opts.target, &opts.path, operation, snapshot_file, opts.depth)
+  generic_swap_handler(
+    &opts.target,
+    opts.test.as_deref(),
+    &opts.path,
+    operation,
+    snapshot_file,
+    opts.depth,
+    opts.verify,
+  )
 }
 
 fn generic_swap_handler(
   target: &str,
+  explicit_test: Option<&str>,
   path_str: &str,
   operation: TreeOperation,
   snapshot_file: &str,
   _depth: usize,
+  verify: bool,
 ) -> Result<(), String> {
   let (namespace, definition) = parse_target(target)?;
-  let path = parse_path(path_str)?;
+  let (effective_test, path) = resolve_scoped_test_and_path(explicit_test, path_str)?;
 
   let mut snapshot = load_snapshot(snapshot_file)?;
   check_ns_editable(&snapshot, namespace)?;
@@ -1561,24 +1633,27 @@ fn generic_swap_handler(
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
+  let target_root = resolve_target_tree(code_entry, effective_test.as_deref(), target)?;
   // Save parent before swap for comparison
   let parent_path: Vec<usize> = if path.is_empty() { vec![] } else { path[..path.len() - 1].to_vec() };
   let old_parent = if parent_path.is_empty() {
-    code_entry.code.clone()
+    target_root.clone()
   } else {
-    navigate_to_path(&code_entry.code, &parent_path)?
+    navigate_to_path(target_root, &parent_path)?
   };
 
-  let new_code = apply_operation_at_path(&code_entry.code, &path, operation, None)?;
-  code_entry.code = new_code.clone();
+  let new_code = apply_operation_at_path(target_root, &path, operation, None)?;
+  set_target_tree(code_entry, effective_test.as_deref(), target, new_code.clone())?;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition, None)?;
+  let verification = save_definition_tree(&snapshot, snapshot_file, namespace, definition, effective_test.as_deref(), verify)?;
 
   println!("# Tree mutation\n");
   println!("- operation: `{}`", operation.as_str());
   println!("- target: `{target}`");
-  println!("- path: `{}`", format_path(&path));
-  println!("- changed: `true`\n");
+  println!("- path: `{}`", format_scoped_path(effective_test.as_deref(), &path));
+  println!("- changed: `true`");
+  print_verification_if_present(&verification);
+  println!();
 
   // Explain what was swapped
   if !path.is_empty() {
@@ -1669,7 +1744,7 @@ fn splice_recursive(code: &Cirru, path: &[usize], depth: usize) -> Result<Cirru,
 
 fn handle_unwrap(opts: &TreeUnwrapCommand, snapshot_file: &str) -> Result<(), String> {
   let (namespace, definition) = parse_target(&opts.target)?;
-  let path = parse_path(&opts.path)?;
+  let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
 
   if path.is_empty() {
     return Err("Cannot unwrap root node (no parent to splice into)".to_string());
@@ -1688,7 +1763,8 @@ fn handle_unwrap(opts: &TreeUnwrapCommand, snapshot_file: &str) -> Result<(), St
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
-  let node = navigate_to_path(&code_entry.code, &path)?;
+  let target_root = resolve_target_tree(code_entry, effective_test.as_deref(), &opts.target)?;
+  let node = navigate_to_path(target_root, &path)?;
   let children = match &node {
     Cirru::List(children) => children.clone(),
     _ => return Err(format!("Node at path [{}] is a leaf; cannot unwrap", opts.path)),
@@ -1698,23 +1774,32 @@ fn handle_unwrap(opts: &TreeUnwrapCommand, snapshot_file: &str) -> Result<(), St
     return Err(format!("Node at path [{}] has no children to splice", opts.path));
   }
 
-  let new_code = splice_at_path(&code_entry.code, &path)?;
+  let new_code = splice_at_path(target_root, &path)?;
   let parent_path = &path[..path.len() - 1];
   let parent_after = if parent_path.is_empty() {
     new_code.clone()
   } else {
     navigate_to_path(&new_code, parent_path)?
   };
-  code_entry.code = new_code;
+  set_target_tree(code_entry, effective_test.as_deref(), &opts.target, new_code)?;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition, None)?;
+  let verification = save_definition_tree(
+    &snapshot,
+    snapshot_file,
+    namespace,
+    definition,
+    effective_test.as_deref(),
+    opts.verify,
+  )?;
 
   println!("# Tree mutation\n");
   println!("- operation: `unwrap`");
   println!("- target: `{}`", opts.target);
-  println!("- path: `{}`", format_path(&path));
+  println!("- path: `{}`", format_scoped_path(effective_test.as_deref(), &path));
   println!("- changed: `true`");
-  println!("- spliced children: `{}`\n", children.len());
+  println!("- spliced children: `{}`", children.len());
+  print_verification_if_present(&verification);
+  println!();
   print_preview_block("Before", &node, opts.depth, "yellow");
   println!();
   print_preview_block("Parent after", &parent_after, opts.depth, "green");
@@ -1724,7 +1809,7 @@ fn handle_unwrap(opts: &TreeUnwrapCommand, snapshot_file: &str) -> Result<(), St
 
 fn handle_raise(opts: &TreeRaiseCommand, snapshot_file: &str) -> Result<(), String> {
   let (namespace, definition) = parse_target(&opts.target)?;
-  let path = parse_path(&opts.path)?;
+  let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
 
   if path.is_empty() {
     return Err("Cannot raise root node (no parent to replace). Path must have at least one element.".to_string());
@@ -1745,19 +1830,29 @@ fn handle_raise(opts: &TreeRaiseCommand, snapshot_file: &str) -> Result<(), Stri
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
-  let child_node = navigate_to_path(&code_entry.code, &path)?;
-  let parent_node = navigate_to_path(&code_entry.code, parent_path)?;
+  let target_root = resolve_target_tree(code_entry, effective_test.as_deref(), &opts.target)?;
+  let child_node = navigate_to_path(target_root, &path)?;
+  let parent_node = navigate_to_path(target_root, parent_path)?;
 
-  let new_code = apply_operation_at_path(&code_entry.code, parent_path, TreeOperation::Replace, Some(&child_node))?;
-  code_entry.code = new_code;
+  let new_code = apply_operation_at_path(target_root, parent_path, TreeOperation::Replace, Some(&child_node))?;
+  set_target_tree(code_entry, effective_test.as_deref(), &opts.target, new_code)?;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition, None)?;
+  let verification = save_definition_tree(
+    &snapshot,
+    snapshot_file,
+    namespace,
+    definition,
+    effective_test.as_deref(),
+    opts.verify,
+  )?;
 
   println!("# Tree mutation\n");
   println!("- operation: `raise`");
   println!("- target: `{}`", opts.target);
-  println!("- path: `{}`", format_path(&path));
-  println!("- changed: `true`\n");
+  println!("- path: `{}`", format_scoped_path(effective_test.as_deref(), &path));
+  println!("- changed: `true`");
+  print_verification_if_present(&verification);
+  println!();
   print_preview_block("Before (parent)", &parent_node, opts.depth, "yellow");
   println!();
   print_preview_block("After (raised child)", &child_node, opts.depth, "green");
@@ -1767,7 +1862,7 @@ fn handle_raise(opts: &TreeRaiseCommand, snapshot_file: &str) -> Result<(), Stri
 
 fn handle_wrap(opts: &TreeWrapCommand, snapshot_file: &str) -> Result<(), String> {
   let (namespace, definition) = parse_target(&opts.target)?;
-  let path = parse_path(&opts.path)?;
+  let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
 
   let raw = read_code_input(&opts.file, &opts.code)?.ok_or(ERR_CODE_INPUT_REQUIRED)?;
   let template = decode_mutation_syntax_input(&raw, opts.input_format)?;
@@ -1785,7 +1880,8 @@ fn handle_wrap(opts: &TreeWrapCommand, snapshot_file: &str) -> Result<(), String
     .get_mut(definition)
     .ok_or_else(|| format!("Definition '{definition}' not found"))?;
 
-  let original_node = navigate_to_path(&code_entry.code, &path)?;
+  let target_root = resolve_target_tree(code_entry, effective_test.as_deref(), &opts.target)?;
+  let original_node = navigate_to_path(target_root, &path)?;
 
   // `self` always refers to the original node (equivalent to rewrite --with self=.)
   let mut references = std::collections::BTreeMap::new();
@@ -1793,16 +1889,25 @@ fn handle_wrap(opts: &TreeWrapCommand, snapshot_file: &str) -> Result<(), String
 
   let new_node = process_node_with_references(&template, &references)?;
 
-  let new_code = apply_operation_at_path(&code_entry.code, &path, TreeOperation::Replace, Some(&new_node))?;
-  code_entry.code = new_code;
+  let new_code = apply_operation_at_path(target_root, &path, TreeOperation::Replace, Some(&new_node))?;
+  set_target_tree(code_entry, effective_test.as_deref(), &opts.target, new_code)?;
 
-  save_definition_tree(&snapshot, snapshot_file, namespace, definition, None)?;
+  let verification = save_definition_tree(
+    &snapshot,
+    snapshot_file,
+    namespace,
+    definition,
+    effective_test.as_deref(),
+    opts.verify,
+  )?;
 
   println!("# Tree mutation\n");
   println!("- operation: `wrap`");
   println!("- target: `{}`", opts.target);
-  println!("- path: `{}`", format_path(&path));
-  println!("- changed: `true`\n");
+  println!("- path: `{}`", format_scoped_path(effective_test.as_deref(), &path));
+  println!("- changed: `true`");
+  print_verification_if_present(&verification);
+  println!();
   print_preview_block("Before", &original_node, opts.depth, "yellow");
   println!();
   print_preview_block("After", &new_node, opts.depth, "green");
@@ -1836,6 +1941,7 @@ mod tests {
       depth: 2,
       pick: None,
       selector: None,
+      verify: false,
     }
   }
 
@@ -1926,5 +2032,207 @@ mod tests {
       "error: {error}"
     );
     assert!(error.contains("No changes were written"), "error: {error}");
+  }
+
+  #[test]
+  fn tree_show_and_replace_support_scoped_test_paths() {
+    use crate::cli_args::{TreeCommand, TreeReplaceCommand, TreeShowCommand, TreeSubcommand};
+    use crate::cli_handlers::edit::{load_snapshot, save_snapshot};
+    use crate::cli_handlers::test_support::TestProject;
+
+    let project = TestProject::from_fixture();
+    let snapshot_file = project.snapshot_string();
+    let mut snapshot = load_snapshot(&snapshot_file).expect("load fixture");
+    let entry = snapshot
+      .files
+      .get_mut("app.main")
+      .and_then(|f| f.defs.get_mut("main!"))
+      .expect("app.main/main!");
+    entry.tests.push(calcit_core::snapshot::TestEntry {
+      name: "basic".to_string(),
+      code: list(vec![leaf("assert="), list(vec![leaf("+"), leaf("1"), leaf("2")]), leaf("3")]),
+      tags: Default::default(),
+      expect_trap: None,
+    });
+    let original_main_code = entry.code.clone();
+    save_snapshot(&snapshot, &snapshot_file).expect("save fixture with test");
+
+    super::handle_tree_command(
+      &TreeCommand {
+        subcommand: TreeSubcommand::Show(TreeShowCommand {
+          target: "app.main/main!".to_string(),
+          test: None,
+          path: Some("test:basic@1".to_string()),
+          depth: 2,
+          format: "json".to_string(),
+          chunk_target_nodes: 56,
+          chunk_max_nodes: 68,
+          chunk_trigger_nodes: 88,
+          chunk_expand_depth: 1,
+          raw: false,
+          path_annotations: false,
+          expanded: false,
+        }),
+      },
+      &snapshot_file,
+    )
+    .expect("tree show --path test:basic@1 should succeed");
+
+    super::handle_tree_command(
+      &TreeCommand {
+        subcommand: TreeSubcommand::Replace(TreeReplaceCommand {
+          target: "app.main/main!".to_string(),
+          test: None,
+          path: "test:basic@1".to_string(),
+          file: None,
+          code: Some("quote $ + 2 1".to_string()),
+          input_format: SyntaxInputFormat::Cirru,
+          expect: Some("quote $ + 1 2".to_string()),
+          depth: 2,
+          verify: false,
+        }),
+      },
+      &snapshot_file,
+    )
+    .expect("tree replace --path test:basic@1 should succeed");
+
+    let reloaded = load_snapshot(&snapshot_file).expect("reload snapshot");
+    let reloaded_entry = &reloaded.files["app.main"].defs["main!"];
+    assert_eq!(reloaded_entry.code, original_main_code, "main code must be untouched");
+    assert_eq!(
+      reloaded_entry.tests[0].code,
+      list(vec![leaf("assert="), list(vec![leaf("+"), leaf("2"), leaf("1")]), leaf("3")])
+    );
+  }
+
+  #[test]
+  fn tree_replace_verify_rolls_back_type_error_without_writing_disk_and_accepts_valid_edit() {
+    use crate::cli_args::{TreeCommand, TreeReplaceCommand, TreeSubcommand};
+    use crate::cli_handlers::edit::{load_snapshot, save_snapshot};
+    use crate::cli_handlers::test_support::{TestProject, on_program_test_lock_and_stack};
+    use std::fs;
+
+    on_program_test_lock_and_stack(|| {
+      let project = TestProject::minimal();
+      let snapshot_file = project.snapshot_string();
+      let mut snapshot = load_snapshot(&snapshot_file).expect("load fixture");
+      let add_one_entry = calcit_core::snapshot::CodeEntry::from_code(list(vec![
+        leaf("defn"),
+        leaf("add-one"),
+        list(vec![]),
+        list(vec![
+          leaf("fn-type"),
+          list(vec![leaf("Fn"), list(vec![leaf("->"), leaf("Number")])]),
+        ]),
+        list(vec![leaf("+"), leaf("1"), leaf("2")]),
+      ]));
+      snapshot
+        .files
+        .get_mut("app.main")
+        .expect("app.main")
+        .defs
+        .insert("add-one".to_string(), add_one_entry);
+      save_snapshot(&snapshot, &snapshot_file).expect("save typed fixture");
+      let disk_before = fs::read_to_string(&snapshot_file).expect("read snapshot before failed verify");
+
+      let err = super::handle_tree_command(
+        &TreeCommand {
+          subcommand: TreeSubcommand::Replace(TreeReplaceCommand {
+            target: "app.main/add-one".to_string(),
+            test: None,
+            path: "@4.2".to_string(),
+            file: None,
+            code: Some("quote |not-a-number".to_string()),
+            input_format: SyntaxInputFormat::Cirru,
+            expect: None,
+            depth: 2,
+            verify: true,
+          }),
+        },
+        &snapshot_file,
+      )
+      .expect_err("passing string to + must fail --verify");
+      assert!(err.contains("E_APPLY_VERIFY_FAILED"), "error: {err}");
+      assert!(err.contains("was not modified"), "error: {err}");
+
+      let disk_after_reject = fs::read_to_string(&snapshot_file).expect("read snapshot after failed verify");
+      assert_eq!(disk_before, disk_after_reject, "disk file must remain byte-for-byte unchanged");
+
+      super::handle_tree_command(
+        &TreeCommand {
+          subcommand: TreeSubcommand::Replace(TreeReplaceCommand {
+            target: "app.main/add-one".to_string(),
+            test: None,
+            path: "@4.2".to_string(),
+            file: None,
+            code: Some("quote 10".to_string()),
+            input_format: SyntaxInputFormat::Cirru,
+            expect: None,
+            depth: 2,
+            verify: true,
+          }),
+        },
+        &snapshot_file,
+      )
+      .expect("type-valid edit must pass --verify and save");
+
+      let updated = load_snapshot(&snapshot_file).expect("reload updated snapshot");
+      assert_eq!(
+        updated.files["app.main"].defs["add-one"].code,
+        list(vec![
+          leaf("defn"),
+          leaf("add-one"),
+          list(vec![]),
+          list(vec![
+            leaf("fn-type"),
+            list(vec![leaf("Fn"), list(vec![leaf("->"), leaf("Number")])])
+          ]),
+          list(vec![leaf("+"), leaf("1"), leaf("10")]),
+        ])
+      );
+
+      // Also test `--verify` on an attached `:tests` mutation (`verify_tests: true`):
+      let mut with_test = load_snapshot(&snapshot_file).expect("load snapshot");
+      with_test
+        .files
+        .get_mut("app.main")
+        .expect("app.main")
+        .defs
+        .get_mut("add-one")
+        .expect("add-one")
+        .tests
+        .push(calcit_core::snapshot::TestEntry {
+          name: "basic".to_string(),
+          code: list(vec![leaf("assert="), list(vec![leaf("add-one")]), leaf("11")]),
+          tags: Default::default(),
+          expect_trap: None,
+        });
+      save_snapshot(&with_test, &snapshot_file).expect("save snapshot with attached test");
+      let test_disk_before = fs::read_to_string(&snapshot_file).expect("read snapshot with test");
+
+      let test_err = super::handle_tree_command(
+        &TreeCommand {
+          subcommand: TreeSubcommand::Replace(TreeReplaceCommand {
+            target: "app.main/add-one".to_string(),
+            test: None,
+            path: "test:basic@2".to_string(),
+            file: None,
+            code: Some("quote 999".to_string()),
+            input_format: SyntaxInputFormat::Cirru,
+            expect: None,
+            depth: 2,
+            verify: true,
+          }),
+        },
+        &snapshot_file,
+      )
+      .expect_err("failing test assertion must fail --verify when editing attached test");
+      assert!(test_err.contains("E_APPLY_VERIFY_FAILED"), "error: {test_err}");
+      assert_eq!(
+        fs::read_to_string(&snapshot_file).expect("read snapshot after failed test verify"),
+        test_disk_before,
+        "disk file must remain unchanged when attached test verification fails"
+      );
+    });
   }
 }

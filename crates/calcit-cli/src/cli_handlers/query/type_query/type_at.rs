@@ -6,10 +6,7 @@ use super::super::{
   parse_query_render_format, parse_target, query_failure_code, semantic_revision,
 };
 use super::all_bindings::{AllBindingsCollector, infer_definition_return_type, render_type_at_all_bindings_human};
-use super::correlate::{
-  expected_type_at_path, find_preprocessed_node_at_path, format_cirru_expression, infer_type_at_target, parse_type_at_path,
-  semantic_code_path,
-};
+use super::correlate::{expected_type_at_path, find_preprocessed_node_at_path, format_cirru_expression, infer_type_at_target};
 use super::lowering::{
   compile_error_to_diagnostic, format_type_at_bindings, type_at_call_head, type_at_confidence, type_at_definition_reference_cached,
   type_at_definition_reference_evidence, type_at_evidence, type_at_expected_mismatch_diagnostic, type_at_head_label, type_at_lowering,
@@ -19,7 +16,8 @@ use super::models::{TypeAtAllBindingsData, TypeAtBatchData, TypeAtBatchItem, Typ
 use super::resolve::{format_type_query_annotation, prepare_program_for_type_query};
 use crate::cli_args::QueryTypeAtCommand;
 use crate::cli_handlers::common::{
-  cirru_to_json_value, format_path, markdown_fenced_block, print_cli_warning_block, resolve_definition_lookup, shell_quote,
+  cirru_to_json_value, format_path, format_scoped_path, format_snapshot_scoped_path, markdown_fenced_block, print_cli_warning_block,
+  resolve_definition_lookup, resolve_scoped_test_and_path, shell_quote,
 };
 use crate::cli_handlers::edit::navigate_to_path;
 use crate::cli_handlers::stdout::cli_print as print;
@@ -120,7 +118,9 @@ struct TypeAtPathAnalysis {
 fn analyze_type_at_path(
   input_path: &str,
   namespace: &str,
-  definition: &str,
+  display_definition: &str,
+  compile_definition: &str,
+  test_name: Option<&str>,
   entry: &snapshot::CodeEntry,
   target_path: &[usize],
   processed_root: Option<&Calcit>,
@@ -130,13 +130,13 @@ fn analyze_type_at_path(
   cached_usages: &mut Option<Vec<runner::preprocess::ResolvedSourceUsage>>,
 ) -> Result<TypeAtPathAnalysis, String> {
   let target_node = navigate_to_path(&entry.code, target_path)?;
-  let semantic_path = semantic_code_path(target_path);
+  let semantic_path = format_snapshot_scoped_path(test_name, target_path);
   let expression = format_cirru_expression(&target_node);
 
   let source_target = code_to_calcit(
     &target_node,
     namespace,
-    definition,
+    compile_definition,
     target_path
       .iter()
       .map(|idx| u16::try_from(*idx).map_err(|_| format!("Path index {idx} exceeds Snapshot coordinate range")))
@@ -149,7 +149,7 @@ fn analyze_type_at_path(
       root,
       &entry.code,
       namespace,
-      definition,
+      compile_definition,
       target_path,
       matches!(target_node, Cirru::List(_)),
     )
@@ -173,13 +173,13 @@ fn analyze_type_at_path(
         runner::preprocess::trace_snapshot_source_expressions(
           &entry.code,
           namespace,
-          definition,
+          compile_definition,
           &RefCell::new(vec![]),
           &CallStackList::default(),
         )
         .unwrap_or_default()
       });
-      runner::preprocess::unique_source_expression_at_path(traced, namespace, definition, target_path)
+      runner::preprocess::unique_source_expression_at_path(traced, namespace, compile_definition, target_path)
     } else {
       None
     };
@@ -195,7 +195,7 @@ fn analyze_type_at_path(
   // Compiled imports carry no source coordinates, so a referenced definition
   // is recovered from the compiler's own resolution at this source leaf.
   let definition_reference = if inferred.is_none() && matches!(source_target, Calcit::Symbol { .. }) {
-    type_at_definition_reference_cached(namespace, definition, target_path, cached_usages)
+    type_at_definition_reference_cached(namespace, compile_definition, target_path, cached_usages)
   } else {
     None
   };
@@ -204,7 +204,7 @@ fn analyze_type_at_path(
       .as_ref()
       .and_then(|reference| runner::preprocess::infer_static_definition_type(&reference.target_ns, &reference.target_def))
   });
-  let expected = expected_type_at_path(entry, processed_root, namespace, definition, target_path);
+  let expected = expected_type_at_path(entry, processed_root, namespace, compile_definition, target_path);
   let inferred_rendered = inferred
     .as_ref()
     .map(|annotation| format_type_query_annotation(annotation.as_ref()))
@@ -244,7 +244,7 @@ fn analyze_type_at_path(
 
   let mut diagnostics = warnings
     .iter()
-    .filter(|warning| warning_matches_type_at(warning, namespace, definition, target_path))
+    .filter(|warning| warning_matches_type_at(warning, namespace, compile_definition, target_path))
     .map(warning_to_context_diagnostic)
     .collect::<Vec<_>>();
   if let Some(error) = compile_error {
@@ -277,15 +277,15 @@ fn analyze_type_at_path(
       detail: source.clone(),
       path: target_path
         .split_last()
-        .map(|(_, parent)| semantic_code_path(parent))
-        .or_else(|| Some("code".to_owned())),
+        .map(|(_, parent)| format_snapshot_scoped_path(test_name, parent))
+        .or_else(|| Some(format_snapshot_scoped_path(test_name, &[]))),
     });
   }
   let bindings = format_type_at_bindings(processed_root, processed_target)?;
   let confidence = type_at_confidence(inferred.as_deref());
   let lowering = type_at_lowering(&source_target, processed_target);
   let data = TypeAtData {
-    id: format!("{namespace}/{definition}"),
+    id: format!("{namespace}/{display_definition}"),
     path: semantic_path,
     expression,
     tree: cirru_to_json_value(&target_node),
@@ -301,11 +301,11 @@ fn analyze_type_at_path(
     lowering,
   };
   let command_prefix = format!("calcit {}", shell_quote(input_path));
-  let quoted_target = shell_quote(&format!("{namespace}/{definition}"));
-  let tree_path = if target_path.is_empty() {
-    String::new()
-  } else {
-    format!(" --path {}", shell_quote(&format_path(target_path)))
+  let quoted_target = shell_quote(&format!("{namespace}/{display_definition}"));
+  let tree_path = match test_name {
+    Some(name) => format!(" --path {}", shell_quote(&format_scoped_path(Some(name), target_path))),
+    None if target_path.is_empty() => String::new(),
+    None => format!(" --path {}", shell_quote(&format_path(target_path))),
   };
   let mut next = vec![format!("{command_prefix} tree show {quoted_target}{tree_path}")];
   if let Some(reference) = definition_reference.as_ref() {
@@ -344,7 +344,7 @@ pub(in super::super) fn handle_type_at(
 
   let format = parse_query_render_format(&opts.format)?;
   let (namespace, requested_definition) = parse_target(&opts.target)?;
-  let snapshot = load_snapshot_or_core_for_namespace(input_path, namespace, selected_entry)?;
+  let mut snapshot = load_snapshot_or_core_for_namespace(input_path, namespace, selected_entry)?;
   let file = snapshot
     .files
     .get(namespace)
@@ -354,15 +354,71 @@ pub(in super::super) fn handle_type_at(
     print_cli_warning_block(warning);
   }
   let definition = lookup.resolved;
-  let entry = file.defs.get(&definition).expect("resolved definition exists");
-  let source_revision = snapshot::definition_revision(entry)?;
 
-  // Validate single-path navigation before preprocessing so invalid paths fail fast just like before.
+  // Resolve test scope across `--test` and `--path`.
+  let mut effective_test = opts.test.as_deref().map(str::trim).map(str::to_owned);
+  if effective_test.as_deref() == Some("") {
+    return Err("--test name cannot be empty.".to_owned());
+  }
   let parsed_paths: Vec<Vec<usize>> = if opts.all_bindings {
     vec![]
   } else {
-    opts.path.iter().map(|raw| parse_type_at_path(raw)).collect::<Result<Vec<_>, _>>()?
+    let mut paths = Vec::with_capacity(opts.path.len());
+    for raw in &opts.path {
+      let (path_test, coords) = resolve_scoped_test_and_path(effective_test.as_deref(), raw)?;
+      if let Some(t) = path_test {
+        effective_test = Some(t);
+      }
+      paths.push(coords);
+    }
+    paths
   };
+
+  let (compile_definition, active_entry) = if let Some(test_name) = effective_test.as_deref() {
+    let def_entry = snapshot
+      .files
+      .get(namespace)
+      .and_then(|f| f.defs.get(&definition))
+      .expect("resolved definition exists");
+    let test_entry = def_entry.tests.iter().find(|t| t.name == test_name).ok_or_else(|| {
+      let available: Vec<&str> = def_entry.tests.iter().map(|t| t.name.as_str()).collect();
+      if available.is_empty() {
+        format!("Test '{test_name}' not found on '{namespace}/{definition}' (no tests attached)")
+      } else {
+        format!(
+          "Test '{test_name}' not found on '{namespace}/{definition}'. Available tests: {}",
+          available.join(", ")
+        )
+      }
+    })?;
+    let synthetic_entry = snapshot::CodeEntry::from_code(test_entry.code.clone());
+    let mut synthetic_def = format!("&calcit:type-at-test:{definition}:{test_name}");
+    let file_mut = snapshot.to_mut().files.get_mut(namespace).expect("namespace exists");
+    while file_mut.defs.contains_key(&synthetic_def) {
+      synthetic_def.push('_');
+    }
+    file_mut.defs.insert(synthetic_def.clone(), synthetic_entry.clone());
+    (synthetic_def, synthetic_entry)
+  } else {
+    let def_entry = snapshot
+      .files
+      .get(namespace)
+      .and_then(|f| f.defs.get(&definition))
+      .expect("resolved definition exists")
+      .clone();
+    (definition.clone(), def_entry)
+  };
+
+  let entry = &active_entry;
+  let source_revision = snapshot::definition_revision(
+    snapshot
+      .files
+      .get(namespace)
+      .and_then(|f| f.defs.get(&definition))
+      .expect("resolved definition exists"),
+  )?;
+
+  // Validate single-path navigation before preprocessing so invalid paths fail fast just like before.
   if parsed_paths.len() == 1 {
     let _ = navigate_to_path(&entry.code, &parsed_paths[0])?;
   }
@@ -370,13 +426,13 @@ pub(in super::super) fn handle_type_at(
   prepare_program_for_type_query(&snapshot)?;
   let warnings = RefCell::<Vec<LocatedWarning>>::new(vec![]);
   let compile_error =
-    runner::preprocess::compile_source_def_for_snapshot(namespace, &definition, &warnings, &CallStackList::default()).err();
-  let compiled = program::lookup_compiled_def(namespace, &definition);
+    runner::preprocess::compile_source_def_for_snapshot(namespace, &compile_definition, &warnings, &CallStackList::default()).err();
+  let compiled = program::lookup_compiled_def(namespace, &compile_definition);
   let processed_root = compiled.as_ref().map(|compiled| &compiled.preprocessed_code);
   let warnings_list = warnings.borrow();
 
   if opts.all_bindings {
-    let mut collector = AllBindingsCollector::new(&entry.code, namespace, &definition);
+    let mut collector = AllBindingsCollector::new(&entry.code, namespace, &compile_definition);
     if let Some(root) = processed_root {
       collector.walk(root, true)?;
     }
@@ -385,7 +441,7 @@ pub(in super::super) fn handle_type_at(
       .iter()
       .filter(|warning| {
         let loc = warning.location();
-        loc.ns.as_ref() == namespace && loc.def.as_ref() == definition
+        loc.ns.as_ref() == namespace && loc.def.as_ref() == compile_definition
       })
       .map(warning_to_context_diagnostic)
       .collect::<Vec<_>>();
@@ -426,6 +482,8 @@ pub(in super::super) fn handle_type_at(
       input_path,
       namespace,
       &definition,
+      &compile_definition,
+      effective_test.as_deref(),
       entry,
       &parsed_paths[0],
       processed_root,
@@ -458,11 +516,13 @@ pub(in super::super) fn handle_type_at(
   let mut human_sections = Vec::with_capacity(parsed_paths.len());
 
   for target_path in &parsed_paths {
-    let semantic_path = semantic_code_path(target_path);
+    let semantic_path = format_snapshot_scoped_path(effective_test.as_deref(), target_path);
     match analyze_type_at_path(
       input_path,
       namespace,
       &definition,
+      &compile_definition,
+      effective_test.as_deref(),
       entry,
       target_path,
       processed_root,

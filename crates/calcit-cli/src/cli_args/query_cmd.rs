@@ -91,7 +91,10 @@ pub struct QueryTypeAtCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
-  /// snapshot path, e.g. "code@3.2", "@3.2", or "3.2" (repeatable; omit when using --all-bindings)
+  /// optional named test attached to the definition
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
+  /// snapshot path, e.g. "code@3.2", "@3.2", "3.2", or "test:<name>@3.2" (repeatable; omit when using --all-bindings)
   #[argh(option)]
   pub path: Vec<String>,
   /// infer a compact table of all parameter, let, narrowed branch, and return types for the definition
@@ -317,6 +320,9 @@ pub struct QuerySearchCommand {
   /// alias for --filter: filter search to specific namespace or namespace/definition (optional)
   #[argh(option, long = "ns")]
   pub ns: Option<String>,
+  /// search inside the named definition-attached `:tests` entry instead of main definition code
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// exact match: only match nodes equal to the pattern (default is contains-match)
   #[argh(switch)]
   pub exact: bool,
@@ -375,6 +381,9 @@ pub struct QuerySearchExprCommand {
   /// alias for --filter: filter search to specific namespace or namespace/definition (optional)
   #[argh(option, long = "ns")]
   pub ns: Option<String>,
+  /// search inside the named definition-attached `:tests` entry instead of main definition code
+  #[argh(option, long = "test")]
+  pub test: Option<String>,
   /// exact match: only match structurally identical expressions (default is prefix/contains match)
   #[argh(switch)]
   pub exact: bool,

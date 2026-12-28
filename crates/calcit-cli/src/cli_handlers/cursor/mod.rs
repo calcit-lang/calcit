@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use crate::cli_args::CursorCommand;
-use crate::cli_handlers::common::{format_path, guard_snapshot_mutation_toolchain, parse_path};
+use crate::cli_handlers::common::{format_path, format_scoped_path, guard_snapshot_mutation_toolchain, resolve_scoped_test_and_path};
 use crate::cli_handlers::normalize::CursorAction;
 
 use self::display::{emit_focus_after_cursor_action, handle_cursor_show};
@@ -59,10 +59,15 @@ pub fn handle_cursor_command(cmd: &CursorCommand, snapshot_file: &str) -> Result
       if opts.path == "@cursor" {
         return Err("`cursor set --path` requires a concrete path, not `@cursor`.".to_string());
       }
-      let path = parse_path(&opts.path)?;
-      let state = set_cursor_selection(snapshot_file, &opts.target, path)?;
+      let (effective_test, path) = resolve_scoped_test_and_path(opts.test.as_deref(), &opts.path)?;
+      let state = set_cursor_selection_scoped(snapshot_file, &opts.target, effective_test, path)?;
       warn_cursor_gitignore(snapshot_file);
-      println!("{} Cursor set: {} {}", "✓".green(), state.target, format_path(&state.path));
+      println!(
+        "{} Cursor set: {} {}",
+        "✓".green(),
+        state.target,
+        format_scoped_path(state.test.as_deref(), &state.path)
+      );
       emit_focus_after_cursor_action(snapshot_file, &state, "cursor selected")
     }
     CursorAction::Show(opts) => handle_cursor_show(snapshot_file, &opts.format, &opts.view),
@@ -109,19 +114,31 @@ pub fn handle_cursor_command(cmd: &CursorCommand, snapshot_file: &str) -> Result
   }
 }
 
+#[cfg(test)]
 fn set_cursor_selection(snapshot_file: &str, target: &str, path: Vec<usize>) -> Result<CursorState, String> {
-  set_cursor_selection_with_last_query(snapshot_file, target, path, None)
+  set_cursor_selection_scoped(snapshot_file, target, None, path)
+}
+
+fn set_cursor_selection_scoped(
+  snapshot_file: &str,
+  target: &str,
+  test: Option<String>,
+  path: Vec<usize>,
+) -> Result<CursorState, String> {
+  set_cursor_selection_with_last_query(snapshot_file, target, test, path, None)
 }
 
 fn set_cursor_selection_with_last_query(
   snapshot_file: &str,
   target: &str,
+  test: Option<String>,
   path: Vec<usize>,
   last_query: Option<CursorLastQuery>,
 ) -> Result<CursorState, String> {
   let mut state = CursorState {
     snapshot: snapshot_file.to_string(),
     target: target.to_string(),
+    test,
     path,
     definition_revision: String::new(),
     fingerprint: String::new(),
@@ -138,7 +155,7 @@ fn set_cursor_selection_with_last_query(
     last_query: None,
     clipboard: None,
   });
-  if document.active.target != state.target || document.active.path != state.path {
+  if document.active.target != state.target || document.active.test != state.test || document.active.path != state.path {
     push_bounded(&mut document.history, document.active.clone(), CURSOR_HISTORY_LIMIT);
   }
   document.active = state.clone();
@@ -152,11 +169,12 @@ fn set_cursor_selection_with_last_query(
 pub(crate) fn set_cursor_from_query_match(
   snapshot_file: &str,
   target: &str,
+  test: Option<String>,
   path: Vec<usize>,
   match_index: usize,
   last_query: CursorLastQuery,
 ) -> Result<(), String> {
-  let state = set_cursor_selection_with_last_query(snapshot_file, target, path, Some(last_query))
+  let state = set_cursor_selection_with_last_query(snapshot_file, target, test, path, Some(last_query))
     .map_err(|error| format!("Search match #{match_index} cannot become the project cursor: {error}"))?;
   warn_cursor_gitignore(snapshot_file);
   eprintln!(
@@ -164,7 +182,7 @@ pub(crate) fn set_cursor_from_query_match(
     "✓".green(),
     match_index,
     state.target,
-    format_path(&state.path)
+    format_scoped_path(state.test.as_deref(), &state.path)
   );
   emit_focus_after_cursor_action(snapshot_file, &state, "cursor selected from search")
 }
@@ -191,10 +209,15 @@ pub(crate) fn resolve_cursor_target_argument(snapshot_file: &str, target: &str) 
 
 pub(crate) fn resolve_active_cursor_reference(snapshot_file: &str) -> Result<(String, String), String> {
   let state = validate_cursor(snapshot_file, true)?;
-  let path = if state.path.is_empty() {
-    String::new()
-  } else {
-    format_path(&state.path)
+  let path = match state.test.as_deref() {
+    Some(test_name) => format_scoped_path(Some(test_name), &state.path),
+    None => {
+      if state.path.is_empty() {
+        String::new()
+      } else {
+        format_path(&state.path)
+      }
+    }
   };
   Ok((state.target, path))
 }

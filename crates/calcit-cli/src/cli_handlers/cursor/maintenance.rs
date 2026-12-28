@@ -4,7 +4,7 @@ use colored::Colorize;
 use super::display::{cursor_after_mode, emit_cursor_after};
 use super::state::{CursorDocument, refresh_cursor_state, refresh_cursor_state_from_snapshot, validate_cursor};
 use super::storage::{cursor_state_exists, load_cursor_document, save_cursor_document};
-use crate::cli_handlers::common::format_path;
+use crate::cli_handlers::common::format_scoped_path;
 use crate::cli_handlers::edit::{load_snapshot, parse_target};
 use crate::cli_handlers::tree_mutation::{
   TreeCursorMutation, TreeOperation, adjusted_source_path_after_insertion, transform_cursor_path, transform_delete,
@@ -15,6 +15,7 @@ const CURSOR_MAINTENANCE_ENV: &str = "CALCIT_CURSOR_MAINTENANCE";
 pub(crate) fn maintain_cursor_after_tree_mutation(
   snapshot_file: &str,
   target: &str,
+  test: Option<&str>,
   mutation: &TreeCursorMutation,
 ) -> Result<(), String> {
   if std::env::var(CURSOR_MAINTENANCE_ENV).is_ok_and(|value| value == "disabled") {
@@ -25,9 +26,16 @@ pub(crate) fn maintain_cursor_after_tree_mutation(
   }
 
   let mut document = load_cursor_document(snapshot_file)?;
-  if document.active.target != target {
-    let has_auxiliary_target = document.anchor.as_ref().is_some_and(|state| state.target == target)
-      || document.marks.values().any(|state| state.target == target);
+  let active_matches = document.active.target == target && document.active.test.as_deref() == test;
+  if !active_matches {
+    let has_auxiliary_target = document
+      .anchor
+      .as_ref()
+      .is_some_and(|state| state.target == target && state.test.as_deref() == test)
+      || document
+        .marks
+        .values()
+        .any(|state| state.target == target && state.test.as_deref() == test);
     if !has_auxiliary_target {
       return Ok(());
     }
@@ -36,7 +44,7 @@ pub(crate) fn maintain_cursor_after_tree_mutation(
   let snapshot = load_snapshot(snapshot_file)?;
   let old_path = document.active.path.clone();
   let mut note = "auxiliary cursor state updated";
-  if document.active.target == target {
+  if active_matches {
     let (new_path, active_note) = transform_cursor_path(&document.active.path, mutation);
     document.active.path = new_path;
     note = active_note;
@@ -44,19 +52,23 @@ pub(crate) fn maintain_cursor_after_tree_mutation(
       format!("Snapshot mutation succeeded, but cursor maintenance failed: {error}. Run `calcit cursor set` to select it again.")
     })?;
   }
-  transform_auxiliary_positions(&mut document, target, snapshot_file, &snapshot, |path| {
+  transform_auxiliary_positions(&mut document, target, test, snapshot_file, &snapshot, |path| {
     transform_cursor_path(path, mutation).0
   })?;
   save_cursor_document(snapshot_file, &document).map_err(|error| {
     format!("Snapshot mutation succeeded, but cursor state could not be saved: {error}. Run `calcit cursor show` before editing again.")
   })?;
 
-  let detail = if document.active.target != target {
+  let detail = if !active_matches {
     note.to_string()
   } else if old_path != document.active.path {
-    format!("{} → {} ({note})", format_path(&old_path), format_path(&document.active.path))
+    format!(
+      "{} → {} ({note})",
+      format_scoped_path(test, &old_path),
+      format_scoped_path(test, &document.active.path)
+    )
   } else {
-    format!("{} ({note})", format_path(&document.active.path))
+    format!("{} ({note})", format_scoped_path(test, &document.active.path))
   };
   emit_cursor_after(snapshot_file, &document.active, &detail)?;
   Ok(())
@@ -87,6 +99,7 @@ pub(crate) fn maintain_cursor_after_definition_move(snapshot_file: &str, source:
 pub(super) fn transform_auxiliary_positions<F>(
   document: &mut CursorDocument,
   target: &str,
+  test: Option<&str>,
   snapshot_file: &str,
   snapshot: &snapshot::Snapshot,
   transform: F,
@@ -96,6 +109,7 @@ where
 {
   if let Some(anchor) = document.anchor.as_mut()
     && anchor.target == target
+    && anchor.test.as_deref() == test
   {
     let mut updated = anchor.clone();
     updated.path = transform(&updated.path);
@@ -105,7 +119,7 @@ where
     }
   }
   for (name, mark) in &mut document.marks {
-    if mark.target == target {
+    if mark.target == target && mark.test.as_deref() == test {
       let mut updated = mark.clone();
       updated.path = transform(&updated.path);
       match refresh_cursor_state_from_snapshot(&mut updated, snapshot_file, snapshot) {
@@ -152,7 +166,7 @@ pub(super) fn retarget_auxiliary_positions(
 }
 
 pub(crate) fn maintain_cursor_after_definition_replace(snapshot_file: &str, target: &str) -> Result<(), String> {
-  maintain_cursor_after_tree_mutation(snapshot_file, target, &TreeCursorMutation::Replace { path: vec![] })
+  maintain_cursor_after_tree_mutation(snapshot_file, target, None, &TreeCursorMutation::Replace { path: vec![] })
 }
 
 pub(crate) fn maintain_cursor_after_definition_delete(snapshot_file: &str, target: &str) -> Result<(), String> {
@@ -194,7 +208,7 @@ pub(crate) fn maintain_cursor_after_split_definition(
     return Ok(());
   }
   let mut document = load_cursor_document(snapshot_file)?;
-  if document.active.target != source {
+  if document.active.target != source || document.active.test.is_some() {
     return Ok(());
   }
   let detail = if document.active.path.starts_with(split_path) {
@@ -213,6 +227,7 @@ pub(crate) fn maintain_cursor_after_split_definition(
 pub(crate) fn maintain_cursor_after_node_move(
   snapshot_file: &str,
   target: &str,
+  test: Option<&str>,
   source_path: &[usize],
   destination_path: &[usize],
   operation: TreeOperation,
@@ -222,7 +237,7 @@ pub(crate) fn maintain_cursor_after_node_move(
     return Ok(());
   }
   let mut document = load_cursor_document(snapshot_file)?;
-  if document.active.target != target {
+  if document.active.target != target || document.active.test.as_deref() != test {
     return Ok(());
   }
 

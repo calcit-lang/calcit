@@ -125,8 +125,12 @@ pub(super) fn load_cursor_state(snapshot_file: &str) -> Result<CursorState, Stri
 fn cursor_state_from_edn(value: &Edn) -> Result<CursorState, String> {
   let entry = value.view_map()?;
   let section = entry.tag_get("section").ok_or("Cursor entry is missing :section")?.read_tag_str()?;
-  if section.as_ref() != "code" {
-    return Err(format!("Unsupported cursor section :{section}; expected :code."));
+  if !matches!(section.as_ref(), "code" | "test") {
+    return Err(format!("Unsupported cursor section :{section}; expected :code or :test."));
+  }
+  let test = optional_string(&entry, "test")?;
+  if section.as_ref() == "test" && test.is_none() {
+    return Err("Cursor entry with :section :test is missing :test name.".to_owned());
   }
   let path = entry
     .tag_get("path")
@@ -147,6 +151,7 @@ fn cursor_state_from_edn(value: &Edn) -> Result<CursorState, String> {
   Ok(CursorState {
     snapshot: required_string(&entry, "snapshot")?,
     target: required_string(&entry, "target")?,
+    test,
     path,
     definition_revision: required_string(&entry, "definition-revision")?,
     fingerprint: required_string(&entry, "fingerprint")?,
@@ -173,6 +178,7 @@ fn cursor_last_query_from_edn(value: &Edn) -> Result<CursorLastQuery, String> {
     command: required_string(&entry, "command")?,
     pattern: required_string(&entry, "pattern")?,
     filter: optional_string(&entry, "filter")?,
+    test: optional_string(&entry, "test")?,
     exact: required_bool(&entry, "exact")?,
     regex: required_bool(&entry, "regex")?,
     max_depth: required_usize(&entry, "max-depth")?,
@@ -284,17 +290,21 @@ fn required_usize(map: &cirru_edn::EdnMapView, key: &str) -> Result<usize, Strin
 }
 
 pub(super) fn cursor_state_to_edn(state: &CursorState) -> Edn {
-  Edn::map_from_iter([
+  let mut items = vec![
     (Edn::tag("snapshot"), Edn::str(state.snapshot.as_str())),
     (Edn::tag("target"), Edn::str(state.target.as_str())),
-    (Edn::tag("section"), Edn::tag("code")),
+    (Edn::tag("section"), Edn::tag(if state.test.is_some() { "test" } else { "code" })),
     (
       Edn::tag("path"),
       Edn::List(EdnListView(state.path.iter().copied().map(Edn::from).collect())),
     ),
     (Edn::tag("definition-revision"), Edn::str(state.definition_revision.as_str())),
     (Edn::tag("fingerprint"), Edn::str(state.fingerprint.as_str())),
-  ])
+  ];
+  if let Some(test) = &state.test {
+    items.push((Edn::tag("test"), Edn::str(test.as_str())));
+  }
+  Edn::map_from_iter(items)
 }
 
 fn cursor_clipboard_to_edn(clipboard: &CursorClipboard) -> Edn {
@@ -311,7 +321,7 @@ fn cursor_clipboard_to_edn(clipboard: &CursorClipboard) -> Edn {
 }
 
 fn cursor_last_query_to_edn(query: &CursorLastQuery) -> Edn {
-  Edn::map_from_iter([
+  let mut items = vec![
     (Edn::tag("command"), Edn::str(query.command.as_str())),
     (Edn::tag("pattern"), Edn::str(query.pattern.as_str())),
     (
@@ -333,7 +343,11 @@ fn cursor_last_query_to_edn(query: &CursorLastQuery) -> Edn {
     (Edn::tag("pattern-is-json"), Edn::Bool(query.pattern_is_json)),
     (Edn::tag("selected-index"), Edn::from(query.selected_index)),
     (Edn::tag("snapshot-revision"), Edn::str(query.snapshot_revision.as_str())),
-  ])
+  ];
+  if let Some(test) = &query.test {
+    items.push((Edn::tag("test"), Edn::str(test.as_str())));
+  }
+  Edn::map_from_iter(items)
 }
 
 #[cfg(test)]

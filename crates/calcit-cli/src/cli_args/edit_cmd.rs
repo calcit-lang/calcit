@@ -268,6 +268,9 @@ pub struct EditDefCommand {
   /// allow an unrecognized definition head; shape and name checks still apply
   #[argh(switch, long = "allow-unknown-head")]
   pub allow_unknown_head: bool,
+  /// verify the mutated in-memory snapshot with preprocess/type checking before writing to disk
+  #[argh(switch, long = "verify")]
+  pub verify: bool,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]

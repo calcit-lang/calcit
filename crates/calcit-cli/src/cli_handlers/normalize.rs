@@ -442,6 +442,9 @@ pub fn normalize_cursor_subcommand(subcommand: &CursorSubcommand) -> Result<Curs
           "Cursor operation '{operation}' does not accept --file, --code, or --input-format."
         ));
       }
+      if o.verify {
+        return Err(format!("Cursor operation '{operation}' does not accept --verify."));
+      }
       if o.at.is_some() && operation != "duplicate" {
         return Err(format!(
           "Cursor operation '{operation}' does not accept --at; it belongs to `duplicate`."

@@ -668,6 +668,7 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
       echo_items!(
         tokens,
         pos "target" => &opts.target,
+        opt "test" => opts.test.as_deref(); default "none",
         value "path" => &paths; default "",
         switch "all-bindings" => opts.all_bindings,
         value "format" => &opts.format; default "human"
@@ -724,6 +725,7 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
       tokens,
       pos "pattern" => &opts.pattern,
       opt "filter" => opts.filter.as_deref().or(opts.ns.as_deref()); default "none",
+      opt "test" => opts.test.as_deref(); default "none",
       switch "exact" => opts.exact,
       switch "regex" => opts.regex,
       value "max-depth" => opts.max_depth; default "0",
@@ -740,6 +742,7 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
       tokens,
       pos "pattern" => &opts.pattern,
       opt "filter" => opts.filter.as_deref().or(opts.ns.as_deref()); default "none",
+      opt "test" => opts.test.as_deref(); default "none",
       switch "exact" => opts.exact,
       value "max-depth" => opts.max_depth; default "0",
       opt "start-path" => opts.start_path.as_deref(); default "none",
@@ -978,7 +981,7 @@ fn push_edit(tokens: &mut Vec<String>, cmd: &EditCommand) {
       );
     }
     EditSubcommand::Def(opts) => {
-      echo_items!(tokens, pos "target" => &opts.target, code_input opts, value "input-format" => &opts.input_format; default "auto", switch "overwrite" => opts.overwrite, switch "allow-unknown-head" => opts.allow_unknown_head)
+      echo_items!(tokens, pos "target" => &opts.target, code_input opts, value "input-format" => &opts.input_format; default "auto", switch "overwrite" => opts.overwrite, switch "allow-unknown-head" => opts.allow_unknown_head, switch "verify" => opts.verify)
     }
     EditSubcommand::MvDef(opts) => echo_items!(tokens, pos "source" => &opts.source, pos "target" => &opts.target),
     EditSubcommand::RmDef(opts) => echo_items!(tokens, pos "target" => &opts.target),
@@ -1056,6 +1059,7 @@ fn push_tree(tokens: &mut Vec<String>, cmd: &TreeCommand) {
     TreeSubcommand::Show(opts) => echo_items!(
       tokens,
       pos "target" => &opts.target,
+      opt "test" => opts.test.as_deref(); default "none",
       opt "path" => opts.path.as_deref(); default "none",
       value "depth" => opts.depth; default "2",
       value "chunk-target-nodes" => opts.chunk_target_nodes; default "56",
@@ -1066,13 +1070,13 @@ fn push_tree(tokens: &mut Vec<String>, cmd: &TreeCommand) {
       switch "expanded" => opts.expanded
     ),
     TreeSubcommand::Replace(opts) => {
-      echo_items!(tokens, pos "target" => &opts.target, value "path" => &opts.path, code_input opts, value "input-format" => &opts.input_format; default "auto", opt "expect" => opts.expect.as_deref(); default "none", value "depth" => opts.depth; default "2")
+      echo_items!(tokens, pos "target" => &opts.target, opt "test" => opts.test.as_deref(); default "none", value "path" => &opts.path, code_input opts, value "input-format" => &opts.input_format; default "auto", opt "expect" => opts.expect.as_deref(); default "none", value "depth" => opts.depth; default "2", switch "verify" => opts.verify)
     }
     TreeSubcommand::ReplaceLeaf(opts) => {
-      echo_items!(tokens, pos "target" => &opts.target, value "pattern" => &opts.pattern, switch "regex" => opts.regex, code_input opts, value "input-format" => &opts.input_format; default "auto", value "depth" => opts.depth; default "2")
+      echo_items!(tokens, pos "target" => &opts.target, opt "test" => opts.test.as_deref(); default "none", value "pattern" => &opts.pattern, switch "regex" => opts.regex, code_input opts, value "input-format" => &opts.input_format; default "auto", value "depth" => opts.depth; default "2", switch "verify" => opts.verify)
     }
     TreeSubcommand::Delete(opts) => {
-      echo_items!(tokens, pos "target" => &opts.target, value "path" => &opts.path, opt "expect" => opts.expect.as_deref(); default "none", value "depth" => opts.depth; default "2")
+      echo_items!(tokens, pos "target" => &opts.target, opt "test" => opts.test.as_deref(); default "none", value "path" => &opts.path, opt "expect" => opts.expect.as_deref(); default "none", value "depth" => opts.depth; default "2", switch "verify" => opts.verify)
     }
     TreeSubcommand::Insert(opts) => {
       push_tree_insert(
@@ -1084,31 +1088,41 @@ fn push_tree(tokens: &mut Vec<String>, cmd: &TreeCommand) {
         opts.expect.as_deref(),
         opts.depth,
       );
+      echo_items!(tokens, opt "test" => opts.test.as_deref(); default "none", switch "verify" => opts.verify);
       push_value(tokens, "at", &opts.at, None);
     }
     TreeSubcommand::Swap(opts) => {
       push_tree_path_depth(tokens, &opts.target, &opts.path, opts.depth);
+      echo_items!(tokens, opt "test" => opts.test.as_deref(); default "none", switch "verify" => opts.verify);
       push_value(tokens, "with", &opts.with, None);
     }
-    TreeSubcommand::Unwrap(opts) => push_tree_path_depth(tokens, &opts.target, &opts.path, opts.depth),
-    TreeSubcommand::Raise(opts) => push_tree_path_depth(tokens, &opts.target, &opts.path, opts.depth),
+    TreeSubcommand::Unwrap(opts) => {
+      push_tree_path_depth(tokens, &opts.target, &opts.path, opts.depth);
+      echo_items!(tokens, opt "test" => opts.test.as_deref(); default "none", switch "verify" => opts.verify);
+    }
+    TreeSubcommand::Raise(opts) => {
+      push_tree_path_depth(tokens, &opts.target, &opts.path, opts.depth);
+      echo_items!(tokens, opt "test" => opts.test.as_deref(); default "none", switch "verify" => opts.verify);
+    }
     TreeSubcommand::Wrap(opts) => {
       push_tree_path_depth(tokens, &opts.target, &opts.path, opts.depth);
-      echo_items!(tokens, code_input opts, value "input-format" => &opts.input_format; default "auto");
+      echo_items!(tokens, opt "test" => opts.test.as_deref(); default "none", code_input opts, value "input-format" => &opts.input_format; default "auto", switch "verify" => opts.verify);
     }
     TreeSubcommand::SearchReplace(opts) => {
-      echo_items!(tokens, pos "target" => &opts.target, value "pattern" => &opts.pattern, switch "regex" => opts.regex, code_input opts, value "input-format" => &opts.input_format; default "auto", value "depth" => opts.depth; default "2")
+      echo_items!(tokens, pos "target" => &opts.target, opt "test" => opts.test.as_deref(); default "none", value "pattern" => &opts.pattern, switch "regex" => opts.regex, code_input opts, value "input-format" => &opts.input_format; default "auto", value "depth" => opts.depth; default "2", switch "verify" => opts.verify)
     }
     TreeSubcommand::Rewrite(opts) => {
       push_tree_path_depth(tokens, &opts.target, &opts.path, opts.depth);
-      echo_items!(tokens, code_input opts, value "input-format" => &opts.input_format; default "auto", list "with" => &opts.with);
+      echo_items!(tokens, opt "test" => opts.test.as_deref(); default "none", code_input opts, value "input-format" => &opts.input_format; default "auto", list "with" => &opts.with, switch "verify" => opts.verify);
     }
   }
 }
 
 fn push_cursor(tokens: &mut Vec<String>, cmd: &CursorCommand) {
   match &cmd.subcommand {
-    CursorSubcommand::Set(opts) => echo_items!(tokens, pos "target" => &opts.target, value "path" => &opts.path),
+    CursorSubcommand::Set(opts) => {
+      echo_items!(tokens, pos "target" => &opts.target, opt "test" => opts.test.as_deref(); default "none", value "path" => &opts.path)
+    }
     CursorSubcommand::Show(opts) => {
       echo_items!(tokens, value "format" => &opts.format; default "human", value "view" => &opts.view; default "focus")
     }
@@ -1124,7 +1138,7 @@ fn push_cursor(tokens: &mut Vec<String>, cmd: &CursorCommand) {
       }
     }
     CursorSubcommand::Apply(opts) => {
-      echo_items!(tokens, pos "operation" => &opts.operation, code_input opts, value "input-format" => &opts.input_format; default "auto", value "depth" => opts.depth; default "2");
+      echo_items!(tokens, pos "operation" => &opts.operation, code_input opts, value "input-format" => &opts.input_format; default "auto", value "depth" => opts.depth; default "2", switch "verify" => opts.verify);
       if let Some(at) = &opts.at {
         push_value(tokens, "at", at, Some("after"));
       }
