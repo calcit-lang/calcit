@@ -74,6 +74,39 @@ calcit --emit-path dist/browser --entry default calcit.cirru js
 calcit wasi calcit.cirru --entry http --world http --emit-path dist/wasi
 ```
 
+## 4. 用 `:entries` 留存可复用任务与 WASI 缓存执行（测试版）
+
+无需为日常重复任务另建独立脚本文件或目录，直接在项目 `calcit.cirru` 的 `:entries` 下新增具名任务入口即可共享业务类型、工具函数与 `deps.cirru` 依赖：
+
+```cirru.edn
+{} (:package |app)
+  :entries $ {}
+    :default $ {} (:mode :js) (:target :browser)
+      :init-fn 'app.client/main!
+      :reload-fn 'app.client/reload!
+    :export-csv $ {} (:mode :native) (:target :wasm)
+      :init-fn 'app.tasks.export/main!
+      :reload-fn 'app.tasks.export/reload!
+    :sync-backup $ {} (:mode :native) (:target :native)
+      :init-fn 'app.tasks.backup/main!
+      :reload-fn 'app.tasks.backup/reload!
+```
+
+按任务性质选择执行方式：
+
+- **需要调用外部命令（`git`/`ssh`/`curl` 等）或访问多处宿主机目录的胶水任务**：直接用 Native 执行（冷启动约 70ms，免编译）：
+  ```bash
+  calcit -q --entry sync-backup calcit.cirru -- --dry-run
+  ```
+- **高频调用、纯计算或单目录文件批处理任务（测试版）**：可使用仓库附带的零依赖实验工具 [`tools/calcit-wasi-exec`](../../tools/calcit-wasi-exec/README.md)。首次运行会自动通过 `calcit wasi --boundary native` + `wasmtime compile` 生成并缓存 `.cwasm`，源码未变时直接 `exec` 运行：
+  ```bash
+  cargo install --path tools/calcit-wasi-exec
+  calcit-wasi-exec --entry export-csv -- input.edn
+  calcit-wasi-exec --entry export-csv --dir ./data --env DRY_RUN=1
+  ```
+
 ## 限制
 
 - 旧顶层 `:configs` 字段已退役；遗留项目请先运行一次 `calcit calcit.cirru edit format` 自动迁移为 `:entries :default`。
+- `calcit-wasi-exec` 当前为测试版，参数与缓存目录布局将根据实际使用反馈调整，不纳入 `calcit` 核心二进制依赖。
+- WASI 任务受沙箱边界约束：不支持外部子进程 `exec`，访问目录需传 `--dir`（默认 `.`），且 WASI Preview 1 的 `get-args` 首位包含模块名 `argv[0]`。
