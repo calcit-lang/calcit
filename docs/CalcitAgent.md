@@ -43,7 +43,7 @@ CLI 不传格式参数时保持适合人类 review 的 Markdown-compatible 输�
 
 这是每次进入 Calcit 仓库、首次写入前必须读取的紧凑安全契约：
 1. 当前仓库的 `AGENTS.md`、README 和用户要求优先；CLI 参数若变化，查 live `--help`，不要绕过结构化工具。
-2. `calcit.cirru` 是 Cirru EDN Snapshot，绝不能用文本 patch、正则脚本或 formatter 修改；只用 `calcit edit`、`calcit tree`、`calcit cursor` 和 `calcit config`。
+2. `calcit.cirru` 是由 `calcit` CLI 管理的 Cirru EDN Snapshot，其排版与行号会随命令自动重写且不稳定；绝不能用文本 patch、正则脚本或编辑器直接修改，也应避免整文件文本读取导致上下文与 Prompt Cache 效率下降。只用 `calcit query` / `calcit tree` 查看，用 `calcit edit` / `calcit tree` / `calcit cursor` / `calcit config` 修改。
 3. 写入前运行 `calcit -v`、检查 `deps.cirru :calcit-version` 并用 `calcit query config` 确认目标 Snapshot/entry；版本不匹配时改用固定 CLI 或显式升级，不能绕过门禁。
 4. 同一 Snapshot 的写入由写锁串行执行；原子多步变更优先使用 `edit apply`（内存原子批量编辑，支持 `--expected-revision`、`--dry-run` 以及写盘前内存类型/测试校验闭环 `--verify` / `--verify-tests`，失败自动回滚不改盘）或 `edit transaction`，并把返回的 `scoped_revision` 传给 revision 守卫，只有改到同一定义才冲突；并行分支合并使用 `calcit edit merge <base> <ours> <theirs>`（可用 `calcit edit merge --setup-git` 配置仓库本地 Git merge driver）。
 5. 先用视图读程序（`query defs <ns> --signatures`、`query context`/`schema`/`def --only examples`、`query refs <target> --transitive`、`query usages`、`query type-at`），视图不够再读 `query def`，不直接读 Snapshot 文本；target、path 和替换内容必须来自 `query` / `tree show`；修改前展示真实 subtree，修改后重新 show/search，并运行项目规定的 check（含 `--all-defs --include-tests`）、test 和目标 codegen。`:require` 的 import rule 与 `:refer` 名称列表不加 `[]`，写成 `respo.core :refer $ render! clear-cache!`；程序中的 List 构造与批量命令输入的外层容器不受影响。
@@ -775,3 +775,50 @@ calcit docs read agent-advanced.md --start 1 --lines 80
 - 小改动没有整段 overwrite；多步原子修改使用 revision precondition。
 - 运行了与改动范围和项目 target 匹配的验证。
 - 没有修改依赖缓存、生成目录或无关文件。
+
+## 9. 在业务项目中配置 PreToolUse Hook 拦截 `calcit.cirru` 文本编辑
+
+仅靠 `AGENTS.md` 属于软约束，长上下文对话中 Agent 仍可能下意识调用文本编辑工具直接改 `calcit.cirru`，导致行号漂移与 Prompt Cache 命中率下降。业务项目可以在仓库内配置工具执行前拦截 Hook（PreToolUse），在写入落盘前直接弹回并引导切回 `calcit` CLI。
+
+- 不要在 `.gitattributes` 中把 `calcit.cirru` 标记为 `linguist-generated=true`：`calcit.cirru` 是 PR code review 需要直接审阅的源码，只应拦截 Agent 的文本写入，不应在 GitHub diff 中折叠它。
+- 不需要额外部署 MCP Server：拦截后直接复用通用的 `calcit` CLI 即可。
+
+### Claude Code 示例（`.claude/settings.json`）
+
+在项目根目录放置 `.claude/hooks/block-calcit-snapshot-edit.sh`（赋予 `+x` 权限）：
+
+```sh
+#!/usr/bin/env sh
+set -eu
+payload="$(cat)"
+case "$payload" in
+  *'calcit.cirru'*)
+    cat <<'EOF'
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Blocked: calcit.cirru formatting and line numbers are managed by the calcit CLI and are unstable for text edits. Run `calcit docs agents --contract`, inspect with `calcit query` / `calcit tree`, and modify with `calcit edit` / `calcit tree`."}}
+EOF
+    exit 0
+    ;;
+esac
+```
+
+并在 `.claude/settings.json` 注册 `PreToolUse`：
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-calcit-snapshot-edit.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+其他支持编辑前 Hook 的 Coding Agent（如 Cursor、Antigravity 等）可复用同一脚本逻辑：对目标路径匹配 `**/calcit.cirru` 的文本写入返回拒绝，并提示改用 `calcit docs agents --contract` 与 `calcit edit` / `calcit tree`。
