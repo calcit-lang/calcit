@@ -5,6 +5,7 @@ default-members = [".", "crates/calcit-core", "crates/calcit-js", "crates/calcit
 exclude = [
   "profiling/wasi-http-stream",
   "tests/fixtures/native-async-exit",
+  "tools/calcit-wasi-exec",
   "wasm-runtime/http-outgoing",
   "wasm-runtime/math-ops",
   "wasm-runtime/number-format",
