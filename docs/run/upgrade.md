@@ -24,6 +24,13 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.80.8：内联 `fn` 双向类型/效果推导、`:writable` FFI 写字段提示与 Snapshot `:about` 防误编辑强化
+
+补丁版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），整合 PR #3830–#3832 的类型推导、静态分析与 Agent 协作体验改进：
+- **内联匿名 `fn` 双向预期类型与效果传播**：把调用点已知的参数类型与 `:io`/`:state` 效果从外层签名向下传播到内联匿名 `fn`，减少在 Respo Hooks、高阶回调等场景下重复手写 `fn-type` 注解。
+- **`:writable` `:external-object` 误用 `js-set` 的针对性静态提示**：`analyze weak-types` 在检测到对已声明 `:writable`（含 `requires` 继承）的 `:external-object` 字段调用 `js-set` 时，直接给出改写为 `calcit.js/set! (.-<field> <host>) <value>` 的精准建议，零运行时开销。
+- **强化 Snapshot `:about` 头部提示并补充 PreToolUse Hook 文档**：`calcit.cirru` 自动写入的 `:about` 明确说明排版与行号由 `calcit` CLI 自动管理且不稳定、移除容易误导手工编辑的表述，并在 `docs/CalcitAgent.md` 中新增业务项目配置 PreToolUse Hook 拦截 `calcit.cirru` 文本编辑的示例。
+
 ## 0.80.7：冷路径宏展开定位、测试树对称寻址、`--verify`、`try-map`/`try-fold` 与 `:let` 绑定
 
 补丁版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），整合 PR #3825–#3828 的语言、CLI 与 WASI 体验改进：

@@ -43,7 +43,7 @@ CLI 不传格式参数时保持适合人类 review 的 Markdown-compatible 输�
 
 这是每次进入 Calcit 仓库、首次写入前必须读取的紧凑安全契约：
 1. 当前仓库的 `AGENTS.md`、README 和用户要求优先；CLI 参数若变化，查 live `--help`，不要绕过结构化工具。
-2. `calcit.cirru` 是由 `calcit` CLI 管理的 Cirru EDN Snapshot，其排版与行号会随命令自动重写且不稳定；绝不能用文本 patch、正则脚本或编辑器直接修改，也应避免整文件文本读取导致上下文与 Prompt Cache 效率下降。只用 `calcit query` / `calcit tree` 查看，用 `calcit edit` / `calcit tree` / `calcit cursor` / `calcit config` 修改。
+2. `calcit.cirru` 是程序管理的 Cirru EDN Snapshot，排版与行号不稳定；绝不能用文本 patch 修改（也避免整文件读取伤缓存），只用 `calcit query`/`edit`/`tree`/`cursor`/`config`。
 3. 写入前运行 `calcit -v`、检查 `deps.cirru :calcit-version` 并用 `calcit query config` 确认目标 Snapshot/entry；版本不匹配时改用固定 CLI 或显式升级，不能绕过门禁。
 4. 同一 Snapshot 的写入由写锁串行执行；原子多步变更优先使用 `edit apply`（内存原子批量编辑，支持 `--expected-revision`、`--dry-run` 以及写盘前内存类型/测试校验闭环 `--verify` / `--verify-tests`，失败自动回滚不改盘）或 `edit transaction`，并把返回的 `scoped_revision` 传给 revision 守卫，只有改到同一定义才冲突；并行分支合并使用 `calcit edit merge <base> <ours> <theirs>`（可用 `calcit edit merge --setup-git` 配置仓库本地 Git merge driver）。
 5. 先用视图读程序（`query defs <ns> --signatures`、`query context`/`schema`/`def --only examples`、`query refs <target> --transitive`、`query usages`、`query type-at`），视图不够再读 `query def`，不直接读 Snapshot 文本；target、path 和替换内容必须来自 `query` / `tree show`；修改前展示真实 subtree，修改后重新 show/search，并运行项目规定的 check（含 `--all-defs --include-tests`）、test 和目标 codegen。`:require` 的 import rule 与 `:refer` 名称列表不加 `[]`，写成 `respo.core :refer $ render! clear-cache!`；程序中的 List 构造与批量命令输入的外层容器不受影响。
