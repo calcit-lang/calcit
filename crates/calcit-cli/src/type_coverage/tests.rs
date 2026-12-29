@@ -1078,3 +1078,210 @@ fn hygiene_inventory_covers_extended_runtime_type_predicates_in_open_boundaries(
     assert!(symbols.contains(&expected), "missing {expected} in {symbols:?}");
   }
 }
+
+#[test]
+fn hygiene_inventory_enriches_js_set_suggestion_for_writable_external_object_fields() {
+  use std::collections::HashSet;
+
+  let schema = |text: &str| {
+    let form = cirru_parser::parse(text).expect("parse schema").remove(0);
+    calcit_core::snapshot::parse_schema_annotation_for_write(&form).expect("schema parses")
+  };
+
+  // 1. `defexternal` shorthand with `:writable $ #{} :text-content` (and read-only `:id`).
+  let dom_host_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+defexternal DomElementHost
+  :target :browser
+  :writable $ #{} :text-content
+  :text-content String
+  :id String
+"#,
+    )
+    .expect("parse DomElementHost")
+    .remove(0),
+  );
+
+  // 2. Child `defexternal` inheriting `:writable :text-content` via `(requires DomElementHost)`.
+  let canvas_host_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+defexternal DomCanvasHost
+  :target :browser
+  requires DomElementHost
+  :width Number
+"#,
+    )
+    .expect("parse DomCanvasHost")
+    .remove(0),
+  );
+
+  // 3. `deftrait` with normalized `:ffi` metadata declaring `:writable #{:value}`.
+  let mut input_host_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+deftrait InputHost
+  :value String
+  :disabled Bool
+"#,
+    )
+    .expect("parse InputHost")
+    .remove(0),
+  );
+  input_host_entry.ffi = Some(cirru_edn::Edn::Map(cirru_edn::EdnMapView(HashMap::from([
+    (cirru_edn::Edn::tag("backend"), cirru_edn::Edn::tag("js")),
+    (cirru_edn::Edn::tag("kind"), cirru_edn::Edn::tag("external-object")),
+    (
+      cirru_edn::Edn::tag("writable"),
+      cirru_edn::Edn::Set(cirru_edn::EdnSetView(HashSet::from([cirru_edn::Edn::tag("value")]))),
+    ),
+  ]))));
+
+  // Positive cases: writable fields on typed `:external-object` receivers.
+  let mut positive_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+defn update-hosts! (host child input raw label)
+  calcit.js/js-set host :text-content label
+  calcit.js/js-set child :text-content label
+  js-set input |value |ok
+  calcit.js/js-set (js-cast raw DomElementHost) :text-content label
+  let-some?
+      narrowed $ try-js-cast raw DomElementHost
+    calcit.js/js-set narrowed :text-content label
+"#,
+    )
+    .expect("parse update-hosts!")
+    .remove(0),
+  );
+  positive_entry.schema = schema("Fn DomElementHost DomCanvasHost InputHost JsObject String (-> Unit) (:features :js-ffi)");
+
+  // Applying the recommended `calcit.js/set! (.-field host) value` produces zero hygiene findings.
+  let mut migrated_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+defn update-host-clean! (host label)
+  calcit.js/set! (.-text-content host) label
+"#,
+    )
+    .expect("parse update-host-clean!")
+    .remove(0),
+  );
+  migrated_entry.schema = schema("Fn DomElementHost String (-> Unit) (:features :js-ffi)");
+
+  // Negative cases: non-writable field, bare JsObject, dynamic non-literal key.
+  let mut negative_entry = calcit_core::snapshot::CodeEntry::from_code(
+    cirru_parser::parse(
+      r#"
+defn negative-cases! (host raw dynamic-key label)
+  calcit.js/js-set host :id label
+  calcit.js/js-set raw :text-content label
+  calcit.js/js-set host dynamic-key label
+"#,
+    )
+    .expect("parse negative-cases!")
+    .remove(0),
+  );
+  negative_entry.schema = schema("Fn DomElementHost JsObject String String (-> Unit) (:features :js-ffi)");
+
+  let mut snapshot = calcit_core::snapshot::Snapshot {
+    package: "app".to_owned(),
+    ..Default::default()
+  };
+  let mut file = calcit_core::snapshot::FileInSnapShot {
+    ns: calcit_core::snapshot::NsEntry {
+      doc: String::new(),
+      code: cirru_parser::parse("ns app.dom").expect("parse ns").remove(0),
+    },
+    defs: HashMap::new(),
+  };
+  file.defs.insert("DomElementHost".to_owned(), dom_host_entry);
+  file.defs.insert("DomCanvasHost".to_owned(), canvas_host_entry);
+  file.defs.insert("InputHost".to_owned(), input_host_entry);
+  file.defs.insert("update-hosts!".to_owned(), positive_entry);
+  file.defs.insert("update-host-clean!".to_owned(), migrated_entry);
+  file.defs.insert("negative-cases!".to_owned(), negative_entry);
+  snapshot.files.insert("app.dom".to_owned(), file);
+
+  let options = crate::cli_args::WeakTypesCommand {
+    ns: Some("app.dom".to_owned()),
+    ns_prefix: None,
+    only: None,
+    intent: None,
+    coverage_level: None,
+    deps: false,
+    ffi_evidence: false,
+    schema_evidence: false,
+    summary_only: false,
+    incremental: false,
+    format: "json".to_owned(),
+  };
+
+  let json: serde_json::Value =
+    serde_json::from_str(&super::format_weak_types_json(&options, &snapshot).expect("format json")).expect("parse json");
+  let findings = json["data"]["hygiene_findings"].as_array().expect("hygiene_findings array");
+
+  // 5 positive + 3 negative = 8 findings; `update-host-clean!` has 0 findings.
+  assert_eq!(findings.len(), 8, "findings: {findings:?}");
+  assert!(
+    findings.iter().all(|f| f["name"].as_str() != Some("update-host-clean!")),
+    "migrated `calcit.js/set! (.-text-content host) label` should have zero hygiene findings: {findings:?}"
+  );
+
+  let positive_suggestions: Vec<&str> = findings
+    .iter()
+    .filter(|f| f["name"].as_str() == Some("update-hosts!"))
+    .map(|f| f["suggestion"].as_str().expect("suggestion string"))
+    .collect();
+  assert_eq!(positive_suggestions.len(), 5, "positive suggestions: {positive_suggestions:?}");
+  assert!(
+    positive_suggestions[0].contains("calcit.js/set! (.-text-content host) label"),
+    "got: {}",
+    positive_suggestions[0]
+  );
+  assert!(
+    positive_suggestions[1].contains("calcit.js/set! (.-text-content child) label"),
+    "inherited writable field should suggest set!: {}",
+    positive_suggestions[1]
+  );
+  assert!(
+    positive_suggestions[2].contains("calcit.js/set! (.-value input) |ok"),
+    "deftrait :ffi writable field should suggest set!: {}",
+    positive_suggestions[2]
+  );
+  assert!(
+    positive_suggestions[3].contains("calcit.js/set! (.-text-content (js-cast raw DomElementHost)) label"),
+    "inline js-cast receiver should suggest set!: {}",
+    positive_suggestions[3]
+  );
+  assert!(
+    positive_suggestions[4].contains("calcit.js/set! (.-text-content narrowed) label"),
+    "let-some? try-js-cast receiver should suggest set!: {}",
+    positive_suggestions[4]
+  );
+
+  let negative_suggestions: Vec<&str> = findings
+    .iter()
+    .filter(|f| f["name"].as_str() == Some("negative-cases!"))
+    .map(|f| f["suggestion"].as_str().expect("suggestion string"))
+    .collect();
+  assert_eq!(negative_suggestions.len(), 3, "negative suggestions: {negative_suggestions:?}");
+  for suggestion in &negative_suggestions {
+    assert!(
+      !suggestion.contains("calcit.js/set!"),
+      "negative case must NOT falsely suggest `calcit.js/set!`: {suggestion}"
+    );
+    assert!(
+      suggestion.contains("Replace bare dynamic JS access"),
+      "negative case should retain generic untyped-js-access guidance: {suggestion}"
+    );
+  }
+
+  // Human report also renders the targeted remediation.
+  let human = super::format_weak_types(&options, &snapshot).expect("format human");
+  assert!(
+    human.contains("calcit.js/set! (.-text-content host) label"),
+    "human output:\n{human}"
+  );
+}

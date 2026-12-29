@@ -3,6 +3,7 @@
 //! Tracks JS/dynamic-era patterns that remain hidden when `summary.hits == 0`
 //! without altering `summary.hits`, `summary.kinds`, or `summary.intents`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use calcit_core::program::ImportRule;
 use calcit_core::snapshot;
 use cirru_parser::Cirru;
 
+use super::entry_analysis::render_cirru_inline;
 use super::{AnalysisScope, QuoteContext, WeakTypeContext, format_cirru_path, visit_scoped_definitions};
 use crate::cli_args::WeakTypesCommand;
 
@@ -80,7 +82,7 @@ pub struct HygieneFinding {
   pub category: HygieneCategory,
   pub symbol: String,
   pub path: String,
-  pub suggestion: &'static str,
+  pub suggestion: Cow<'static, str>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -89,25 +91,28 @@ pub struct HygieneReport {
   pub findings: Vec<HygieneFinding>,
 }
 
-enum CowShadow<'a> {
-  Borrowed(&'a HashSet<String>),
-  Owned(HashSet<String>),
+type HostKey = (String, String);
+type TypedExternalLocals = HashMap<String, Vec<HostKey>>;
+
+enum CowScope<'a, T> {
+  Borrowed(&'a T),
+  Owned(T),
 }
 
-impl CowShadow<'_> {
-  fn as_ref(&self) -> &HashSet<String> {
+impl<T: Clone> CowScope<'_, T> {
+  fn as_ref(&self) -> &T {
     match self {
-      Self::Borrowed(set) => set,
-      Self::Owned(set) => set,
+      Self::Borrowed(value) => value,
+      Self::Owned(value) => value,
     }
   }
 
-  fn to_mut(&mut self) -> &mut HashSet<String> {
-    if let Self::Borrowed(set) = self {
-      *self = Self::Owned((*set).clone());
+  fn to_mut(&mut self) -> &mut T {
+    if let Self::Borrowed(value) = self {
+      *self = Self::Owned((*value).clone());
     }
     match self {
-      Self::Owned(set) => set,
+      Self::Owned(value) => value,
       Self::Borrowed(_) => unreachable!("converted to owned"),
     }
   }
@@ -149,18 +154,91 @@ fn is_valid_method_symbol(s: &str) -> bool {
       .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_' | '?' | '!' | '*'))
 }
 
+fn static_cirru_field_name(node: &Cirru) -> Option<&str> {
+  let raw = leaf(node)?;
+  let name = raw
+    .strip_prefix(':')
+    .or_else(|| raw.strip_prefix('|'))
+    .or_else(|| raw.strip_prefix('"'))?;
+  if name.is_empty() { None } else { Some(name) }
+}
+
+struct ExternalHostInfo {
+  writable_fields: HashSet<String>,
+  raw_parents: Vec<String>,
+}
+
+fn extract_external_host_info(entry: &snapshot::CodeEntry) -> ExternalHostInfo {
+  let mut writable_fields = HashSet::new();
+  let mut raw_parents = Vec::new();
+
+  if let Some(ffi) = entry.ffi.as_ref()
+    && let Some(cirru_edn::Edn::Set(values)) = snapshot::ffi_metadata_value(ffi, "writable")
+  {
+    for value in &values.0 {
+      match value {
+        cirru_edn::Edn::Tag(tag) => {
+          writable_fields.insert(tag.ref_str().to_owned());
+        }
+        cirru_edn::Edn::Str(name) | cirru_edn::Edn::Symbol(name) => {
+          let trimmed = name.as_ref().trim_start_matches(':');
+          if !trimmed.is_empty() {
+            writable_fields.insert(trimmed.to_owned());
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+
+  if let Cirru::List(items) = &entry.code {
+    for item in items.iter().skip(2) {
+      let Cirru::List(parts) = item else {
+        continue;
+      };
+      if parts.len() != 2 {
+        continue;
+      }
+      match leaf(&parts[0]) {
+        Some(":writable") => {
+          if let Cirru::List(set_items) = &parts[1]
+            && set_items.first().and_then(leaf) == Some("#{}")
+          {
+            for field in set_items.iter().skip(1) {
+              if let Some(name) = static_cirru_field_name(field) {
+                writable_fields.insert(name.to_owned());
+              }
+            }
+          }
+        }
+        Some("requires" | "'requires") => {
+          if let Some(parent) = leaf(&parts[1]) {
+            raw_parents.push(parent.to_owned());
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+
+  ExternalHostInfo {
+    writable_fields,
+    raw_parents,
+  }
+}
+
 struct SnapshotHostResolver {
   imports: HashMap<String, HashMap<Arc<str>, Arc<ImportRule>>>,
-  known_defs: HashSet<(String, String)>,
-  external_hosts: HashSet<(String, String)>,
-  def_schemas: HashMap<(String, String), Arc<CalcitTypeAnnotation>>,
+  known_defs: HashSet<HostKey>,
+  external_hosts: HashMap<HostKey, ExternalHostInfo>,
+  def_schemas: HashMap<HostKey, Arc<CalcitTypeAnnotation>>,
 }
 
 impl SnapshotHostResolver {
   fn from_snapshot(snapshot: &snapshot::Snapshot) -> Self {
     let mut imports = HashMap::new();
     let mut known_defs = HashSet::new();
-    let mut external_hosts = HashSet::new();
+    let mut external_hosts = HashMap::new();
     let mut def_schemas = HashMap::new();
 
     for (ns, file) in &snapshot.files {
@@ -171,7 +249,7 @@ impl SnapshotHostResolver {
         known_defs.insert(key.clone());
         if entry.ffi.as_ref().is_some_and(snapshot::ffi_metadata_is_external_object) || snapshot::code_declares_defexternal(&entry.code)
         {
-          external_hosts.insert(key.clone());
+          external_hosts.insert(key.clone(), extract_external_host_info(entry));
         }
         def_schemas.insert(key, entry.schema.clone());
       }
@@ -185,7 +263,7 @@ impl SnapshotHostResolver {
     }
   }
 
-  fn resolve_name(&self, ns: &str, raw: &str) -> Option<(String, String)> {
+  fn resolve_name(&self, ns: &str, raw: &str) -> Option<HostKey> {
     let stripped = raw.trim_start_matches('\'').trim_start_matches(':');
     if let Some((prefix, def)) = stripped.rsplit_once('/') {
       if self.known_defs.contains(&(prefix.to_owned(), def.to_owned())) {
@@ -206,44 +284,79 @@ impl SnapshotHostResolver {
     }
   }
 
-  fn is_external_host_type_name(&self, ns: &str, raw: &str) -> bool {
-    self.resolve_name(ns, raw).is_some_and(|key| self.external_hosts.contains(&key))
+  fn resolve_external_host_type_name(&self, ns: &str, raw: &str) -> Option<HostKey> {
+    let key = self.resolve_name(ns, raw)?;
+    self.external_hosts.contains_key(&key).then_some(key)
   }
 
-  fn annotation_is_external_host(&self, ns: &str, ann: &CalcitTypeAnnotation) -> bool {
+  fn annotation_external_hosts(&self, ns: &str, ann: &CalcitTypeAnnotation) -> Vec<HostKey> {
     match ann {
-      CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => self.is_external_host_type_name(ns, name),
-      CalcitTypeAnnotation::TraitSet(traits) if !traits.is_empty() => traits.iter().all(|t| {
-        t.definition_ref
-          .as_deref()
-          .map(|r| self.is_external_host_type_name(ns, r))
-          .unwrap_or_else(|| self.is_external_host_type_name(ns, t.name.ref_str()))
-      }),
-      _ => false,
+      CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
+        self.resolve_external_host_type_name(ns, name).into_iter().collect()
+      }
+      CalcitTypeAnnotation::TraitSet(traits) if !traits.is_empty() => {
+        let mut resolved = Vec::with_capacity(traits.len());
+        for t in traits.iter() {
+          let key = t
+            .definition_ref
+            .as_deref()
+            .and_then(|r| self.resolve_external_host_type_name(ns, r))
+            .or_else(|| self.resolve_external_host_type_name(ns, t.name.ref_str()));
+          match key {
+            Some(host) => resolved.push(host),
+            None => return Vec::new(),
+          }
+        }
+        resolved
+      }
+      _ => Vec::new(),
     }
   }
 
-  fn def_is_external_host(&self, ns: &str, raw: &str) -> bool {
+  fn def_external_hosts(&self, ns: &str, raw: &str) -> Vec<HostKey> {
     let Some((def_ns, def_name)) = self.resolve_name(ns, raw) else {
-      return false;
+      return Vec::new();
     };
     self
       .def_schemas
       .get(&(def_ns.clone(), def_name))
-      .is_some_and(|schema| self.annotation_is_external_host(&def_ns, schema.as_ref()))
+      .map(|schema| self.annotation_external_hosts(&def_ns, schema.as_ref()))
+      .unwrap_or_default()
   }
 
-  fn fn_returns_external_host(&self, ns: &str, raw_callee: &str) -> bool {
+  fn fn_return_external_hosts(&self, ns: &str, raw_callee: &str) -> Vec<HostKey> {
     let Some((def_ns, def_name)) = self.resolve_name(ns, raw_callee) else {
-      return false;
+      return Vec::new();
     };
     let Some(schema) = self.def_schemas.get(&(def_ns.clone(), def_name)) else {
-      return false;
+      return Vec::new();
     };
     match schema.as_ref() {
-      CalcitTypeAnnotation::Fn(fn_annot) => self.annotation_is_external_host(&def_ns, fn_annot.return_type.as_ref()),
-      _ => false,
+      CalcitTypeAnnotation::Fn(fn_annot) => self.annotation_external_hosts(&def_ns, fn_annot.return_type.as_ref()),
+      _ => Vec::new(),
     }
+  }
+
+  fn is_field_writable(&self, host: &HostKey, field: &str) -> bool {
+    let mut visited = HashSet::new();
+    self.is_field_writable_inner(host, field, &mut visited)
+  }
+
+  fn is_field_writable_inner(&self, host: &HostKey, field: &str, visited: &mut HashSet<HostKey>) -> bool {
+    if !visited.insert(host.clone()) {
+      return false;
+    }
+    let Some(info) = self.external_hosts.get(host) else {
+      return false;
+    };
+    if info.writable_fields.contains(field) {
+      return true;
+    }
+    info.raw_parents.iter().any(|parent| {
+      self
+        .resolve_external_host_type_name(&host.0, parent)
+        .is_some_and(|parent_key| self.is_field_writable_inner(&parent_key, field, visited))
+    })
   }
 }
 
@@ -272,38 +385,121 @@ fn split_postfix_hygiene_leaf(raw: &str) -> Option<(HygieneCategory, String, Str
   None
 }
 
-fn expr_is_typed_external_host(
+fn expr_external_hosts(
   node: &Cirru,
   ns: &str,
   resolver: Option<&SnapshotHostResolver>,
-  typed_external_locals: &HashSet<String>,
+  typed_external_locals: &TypedExternalLocals,
   shadowed: &HashSet<String>,
-) -> bool {
+) -> Vec<HostKey> {
   let Some(resolver) = resolver else {
-    return false;
+    return Vec::new();
   };
   match node {
     Cirru::Leaf(name) => {
       let name_str = name.as_ref();
-      typed_external_locals.contains(name_str) || (!shadowed.contains(name_str) && resolver.def_is_external_host(ns, name_str))
+      if let Some(hosts) = typed_external_locals.get(name_str) {
+        hosts.clone()
+      } else if !shadowed.contains(name_str) {
+        resolver.def_external_hosts(ns, name_str)
+      } else {
+        Vec::new()
+      }
     }
     Cirru::List(items) => {
       let Some(head) = items.first().and_then(leaf) else {
-        return false;
+        return Vec::new();
       };
       if items.len() == 3
         && resolve_core_symbol(head, shadowed) == Some("js-cast")
         && let Some(target_type) = items.get(2).and_then(leaf)
       {
-        return resolver.is_external_host_type_name(ns, target_type);
+        return resolver.resolve_external_host_type_name(ns, target_type).into_iter().collect();
       }
-      !shadowed.contains(head) && resolver.fn_returns_external_host(ns, head)
+      if !shadowed.contains(head) {
+        resolver.fn_return_external_hosts(ns, head)
+      } else {
+        Vec::new()
+      }
     }
   }
 }
 
-fn seed_typed_external_params(ns: &str, entry: &snapshot::CodeEntry, resolver: Option<&SnapshotHostResolver>) -> HashSet<String> {
-  let mut typed = HashSet::new();
+fn expr_option_external_hosts(
+  node: &Cirru,
+  ns: &str,
+  resolver: Option<&SnapshotHostResolver>,
+  shadowed: &HashSet<String>,
+) -> Vec<HostKey> {
+  let Some(resolver) = resolver else {
+    return Vec::new();
+  };
+  let Cirru::List(items) = node else {
+    return Vec::new();
+  };
+  if items.len() == 3
+    && let Some(head) = items.first().and_then(leaf)
+    && resolve_core_symbol(head, shadowed) == Some("try-js-cast")
+    && let Some(target_type) = items.get(2).and_then(leaf)
+  {
+    return resolver.resolve_external_host_type_name(ns, target_type).into_iter().collect();
+  }
+  Vec::new()
+}
+
+fn expr_is_typed_external_host(
+  node: &Cirru,
+  ns: &str,
+  resolver: Option<&SnapshotHostResolver>,
+  typed_external_locals: &TypedExternalLocals,
+  shadowed: &HashSet<String>,
+) -> bool {
+  !expr_external_hosts(node, ns, resolver, typed_external_locals, shadowed).is_empty()
+}
+
+fn format_inline_snippet(node: &Cirru, fallback: &str) -> String {
+  let rendered = render_cirru_inline(node);
+  if rendered.len() <= 48 && !rendered.contains('\n') {
+    rendered
+  } else {
+    fallback.to_owned()
+  }
+}
+
+fn writable_external_js_set_suggestion(
+  items: &[Cirru],
+  ns: &str,
+  resolver: Option<&SnapshotHostResolver>,
+  typed_external_locals: &TypedExternalLocals,
+  shadowed: &HashSet<String>,
+) -> Option<String> {
+  let resolver = resolver?;
+  if items.len() != 4 {
+    return None;
+  }
+  let head_str = items.first().and_then(leaf)?;
+  if resolve_js_proc(head_str, shadowed) != Some("js-set") {
+    return None;
+  }
+  let receiver = items.get(1)?;
+  let field_name = static_cirru_field_name(items.get(2)?)?;
+  if !is_valid_method_symbol(field_name) {
+    return None;
+  }
+  let value = items.get(3)?;
+  let hosts = expr_external_hosts(receiver, ns, Some(resolver), typed_external_locals, shadowed);
+  if !hosts.iter().any(|host| resolver.is_field_writable(host, field_name)) {
+    return None;
+  }
+  let host_expr = format_inline_snippet(receiver, "<host>");
+  let value_expr = format_inline_snippet(value, "<value>");
+  Some(format!(
+    "Typed external-object field `:{field_name}` is declared `:writable`; replace `js-set` with `calcit.js/set! (.-{field_name} {host_expr}) {value_expr}` for direct typed field assignment."
+  ))
+}
+
+fn seed_typed_external_params(ns: &str, entry: &snapshot::CodeEntry, resolver: Option<&SnapshotHostResolver>) -> TypedExternalLocals {
+  let mut typed = HashMap::new();
   let Some(resolver) = resolver else {
     return typed;
   };
@@ -333,17 +529,18 @@ fn seed_typed_external_params(ns: &str, entry: &snapshot::CodeEntry, resolver: O
     if matches!(param_name, "&" | "?") {
       continue;
     }
-    if let Some(arg_ty) = fn_annot.arg_types.get(arg_index)
-      && resolver.annotation_is_external_host(ns, arg_ty.as_ref())
-    {
-      typed.insert(param_name.to_owned());
+    if let Some(arg_ty) = fn_annot.arg_types.get(arg_index) {
+      let hosts = resolver.annotation_external_hosts(ns, arg_ty.as_ref());
+      if !hosts.is_empty() {
+        typed.insert(param_name.to_owned(), hosts);
+      }
     }
     arg_index += 1;
   }
   typed
 }
 
-fn remove_binding_names(node: &Cirru, target: &mut HashSet<String>) {
+fn remove_typed_external_bindings(node: &Cirru, target: &mut TypedExternalLocals) {
   let mut names = HashSet::new();
   collect_binding_names(node, &mut names);
   for name in names {
@@ -384,7 +581,7 @@ fn classify_leaf_hygiene(
   raw: &str,
   ns: &str,
   resolver: Option<&SnapshotHostResolver>,
-  typed_external_locals: &HashSet<String>,
+  typed_external_locals: &TypedExternalLocals,
   shadowed: &HashSet<String>,
   is_open: bool,
 ) -> Option<(HygieneCategory, String)> {
@@ -420,7 +617,7 @@ fn classify_list_head_hygiene(
   head: &str,
   ns: &str,
   resolver: Option<&SnapshotHostResolver>,
-  typed_external_locals: &HashSet<String>,
+  typed_external_locals: &TypedExternalLocals,
   shadowed: &HashSet<String>,
   is_open: bool,
 ) -> Option<(HygieneCategory, String)> {
@@ -537,6 +734,7 @@ struct RawHygieneFinding {
   category: HygieneCategory,
   symbol: String,
   path: Vec<usize>,
+  suggestion: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -548,7 +746,7 @@ fn scan_cirru_hygiene(
   quote: QuoteContext,
   type_context: WeakTypeContext,
   shadowed: &HashSet<String>,
-  typed_external_locals: &HashSet<String>,
+  typed_external_locals: &TypedExternalLocals,
   is_open: bool,
   findings: &mut Vec<RawHygieneFinding>,
 ) {
@@ -562,6 +760,7 @@ fn scan_cirru_hygiene(
           category,
           symbol,
           path: path.clone(),
+          suggestion: None,
         });
       }
     }
@@ -632,10 +831,16 @@ fn scan_cirru_hygiene(
               .get(1)
               .is_some_and(|receiver| expr_is_typed_external_host(receiver, ns, resolver, typed_external_locals, shadowed));
           if !is_typed_member_access {
+            let suggestion = if category == HygieneCategory::UntypedJsAccess {
+              writable_external_js_set_suggestion(items, ns, resolver, typed_external_locals, shadowed)
+            } else {
+              None
+            };
             findings.push(RawHygieneFinding {
               category,
               symbol,
               path: path.clone(),
+              suggestion,
             });
           }
           skip_head_leaf = true;
@@ -652,21 +857,22 @@ fn scan_cirru_hygiene(
               category,
               symbol,
               path: path.clone(),
+              suggestion: None,
             });
           }
           skip_infix_leaf = true;
         }
       }
 
-      let mut inner_shadowed = CowShadow::Borrowed(shadowed);
-      let mut inner_typed_external = CowShadow::Borrowed(typed_external_locals);
+      let mut inner_shadowed = CowScope::Borrowed(shadowed);
+      let mut inner_typed_external = CowScope::Borrowed(typed_external_locals);
       if !quote.is_quoted() && type_context == WeakTypeContext::Code {
         match core_head {
           Some("defn" | "defmacro" | "defcomp") => {
             if let Some(params) = items.get(2) {
               collect_binding_names(params, inner_shadowed.to_mut());
               if !path.is_empty() {
-                remove_binding_names(params, inner_typed_external.to_mut());
+                remove_typed_external_bindings(params, inner_typed_external.to_mut());
               }
             }
           }
@@ -674,7 +880,7 @@ fn scan_cirru_hygiene(
             if let Some(params) = items.get(1) {
               collect_binding_names(params, inner_shadowed.to_mut());
               if !path.is_empty() {
-                remove_binding_names(params, inner_typed_external.to_mut());
+                remove_typed_external_bindings(params, inner_typed_external.to_mut());
               }
             }
           }
@@ -683,12 +889,17 @@ fn scan_cirru_hygiene(
               for (bind_idx, binding) in bindings.iter().enumerate() {
                 path.push(1);
                 path.push(bind_idx);
-                let mut bound_is_typed_host = false;
+                let mut bound_hosts = Vec::new();
                 if let Cirru::List(pair) = binding
                   && let Some(value) = pair.get(1)
                 {
-                  bound_is_typed_host = core_head == Some("let")
-                    && expr_is_typed_external_host(value, ns, resolver, inner_typed_external.as_ref(), inner_shadowed.as_ref());
+                  bound_hosts = if core_head == Some("let") {
+                    expr_external_hosts(value, ns, resolver, inner_typed_external.as_ref(), inner_shadowed.as_ref())
+                  } else if core_head == Some("let-some?") {
+                    expr_option_external_hosts(value, ns, resolver, inner_shadowed.as_ref())
+                  } else {
+                    Vec::new()
+                  };
                   path.push(1);
                   scan_cirru_hygiene(
                     value,
@@ -710,10 +921,12 @@ fn scan_cirru_hygiene(
                   && let Some(binder) = pair.first()
                 {
                   collect_binding_names(binder, inner_shadowed.to_mut());
-                  if bound_is_typed_host && let Some(name) = leaf(binder) {
-                    inner_typed_external.to_mut().insert(name.to_owned());
+                  if !bound_hosts.is_empty()
+                    && let Some(name) = leaf(binder)
+                  {
+                    inner_typed_external.to_mut().insert(name.to_owned(), bound_hosts);
                   } else {
-                    remove_binding_names(binder, inner_typed_external.to_mut());
+                    remove_typed_external_bindings(binder, inner_typed_external.to_mut());
                   }
                 }
               }
@@ -738,10 +951,9 @@ fn scan_cirru_hygiene(
           }
           Some("&let") => {
             if let Some(Cirru::List(pair)) = items.get(1) {
-              let mut bound_is_typed_host = false;
+              let mut bound_hosts = Vec::new();
               if let Some(value) = pair.get(1) {
-                bound_is_typed_host =
-                  expr_is_typed_external_host(value, ns, resolver, inner_typed_external.as_ref(), inner_shadowed.as_ref());
+                bound_hosts = expr_external_hosts(value, ns, resolver, inner_typed_external.as_ref(), inner_shadowed.as_ref());
                 path.push(1);
                 path.push(1);
                 scan_cirru_hygiene(
@@ -761,10 +973,12 @@ fn scan_cirru_hygiene(
               }
               if let Some(binder) = pair.first() {
                 collect_binding_names(binder, inner_shadowed.to_mut());
-                if bound_is_typed_host && let Some(name) = leaf(binder) {
-                  inner_typed_external.to_mut().insert(name.to_owned());
+                if !bound_hosts.is_empty()
+                  && let Some(name) = leaf(binder)
+                {
+                  inner_typed_external.to_mut().insert(name.to_owned(), bound_hosts);
                 } else {
-                  remove_binding_names(binder, inner_typed_external.to_mut());
+                  remove_typed_external_bindings(binder, inner_typed_external.to_mut());
                 }
               }
             }
@@ -805,7 +1019,7 @@ fn scan_cirru_hygiene(
             }
             if let Some(binding_pattern) = items.get(1) {
               collect_binding_names(binding_pattern, inner_shadowed.to_mut());
-              remove_binding_names(binding_pattern, inner_typed_external.to_mut());
+              remove_typed_external_bindings(binding_pattern, inner_typed_external.to_mut());
             }
             for (index, child) in items.iter().enumerate().skip(3) {
               path.push(index);
@@ -850,7 +1064,7 @@ fn scan_cirru_hygiene(
               let mut clause_typed_external = inner_typed_external.as_ref().clone();
               if let Some(pattern) = clause_items.first() {
                 collect_binding_names(pattern, &mut clause_shadowed);
-                remove_binding_names(pattern, &mut clause_typed_external);
+                remove_typed_external_bindings(pattern, &mut clause_typed_external);
               }
               path.push(clause_idx);
               for (expr_idx, expr) in clause_items.iter().enumerate().skip(1) {
@@ -945,7 +1159,10 @@ fn analyze_entry_hygiene_with_resolver(
       category: finding.category,
       symbol: finding.symbol,
       path: format_cirru_path("code", &finding.path),
-      suggestion: finding.category.suggestion(),
+      suggestion: finding
+        .suggestion
+        .map(Cow::Owned)
+        .unwrap_or_else(|| Cow::Borrowed(finding.category.suggestion())),
     })
     .collect()
 }
