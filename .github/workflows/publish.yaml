@@ -48,7 +48,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
 
@@ -76,7 +76,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
 
@@ -101,7 +101,7 @@ jobs:
           ref: ${{ github.ref }}
           persist-credentials: false
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
 
@@ -197,7 +197,7 @@ jobs:
           ref: ${{ github.ref }}
           persist-credentials: false
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
 
@@ -244,7 +244,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org/
@@ -278,7 +278,7 @@ jobs:
             > target/release/assets/calcit-release-manifest.json
 
       - name: Release
-        uses: softprops/action-gh-release@v3.0.3
+        uses: softprops/action-gh-release@v3.1.1
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           prerelease: ${{ needs.verify_source.outputs.prerelease == 'true' }}
