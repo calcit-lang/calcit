@@ -24,6 +24,13 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.81.0：无符号右移 `bit-ushr`、32 位乘 `bit-imul`、`BufList<T>` 局部变量类型传播与 Linux ARM64 发布二进制
+
+次版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），包含三端位运算增强、类型检查修复与发布产物扩展：
+- **新增 `bit-ushr`、`bit-imul` 并放宽位运算操作数范围至 `i32 ∪ u32`**：在 Native / JS / WASM 三端统一新增无符号逻辑右移 `bit-ushr`（`>>>`）与 32 位整数乘法 `bit-imul`（`Math.imul`），同时将位运算操作数合法范围扩展至 `[-2^31, 2^32 - 1]`，直接支持无符号 32 位常量与哈希/编解码算法而无需手动折返为有符号 `i32`。
+- **修复 `BufList<T>` 局部变量细化类型传播**：在 proof-audit 过程调用检查前传播已细化的 `BufList<T>` 局部变量 `type_info`，消除在泛型或控制流收窄场景下对已知 `BufList<T>` 调用可变缓冲原语的误报。
+- **发布流水线新增 Linux ARM64 二进制**：GitHub Releases 现同步构建并发布 `aarch64-unknown-linux-gnu`（Linux ARM64）`calcit` 二进制。
+
 ## 0.80.9：零异常 JS 解码、动态容器快路径、具名 Lambda 与抗压缩调用点
 
 补丁版本无破坏性变更（`crates/calcit-core` 语义与已声明 `:calcit-version |>=0.80.1` 的类库无需任何改动），整合实验性 WASI AOT 工具（PR #3834）与 JS 代码生成性能优化及调试体验升级（PR #3837–#3838）：
