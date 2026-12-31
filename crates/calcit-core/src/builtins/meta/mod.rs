@@ -22,8 +22,9 @@ mod tests;
 mod traits;
 
 pub use buffers_and_predicates::{
-  bool_question, buffer, buffer_count, buffer_from_utf8, buffer_to_utf8, enum_question, fn_question, is_spreading_mark, list_question,
-  map_question, nil_question, number_question, set_question, string_question, struct_question, symbol_question, tag_question,
+  bool_question, buffer, buffer_count, buffer_from_bytes, buffer_from_utf8, buffer_to_bytes, buffer_to_utf8, enum_question,
+  fn_question, is_spreading_mark, list_question, map_question, nil_question, number_question, set_question, string_question,
+  struct_question, symbol_question, tag_question,
 };
 pub use cirru_format::{
   cirru_nth, cirru_quote_leaf_text, cirru_quote_to_list, cirru_type, data_to_code, extract_code_into_edn, format_cirru,

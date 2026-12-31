@@ -838,6 +838,93 @@ fn buffer_zero_args_and_buffer_count_validate_arity_and_type() {
 }
 
 #[test]
+fn buffer_from_bytes_and_to_bytes_roundtrip_and_validate() {
+  let empty_list = Calcit::from(Vec::<Calcit>::new());
+  let empty_buf = buffer_from_bytes(&[empty_list.clone()]).expect("empty list should build empty buffer");
+  assert_eq!(empty_buf, Calcit::Buffer(Vec::new().into()));
+  assert_eq!(buffer_to_bytes(&[empty_buf]).unwrap(), empty_list);
+
+  // Boundary, rounding, and saturation match `&buffer` numeric conversion semantics.
+  let sample_nums = Calcit::from(vec![
+    Calcit::Number(0.0),
+    Calcit::Number(1.0),
+    Calcit::Number(127.4),
+    Calcit::Number(127.5),
+    Calcit::Number(255.0),
+    Calcit::Number(-10.0),
+    Calcit::Number(300.0),
+    Calcit::Number(f64::NAN),
+  ]);
+  let sample_buf = buffer_from_bytes(&[sample_nums]).expect("numeric list should build buffer");
+  assert_eq!(sample_buf, Calcit::Buffer(vec![0, 1, 127, 128, 255, 0, 255, 0].into()));
+  assert_eq!(
+    buffer_to_bytes(&[sample_buf]).unwrap(),
+    Calcit::from(vec![
+      Calcit::Number(0.0),
+      Calcit::Number(1.0),
+      Calcit::Number(127.0),
+      Calcit::Number(128.0),
+      Calcit::Number(255.0),
+      Calcit::Number(0.0),
+      Calcit::Number(255.0),
+      Calcit::Number(0.0),
+    ])
+  );
+
+  let large_nums: Vec<Calcit> = (0..1024).map(|i| Calcit::Number((i % 256) as f64)).collect();
+  let large_list = Calcit::from(large_nums);
+  let large_buf = buffer_from_bytes(&[large_list.clone()]).expect("1024-byte list should build buffer");
+  assert_eq!(buffer_count(&[large_buf.clone()]).unwrap(), Calcit::Number(1024.0));
+  assert_eq!(buffer_to_bytes(&[large_buf]).unwrap(), large_list);
+
+  // Arity and type validation for `&buffer:from-bytes`.
+  let from_zero = buffer_from_bytes(&[]).expect_err("0 args should fail");
+  assert_eq!(from_zero.kind, CalcitErrKind::Arity);
+  assert!(from_zero.msg.contains("&buffer:from-bytes expected 1 argument, got 0"));
+
+  let from_two = buffer_from_bytes(&[empty_list.clone(), empty_list]).expect_err("2 args should fail");
+  assert_eq!(from_two.kind, CalcitErrKind::Arity);
+  assert!(from_two.msg.contains("&buffer:from-bytes expected 1 argument, got 2"));
+
+  for bad in [
+    Calcit::Number(1.0),
+    Calcit::Nil,
+    Calcit::new_str("ff"),
+    Calcit::Buffer(vec![1].into()),
+  ] {
+    let type_err = buffer_from_bytes(&[bad]).expect_err("non-List should fail");
+    assert_eq!(type_err.kind, CalcitErrKind::Type);
+    assert!(type_err.msg.contains("&buffer:from-bytes expected a List"));
+  }
+
+  let bad_elem =
+    buffer_from_bytes(&[Calcit::from(vec![Calcit::Number(1.0), Calcit::new_str("ff")])]).expect_err("non-number element should fail");
+  assert_eq!(bad_elem.kind, CalcitErrKind::Type);
+  assert!(bad_elem.msg.contains("&buffer:from-bytes expected a List of numbers"));
+
+  // Arity and type validation for `&buffer:to-bytes`.
+  let to_zero = buffer_to_bytes(&[]).expect_err("0 args should fail");
+  assert_eq!(to_zero.kind, CalcitErrKind::Arity);
+  assert!(to_zero.msg.contains("&buffer:to-bytes expected 1 argument, got 0"));
+
+  let to_two =
+    buffer_to_bytes(&[Calcit::Buffer(Vec::new().into()), Calcit::Buffer(Vec::new().into())]).expect_err("2 args should fail");
+  assert_eq!(to_two.kind, CalcitErrKind::Arity);
+  assert!(to_two.msg.contains("&buffer:to-bytes expected 1 argument, got 2"));
+
+  for bad in [
+    Calcit::Number(1.0),
+    Calcit::Nil,
+    Calcit::new_str("ff"),
+    Calcit::from(vec![Calcit::Number(1.0)]),
+  ] {
+    let type_err = buffer_to_bytes(&[bad]).expect_err("non-Buffer should fail");
+    assert_eq!(type_err.kind, CalcitErrKind::Type);
+    assert!(type_err.msg.contains("&buffer:to-bytes expected a Buffer"));
+  }
+}
+
+#[test]
 fn generate_id_honors_size_charset_and_validates_bounds() {
   let default_a = generate_id(&[]).expect("0-arg generate-id!");
   let default_b = generate_id(&[]).expect("0-arg generate-id! second call");

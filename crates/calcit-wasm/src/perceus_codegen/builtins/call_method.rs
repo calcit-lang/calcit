@@ -384,6 +384,10 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".to-utf8", args, 0)?;
           self.emit_buffer_to_utf8(expr_ty, receiver)
         }
+        "to-bytes" => {
+          self.expect_arity(".to-bytes", args, 0)?;
+          self.emit_buffer_to_bytes(receiver)
+        }
         _ => Err(PerceusCodegenError::new(
           self.owner,
           format!("unsupported Buffer method `.{method}` in Perceus RC WASM prototype backend"),

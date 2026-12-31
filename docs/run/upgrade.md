@@ -24,6 +24,12 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.82.0：三端 `Buffer` 字节列表互转 `buffer:from-bytes` 与 `.to-bytes`
+
+次版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），在 Native / JS（`@calcit/procs` 与 typed IR）/ Perceus WASM（`calcit wasm` 与 `calcit wasi`）三端统一补齐 `Buffer` 与 `List Number` 之间的双向转换能力：
+- **新增 `buffer:from-bytes` 与底层 `&buffer:from-bytes`**：签名 `Fn (List Number) (-> Buffer)`，支持从字节数值列表单遍 O(n) 构造不可变 `Buffer`（数值按半值远离零取整并饱和到 `0..=255`，与 `&buffer` 数值字节语义一致）。
+- **新增 `Buffer .to-bytes` 方法与底层 `&buffer:to-bytes`**：签名 `Fn Buffer (-> (List Number))`，通过 `&core-buffer-impls` 暴露 `.to-bytes` 方法，单遍 O(n) 提取不可变 `Buffer` 的全部字节数值（`0..=255`）。
+
 ## 0.81.0：无符号右移 `bit-ushr`、32 位乘 `bit-imul`、`BufList<T>` 局部变量类型传播与 Linux ARM64 发布二进制
 
 次版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），包含三端位运算增强、类型检查修复与发布产物扩展：

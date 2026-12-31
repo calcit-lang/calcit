@@ -712,6 +712,8 @@ fn non_invoking_value_proc(proc: CalcitProc) -> bool {
       | CalcitProc::NativeBufferCount
       | CalcitProc::NativeBufferFromUtf8
       | CalcitProc::NativeBufferToUtf8
+      | CalcitProc::NativeBufferFromBytes
+      | CalcitProc::NativeBufferToBytes
       | CalcitProc::NativeStrEmpty
       | CalcitProc::NativeStrContains
       | CalcitProc::NativeStrNth

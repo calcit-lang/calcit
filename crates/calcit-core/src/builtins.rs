@@ -360,6 +360,8 @@ fn handle_proc_internal(name: CalcitProc, args: &[Calcit], call_stack: &CallStac
     NativeBufferCount => meta::buffer_count(args),
     NativeBufferFromUtf8 => meta::buffer_from_utf8(args),
     NativeBufferToUtf8 => meta::buffer_to_utf8(args),
+    NativeBufferFromBytes => meta::buffer_from_bytes(args),
+    NativeBufferToBytes => meta::buffer_to_bytes(args),
     NativeHash => meta::hash(args),
     NativeExtractCodeIntoEdn => meta::extract_code_into_edn(args),
     NativeDataToCode => meta::data_to_code(args),

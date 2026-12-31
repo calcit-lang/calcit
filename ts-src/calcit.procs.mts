@@ -4305,6 +4305,41 @@ export let _$n_buffer_$o_to_utf8 = function (resultType: CalcitEnumDef, buf: Cal
   }
 };
 
+/** Construct an immutable Buffer (Uint8Array) from a List of byte numbers. */
+export let _$n_buffer_$o_from_bytes = function (xs: CalcitValue): Uint8Array {
+  if (arguments.length !== 1) {
+    throw new Error("&buffer:from-bytes takes 1 argument");
+  }
+  if (!(xs instanceof CalcitList || xs instanceof CalcitSliceList)) {
+    throw new TypeError(`&buffer:from-bytes expected a List, got: ${toString(xs, true)}`);
+  }
+  const len = xs.len();
+  const buf = new Uint8Array(len);
+  for (let idx = 0; idx < len; idx += 1) {
+    const x = xs.get(idx);
+    if (typeof x !== "number") {
+      throw new TypeError(`&buffer:from-bytes expected a List of numbers, got: ${toString(x, true)}`);
+    }
+    buf[idx] = Math.min(255, Math.max(0, Math.round(x)));
+  }
+  return buf;
+};
+
+/** Convert an immutable Buffer (Uint8Array) into a List of byte numbers (0..=255). */
+export let _$n_buffer_$o_to_bytes = function (buf: CalcitValue): CalcitSliceList {
+  if (arguments.length !== 1) {
+    throw new Error("&buffer:to-bytes takes 1 argument");
+  }
+  if (!(buf instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:to-bytes expected a Buffer, got: ${toString(buf, true)}`);
+  }
+  const out = new Array<number>(buf.length);
+  for (let idx = 0; idx < buf.length; idx += 1) {
+    out[idx] = buf[idx];
+  }
+  return new CalcitSliceList(out);
+};
+
 const assertJsStringValue = (value: unknown, op: string): string => {
   if (typeof value !== "string") {
     throw new TypeError(`${op} expected a JavaScript string primitive, got: ${toString(value as CalcitValue, true)}`);

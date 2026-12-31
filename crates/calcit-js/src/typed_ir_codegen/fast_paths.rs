@@ -1828,6 +1828,7 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         ("empty?", []) => Some(format!("(({r}).length === 0)")),
         ("empty", []) => Some(format!("(({r}), new Uint8Array(0))")),
         ("to-utf8", []) => Some(format!("$bufferToUtf8({r})")),
+        ("to-bytes", []) => Some(format!("$bufferToBytes({r})")),
         ("eq?", [other]) => Some(format!("$eq({r}, {})", emit_expr(other, ctx))),
         _ => None,
       }

@@ -332,10 +332,21 @@
           :code $ quote &runtime-implementation
           :schema $ quote $ Fn Buffer (-> Number)
           :tags $ #{} :builtin :internal
+        '&buffer:from-bytes $ %{} 'CodeEntry
+          :doc "|internal primitive for constructing an immutable Buffer from a List of byte numbers; public code should use buffer:from-bytes.\nSyntax: (&buffer:from-bytes bytes)\nParams: bytes (List Number)\nReturns: Buffer"
+          :code $ quote &runtime-implementation
+          :schema $ quote $ Fn (List Number) (-> Buffer)
+          :tags $ #{} :builtin :internal
         '&buffer:from-utf8 $ %{} 'CodeEntry
           :doc "|internal primitive for encoding a String as UTF-8 bytes into an immutable Buffer; public code should use the String .to-utf8-bytes method.\nSyntax: (&buffer:from-utf8 s)\nParams: s (String)\nReturns: Buffer"
           :code $ quote &runtime-implementation
           :schema $ quote $ Fn String (-> Buffer)
+          :tags $ #{} :builtin :internal
+        '&buffer:to-bytes $ %{} 'CodeEntry
+          :doc "|internal primitive for converting an immutable Buffer into a List of byte numbers (0..=255); public code should use the Buffer .to-bytes method.\nSyntax: (&buffer:to-bytes buf)\nParams: buf (Buffer)\nReturns: List Number"
+          :code $ quote &runtime-implementation
+          :schema $ quote $ Fn Buffer
+            -> $ List Number
           :tags $ #{} :builtin :internal
         '&buffer:to-utf8 $ %{} 'CodeEntry
           :doc "|internal primitive for decoding a Buffer as strict UTF-8 text; public code should use the Buffer .to-utf8 method.\nSyntax: (&buffer:to-utf8 Result buf)\nParams: Result (EnumDef), buf (Buffer)\nReturns: Result<String, String>"
@@ -755,16 +766,19 @@
               assert-traits a Debug Eq Hash Len Countable
             :tags $ #{} :core :unit
         '&core-buffer-methods $ %{} 'CodeEntry
-          :doc "|Buffer 公开方法：.to-utf8 严格按 UTF-8 解码并返回 Result<String, String>。"
+          :doc "|Buffer 公开方法：.to-utf8 严格按 UTF-8 解码并返回 Result<String, String>；.to-bytes 返回字节数值列表 List<Number>。"
           :code $ quote $ def &core-buffer-methods
-            &impl::new :&core-buffer-methods $ :: :to-utf8 buffer:to-utf8
+            &impl::new :&core-buffer-methods (:: :to-utf8 buffer:to-utf8) (:: :to-bytes buffer:to-bytes)
           :schema $ quote Impl
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |exposes-buffer-methods)
             :code $ quote $ do
               assert= :method $ &type-of .to-utf8
+              assert= :method $ &type-of .to-bytes
               assert= (Result :ok |hi)
                 .to-utf8 $ str:to-utf8-bytes |hi
+              assert= ([] 104 105)
+                .to-bytes $ str:to-utf8-bytes |hi
             :tags $ #{} :core :unit
         '&core-cirru-quote-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for CirruQuote: public methods plus Debug/Eq/Hash."
@@ -7656,6 +7670,57 @@
           :code $ quote &runtime-implementation
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Bool)
           :tags $ #{} :builtin :dynamic :internal
+        'buffer:from-bytes $ %{} 'CodeEntry
+          :doc "|从字节数值列表构造不可变 Buffer（数值按半值远离零取整并饱和到 0..=255，与 &buffer 一致）。"
+          :code $ quote $ defn buffer:from-bytes (bytes) (&buffer:from-bytes bytes)
+          :examples $ [] $ quote
+            buffer:from-bytes $ [] 0 65 255
+          :schema $ quote $ Fn (List Number) (-> Buffer)
+          :tests $ [] $ %{} 'TestEntry (:name |roundtrip-empty-normal-boundary-and-large)
+            :code $ quote $ let
+                empty-bytes $ let
+                    xs $ []
+                  assert-type xs $ List Number
+                  , xs
+                empty-buf $ buffer:from-bytes empty-bytes
+                normal $ buffer:from-bytes $ [] 10 20 30
+                boundary $ buffer:from-bytes $ [] 0 1 127 128 255
+                rounded $ buffer:from-bytes $ [] -5 0.4 0.5 254.5 300
+                large-bytes $ map (range 1024)
+                  fn (i) (.rem i 256)
+                large-buf $ buffer:from-bytes large-bytes
+              assert-type empty-buf Buffer
+              assert= (&buffer) empty-buf
+              assert= 0 $ .len empty-buf
+              assert= empty-bytes $ .to-bytes empty-buf
+              assert= (&buffer 10 20 30) normal
+              assert= ([] 10 20 30) (.to-bytes normal)
+              assert= (&buffer 0 1 127 128 255) boundary
+              assert= ([] 0 1 127 128 255) (.to-bytes boundary)
+              assert= ([] 0 0 1 255 255) (.to-bytes rounded)
+              assert= 1024 $ .len large-buf
+              assert= large-bytes $ .to-bytes large-buf
+            :tags $ #{} :core :unit
+        'buffer:to-bytes $ %{} 'CodeEntry
+          :doc "|Buffer 的内部方法实现；公开代码使用 .to-bytes。将不可变 Buffer 转换为字节数值列表（List Number，元素范围 0..=255）。"
+          :code $ quote $ defn buffer:to-bytes (buf) (&buffer:to-bytes buf)
+          :examples $ [] $ quote
+            .to-bytes $ &buffer 0 65 255
+          :schema $ quote $ Fn Buffer
+            -> $ List Number
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |extracts-byte-numbers-from-buffer)
+            :code $ quote $ let
+                empty-bytes $ let
+                    xs $ []
+                  assert-type xs $ List Number
+                  , xs
+              assert= empty-bytes $ .to-bytes $ &buffer
+              assert= ([] 10 255 1)
+                .to-bytes $ &buffer |0a |ff 1
+              assert= ([] 65 66 67)
+                .to-bytes $ .to-utf8-bytes |ABC
+            :tags $ #{} :core :unit
         'buffer:to-utf8 $ %{} 'CodeEntry
           :doc "|Buffer 的内部方法实现；公开代码使用 .to-utf8。严格按 UTF-8 解码 Buffer，合法字节返回 Result :ok String，非法 UTF-8 序列返回 Result :err String 而不静默替换为 U+FFFD。"
           :code $ quote $ defn buffer:to-utf8 (buf) (&buffer:to-utf8 Result buf)

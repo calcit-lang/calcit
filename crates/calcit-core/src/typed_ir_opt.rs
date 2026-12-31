@@ -796,6 +796,9 @@ fn is_pure_total_proc(proc: CalcitProc, args: &[TypedExpr]) -> bool {
     | NativeListCount
     | NativeMapCount
     | NativeBufferCount
+    | NativeBufferFromUtf8
+    | NativeBufferFromBytes
+    | NativeBufferToBytes
     | NativeListReverse
     | NativeListConcat
     | NativeListAppend

@@ -313,6 +313,7 @@ function $callMethod(receiver, method, ...args) {
       case "empty?": return receiver.length === 0;
       case "empty": return new Uint8Array(0);
       case "to-utf8": return $bufferToUtf8(receiver);
+      case "to-bytes": return $bufferToBytes(receiver);
       case "eq?": return $eq(receiver, args[0]);
     }
   }
@@ -1597,6 +1598,32 @@ function $bufferToUtf8(bytes) {
     const msg = cause instanceof Error ? cause.message : String(cause);
     return $err(`invalid UTF-8 bytes: ${msg}`);
   }
+}
+
+function $bufferFromBytes(xs) {
+  if (!Array.isArray(xs)) {
+    throw new TypeError(`&buffer:from-bytes expected a List, got ${$toStr(xs)}`);
+  }
+  const out = new Uint8Array(xs.length);
+  for (let i = 0; i < xs.length; i++) {
+    const x = xs[i];
+    if (typeof x !== "number") {
+      throw new TypeError(`&buffer:from-bytes expected a List of numbers, got ${$toStr(x)}`);
+    }
+    out[i] = Math.min(255, Math.max(0, Math.round(x)));
+  }
+  return out;
+}
+
+function $bufferToBytes(bytes) {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:to-bytes expected a Buffer, got ${$toStr(bytes)}`);
+  }
+  const out = new Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) {
+    out[i] = bytes[i];
+  }
+  return out;
 }
 
 function $printable(v) {

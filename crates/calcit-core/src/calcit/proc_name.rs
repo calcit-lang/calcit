@@ -42,6 +42,10 @@ pub enum CalcitProc {
   NativeBufferFromUtf8,
   #[strum(serialize = "&buffer:to-utf8")]
   NativeBufferToUtf8,
+  #[strum(serialize = "&buffer:from-bytes")]
+  NativeBufferFromBytes,
+  #[strum(serialize = "&buffer:to-bytes")]
+  NativeBufferToBytes,
   #[strum(serialize = "&hash")]
   NativeHash,
   #[strum(serialize = "&extract-code-into-edn")]

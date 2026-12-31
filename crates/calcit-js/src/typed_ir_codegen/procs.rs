@@ -197,6 +197,8 @@ pub(super) fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::
     "group-by" => ("$groupBy", EXACT_2),
     "frequencies" => ("$frequencies", EXACT_1),
     "buffer:to-utf8" | "buffer-to-utf8" => ("$bufferToUtf8", EXACT_1),
+    "buffer:from-bytes" => ("$bufferFromBytes", EXACT_1),
+    "buffer:to-bytes" => ("$bufferToBytes", EXACT_1),
     "str:to-utf8-bytes" | "string-to-utf8" => ("$utf8Encode", EXACT_1),
     "&tuple:nth" => ("$tupleNth", EXACT_2),
     "&list:map" => ("$listMap", EXACT_2),
@@ -1165,6 +1167,8 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
         "undefined".to_owned()
       }
     },
+    NativeBufferFromBytes => check_unary(proc, &emitted, ctx, |xs| format!("$bufferFromBytes({xs})")),
+    NativeBufferToBytes => check_unary(proc, &emitted, ctx, |b| format!("$bufferToBytes({b})")),
 
     // Refs & Watches
     Ref => check_unary(proc, &emitted, ctx, |v| format!("new $Ref({v})")),

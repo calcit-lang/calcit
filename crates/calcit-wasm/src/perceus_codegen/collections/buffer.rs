@@ -681,4 +681,139 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalGet(dst));
     Ok(())
   }
+
+  pub(in crate::perceus_codegen) fn emit_buffer_from_bytes(&mut self, list_expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+    self.emit_expr(list_expr)?;
+    let src = self.alloc_local(ValType::I32);
+    let len = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalTee(src));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(len));
+
+    let dst = self.emit_alloc_bytes_of_len(len, DESC_BUFFER);
+    let i_tmp = self.alloc_local(ValType::I32);
+    let f_tmp = self.alloc_local(ValType::F64);
+    let trunc_tmp = self.alloc_local(ValType::F64);
+    let byte_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(i_tmp));
+    self.emit(Instruction::Block(BlockType::Empty));
+    self.emit(Instruction::Loop(BlockType::Empty));
+    self.block_depth += 2;
+    {
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::LocalGet(len));
+      self.emit(Instruction::I32GeU);
+      self.emit(Instruction::BrIf(1));
+
+      self.emit(Instruction::LocalGet(src));
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Const(3));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::F64Load(mem_f64(16)));
+      self.emit(Instruction::LocalSet(f_tmp));
+
+      // Match `&buffer` numeric byte conversion: half-away-from-zero rounding, saturate to 0..=255, NaN -> 0.
+      self.emit(Instruction::LocalGet(f_tmp));
+      self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+      self.emit(Instruction::F64Gt);
+      self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+      {
+        self.emit(Instruction::LocalGet(f_tmp));
+        self.emit(Instruction::F64Const(Ieee64::from(255.0)));
+        self.emit(Instruction::F64Ge);
+        self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+        {
+          self.emit(Instruction::I32Const(255));
+        }
+        self.emit(Instruction::Else);
+        {
+          self.emit(Instruction::LocalGet(f_tmp));
+          self.emit(Instruction::F64Trunc);
+          self.emit(Instruction::LocalTee(trunc_tmp));
+          self.emit(Instruction::I32TruncSatF64U);
+          self.emit(Instruction::LocalGet(f_tmp));
+          self.emit(Instruction::LocalGet(trunc_tmp));
+          self.emit(Instruction::F64Sub);
+          self.emit(Instruction::F64Const(Ieee64::from(0.5)));
+          self.emit(Instruction::F64Ge);
+          self.emit(Instruction::I32Add);
+        }
+        self.emit(Instruction::End);
+      }
+      self.emit(Instruction::Else);
+      {
+        self.emit(Instruction::I32Const(0));
+      }
+      self.emit(Instruction::End);
+      self.emit(Instruction::LocalSet(byte_tmp));
+
+      self.emit(Instruction::LocalGet(dst));
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalGet(byte_tmp));
+      self.emit(Instruction::I32Store8(mem_u8(12)));
+
+      self.emit_inc_i32(i_tmp);
+      self.emit(Instruction::Br(0));
+    }
+    self.emit(Instruction::End);
+    self.emit(Instruction::End);
+    self.block_depth -= 2;
+
+    if !list_expr.borrowed {
+      self.emit_rc_drop(src);
+    }
+    self.emit(Instruction::LocalGet(dst));
+    Ok(())
+  }
+
+  pub(in crate::perceus_codegen) fn emit_buffer_to_bytes(&mut self, buf_expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+    self.emit_expr(buf_expr)?;
+    let src = self.alloc_local(ValType::I32);
+    let len = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalTee(src));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(len));
+
+    let dst = self.emit_alloc_list_of_len(len, DESC_LIST_SCALAR);
+    let i_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(i_tmp));
+    self.emit(Instruction::Block(BlockType::Empty));
+    self.emit(Instruction::Loop(BlockType::Empty));
+    self.block_depth += 2;
+    {
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::LocalGet(len));
+      self.emit(Instruction::I32GeU);
+      self.emit(Instruction::BrIf(1));
+
+      self.emit(Instruction::LocalGet(dst));
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Const(3));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Add);
+
+      self.emit(Instruction::LocalGet(src));
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::I32Load8U(mem_u8(12)));
+      self.emit(Instruction::F64ConvertI32U);
+      self.emit(Instruction::F64Store(mem_f64(16)));
+
+      self.emit_inc_i32(i_tmp);
+      self.emit(Instruction::Br(0));
+    }
+    self.emit(Instruction::End);
+    self.emit(Instruction::End);
+    self.block_depth -= 2;
+
+    if !buf_expr.borrowed {
+      self.emit_rc_drop(src);
+    }
+    self.emit(Instruction::LocalGet(dst));
+    Ok(())
+  }
 }

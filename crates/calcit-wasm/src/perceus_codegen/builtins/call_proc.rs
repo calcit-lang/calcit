@@ -892,6 +892,14 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::Drop);
         self.emit_buffer_to_utf8(expr_ty, &args[1])
       }
+      CalcitProc::NativeBufferFromBytes => {
+        self.expect_arity("&buffer:from-bytes", args, 1)?;
+        self.emit_buffer_from_bytes(&args[0])
+      }
+      CalcitProc::NativeBufferToBytes => {
+        self.expect_arity("&buffer:to-bytes", args, 1)?;
+        self.emit_buffer_to_bytes(&args[0])
+      }
       CalcitProc::NativeEnum => {
         if args.is_empty() {
           return Err(PerceusCodegenError::new(self.owner, "`&::` expects at least 1 tag argument"));

@@ -1726,6 +1726,7 @@ fn infer_builtin_receiver_method_return_type(
       Arc::new(CalcitTypeAnnotation::String),
       Arc::new(CalcitTypeAnnotation::String),
     )),
+    (CalcitTypeAnnotation::Buffer, "to-bytes") => Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)))),
     (CalcitTypeAnnotation::CirruQuote, "to-list") => {
       Some(CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::List(
         Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/CirruNode"), Arc::new(vec![]))),

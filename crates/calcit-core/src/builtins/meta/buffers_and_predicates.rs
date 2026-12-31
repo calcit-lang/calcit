@@ -102,6 +102,57 @@ pub fn buffer_to_utf8(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   result_from_parse(result_type, parsed)
 }
 
+/// Construct an immutable Buffer from a List of byte numbers using `&buffer`'s numeric byte conversion semantics.
+pub fn buffer_from_bytes(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if xs.len() != 1 {
+    return Err(CalcitErr::use_str(
+      CalcitErrKind::Arity,
+      format!("&buffer:from-bytes expected 1 argument, got {}", xs.len()),
+    ));
+  }
+  let [Calcit::List(list)] = xs else {
+    let msg = format!(
+      "&buffer:from-bytes expected a List, but received: {}",
+      type_of(std::slice::from_ref(&xs[0]))?.lisp_str(),
+    );
+    return Err(CalcitErr::use_str(CalcitErrKind::Type, msg));
+  };
+  let mut buf: Vec<u8> = Vec::with_capacity(list.len());
+  for item in list.iter() {
+    match item {
+      Calcit::Number(n) => {
+        buf.push(n.round() as u8);
+      }
+      _ => {
+        return Err(CalcitErr::use_str(
+          CalcitErrKind::Type,
+          format!("&buffer:from-bytes expected a List of numbers, but received: {item}"),
+        ));
+      }
+    }
+  }
+  Ok(Calcit::Buffer(buf.into()))
+}
+
+/// Convert an immutable Buffer into a List of byte numbers (`0..=255`).
+pub fn buffer_to_bytes(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if xs.len() != 1 {
+    return Err(CalcitErr::use_str(
+      CalcitErrKind::Arity,
+      format!("&buffer:to-bytes expected 1 argument, got {}", xs.len()),
+    ));
+  }
+  let [Calcit::Buffer(bytes)] = xs else {
+    let msg = format!(
+      "&buffer:to-bytes expected a Buffer, but received: {}",
+      type_of(std::slice::from_ref(&xs[0]))?.lisp_str(),
+    );
+    return Err(CalcitErr::use_str(CalcitErrKind::Type, msg));
+  };
+  let items: Vec<Calcit> = bytes.iter().map(|b| Calcit::Number(f64::from(*b))).collect();
+  Ok(Calcit::from(items))
+}
+
 fn unary_predicate(xs: &[Calcit], proc_name: &str, predicate: impl FnOnce(&Calcit) -> bool) -> Result<Calcit, CalcitErr> {
   if xs.len() != 1 {
     return CalcitErr::err_nodes(CalcitErrKind::Arity, format!("{proc_name} expected 1 argument, but received:"), xs);
