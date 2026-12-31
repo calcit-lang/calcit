@@ -266,7 +266,7 @@ fn preprocess_general_call(
   post_arg_checks::specialize_method_head(&head_form, &processed_args, &mut ys, ctx)?;
   post_arg_checks::run_post_rewrite_call_checks(xs, args, &ys, def_name, ctx)?;
 
-  if let Some(specialized) = proc_calls::check_and_lower_proc_call(&ys, def_name, ctx)? {
+  if let Some(specialized) = proc_calls::check_and_lower_proc_call(&mut ys, def_name, ctx)? {
     return Ok(specialized);
   }
 

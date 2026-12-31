@@ -2,7 +2,9 @@
 
 use std::fs;
 
-use crate::in_process::{assert_def_passed, check_all_defs_edn, format_check_diagnostics};
+use calcit::test_support::CheckOptions;
+
+use crate::in_process::{assert_def_passed, check_all_defs_edn, check_edn_with, format_check_diagnostics};
 
 #[test]
 fn host_and_buffer_contracts_accept_valid_and_reject_invalid_calls() {
@@ -258,6 +260,133 @@ fn parameterized_buf_list_checks_and_rejects_heterogeneous_writes() {
     assert!(
       text.contains(&format!("demo.main/{rejected}")),
       "expected diagnostic for demo.main/{rejected}, got:\n{text}"
+    );
+  }
+}
+
+#[test]
+fn parameterized_buf_list_proof_audit_accepts_refinement_and_rejects_mismatch() {
+  let audit_opts = CheckOptions::new().with_all_defs(true).with_proof_audit(true);
+
+  let valid_source = r#"{}
+  :package |demo
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:mode :js) (:target :browser)
+      :modules $ []
+  :files $ {}
+    'demo.main $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+      :defs $ {}
+        'ok-buf-list-push-to-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-buf-list-push-to-list ()
+            let
+                buf $ &buf-list:new
+              &buf-list:push buf 1
+              &buf-list:to-list buf
+          :schema $ quote $ Fn (-> (List Number))
+        'ok-buf-list-concat-to-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-buf-list-concat-to-list ()
+            let
+                buf $ &buf-list:new
+              &buf-list:concat buf $ [] 1 2 3
+              &buf-list:to-list buf
+          :schema $ quote $ Fn (-> (List Number))
+        'ok-buf-list-push-and-concat $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-buf-list-push-and-concat ()
+            let
+                buf $ &buf-list:new
+              &buf-list:push buf 1
+              &buf-list:concat buf $ [] 2 3
+              &buf-list:to-list buf
+          :schema $ quote $ Fn (-> (List Number))
+        'ok-buf-list-closure-push $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-buf-list-closure-push ()
+            let
+                buf $ &buf-list:new
+              each ([] 1 2 3) $ fn (x) (&buf-list:push buf x)
+              &buf-list:to-list buf
+          :schema $ quote $ Fn (-> (List Number))
+        'ok-buf-list-direct-push-to-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-buf-list-direct-push-to-list ()
+            &buf-list:to-list $ &buf-list:push (&buf-list:new) |hi
+          :schema $ quote $ Fn (-> (List String))
+        'ok-buf-list-contextual-return $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ok-buf-list-contextual-return () (&buf-list:new)
+          :schema $ quote $ Fn (-> (BufList Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#;
+  let valid_outcome = check_edn_with(valid_source, &audit_opts);
+  let valid_text = format_check_diagnostics(&valid_outcome);
+  assert!(
+    valid_outcome.is_ok(),
+    "expected proof-audit buf-list cases to pass, got:\n{valid_text}"
+  );
+  for passed in [
+    "ok-buf-list-push-to-list",
+    "ok-buf-list-concat-to-list",
+    "ok-buf-list-push-and-concat",
+    "ok-buf-list-closure-push",
+    "ok-buf-list-direct-push-to-list",
+    "ok-buf-list-contextual-return",
+  ] {
+    assert_def_passed(&valid_outcome, "demo.main", passed);
+  }
+
+  for (name, body, schema) in [
+    (
+      "bad-buf-list-heterogeneous-push",
+      r#"defn bad-buf-list-heterogeneous-push ()
+            let
+                buf $ &buf-list:new
+              &buf-list:push buf 1
+              &buf-list:push buf |oops
+              &buf-list:to-list buf"#,
+      "Fn (-> (List Number))",
+    ),
+    (
+      "bad-buf-list-heterogeneous-concat",
+      r#"defn bad-buf-list-heterogeneous-concat ()
+            let
+                buf $ &buf-list:new
+              &buf-list:push buf 1
+              &buf-list:concat buf $ [] |oops
+              &buf-list:to-list buf"#,
+      "Fn (-> (List Number))",
+    ),
+    (
+      "bad-buf-list-param-wrong-push",
+      r#"defn bad-buf-list-param-wrong-push (buf)
+            &buf-list:push buf |oops"#,
+      "Fn (BufList Number) (-> (BufList Number))",
+    ),
+  ] {
+    let invalid_source = format!(
+      r#"{{}}
+  :package |demo
+  :entries $ {{}}
+    :default $ {{}} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:mode :js) (:target :browser)
+      :modules $ []
+  :files $ {{}}
+    'demo.main $ %{{}} 'FileEntry
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+      :defs $ {{}}
+        '{name} $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ {body}
+          :schema $ quote $ {schema}
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#
+    );
+    let outcome = check_edn_with(&invalid_source, &audit_opts);
+    let text = format_check_diagnostics(&outcome);
+    assert!(
+      !outcome.is_ok() && text.contains("E_FN_ARG_TYPE_MISMATCH"),
+      "expected E_FN_ARG_TYPE_MISMATCH for demo.main/{name} under proof audit, got:\n{text}"
     );
   }
 }

@@ -171,10 +171,22 @@ fn mark_async_callable(annotation: Arc<CalcitTypeAnnotation>, is_async: bool) ->
 pub(crate) fn resolve_type_value(target: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {
   match target {
     Calcit::Local(local) => {
-      // First check if the local has inline type_info, then fall back to scope_types
+      // First check if the local has inline type_info, then fall back to scope_types.
+      // An unrefined empty `BufList<Never>` local may have been refined in `scope_types`
+      // by a subsequent `&buf-list:push` / `&buf-list:concat` in the same scope.
       if matches!(*local.type_info, CalcitTypeAnnotation::Dynamic) {
         let scoped = scope_types.get(&local.sym).cloned();
         scoped.map(resolve_trait_type_ref)
+      } else if matches!(
+        local.type_info.as_ref(),
+        CalcitTypeAnnotation::BufList(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::Never)
+      ) && let Some(scoped) = scope_types.get(&local.sym)
+        && matches!(
+          scoped.as_ref(),
+          CalcitTypeAnnotation::BufList(inner) if !matches!(inner.as_ref(), CalcitTypeAnnotation::Never)
+        )
+      {
+        Some(resolve_trait_type_ref(scoped.clone()))
       } else {
         Some(resolve_trait_type_ref(local.type_info.clone()))
       }
