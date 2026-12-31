@@ -3190,6 +3190,73 @@ try {
 if (!rejectedDupWireSet) {
   throw new Error("expected duplicate decoded set value in Dynamic closed-wire unwrapping to be rejected");
 }
+
+// 6. Non-throwing $tryDecodeMapAs / union backtracking (zero caught JS exceptions under Debugger pause-on-caught)
+//    + O(1) Dynamic collection identity fast paths:
+const inspector = await import("node:inspector");
+const session = new inspector.Session();
+session.connect();
+let caughtThrows = 0;
+session.on("Debugger.paused", () => {
+  caughtThrows++;
+  session.post("Debugger.resume");
+});
+session.post("Debugger.enable");
+session.post("Debugger.setPauseOnExceptions", { state: "all" });
+
+const symShape = '{"root":0,"nodes":[{"k":"symbol"}]}';
+const symMiss = rt.$tryDecodeMapAs("str", symShape);
+if (symMiss.tag !== "err" || symMiss.fields[0] !== "decode-map-as failed at $: expected symbol, got string") {
+  throw new Error("unexpected symbol mismatch result: " + JSON.stringify(symMiss));
+}
+const multiUnionShape = JSON.stringify({
+  root: 0,
+  nodes: [
+    { k: "union", name: "NumOrRecOrSym", members: [1, 2, 3] },
+    { k: "number" },
+    { k: "struct", id: "demo.cr3290/WireRec", name: "WireRec", fields: [["id", 1]] },
+    { k: "symbol" },
+  ],
+});
+const unionBacktrackHit = rt.$tryDecodeMapAs(new Map([[Symbol.for(":id"), 9]]), multiUnionShape);
+if (unionBacktrackHit.tag !== "ok" || unionBacktrackHit.fields[0].id !== 9) {
+  throw new Error("expected union backtracking hit without throwing");
+}
+const unionBacktrackMiss = rt.$tryDecodeMapAs(new Map([[Symbol.for(":id"), "bad"]]), multiUnionShape);
+if (unionBacktrackMiss.tag !== "err" || !unionBacktrackMiss.fields[0].includes("expected number, got string")) {
+  throw new Error("unexpected union backtracking miss: " + JSON.stringify(unionBacktrackMiss));
+}
+session.post("Debugger.setPauseOnExceptions", { state: "none" });
+session.post("Debugger.disable");
+session.disconnect();
+if (caughtThrows !== 0) {
+  throw new Error(`expected zero caught exceptions in $tryDecodeMapAs & union backtracking, saw ${caughtThrows}`);
+}
+
+const mapDynShape = JSON.stringify({ root: 0, nodes: [{ k: "map", key: 1, value: 1 }, { k: "dynamic" }] });
+const setDynShape = JSON.stringify({ root: 0, nodes: [{ k: "set", inner: 1 }, { k: "dynamic" }] });
+const plainList = [1, "two", Symbol.for(":three"), new Map([[Symbol.for(":a"), 4]])];
+const plainMap = new Map([[Symbol.for(":a"), 1], ["b", [2, 3]]]);
+const plainSet = new Set([1, "two", Symbol.for(":three")]);
+if (rt.$tryDecodeMapAs(plainList, listDynShape).fields[0] !== plainList) {
+  throw new Error("expected List<Dynamic> fast path to return original Array reference");
+}
+if (rt.$tryDecodeMapAs(plainMap, mapDynShape).fields[0] !== plainMap) {
+  throw new Error("expected Map<Dynamic, Dynamic> fast path to return original Map reference");
+}
+if (rt.$tryDecodeMapAs(plainSet, setDynShape).fields[0] !== plainSet) {
+  throw new Error("expected Set<Dynamic> fast path to return original Set reference");
+}
+const listWithWire = [1, jsonNumber(42)];
+const decodedListWithWire = rt.$tryDecodeMapAs(listWithWire, listDynShape);
+if (decodedListWithWire.tag !== "ok" || decodedListWithWire.fields[0][1] !== 42) {
+  throw new Error("expected List<Dynamic> containing closed-wire JsonValue to unwrap wire element");
+}
+const mapWithWire = new Map([[Symbol.for(":k"), jsonNumber(99)]]);
+const decodedMapWithWire = rt.$tryDecodeMapAs(mapWithWire, mapDynShape);
+if (decodedMapWithWire.tag !== "ok" || decodedMapWithWire.fields[0].get(Symbol.for(":k")) !== 99) {
+  throw new Error("expected Map<Dynamic, Dynamic> containing closed-wire JsonValue to unwrap wire value");
+}
 "#;
   let ambig_out = Command::new("node")
     .args(["--stack-size=4096", "--input-type=module", "-e", ambig_check_script, "--"])
@@ -3565,8 +3632,8 @@ fn typed_ir_js_cli_js_cast_unit_alias_return_keeps_unit_wrapper() {
   assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
   let emitted = fs::read_to_string(emit_path.join("demo.main.mjs")).expect("read emitted module");
   assert!(
-    emitted.contains(", true, false)") && emitted.contains("$jsCastFn("),
-    "a `Unit` alias return must select the Unit-normalizing wrapper:\n{emitted}"
+    emitted.contains(", true, false, \"demo.main/main!\")") && emitted.contains("$jsCastFn("),
+    "a `Unit` alias return must select the Unit-normalizing wrapper with callsite attribution:\n{emitted}"
   );
 }
 

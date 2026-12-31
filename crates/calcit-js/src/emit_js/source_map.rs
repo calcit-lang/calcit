@@ -66,9 +66,14 @@ pub(crate) fn source_map_json(file_name: &str, generated_prefix_lines: usize, ma
   let mut sources_content = vec![];
   let mut names = vec![];
   for mapping in mappings {
-    let source_index = sources.len();
-    sources.push(mapping.source_name.clone());
-    sources_content.push(mapping.source_content.clone());
+    let source_index = if let Some(existing) = sources.iter().position(|s| s == &mapping.source_name) {
+      existing
+    } else {
+      let idx = sources.len();
+      sources.push(mapping.source_name.clone());
+      sources_content.push(mapping.source_content.clone());
+      idx
+    };
     let name_index = mapping.symbol_name.as_ref().map(|sym| {
       if let Some(existing) = names.iter().position(|n| n == sym) {
         existing
@@ -88,7 +93,7 @@ pub(crate) fn source_map_json(file_name: &str, generated_prefix_lines: usize, ma
       .max(1);
       for (offset, line) in js_line_slices(&mapping.code).iter().enumerate() {
         let gen_line = generated_prefix_lines + mapping.generated_line + offset;
-        let orig_line = mapping.original_line + offset.min(orig_line_count - 1);
+        let orig_line = (mapping.original_line + offset).min(orig_line_count - 1);
         let seg_name = if offset == 0 { name_index } else { None };
         segments.push((gen_line, 0, source_index, orig_line, mapping.original_first_column, seg_name));
         let indent_utf16 = line[..line.len() - line.trim_start().len()].encode_utf16().count();

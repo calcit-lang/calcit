@@ -169,6 +169,9 @@ pub(super) fn emit_typed_def(def: &TypedDef, ctx: &mut EmitContext<'_>, out: &mu
       emit_impl_def(def, &js_name, impl_def, ctx, out);
     }
     TypedDefKind::GlobalRef { init, .. } => {
+      let record_map = def.ns.as_ref() != CORE_NS;
+      let generated_line = record_map.then(|| ctx.current_generated_line(out));
+      let start_byte = out.len();
       let init_js = emit_expr(init, ctx);
       let ref_path = format!("{}/{}", def.ns, def.name);
       let _ = writeln!(
@@ -176,10 +179,19 @@ pub(super) fn emit_typed_def(def: &TypedDef, ctx: &mut EmitContext<'_>, out: &mu
         "export const {js_name} = $defref({}, () => ({init_js}));",
         js_string(&ref_path)
       );
+      if let Some(generated_line) = generated_line {
+        record_top_level_def_line_mapping(def, &out[start_byte..], "defref", generated_line, ctx);
+      }
     }
     TypedDefKind::Const(expr) => {
+      let record_map = def.ns.as_ref() != CORE_NS;
+      let generated_line = record_map.then(|| ctx.current_generated_line(out));
+      let start_byte = out.len();
       let expr_js = emit_expr(expr, ctx);
       let _ = writeln!(out, "export const {js_name} = {expr_js};");
+      if let Some(generated_line) = generated_line {
+        record_top_level_def_line_mapping(def, &out[start_byte..], "def", generated_line, ctx);
+      }
     }
   }
 }
@@ -266,7 +278,7 @@ pub(super) fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedF
   ctx.recur_params = prev_recur;
 }
 
-pub(super) fn format_calcit_defn_source(ns: &str, def_name: &str, typed_fn: &TypedFn) -> String {
+pub(super) fn lookup_formatted_calcit_def_source(ns: &str, def_name: &str) -> Option<String> {
   if let Some(code) = calcit_core::program::lookup_def_code(ns, def_name)
     && let Ok(cirru_node) = calcit_core::data::cirru::calcit_to_cirru(&code)
   {
@@ -274,9 +286,16 @@ pub(super) fn format_calcit_defn_source(ns: &str, def_name: &str, typed_fn: &Typ
     if let Ok(calcit_core::calcit::Calcit::Str(formatted)) = calcit_core::builtins::meta::format_cirru(&[wrapped]) {
       let trimmed = formatted.trim_matches('\n');
       if !trimmed.is_empty() {
-        return format!("{trimmed}\n");
+        return Some(format!("{trimmed}\n"));
       }
     }
+  }
+  None
+}
+
+pub(super) fn format_calcit_defn_source(ns: &str, def_name: &str, typed_fn: &TypedFn) -> String {
+  if let Some(formatted) = lookup_formatted_calcit_def_source(ns, def_name) {
+    return formatted;
   }
   let mut params: Vec<&str> = typed_fn.params.iter().map(|p| p.sym.as_ref()).collect();
   let rest_rendered;
@@ -287,7 +306,38 @@ pub(super) fn format_calcit_defn_source(ns: &str, def_name: &str, typed_fn: &Typ
   format!("defn {def_name} ({})\n", params.join(" "))
 }
 
-fn emit_impl_lambda_fn(method_fn_ident: &str, typed_fn: &TypedFn, ctx: &mut EmitContext<'_>, out: &mut String) {
+fn record_top_level_def_line_mapping(
+  def: &TypedDef,
+  emitted_slice: &str,
+  fallback_head: &str,
+  generated_line: usize,
+  ctx: &mut EmitContext<'_>,
+) {
+  let emitted_code = emitted_slice.trim_end_matches('\n').to_owned();
+  let source_content =
+    lookup_formatted_calcit_def_source(&def.ns, &def.name).unwrap_or_else(|| format!("{fallback_head} {}\n", def.name));
+  let source_name = crate::emit_js::format_calcit_defn_source_uri(&def.ns, &def.name, &source_content);
+  ctx.ffi_line_mappings.push(crate::emit_js::source_map::FfiLineMapping {
+    generated_line,
+    original_line: 0,
+    original_first_column: 0,
+    code: emitted_code,
+    source_name,
+    source_content,
+    symbol_name: Some(format!("{}/{}", def.ns, def.name)),
+    line_only: true,
+  });
+}
+
+fn emit_impl_lambda_fn(
+  def: &TypedDef,
+  method_name: &str,
+  method_fn_ident: &str,
+  typed_fn: &TypedFn,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) {
+  let prev_owner = std::mem::replace(&mut ctx.current_owner, format!("{}/{}#.{method_name}", def.ns, def.name));
   let (params_str, param_names, mut recur_target) = format_fn_params(typed_fn);
   let has_recur = body_has_recur(&typed_fn.body);
   let prev_recur = ctx.recur_params.take();
@@ -296,6 +346,9 @@ fn emit_impl_lambda_fn(method_fn_ident: &str, typed_fn: &TypedFn, ctx: &mut Emit
     ctx.recur_params = Some(recur_target.clone());
   }
   let async_kw = if typed_fn.is_async { "async " } else { "" };
+  let record_map = def.ns.as_ref() != CORE_NS;
+  let generated_line = record_map.then(|| ctx.current_generated_line(out));
+  let fn_start_byte = out.len();
   let _ = writeln!(out, "export {async_kw}function {method_fn_ident}({params_str}) {{");
   let prev_scope = ctx.in_scope.clone();
   let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
@@ -317,8 +370,35 @@ fn emit_impl_lambda_fn(method_fn_ident: &str, typed_fn: &TypedFn, ctx: &mut Emit
   }
   out.push_str(&body_out);
   out.push_str("}\n");
+
+  if let Some(generated_line) = generated_line {
+    let emitted_fn_code = out[fn_start_byte..].trim_end_matches('\n').to_owned();
+    let source_content =
+      lookup_formatted_calcit_def_source(&def.ns, &def.name).unwrap_or_else(|| format!("defimpl {} (.{method_name})\n", def.name));
+    let method_pat = format!(".{method_name}");
+    let original_line = source_content
+      .lines()
+      .position(|line| {
+        let trimmed = line.trim_start();
+        trimmed == method_pat || trimmed.starts_with(&format!("{method_pat} "))
+      })
+      .unwrap_or(0);
+    let source_name = crate::emit_js::format_calcit_defn_source_uri(&def.ns, &def.name, &source_content);
+    ctx.ffi_line_mappings.push(crate::emit_js::source_map::FfiLineMapping {
+      generated_line,
+      original_line,
+      original_first_column: 0,
+      code: emitted_fn_code,
+      source_name,
+      source_content,
+      symbol_name: Some(format!("{}/{}#.{method_name}", def.ns, def.name)),
+      line_only: true,
+    });
+  }
+
   ctx.in_scope = prev_scope;
   ctx.recur_params = prev_recur;
+  ctx.current_owner = prev_owner;
 }
 
 pub(super) fn emit_impl_def(def: &TypedDef, js_name: &str, impl_def: &TypedImplDef, ctx: &mut EmitContext<'_>, out: &mut String) {
@@ -336,7 +416,7 @@ pub(super) fn emit_impl_def(def: &TypedDef, js_name: &str, impl_def: &TypedImplD
       // statically devirtualized trait/method calls invoke them directly without
       // runtime vtable lookup or TDZ hazards, while preserving function identity.
       let method_fn_ident = ctx.define_impl_method_ident(&def.ns, &def.name, method_name);
-      emit_impl_lambda_fn(&method_fn_ident, typed_fn, ctx, out);
+      emit_impl_lambda_fn(def, method_name, &method_fn_ident, typed_fn, ctx, out);
       method_fn_ident
     } else {
       emit_expr(method_expr, ctx)

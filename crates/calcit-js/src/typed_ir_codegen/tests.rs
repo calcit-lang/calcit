@@ -5490,3 +5490,134 @@ console.log(JSON.stringify({
     );
   }
 }
+
+#[test]
+fn debuggability_callsites_and_defimpl_const_ref_sourcemaps() {
+  use base64::Engine as _;
+  let _guard = program::lock_program_test_state();
+
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.dbg/main!) (:mode :js) (:reload-fn 'demo.dbg/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.dbg $ %{} 'FileEntry
+      :defs $ {}
+        'ShowBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait ShowBox
+            .render-box $ Fn Self (-> String)
+          :examples $ []
+          :schema nil
+        'Box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Box (:v Number) (:impls ShowBox)
+          :examples $ []
+          :schema nil
+        'Box:ShowBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Box ShowBox
+            .render-box $ fn (self)
+              fn-type $ Fn Box (-> String)
+              if (< (:v self) 0)
+                raise |neg-box
+                to-string (:v self)
+          :examples $ []
+          :schema nil
+        '*count $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *count 10
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'style-token $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ def style-token (str |tok- (to-string 7))
+          :examples $ []
+          :schema $ quote String
+        'boom! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn boom! ()
+            raise |plain-boom
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                b $ Box :v 5
+              str (.render-box b) style-token (to-string (deref *count))
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.dbg
+"#;
+  let prog = compile_and_lower_snapshot(
+    snap,
+    "demo.dbg",
+    &["ShowBox", "Box", "Box:ShowBox", "*count", "style-token", "boom!", "main!"],
+  );
+  let modules = emit_typed_modules_to_js(&prog, &TypedJsEmitOptions::default()).expect("emit modules");
+  let mod_js = modules.get("demo.dbg").expect("demo.dbg module");
+
+  let map_b64 = mod_js
+    .rsplit_once("sourceMappingURL=data:application/json;base64,")
+    .map(|(_, b64)| b64.trim())
+    .expect("expected inline sourceMappingURL");
+  let map_bytes = base64::engine::general_purpose::STANDARD
+    .decode(map_b64)
+    .expect("decode base64 source map");
+  let map_val: serde_json::Value = serde_json::from_slice(&map_bytes).expect("parse source map json");
+  let names: Vec<&str> = map_val["names"]
+    .as_array()
+    .expect("names array")
+    .iter()
+    .filter_map(|v| v.as_str())
+    .collect();
+  assert!(
+    names.contains(&"demo.dbg/Box:ShowBox#.render-box"),
+    "expected defimpl method symbol in source map names, got: {names:?}"
+  );
+  assert!(
+    names.contains(&"demo.dbg/style-token"),
+    "expected top-level Const symbol in source map names, got: {names:?}"
+  );
+  assert!(
+    names.contains(&"demo.dbg/*count"),
+    "expected top-level GlobalRef symbol in source map names, got: {names:?}"
+  );
+
+  let driver = r#"
+let boomMsg = "";
+let boomSite = "";
+try {
+  boom$bang();
+} catch (e) {
+  boomMsg = e.message;
+  boomSite = e.calcitSite || "";
+}
+let implMsg = "";
+let implSite = "";
+try {
+  $callMethod({ __struct: "demo.dbg/Box", v: -1 }, "render-box");
+} catch (e) {
+  implMsg = e.message;
+  implSite = e.calcitSite || "";
+}
+let boolMsg = "";
+try {
+  $assertBool(42, "demo.dbg/cond");
+} catch (e) {
+  boolMsg = e.message;
+}
+let castMsg = "";
+let castSite = "";
+try {
+  $jsCast(null, "demo.dbg/Host", ["x"], [], "demo.dbg/cast-here");
+} catch (e) {
+  castMsg = e.message;
+  castSite = e.calcitSite || "";
+}
+console.log(JSON.stringify({ boomMsg, boomSite, implMsg, implSite, boolMsg, castSite, hasCastAt: castMsg.endsWith(" at demo.dbg/cast-here") }));
+"#;
+  if let Some(stdout) = run_in_node(mod_js, driver) {
+    assert_eq!(
+      stdout,
+      r#"{"boomMsg":"plain-boom","boomSite":"demo.dbg/boom!","implMsg":"neg-box","implSite":"demo.dbg/Box:ShowBox#.render-box","boolMsg":"if condition expects a Bool at demo.dbg/cond, got number","castSite":"demo.dbg/cast-here","hasCastAt":true}"#
+    );
+  }
+}

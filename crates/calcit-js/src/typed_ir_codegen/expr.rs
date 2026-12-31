@@ -676,10 +676,7 @@ pub(super) fn emit_match_stmt_to_target(
       emit_stmt_to_target(body, target, sw_indent + 2, &mut arm_bound, ctx, out);
       let _ = writeln!(out, "{sw_pad}}}");
     } else {
-      let _ = writeln!(
-        out,
-        "{sw_pad}throw new Error(`Non-exhaustive match on tag: ${{{scrut_tmp}?.tag}}`);"
-      );
+      let _ = writeln!(out, "{sw_pad}throw {};", ctx.non_exhaustive_match_err_js(&scrut_tmp));
     }
     if switch_lbl.is_some() {
       let _ = writeln!(out, "{pad}}}");
@@ -752,13 +749,11 @@ pub(super) fn emit_match_stmt_to_target(
   }
 
   if !has_wildcard {
+    let err_js = ctx.non_exhaustive_match_err_js(&scrut_tmp);
     if first_arm {
-      let _ = writeln!(out, "{pad}throw new Error(`Non-exhaustive match on tag: ${{{scrut_tmp}?.tag}}`);");
+      let _ = writeln!(out, "{pad}throw {err_js};");
     } else {
-      let _ = writeln!(
-        out,
-        "{pad}else {{ throw new Error(`Non-exhaustive match on tag: ${{{scrut_tmp}?.tag}}`); }}"
-      );
+      let _ = writeln!(out, "{pad}else {{ throw {err_js}; }}");
     }
   }
 }
@@ -1234,10 +1229,11 @@ pub(super) fn emit_js_host_boundary(op: &TypedJsHostOp, ctx: &mut EmitContext<'_
       let fields_js: Vec<String> = required_fields.iter().map(|f| js_string(f)).collect();
       let methods_js: Vec<String> = required_methods.iter().map(|m| js_string(m)).collect();
       format!(
-        "$jsCast({val_js}, {}, [{}], [{}])",
+        "$jsCast({val_js}, {}, [{}], [{}]{})",
         js_string(trait_label),
         fields_js.join(", "),
-        methods_js.join(", ")
+        methods_js.join(", "),
+        ctx.site_arg_suffix()
       )
     }
     TypedJsHostOp::TryJsCast {
@@ -1269,7 +1265,11 @@ pub(super) fn emit_js_host_boundary(op: &TypedJsHostOp, ctx: &mut EmitContext<'_
       if *is_try {
         format!("$tryJsCastFn({val_js}, {returns_unit}, {is_async})")
       } else {
-        format!("$jsCastFn({val_js}, {}, {returns_unit}, {is_async})", js_string(sig_label))
+        format!(
+          "$jsCastFn({val_js}, {}, {returns_unit}, {is_async}{})",
+          js_string(sig_label),
+          ctx.site_arg_suffix()
+        )
       }
     }
     TypedJsHostOp::TryJs { body, is_async } => {
