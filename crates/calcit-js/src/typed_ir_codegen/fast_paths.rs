@@ -314,6 +314,44 @@ fn binding_is_passthrough_or_unused(bindings: Option<&[TypedParam]>, body: &Type
   }
 }
 
+/// Returns `true` when [`try_emit_inline_option_result_match_expr`] can emit `match`
+/// as an inline ternary expression without wrapping in an IIFE.
+pub(super) fn can_inline_option_result_match_expr(scrutinee: &TypedExpr, arms: &[TypedMatchArm], ctx: &EmitContext<'_>) -> bool {
+  if let Some(two) = extract_two_variant_arms(arms, "some", 1, "none", 0)
+    && is_simple_non_block_expr(two.primary_body)
+    && is_simple_non_block_expr(two.secondary_body)
+    && binding_is_passthrough_or_unused(two.primary_bindings, two.primary_body).is_some()
+  {
+    if let Some((m, k)) = extract_prim_map_get_args(scrutinee) {
+      if map_value_never_js_undefined(ctx.program, m) && ctx.hoisted_temps.is_some() {
+        return true;
+      }
+      if is_simple_pure_expr(m) && is_simple_pure_expr(k) {
+        return true;
+      }
+    }
+    if let Some((xs, _)) = extract_list_first_or_last_arg(scrutinee)
+      && is_simple_pure_expr(xs)
+    {
+      return true;
+    }
+    if matches!(scrutinee.kind, TypedExprKind::Local { .. })
+      && concrete_nominal_type_id(ctx.program, &scrutinee.ty).as_deref() == Some("calcit.core/Option")
+    {
+      return true;
+    }
+  }
+
+  matches!(scrutinee.kind, TypedExprKind::Local { .. })
+    && concrete_nominal_type_id(ctx.program, &scrutinee.ty).as_deref() == Some("calcit.core/Result")
+    && extract_two_variant_arms(arms, "ok", 1, "err", 1).is_some_and(|two| {
+      is_simple_non_block_expr(two.primary_body)
+        && is_simple_non_block_expr(two.secondary_body)
+        && binding_is_passthrough_or_unused(two.primary_bindings, two.primary_body).is_some()
+        && binding_is_passthrough_or_unused(two.secondary_bindings, two.secondary_body).is_some()
+    })
+}
+
 /// Fast path for `TypedExprKind::Match` in expression position to avoid wrapping simple
 /// exhaustive `Option` / `Result` matches in an IIFE `(() => { ... })()`.
 pub(super) fn try_emit_inline_option_result_match_expr(
@@ -1233,8 +1271,8 @@ fn extract_inline_list_hof<'a>(expr: &'a TypedExpr, ctx: &EmitContext<'_>) -> Op
 }
 
 /// Returns `true` when emitting `expr` as statement(s) into a `let` destination variable
-/// eliminates an IIFE closure (`loop`), a runtime HOF + callback closure (`List` `.filter`/`.map`/`.fold`),
-/// or a helper call (`Map<K, Nil>` `.unwrap-or`).
+/// eliminates an IIFE closure (`let`/`do`/`match`/`loop`), a runtime HOF + callback closure
+/// (`List` `.filter`/`.map`/`.fold`), or a helper call (`Map<K, Nil>` `.unwrap-or`).
 pub(super) fn should_emit_init_as_stmt(expr: &TypedExpr, ctx: &EmitContext<'_>) -> bool {
   if expr_has_await_js(expr) || expr_has_recur(expr) {
     return false;
@@ -1254,10 +1292,8 @@ fn should_emit_init_as_stmt_inner(expr: &TypedExpr, ctx: &EmitContext<'_>) -> bo
     return true;
   }
   match &expr.kind {
-    TypedExprKind::Let { init, body, .. } => {
-      should_emit_init_as_stmt_inner(init, ctx) || body.last().is_some_and(|last| should_emit_init_as_stmt_inner(last, ctx))
-    }
-    TypedExprKind::Do(items) => items.last().is_some_and(|last| should_emit_init_as_stmt_inner(last, ctx)),
+    TypedExprKind::Let { .. } | TypedExprKind::Do(_) => true,
+    TypedExprKind::Match { scrutinee, arms, .. } => !can_inline_option_result_match_expr(scrutinee, arms, ctx),
     TypedExprKind::If {
       then_branch, else_branch, ..
     } => should_emit_init_as_stmt_inner(then_branch, ctx) || should_emit_init_as_stmt_inner(else_branch, ctx),

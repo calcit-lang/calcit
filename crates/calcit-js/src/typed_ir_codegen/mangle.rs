@@ -66,6 +66,49 @@ pub(super) fn mangle_qualified_impl_method_ident(ns: &str, impl_def: &str, metho
   format!("{}$impl${}", mangle_qualified_ident(ns, impl_def), mangle_ident(method))
 }
 
+/// Deterministically sanitize an enclosing owner label (e.g. `app.comp.task/comp-task`
+/// or `app.ui/MyImpl#.render`) into a readable JS identifier prefix for named lambda
+/// function expressions (`<prefix>$fn_<counter>`).
+pub(super) fn mangle_lambda_owner(owner: &str) -> String {
+  if owner.is_empty() {
+    return "_".to_owned();
+  }
+  let mut out = String::with_capacity(owner.len() + 8);
+  for (idx, ch) in owner.chars().enumerate() {
+    match ch {
+      'a'..='z' | 'A'..='Z' | '_' => out.push(ch),
+      '0'..='9' => {
+        if idx == 0 {
+          out.push('_');
+        }
+        out.push(ch);
+      }
+      '-' | '.' | ':' | '#' => out.push('_'),
+      '/' => out.push_str("__"),
+      '!' => out.push_str("$bang"),
+      '?' => out.push_str("$q"),
+      '*' => out.push_str("$star"),
+      '+' => out.push_str("$plus"),
+      '=' => out.push_str("$eq"),
+      '<' => out.push_str("$lt"),
+      '>' => out.push_str("$gt"),
+      '&' => out.push_str("$amp"),
+      '%' => out.push_str("$pct"),
+      '$' => out.push_str("$dlr"),
+      other => {
+        let _ = write!(out, "$u{:x}", other as u32);
+      }
+    }
+  }
+  if out.is_empty() {
+    "_".to_owned()
+  } else if out.starts_with('$') {
+    format!("_{out}")
+  } else {
+    out
+  }
+}
+
 pub(super) fn mangle_ns_prefix(ns: &str) -> String {
   if ns.is_empty() {
     return "_".to_owned();
