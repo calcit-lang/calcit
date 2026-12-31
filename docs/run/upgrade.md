@@ -24,6 +24,13 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.80.9：零异常 JS 解码、动态容器快路径、具名 Lambda 与抗压缩调用点
+
+补丁版本无破坏性变更（`crates/calcit-core` 语义与已声明 `:calcit-version |>=0.80.1` 的类库无需任何改动），整合实验性 WASI AOT 工具（PR #3834）与 JS 代码生成性能优化及调试体验升级（PR #3837–#3838）：
+- **无异常 `$tryDecodeMapAs` 与 `Union` 回溯**：JS 运行时解码未命中与 `Union` 分支探测改用内部哨兵返回，不再构造和抛出 JS `Error`，彻底消除 Chrome DevTools "Pause on caught exceptions" 假断点噪音，解码未命中开销降低两个数量级。
+- **动态容器 $O(1)$ 快路径**：`List<Dynamic>` / `Map<Dynamic, Dynamic>` / `Set<Dynamic>` 在不含 closed-wire 包装值时直接返回原集合引用，避免无条件全量克隆与 `$mapFindKey` $O(N^2)$ 扫描。
+- **抗压缩调用点归因、具名 Lambda 与语句提升**：`$jsCast` / `$jsCastFn` / `$assertBool` / 非穷尽 `match` 与 `$raise` 保留 `ns/def` 调用点，Lambda 改为具名 `function <owner>$fn_<n>` 表达式并提升 `let`/`do`/`match` 语句以减少匿名 IIFE，同时为 `defimpl`/`def`/`defref` 补齐 SourceMap 映射。
+
 ## 0.80.8：内联 `fn` 双向类型/效果推导、`:writable` FFI 写字段提示与 Snapshot `:about` 防误编辑强化
 
 补丁版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），整合 PR #3830–#3832 的类型推导、静态分析与 Agent 协作体验改进：
