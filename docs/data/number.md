@@ -159,14 +159,18 @@ assert= "|&number:rem requires safe integers, but received: inf 2" $ try
 
 `&number:format value digits` 保留固定位数的小数，按输入 f64 的精确值舍入，恰好一半时远离 0：`&number:format 2.5 0` 为 `3`，`&number:format 1.005 2` 为 `1.00`（`1.005` 的二进制值略小于 1.005）。
 
+`format-radix n radix`（与 Number 方法 `.to-radix`）将安全整数按 `2..=36` 进制格式化为小写字符串：支持 `0`（含 `-0` 归一化为 `"0"`）与负数（如 `"-ff"`）；进制不在 `2..=36` 或数值不是安全整数时抛出运行时错误（WASM trap）。
+
 ```cirru
 assert= |1000000000000000000000 $ to-string 1e21
 assert= |0.0000001 $ to-string 0.0000001
 assert= |-0 $ to-string -0
 assert= |1.235 $ &number:format 1.23456789 3
+assert= |-ff $ format-radix -255 16
+assert= |1010 $ .to-radix 10 2
 ```
 
-对应 `calcit.core/to-string#formats-number-boundaries`、`calcit.core/to-string#shortest-decimal-ties`、`calcit.core/str#formats-numbers-like-to-string` 与 `calcit.core/&number:format#rounds-ties-away-from-zero`。
+对应 `calcit.core/to-string#formats-number-boundaries`、`calcit.core/to-string#shortest-decimal-ties`、`calcit.core/str#formats-numbers-like-to-string`、`calcit.core/&number:format#rounds-ties-away-from-zero` 与 `calcit.core/format-radix#formats-safe-integers-in-radices-2-to-36`。
 
 ## 解析
 
@@ -175,12 +179,22 @@ assert= |1.235 $ &number:format 1.23456789 3
 - 接受十进制与指数形式（`1.5`、`1e3`、`-0`），以及 `NaN`、`inf`、`infinity` 及其带符号、大小写变体；
 - 不接受首尾空白、十六进制、下划线分隔和不完整的指数，返回 `:err` 并带原文。
 
+`parse-int-radix source radix` 按指定进制（整数 `2..=36`）严格解析安全整数字符串，返回 `Result<Number, String>`：
+
+- 支持可选前导 `+` / `-` 与至少一位合法数字（大小写不敏感）；
+- 拒绝首尾空白、小数点、尾随字符与超出 IEEE-754 安全整数（`9007199254740991`）的溢出，并将 `-0` 归一化为 `0`。
+
+`parse-int source`（与 String 方法 `.parse-int`）以十进制调用 `parse-int-radix`，返回 `Option<Number>`。
+
 ```cirru
 assert= (Result :ok 1.5) (parse-float |1.5)
 assert= (Result :err |1e) (parse-float |1e)
+assert= (Result :ok -255) (parse-int-radix |-ff 16)
+assert= (Some 42) (parse-int |42)
+assert= None (.parse-int |1.5)
 ```
 
-对应 `calcit.core/parse-float` 的 `wraps-number-or-source-error`、`reports-invalid-number-source` 与 `parses-nonfinite-spellings`。
+对应 `calcit.core/parse-float`、`calcit.core/parse-int-radix` 与 `calcit.core/parse-int` 的 core `:tests`。
 
 ## 限制
 

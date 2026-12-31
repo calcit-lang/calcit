@@ -327,6 +327,11 @@
                 assert= from-nums mixed
                 assert= "|(&buffer 0a ff 01)" $ .debug mixed
               :tags $ #{} :core :unit
+        '&buffer:concat $ %{} 'CodeEntry
+          :doc "|internal primitive for concatenating two immutable Buffers; public code should use buffer:concat or .concat.\nSyntax: (&buffer:concat a b)\nParams: a (Buffer), b (Buffer)\nReturns: Buffer"
+          :code $ quote &runtime-implementation
+          :schema $ quote $ Fn Buffer Buffer (-> Buffer)
+          :tags $ #{} :builtin :internal
         '&buffer:count $ %{} 'CodeEntry
           :doc "|internal primitive for getting the byte length of a Buffer; public code should use .len or count.\nSyntax: (&buffer:count buf)\nParams: buf (Buffer)\nReturns: Number"
           :code $ quote &runtime-implementation
@@ -341,6 +346,17 @@
           :doc "|internal primitive for encoding a String as UTF-8 bytes into an immutable Buffer; public code should use the String .to-utf8-bytes method.\nSyntax: (&buffer:from-utf8 s)\nParams: s (String)\nReturns: Buffer"
           :code $ quote &runtime-implementation
           :schema $ quote $ Fn String (-> Buffer)
+          :tags $ #{} :builtin :internal
+        '&buffer:get $ %{} 'CodeEntry
+          :doc "|internal primitive for reading a single byte (0..=255) from an immutable Buffer; public code should use buffer:get or .get.\nSyntax: (&buffer:get buf idx)\nParams: buf (Buffer), idx (Number)\nReturns: Option Number"
+          :code $ quote &runtime-implementation
+          :schema $ quote $ Fn Buffer Number
+            -> $ Option Number
+          :tags $ #{} :builtin :internal
+        '&buffer:slice $ %{} 'CodeEntry
+          :doc "|internal primitive for slicing an immutable Buffer [start..end); public code should use buffer:slice or .slice.\nSyntax: (&buffer:slice buf start end)\nParams: buf (Buffer), start (Number), end (Number, optional)\nReturns: Buffer"
+          :code $ quote &runtime-implementation
+          :schema $ quote $ Fn Buffer Number Number (-> Buffer)
           :tags $ #{} :builtin :internal
         '&buffer:to-bytes $ %{} 'CodeEntry
           :doc "|internal primitive for converting an immutable Buffer into a List of byte numbers (0..=255); public code should use the Buffer .to-bytes method.\nSyntax: (&buffer:to-bytes buf)\nParams: buf (Buffer)\nReturns: List Number"
@@ -735,50 +751,84 @@
               assert= "|(&buf-list count=1)" $ buf .debug
             :tags $ #{} :core :unit
         '&core-buffer-impls $ %{} 'CodeEntry
-          :doc "|Built-in implementation list for Buffer: public methods plus Debug, Eq, Hash, Len and Countable."
+          :doc "|Built-in implementation list for Buffer: public methods plus Debug, Eq, Hash, Len, Countable, Lookup, Sliceable and EmptyCheck."
           :code $ quote $ def &core-buffer-impls
             [] &core-buffer-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Len internal/&core-len-buffer-impl) (&impl::new Countable internal/&core-countable-buffer-impl)
+              &impl::new Lookup
+                :: :&associated-types $ [] ([] :Key 'Number) ([] :Value 'Number)
+                :: :get buffer:get
+              &impl::new Sliceable $ :: :slice internal/&slice-buffer
+              &impl::new EmptyCheck $ :: :empty? internal/&buffer-empty?
           :schema $ quote $ List Impl
           :tags $ #{} :internal
-          :tests $ [] $ %{} 'TestEntry (:name |implements-debug-eq-and-hash-for-buffer)
-            :code $ quote $ let
-                a $ &buffer 10 255
-                b $ &buffer 10 255
-                c $ &buffer 10 1
-                zero-buf $ &buffer 0
-                empty-buf $ &buffer
-              assert= "|(&buffer 0a ff)" $ a .debug
-              assert= "|(&buffer 00)" $ zero-buf .debug
-              assert= "|(&buffer)" $ empty-buf .debug
-              assert= 2 $ a .len
-              assert= 2 $ a .count
-              assert= 2 $ count a
-              assert= 0 $ empty-buf .len
-              assert= 0 $ count empty-buf
-              assert= true $ a .eq? b
-              assert= false $ a .eq? c
-              assert= true $ = a b
-              assert= false $ = a c
-              assert= (hash a) (a .hash)
-              assert= (hash a) (hash b)
-              assert= ([] a c)
-                distinct $ [] a b c
-              assert-traits a Debug Eq Hash Len Countable
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |implements-debug-eq-and-hash-for-buffer)
+              :code $ quote $ let
+                  a $ &buffer 10 255
+                  b $ &buffer 10 255
+                  c $ &buffer 10 1
+                  zero-buf $ &buffer 0
+                  empty-buf $ &buffer
+                assert= "|(&buffer 0a ff)" $ a .debug
+                assert= "|(&buffer 00)" $ zero-buf .debug
+                assert= "|(&buffer)" $ empty-buf .debug
+                assert= 2 $ a .len
+                assert= 2 $ a .count
+                assert= 2 $ count a
+                assert= 0 $ empty-buf .len
+                assert= 0 $ count empty-buf
+                assert= true $ a .eq? b
+                assert= false $ a .eq? c
+                assert= true $ = a b
+                assert= false $ = a c
+                assert= (hash a) (a .hash)
+                assert= (hash a) (hash b)
+                assert= ([] a c)
+                  distinct $ [] a b c
+                assert-traits a Debug Eq Hash Len Countable
+              :tags $ #{} :core :unit
+            %{} 'TestEntry
+              :name |implements-debug-eq-hash-len-countable-lookup-sliceable-empty-check
+              :code $ quote $ let
+                  a $ &buffer 1 2
+                  b $ &buffer 1 2
+                  empty-buf $ &buffer
+                assert= true $ = a b
+                assert= (hash a) (hash b)
+                assert= 2 $ .len a
+                assert= 2 $ count a
+                assert= false $ empty? a
+                assert= true $ empty? empty-buf
+                assert= (Some 1) (get a 0)
+                assert= (&buffer 2) (slice a 1)
+                assert-traits a Debug Eq Hash Len Countable Lookup Sliceable EmptyCheck
+              :tags $ #{} :core :unit
         '&core-buffer-methods $ %{} 'CodeEntry
-          :doc "|Buffer 公开方法：.to-utf8 严格按 UTF-8 解码并返回 Result<String, String>；.to-bytes 返回字节数值列表 List<Number>。"
+          :doc "|Buffer 公开方法：.to-utf8、.to-bytes、.get、.slice、.concat 与 .empty?。"
           :code $ quote $ def &core-buffer-methods
-            &impl::new :&core-buffer-methods (:: :to-utf8 buffer:to-utf8) (:: :to-bytes buffer:to-bytes)
+            &impl::new :&core-buffer-methods (:: :to-utf8 buffer:to-utf8) (:: :to-bytes buffer:to-bytes) (:: :get buffer:get) (:: :slice internal/&slice-buffer) (:: :concat buffer:concat) (:: :empty? internal/&buffer-empty?)
           :schema $ quote Impl
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |exposes-buffer-methods)
             :code $ quote $ do
               assert= :method $ &type-of .to-utf8
               assert= :method $ &type-of .to-bytes
+              assert= :method $ &type-of .get
+              assert= :method $ &type-of .slice
+              assert= :method $ &type-of .concat
+              assert= :method $ &type-of .empty?
               assert= (Result :ok |hi)
                 .to-utf8 $ str:to-utf8-bytes |hi
               assert= ([] 104 105)
                 .to-bytes $ str:to-utf8-bytes |hi
+              assert= (Some 104)
+                .get (str:to-utf8-bytes |hi) 0
+              assert= (str:to-utf8-bytes |i)
+                .slice (str:to-utf8-bytes |hi) 1
+              assert= (str:to-utf8-bytes |hi!)
+                .concat (str:to-utf8-bytes |hi) (str:to-utf8-bytes |!)
+              assert= true $ .empty? $ &buffer
+              assert= false $ .empty? $ str:to-utf8-bytes |hi
             :tags $ #{} :core :unit
         '&core-cirru-quote-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for CirruQuote: public methods plus Debug/Eq/Hash."
@@ -1234,7 +1284,7 @@
           :tags $ #{} :internal
         '&core-map-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-map-methods
-            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values) (:: :map-values map-values) (:: :filter-values filter-values) (:: :merge-with merge-with) (:: :filter-keys filter-keys) (:: :map-keys map-keys) (:: :pick map:pick) (:: :omit map:omit) (:: :get-or map:get-or) (:: :invert map:invert)
+            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values) (:: :map-values map-values) (:: :filter-values filter-values) (:: :merge-with merge-with) (:: :filter-keys filter-keys) (:: :map-keys map-keys) (:: :pick map:pick) (:: :omit map:omit) (:: :get-or map:get-or) (:: :invert map:invert) (:: :upsert map:upsert)
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-number-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for number")
@@ -1246,7 +1296,7 @@
           :tags $ #{} :internal
         '&core-number-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-number-methods
-            &impl::new :&core-number-methods (:: :ceil ceil) (:: :empty &number:empty) (:: :floor floor) (:: :format &number:format) (:: :display-by &number:display-by) (:: :inc inc) (:: :pow pow) (:: :round round) (:: :integer? integer?) (:: :fract &number:fract) (:: :sqrt sqrt) (:: :negate negate) (:: :rem &number:rem) (:: :compare &compare)
+            &impl::new :&core-number-methods (:: :ceil ceil) (:: :empty &number:empty) (:: :floor floor) (:: :format &number:format) (:: :display-by &number:display-by) (:: :inc inc) (:: :pow pow) (:: :round round) (:: :integer? integer?) (:: :fract &number:fract) (:: :sqrt sqrt) (:: :negate negate) (:: :rem &number:rem) (:: :compare &compare) (:: :to-radix format-radix)
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-ref-impls $ %{} 'CodeEntry
@@ -1346,7 +1396,7 @@
           :tags $ #{} :internal
         '&core-string-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-string-methods
-            &impl::new :&core-string-methods (:: :blank? blank?) (:: :utf8-byte-count &str:utf8-byte-count) (:: :empty &str:empty) (:: :ends-with? ends-with?) (:: :parse-float parse-float) (:: :replace &str:replace) (:: :split split) (:: :split-lines split-lines) (:: :starts-with? starts-with?) (:: :strip-prefix strip-prefix) (:: :strip-suffix strip-suffix) (:: :slice internal/&slice-string) (:: :trim trim) (:: :empty? &str:empty?) (:: :contains-index? &str:contains?) (:: :rest &str:rest) (:: :pad-left &str:pad-left) (:: :pad-right &str:pad-right) (:: :find-index str-find-index) (:: :get-char-code get-char-code) (:: :escape &str:escape) (:: :mappend &str:concat) (:: :compare &str:compare) (:: :parse-cirru try-parse-cirru) (:: :parse-cirru-list try-parse-cirru-list) (:: :to-utf8-bytes str:to-utf8-bytes) (:: :repeat str-repeat) (:: :split-once split-once) (:: :chars str:chars) (:: :rsplit-once rsplit-once)
+            &impl::new :&core-string-methods (:: :blank? blank?) (:: :utf8-byte-count &str:utf8-byte-count) (:: :empty &str:empty) (:: :ends-with? ends-with?) (:: :parse-float parse-float) (:: :replace &str:replace) (:: :split split) (:: :split-lines split-lines) (:: :starts-with? starts-with?) (:: :strip-prefix strip-prefix) (:: :strip-suffix strip-suffix) (:: :slice internal/&slice-string) (:: :trim trim) (:: :empty? &str:empty?) (:: :contains-index? &str:contains?) (:: :rest &str:rest) (:: :pad-left &str:pad-left) (:: :pad-right &str:pad-right) (:: :find-index str-find-index) (:: :get-char-code get-char-code) (:: :escape &str:escape) (:: :mappend &str:concat) (:: :compare &str:compare) (:: :parse-cirru try-parse-cirru) (:: :parse-cirru-list try-parse-cirru-list) (:: :to-utf8-bytes str:to-utf8-bytes) (:: :repeat str-repeat) (:: :split-once split-once) (:: :chars str:chars) (:: :rsplit-once rsplit-once) (:: :parse-int parse-int)
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-struct-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for struct values.")
@@ -7670,6 +7720,24 @@
           :code $ quote &runtime-implementation
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Bool)
           :tags $ #{} :builtin :dynamic :internal
+        'buffer:concat $ %{} 'CodeEntry (:doc "|拼接两个不可变 Buffer 并返回新的不可变 Buffer。")
+          :code $ quote $ defn buffer:concat (a b) (&buffer:concat a b)
+          :examples $ [] $ quote
+            buffer:concat (&buffer 1 2) (&buffer 3 4)
+          :schema $ quote $ Fn Buffer Buffer (-> Buffer)
+          :tests $ [] $ %{} 'TestEntry (:name |concatenates-buffers-immutably)
+            :code $ quote $ let
+                a $ &buffer 1 2
+                b $ &buffer 3 4 5
+                empty-buf $ &buffer
+              assert= (&buffer 1 2 3 4 5) (buffer:concat a b)
+              assert= (&buffer 1 2 3 4 5) (.concat a b)
+              assert= a $ buffer:concat empty-buf a
+              assert= a $ buffer:concat a empty-buf
+              assert= empty-buf $ buffer:concat empty-buf empty-buf
+              assert= (&buffer 1 2) a
+              assert= (&buffer 3 4 5) b
+            :tags $ #{} :core :unit
         'buffer:from-bytes $ %{} 'CodeEntry
           :doc "|从字节数值列表构造不可变 Buffer（数值按半值远离零取整并饱和到 0..=255，与 &buffer 一致）。"
           :code $ quote $ defn buffer:from-bytes (bytes) (&buffer:from-bytes bytes)
@@ -7700,6 +7768,47 @@
               assert= ([] 0 0 1 255 255) (.to-bytes rounded)
               assert= 1024 $ .len large-buf
               assert= large-bytes $ .to-bytes large-buf
+            :tags $ #{} :core :unit
+        'buffer:get $ %{} 'CodeEntry
+          :doc "|读取不可变 Buffer 指定索引处的单个字节（0..=255）；越界、负数或非整数返回 None。"
+          :code $ quote $ defn buffer:get (buf idx) (&buffer:get buf idx)
+          :examples $ [] $ quote
+            buffer:get (&buffer 10 20 30) 1
+          :schema $ quote $ Fn Buffer Number
+            -> $ Option Number
+          :tests $ [] $ %{} 'TestEntry
+            :name |reads-bytes-and-returns-none-for-invalid-indices
+            :code $ quote $ let
+                buf $ &buffer 10 20 255
+                empty-buf $ &buffer
+              assert= (Some 10) (buffer:get buf 0)
+              assert= (Some 20) (.get buf 1)
+              assert= (Some 255) (get buf 2)
+              assert= None $ buffer:get buf 3
+              assert= None $ buffer:get buf -1
+              assert= None $ buffer:get buf 0.5
+              assert= None $ buffer:get empty-buf 0
+            :tags $ #{} :core :unit
+        'buffer:slice $ %{} 'CodeEntry
+          :doc "|返回不可变 Buffer 的左闭右开切片 [start..end)；省略 end 或传入 None 表示切到末尾，超出范围自动截断，start >= end 返回空 Buffer。"
+          :code $ quote $ defn buffer:slice (buf start end) (internal/&slice-buffer buf start end)
+          :examples $ [] $ quote
+            buffer:slice (&buffer 10 20 30 40) 1 $ Some 3
+          :schema $ quote $ Fn Buffer Number (Option Number) (-> Buffer)
+          :tests $ [] $ %{} 'TestEntry (:name |slices-buffers-with-clamping-and-trait-dispatch)
+            :code $ quote $ let
+                buf $ &buffer 10 20 30 40
+              assert= (&buffer 20 30)
+                buffer:slice buf 1 $ Some 3
+              assert= (&buffer 30 40) (buffer:slice buf 2)
+              assert= (&buffer 30 40) (.slice buf 2 None)
+              assert= (&buffer 20 30)
+                slice buf 1 $ Some 3
+              assert= (&buffer 30 40) (slice buf 2)
+              assert= (&buffer 30 40) (&buffer:slice buf 2 99)
+              assert= (&buffer) (&buffer:slice buf 3 1)
+              assert= (&buffer) (&buffer:slice buf 99 100)
+              assert= (&buffer 10 20 30 40) buf
             :tags $ #{} :core :unit
         'buffer:to-bytes $ %{} 'CodeEntry
           :doc "|Buffer 的内部方法实现；公开代码使用 .to-bytes。将不可变 Buffer 转换为字节数值列表（List Number，元素范围 0..=255）。"
@@ -12297,6 +12406,51 @@
               assert= "|{\"kind\":\"wire\"}" $ format-json-as (RuntimeMapMeta :kind :wire) RuntimeMapMeta
               assert= "|[\"ok\",\"done\"]" $ format-json-as (Result :ok |done) (Result String Number)
             :tags $ #{} :core :unit
+        'format-radix $ %{} 'CodeEntry
+          :doc "|将安全整数按指定进制（2..=36）格式化为小写字符串（支持 0 与负数如 -ff）；进制或数值非法时抛出运行时错误。"
+          :code $ quote $ defn format-radix (n radix)
+            if
+              not $ and (integer? radix) (>= radix 2) (<= radix 36)
+              raise $ str-spaced "|format-radix: radix must be an integer in 2..=36, got:" radix
+            if
+              not $ and (integer? n) (>= n -9007199254740991) (<= n 9007199254740991)
+              raise $ str-spaced "|format-radix: value must be a safe integer in -9007199254740991..=9007199254740991, got:" n
+            if (&= n 0) |0 $ let
+                neg? $ &< n 0
+                digits |0123456789abcdefghijklmnopqrstuvwxyz
+                abs-n $ if neg? (&- 0 n) n
+                body $ loop
+                    rem-n abs-n
+                    acc |
+                  if (&= rem-n 0) acc $ let
+                      d $ &number:rem rem-n radix
+                      next-n $ floor $ &/ (&- rem-n d) radix
+                      ch $ &str:slice digits d $ &+ d 1
+                    recur next-n $ &str:concat ch acc
+              if neg? (&str:concat |- body) body
+          :examples $ [] $ quote (format-radix -255 16)
+          :schema $ quote $ Fn Number Number (-> String)
+          :tests $ []
+            %{} 'TestEntry (:name |formats-safe-integers-in-radices-2-to-36)
+              :code $ quote $ do
+                assert= |0 $ format-radix 0 10
+                assert= |0 $ format-radix -0 16
+                assert= |1010 $ format-radix 10 2
+                assert= |ff $ format-radix 255 16
+                assert= |-ff $ .to-radix -255 16
+                assert= |z $ format-radix 35 36
+                assert= |1fffffffffffff $ format-radix 9007199254740991 16
+                assert= |-1fffffffffffff $ format-radix -9007199254740991 16
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-invalid-radix)
+              :code $ quote $ format-radix 10 37
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-non-integer-value)
+              :code $ quote $ format-radix 1.5 10
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:expect-trap true) (:name |rejects-unsafe-integer-value)
+              :code $ quote $ format-radix 9007199254740992 10
+              :tags $ #{} :core :unit
         'format-to-cirru $ %{} 'CodeEntry
           :doc "|internal function for formatting to Cirru syntax\nSyntax: (format-to-cirru value)\nParams: value (any)\nReturns: string in Cirru format\nConverts Calcit data structures to Cirru-style string representation"
           :code $ quote &runtime-implementation
@@ -13931,6 +14085,96 @@
                   transform 10
                 assert= 13 $ transform 10
               :tags $ #{} :unit
+        'let-ok? $ %{} 'CodeEntry
+          :doc "|Zero-overhead early-return binding macro over Result<T, E>. Evaluates each binding RHS once sequentially; (name expr) binds (:ok x) into subsequent steps and body or short-circuits with (Result :err e) on (:err e); (:let name expr) binds a plain value directly without unwrapping. Supports wildcard `_` bindings as well as multiple body expressions."
+          :code $ quote $ defmacro let-ok? (pairs & body)
+            if
+              not $ list? pairs
+              raise $ str-spaced "|let-ok? expects binding pairs ((name expr) ...), got:" pairs
+            if (&list:empty? pairs)
+              if
+                &= 1 $ &list:count body
+                &list:nth body 0
+                quasiquote $ &let () ~@body
+              &let
+                pair0 $ &list:nth pairs 0
+                if
+                  and (list? pair0)
+                    &= 3 $ &list:count pair0
+                    &= :let $ &list:nth pair0 0
+                  &let
+                    var0 $ &list:nth pair0 1
+                    if
+                      not $ symbol? var0
+                      raise $ str-spaced "|let-ok? :let expects symbol binding name, got:" var0
+                      let
+                          rhs0 $ &list:nth pair0 2
+                          rest-pairs $ &list:rest pairs
+                          bind-var $ if (&= var0 '_) (gensym |_) var0
+                          body-expr $ if
+                            &= 1 $ &list:count body
+                            &list:nth body 0
+                            quasiquote $ &let () ~@body
+                          cont $ if (&list:empty? rest-pairs) body-expr $ quasiquote (let-ok? ~rest-pairs ~@body)
+                        quasiquote $ &let (~bind-var ~rhs0) ~cont
+                  if
+                    not $ and (list? pair0)
+                      &= 2 $ &list:count pair0
+                    raise $ str-spaced "|let-ok? expects binding (name expr) or (:let name expr), got:" pair0
+                    &let
+                      var0 $ &list:nth pair0 0
+                      if
+                        not $ symbol? var0
+                        raise $ str-spaced "|let-ok? expects symbol binding name, got:" var0
+                        let
+                            rhs0 $ &list:nth pair0 1
+                            rest-pairs $ &list:rest pairs
+                            bind-var $ if (&= var0 '_) (gensym |_) var0
+                            err-var $ gensym |err
+                            body-expr $ if
+                              &= 1 $ &list:count body
+                              &list:nth body 0
+                              quasiquote $ &let () ~@body
+                            cont $ if (&list:empty? rest-pairs) body-expr $ quasiquote (let-ok? ~rest-pairs ~@body)
+                          quasiquote $ match ~rhs0
+                            (:ok ~bind-var) ~cont
+                            (:err ~err-var) (Result :err ~err-var)
+          :examples $ [] $ quote
+            let-ok?
+                a $ parse-int-radix |2a 16
+                :let doubled $ &* a 2
+              Result :ok doubled
+          :schema $ quote $ Macro SyntaxList (& Syntax)
+            -> $ Expr $ Result T E
+            :generics T E
+          :tags $ #{} :macro
+          :tests $ [] $ %{} 'TestEntry
+            :name |chains-ok-short-circuits-err-and-supports-let-wildcard-and-multi-body
+            :code $ quote $ let
+                ok-num $ fn (n)
+                  fn-type $ Fn Number $ -> (Result Number String)
+                  Result :ok n
+                err-num $ fn (msg)
+                  fn-type $ Fn String $ -> (Result Number String)
+                  Result :err msg
+                steps $ ref 0
+                r-ok $ let-ok?
+                    a $ ok-num 10
+                    :let b $ &+ a 5
+                    _ $ ok-num 99
+                    c $ ok-num $ &* b 2
+                  swap! steps inc
+                  Result :ok $ &+ a c
+                r-err $ let-ok?
+                    a $ ok-num 10
+                    b $ err-num |boom
+                    c $ do (swap! steps inc)
+                      ok-num $ &+ a b
+                  Result :ok c
+              assert= (Result :ok 40) r-ok
+              assert= (Result :err |boom) r-err
+              assert= 1 $ deref steps
+            :tags $ #{} :core :unit
         'let-some? $ %{} 'CodeEntry
           :doc "|Zero-overhead early-return binding macro over Option<T>. Evaluates each binding RHS once sequentially; (name expr) binds (:some x) into subsequent steps and body or short-circuits with None on (:none); (:let name expr) binds a plain value directly without unwrapping. Supports wildcard `_` bindings as well as empty or multiple body expressions."
           :code $ quote $ defmacro let-some? (pairs & body)
@@ -14979,6 +15223,34 @@
               assert=
                 {} (:a 1) (:b 2) (:c 3)
                 , m
+            :tags $ #{} :core :unit
+        'map:upsert $ %{} 'CodeEntry
+          :doc "|若键 k 存在于不可变 Map m 中，用 (updater old-val) 更新其值；否则插入 default，返回新 Map。"
+          :code $ quote $ defn map:upsert (m k default updater)
+            match (&map:get m k)
+              (:some v)
+                &map:assoc m k $ updater v
+              (:none) (&map:assoc m k default)
+          :examples $ [] $ quote
+            map:upsert
+              {} $ :a 1
+              , :a 0 inc
+          :schema $ quote $ Fn (Map K V) K V
+            Fn V (-> V) (:features :pass)
+            -> $ Map K V
+            :generics K V
+          :tests $ [] $ %{} 'TestEntry
+            :name |inserts-default-or-updates-existing-entry-immutably
+            :code $ quote $ let
+                m0 $ {} $ :a 1
+                m1 $ map:upsert m0 :a 0 inc
+                m2 $ map:upsert m0 :b 10 inc
+                m3 $ .upsert m1 :a 0 $ fn (v) (&* v 5)
+              assert= (Some 2) (get m1 :a)
+              assert= (Some 10) (get m2 :b)
+              assert= (Some 10) (get m3 :a)
+              assert= (Some 1) (get m0 :a)
+              assert= None $ get m0 :b
             :tags $ #{} :core :unit
         'map? $ %{} 'CodeEntry (:doc "|Predicate that checks whether a value is a map")
           :code $ quote &runtime-implementation
@@ -16316,6 +16588,98 @@
                 assert= (Result :err |oops) (|oops .parse-float)
                 assert-type (|1.5 .parse-float) (Result Number String)
               :tags $ #{} :core :parse-method-contract :unit
+        'parse-int $ %{} 'CodeEntry (:doc "|严格按十进制解析安全整数字符串，成功返回 Some Number，非法或溢出返回 None。")
+          :code $ quote $ defn parse-int (s)
+            match (parse-int-radix s 10)
+              (:ok n) (Some n)
+              (:err _) None
+          :examples $ [] $ quote (parse-int |-42)
+          :schema $ quote $ Fn String
+            -> $ Option Number
+          :tests $ [] $ %{} 'TestEntry
+            :name |parses-base-10-integers-via-fn-and-string-method
+            :code $ quote $ do
+              assert= (Some 42) (parse-int |42)
+              assert= (Some -42) (.parse-int |-42)
+              assert= (Some 0) (parse-int |-0)
+              assert= None $ parse-int "| 42"
+              assert= None $ parse-int |1.5
+              assert= None $ parse-int |9007199254740992
+            :tags $ #{} :core :unit
+        'parse-int-radix $ %{} 'CodeEntry
+          :doc "|按指定进制（2..=36）严格解析安全整数字符串，支持可选前导 +/-，拒绝空白、小数、尾随字符与超过 IEEE-754 安全整数（9007199254740991）的溢出，并将 -0 归一化为 0。"
+          :code $ quote $ defn parse-int-radix (s radix)
+            if
+              not $ and (integer? radix) (>= radix 2) (<= radix 36)
+              Result :err $ str-spaced "|parse-int-radix: radix must be an integer in 2..=36, got:" radix
+              let
+                  buf $ str:to-utf8-bytes s
+                  len $ &buffer:count buf
+                if (&= len 0) (Result :err "|parse-int-radix: empty string")
+                  let
+                      first-byte $ match (&buffer:get buf 0)
+                        (:some b) b
+                        (:none) 0
+                      neg? $ &= first-byte 45
+                      has-sign? $ or neg? $ &= first-byte 43
+                      start $ if has-sign? 1 0
+                    if (>= start len) (Result :err "|parse-int-radix: missing digits")
+                      loop
+                          idx start
+                          acc 0
+                        if (>= idx len)
+                          Result :ok $ if
+                            and neg? $ not= acc 0
+                            &- 0 acc
+                            , acc
+                          match (&buffer:get buf idx)
+                            (:none) (Result :err "|parse-int-radix: unexpected end of buffer")
+                            (:some b)
+                              let
+                                  d $ cond
+                                      and (>= b 48) (<= b 57)
+                                      &- b 48
+                                    (and (>= b 65) (<= b 90))
+                                      &- b 55
+                                    (and (>= b 97) (<= b 122))
+                                      &- b 87
+                                    true -1
+                                if
+                                  or (< d 0) (>= d radix)
+                                  Result :err $ str-spaced "|parse-int-radix: invalid digit in" s
+                                  if
+                                    &> acc $ floor $ &/ (&- 9007199254740991 d) radix
+                                    Result :err $ str-spaced "|parse-int-radix: integer overflow in" s
+                                    recur (&+ idx 1)
+                                      &+ (&* acc radix) d
+          :examples $ [] $ quote (parse-int-radix |-ff 16)
+          :schema $ quote $ Fn String Number
+            -> $ Result Number String
+          :tests $ [] $ %{} 'TestEntry
+            :name |parses-valid-integers-and-rejects-invalid-or-overflowing-inputs
+            :code $ quote $ do
+              assert= (Result :ok 0) (parse-int-radix |0 10)
+              assert= (Result :ok 0) (parse-int-radix |-0 10)
+              assert= (Result :ok 42) (parse-int-radix |+42 10)
+              assert= (Result :ok -255) (parse-int-radix |-ff 16)
+              assert= (Result :ok 255) (parse-int-radix |FF 16)
+              assert= (Result :ok 10) (parse-int-radix |1010 2)
+              assert= (Result :ok 35) (parse-int-radix |z 36)
+              assert= (Result :ok 9007199254740991) (parse-int-radix |9007199254740991 10)
+              assert= (Result :ok -9007199254740991) (parse-int-radix |-9007199254740991 10)
+              assert= true $ .err? $ parse-int-radix |9007199254740992 10
+              assert= true $ .err? $ parse-int-radix |-9007199254740992 10
+              assert= true $ .err? $ parse-int-radix | 10
+              assert= true $ .err? $ parse-int-radix |+ 10
+              assert= true $ .err? $ parse-int-radix |- 10
+              assert= true $ .err? $ parse-int-radix "| 42" 10
+              assert= true $ .err? $ parse-int-radix "|42 " 10
+              assert= true $ .err? $ parse-int-radix |3.14 10
+              assert= true $ .err? $ parse-int-radix |12a 10
+              assert= true $ .err? $ parse-int-radix |10 1
+              assert= true $ .err? $ parse-int-radix |10 37
+              assert= true $ .err? $ parse-int-radix |10 10.5
+            :tags $ #{} :core :unit
         'partition $ %{} 'CodeEntry
           :doc "|按谓词 pred 将 List<T> 拆分为二元组 Tuple (List T) (List T)：第一项为满足 pred 的元素，第二项为不满足的元素，两侧均保持原顺序。"
           :code $ quote $ defn partition (xs0 pred)
@@ -17951,19 +18315,62 @@
                 assert= true $ identical? expected result
               :tags $ #{} :core :struct-match-guard :unit
         'struct-with $ %{} 'CodeEntry
-          :doc "|Construct a new struct value by replacing declared fields."
-          :code $ quote $ defmacro struct-with (struct_value & pairs) (; "check if args are in pairs")
+          :doc "|Construct a new struct value by replacing declared fields. Supports (:field value) replacement clauses and (:field :by updater-fn) copy-update clauses (evaluating struct_value once when any :by clause is present)."
+          :code $ quote $ defmacro struct-with (struct_value & pairs)
+            ; "check if args are valid (field val) or (field :by updater-fn) clauses"
             if
               not $ and (list? pairs)
                 internal/&iter-list-every? pairs $ fn (xs)
                   and (list? xs)
-                    &= 2 $ count xs
-              raise $ str-spaced "|struct-with expects a list of pairs (each with exactly two elements), got:" pairs
-            ; "|call &struct:with"
-            quasiquote $ &struct:with ~struct_value $ ~@ (&list:concat & pairs)
+                    or
+                      &= 2 $ count xs
+                      and
+                        &= 3 $ count xs
+                        &= :by $ &list:nth xs 1
+              raise $ str-spaced "|struct-with expects clauses of (field val) or (field :by updater-fn), got:" pairs
+            if
+              internal/&iter-list-any? pairs $ fn (xs)
+                &= 3 $ count xs
+              let
+                  s $ gensym |struct-with-target
+                  expanded $ &list:map pairs $ fn (xs)
+                    if
+                      &= 3 $ count xs
+                      let
+                          field $ &list:nth xs 0
+                          updater $ &list:nth xs 2
+                        [] field $ quasiquote $ ~updater (~field ~s)
+                      , xs
+                quasiquote $ &let (~s ~struct_value)
+                  &struct:with ~s $ ~@ $ &list:concat & expanded
+              quasiquote $ &struct:with ~struct_value $ ~@ (&list:concat & pairs)
+          :examples $ [] $ quote
+            struct-with (MapEntry :key :a :value 1) (:value :by inc)
           :schema $ quote $ Macro (Expr Struct) (& SyntaxList)
             -> $ Expr Struct
           :tags $ #{} :macro
+          :tests $ [] $ %{} 'TestEntry
+            :name |supports-value-and-by-updater-clauses-evaluating-target-once
+            :code $ quote $ let
+                e0 $ MapEntry :key :count :value 10
+                e1 $ struct-with e0 $ :value 20
+                e2 $ struct-with e0 $ :value :by inc
+                e3 $ struct-with e0 (:key :total)
+                  :value :by $ fn (v) (&* v 3)
+                calls $ ref 0
+                next-entry $ fn () (swap! calls inc) (MapEntry :key :once :value 5)
+                e4 $ struct-with (next-entry)
+                  :value :by $ fn (v) (&+ v 10)
+                  :key :updated
+              assert= 20 $ :value e1
+              assert= 11 $ :value e2
+              assert= :total $ :key e3
+              assert= 30 $ :value e3
+              assert= 10 $ :value e0
+              assert= 1 $ deref calls
+              assert= :updated $ :key e4
+              assert= 15 $ :value e4
+            :tags $ #{} :core :unit
         'subset? $ %{} 'CodeEntry
           :doc "|判断 Set<T> xs 是否为 Set<T> ys 的子集（xs 中的每个元素都包含在 ys 中）；空集是任意同类型集合的子集。"
           :code $ quote $ defn subset? (xs ys)
@@ -19848,6 +20255,11 @@
           :require $ calcit.internal :as internal
     'calcit.internal $ %{} 'FileEntry
       :defs $ {}
+        '&buffer-empty? $ %{} 'CodeEntry (:doc "|Internal EmptyCheck adapter for Buffer.")
+          :code $ quote $ defn &buffer-empty? (buf)
+            &= 0 $ &buffer:count buf
+          :schema $ quote $ Fn Buffer (-> Bool)
+          :tags $ #{} :internal
         '&core-add-list-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Add on list")
           :code $ quote $ def &core-add-list-impl
             &impl::new :&core-add-list-impl $ :: :add &list:concat
@@ -20119,6 +20531,13 @@
               , None
           :schema $ quote $ Fn String Number
             -> $ Option String
+          :tags $ #{} :internal
+        '&slice-buffer $ %{} 'CodeEntry (:doc "|Internal Sliceable adapter for Buffer.")
+          :code $ quote $ defn &slice-buffer (xs start end)
+            match end
+              (:some e) (&buffer:slice xs start e)
+              (:none) (&buffer:slice xs start)
+          :schema $ quote $ Fn Buffer Number (Option Number) (-> Buffer)
           :tags $ #{} :internal
         '&slice-list $ %{} 'CodeEntry
           :code $ quote $ defn &slice-list (xs start end)

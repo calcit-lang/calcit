@@ -388,6 +388,20 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".to-bytes", args, 0)?;
           self.emit_buffer_to_bytes(receiver)
         }
+        "get" => {
+          self.expect_arity(".get", args, 1)?;
+          self.emit_buffer_get(expr_ty, receiver, &args[0])
+        }
+        "slice" => {
+          let mut full = Vec::with_capacity(1 + args.len());
+          full.push(receiver.clone());
+          full.extend(args.iter().cloned());
+          self.emit_buffer_slice(&full)
+        }
+        "concat" => {
+          self.expect_arity(".concat", args, 1)?;
+          self.emit_buffer_concat(receiver, &args[0])
+        }
         _ => Err(PerceusCodegenError::new(
           self.owner,
           format!("unsupported Buffer method `.{method}` in Perceus RC WASM prototype backend"),

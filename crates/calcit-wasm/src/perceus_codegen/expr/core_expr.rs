@@ -652,6 +652,11 @@ impl<'a> FnCodegen<'a> {
             "&core-debug-value" => self.emit_call_proc(eff_ty.as_ref(), CalcitProc::NativeStr, args),
             "&slice-string" => self.emit_str_slice(args),
             "&slice-list" => self.emit_list_slice(args),
+            "&slice-buffer" => self.emit_buffer_slice(args),
+            "&buffer-empty?" => {
+              self.expect_arity("&buffer-empty?", args, 1)?;
+              self.emit_list_empty(&args[0])
+            }
             "&seq-list-nth" => {
               self.expect_arity("&seq-list-nth", args, 2)?;
               self.emit_list_nth_optional(eff_ty.as_ref(), &args[0], &args[1])

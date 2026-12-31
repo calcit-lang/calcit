@@ -550,7 +550,7 @@ impl CalcitTypeAnnotation {
       "&core-fn-impls" => &["Debug"],
       "&core-any-box-impls" => &["Debug"],
       "&core-ref-impls" => &["Debug"],
-      "&core-buffer-impls" => &["Debug", "Eq", "Hash", "Len", "Countable"],
+      "&core-buffer-impls" => &["Debug", "Eq", "Hash", "Len", "Countable", "Lookup", "Sliceable", "EmptyCheck"],
       "&core-buf-list-impls" => &["Debug"],
       "&core-def-impls" => &["Debug", "Eq", "Hash"],
       "&core-scalar-impls" => &["Debug", "Eq", "Hash", "Compare"],

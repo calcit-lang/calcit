@@ -1721,12 +1721,17 @@ fn infer_builtin_receiver_method_return_type(
       Arc::new(CalcitTypeAnnotation::Number),
       Arc::new(CalcitTypeAnnotation::String),
     )),
+    (CalcitTypeAnnotation::String, "parse-int") => Some(CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Number))),
+    (CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_), "to-radix") => Some(Arc::new(CalcitTypeAnnotation::String)),
     (CalcitTypeAnnotation::String, "to-utf8-bytes") => Some(Arc::new(CalcitTypeAnnotation::Buffer)),
     (CalcitTypeAnnotation::Buffer, "to-utf8") => Some(CalcitTypeAnnotation::core_result_type(
       Arc::new(CalcitTypeAnnotation::String),
       Arc::new(CalcitTypeAnnotation::String),
     )),
     (CalcitTypeAnnotation::Buffer, "to-bytes") => Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)))),
+    (CalcitTypeAnnotation::Buffer, "get") => Some(CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::Number))),
+    (CalcitTypeAnnotation::Buffer, "slice" | "concat") => Some(Arc::new(CalcitTypeAnnotation::Buffer)),
+    (CalcitTypeAnnotation::Buffer, "empty?") => Some(Arc::new(CalcitTypeAnnotation::Bool)),
     (CalcitTypeAnnotation::CirruQuote, "to-list") => {
       Some(CalcitTypeAnnotation::core_option_type(Arc::new(CalcitTypeAnnotation::List(
         Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/CirruNode"), Arc::new(vec![]))),

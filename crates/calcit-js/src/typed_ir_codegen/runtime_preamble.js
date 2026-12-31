@@ -314,6 +314,9 @@ function $callMethod(receiver, method, ...args) {
       case "empty": return new Uint8Array(0);
       case "to-utf8": return $bufferToUtf8(receiver);
       case "to-bytes": return $bufferToBytes(receiver);
+      case "get": return $bufferGet(receiver, args[0]);
+      case "slice": return $slice(receiver, args[0], args.length > 1 ? args[1] : $none);
+      case "concat": return $bufferConcat(receiver, args[0]);
       case "eq?": return $eq(receiver, args[0]);
     }
   }
@@ -418,6 +421,7 @@ function $callMethod(receiver, method, ...args) {
       case "includes?":
       case "contains-value?": return $mapIncludes(receiver, args[0]);
       case "assoc": return $mapAssoc(receiver, ...args);
+      case "upsert": return $mapUpsert(receiver, args[0], args[1], args[2]);
       case "update": return $update(receiver, args[0], args[1]);
       case "dissoc": return $mapDissoc(receiver, ...args);
       case "merge": return $mapMerge(receiver, ...args);
@@ -471,6 +475,7 @@ function $callMethod(receiver, method, ...args) {
       case "get": return $strNth(receiver, args[0]);
       case "find-index": return $strFindIndexOpt(receiver, args[0]);
       case "parse-float": return $parseFloatResult(receiver);
+      case "parse-int": return $parseInt(receiver);
       case "parse-cirru": return $tryParseCirru(receiver);
       case "parse-cirru-list": return $tryParseCirruList(receiver);
       case "to-utf8-bytes": return $utf8Encode(receiver);
@@ -499,6 +504,7 @@ function $callMethod(receiver, method, ...args) {
       case "pow": return $pow(receiver, args[0]);
       case "integer?": return Number.isInteger(receiver);
       case "format": return $numberFormat(receiver, args[0]);
+      case "to-radix": return $formatRadix(receiver, args[0]);
       case "display-by": return $displayNumberBy(receiver, args[0]);
       case "fits?": return $numberFits(receiver, args[0]);
       case "empty": return 0;
@@ -1626,6 +1632,107 @@ function $bufferToBytes(bytes) {
   return out;
 }
 
+function $bufferGet(bytes, idx) {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:get expected a Buffer, got ${$toStr(bytes)}`);
+  }
+  if (typeof idx !== "number") {
+    throw new TypeError(`&buffer:get expected a Number index, got ${$toStr(idx)}`);
+  }
+  if (Number.isInteger(idx) && idx >= 0 && idx < bytes.length) {
+    return $some(bytes[idx]);
+  }
+  return $none;
+}
+
+function $bufferSlice(bytes, start, end) {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:slice expected a Buffer, got ${$toStr(bytes)}`);
+  }
+  if (typeof start !== "number" || !Number.isInteger(start) || start < 0) {
+    throw new Error("&buffer:slice expected a valid index, but received: " + String(start));
+  }
+  if (end === undefined) return bytes.slice(start);
+  if (typeof end !== "number" || !Number.isInteger(end) || end < 0) {
+    throw new Error("&buffer:slice expected a valid index, but received: " + String(end));
+  }
+  if (start >= end) return new Uint8Array(0);
+  return bytes.slice(start, end);
+}
+
+function $bufferConcat(a, b) {
+  if (!(a instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:concat expected a Buffer, got ${$toStr(a)}`);
+  }
+  if (!(b instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:concat expected a Buffer, got ${$toStr(b)}`);
+  }
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+function $mapUpsert(m, k, defaultVal, updater) {
+  const hit = $mapFindKey(m, k);
+  if (hit.found) {
+    return $mapAssoc(m, k, updater(m.get(hit.key)));
+  }
+  return $mapAssoc(m, k, defaultVal);
+}
+
+function $parseIntRadix(s, radix) {
+  if (typeof radix !== "number" || !Number.isInteger(radix) || radix < 2 || radix > 36) {
+    return $err(`parse-int-radix: radix must be an integer in 2..=36, got: ${$toStr(radix)}`);
+  }
+  if (typeof s !== "string" || s.length === 0) {
+    return $err("parse-int-radix: empty string");
+  }
+  const bytes = $utf8Encode(s);
+  const len = bytes.length;
+  if (len === 0) {
+    return $err("parse-int-radix: empty string");
+  }
+  const first = bytes[0];
+  const neg = first === 45;
+  const start = (neg || first === 43) ? 1 : 0;
+  if (start >= len) {
+    return $err("parse-int-radix: missing digits");
+  }
+  let acc = 0;
+  for (let i = start; i < len; i++) {
+    const b = bytes[i];
+    let d = -1;
+    if (b >= 48 && b <= 57) d = b - 48;
+    else if (b >= 65 && b <= 90) d = b - 55;
+    else if (b >= 97 && b <= 122) d = b - 87;
+    if (d < 0 || d >= radix) {
+      return $err(`parse-int-radix: invalid digit in ${s}`);
+    }
+    if (acc > Math.floor((9007199254740991 - d) / radix)) {
+      return $err(`parse-int-radix: integer overflow in ${s}`);
+    }
+    acc = acc * radix + d;
+  }
+  return $ok(neg && acc !== 0 ? -acc : acc);
+}
+
+function $parseInt(s) {
+  const res = $parseIntRadix(s, 10);
+  return res.tag === "ok" ? $some(res.fields[0]) : $none;
+}
+
+function $formatRadix(n, radix) {
+  if (typeof radix !== "number" || !Number.isInteger(radix) || radix < 2 || radix > 36) {
+    throw new Error(`format-radix: radix must be an integer in 2..=36, got: ${$toStr(radix)}`);
+  }
+  if (typeof n !== "number" || !Number.isInteger(n) || n < -9007199254740991 || n > 9007199254740991) {
+    throw new Error(`format-radix: value must be a safe integer in -9007199254740991..=9007199254740991, got: ${$toStr(n)}`);
+  }
+  if (n === 0) return "0";
+  return n.toString(radix);
+}
+
 function $printable(v) {
   if (v === null) return "";
   if (typeof v === "string") return v;
@@ -1816,6 +1923,7 @@ function $getPhysical(coll, k) {
   if (coll instanceof Map) return $mapGet(coll, k);
   if (Array.isArray(coll)) return $nth(coll, k);
   if (typeof coll === "string") return $strNth(coll, k);
+  if (coll instanceof Uint8Array) return $bufferGet(coll, k);
   if ($isEnum(coll)) return $nth(coll, k);
   if ($isStruct(coll)) {
     if (!$structContains(coll, k)) return $none;
@@ -1831,6 +1939,7 @@ function $get(coll, k) {
   if (coll instanceof Map) return $mapGet(coll, k);
   if (Array.isArray(coll)) return $nth(coll, k);
   if (typeof coll === "string") return $strNth(coll, k);
+  if (coll instanceof Uint8Array) return $bufferGet(coll, k);
   if (($isStruct(coll) || $isEnum(coll)) && $hasAttachedMethod(coll, "get")) {
     return $callMethod(coll, "get", k);
   }
@@ -1941,6 +2050,9 @@ function $slice(xs, start, endOpt) {
   if (typeof xs === "string") {
     const chars = Array.from(xs);
     return (endIdx === undefined ? chars.slice(start) : chars.slice(start, endIdx)).join("");
+  }
+  if (xs instanceof Uint8Array) {
+    return $bufferSlice(xs, start, endIdx);
   }
   throw new Error("slice unsupported on receiver");
 }

@@ -2795,12 +2795,16 @@ fn bundled_core_defmacros_require_phase_aware_contracts() {
     "bundled macros must declare phase-aware contracts instead of legacy whole-Dynamic schemas: {legacy_macros:?}"
   );
   assert_eq!(
-    macro_count, 56,
+    macro_count, 57,
     "update the audited bundled macro inventory when core macros change"
   );
 
   let core_defs = &snapshot.files["calcit.core"].defs;
-  for (macro_name, expected_generics, expected_enum) in [("let?", &["T", "E"][..], "Result"), ("let-some?", &["T"][..], "Option")] {
+  for (macro_name, expected_generics, expected_enum) in [
+    ("let?", &["T", "E"][..], "Result"),
+    ("let-ok?", &["T", "E"][..], "Result"),
+    ("let-some?", &["T"][..], "Option"),
+  ] {
     let entry = core_defs
       .get(macro_name)
       .unwrap_or_else(|| panic!("missing core macro {macro_name}"));

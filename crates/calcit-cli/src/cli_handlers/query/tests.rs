@@ -504,6 +504,7 @@ mod type_query_tests {
         ".rem",
         ".round",
         ".sqrt",
+        ".to-radix",
         ".debug",
         ".eq?",
         ".hash",

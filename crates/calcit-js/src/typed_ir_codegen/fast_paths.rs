@@ -1712,6 +1712,12 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         ("map", [f]) => Some(format!("$mapMap({r}, {})", emit_expr(f, ctx))),
         ("filter", [f]) => Some(format!("$mapFilter({r}, {})", emit_expr(f, ctx))),
         ("foldl-kv", [init, f]) => Some(format!("$mapFoldKv({r}, {}, {})", emit_expr(init, ctx), emit_expr(f, ctx))),
+        ("upsert", [k, d, f]) => Some(format!(
+          "$mapUpsert({r}, {}, {}, {})",
+          emit_expr(k, ctx),
+          emit_expr(d, ctx),
+          emit_expr(f, ctx)
+        )),
         ("eq?", [other]) => Some(format!("$eq({r}, {})", emit_expr(other, ctx))),
         _ => None,
       }
@@ -1773,6 +1779,7 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         ("nth", [idx]) => Some(format!("$strNthStrict({r}, {})", emit_expr(idx, ctx))),
         ("get", [idx]) => Some(format!("$strNth({r}, {})", emit_expr(idx, ctx))),
         ("escape", []) => Some(format!("JSON.stringify({r})")),
+        ("parse-int", []) => Some(format!("$parseInt({r})")),
         ("to-string", []) => Some(format!("({r})")),
         ("add" | "mappend", [other]) => {
           let other_js = emit_expr(other, ctx);
@@ -1800,6 +1807,7 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         ("cos", []) => Some(format!("Math.cos({r})")),
         ("pow", [other]) => Some(format!("$pow({r}, {})", emit_expr(other, ctx))),
         ("integer?", []) => Some(format!("Number.isInteger({r})")),
+        ("to-radix", [radix]) => Some(format!("$formatRadix({r}, {})", emit_expr(radix, ctx))),
         ("empty", []) => Some(format!("(({r}), 0)")),
         ("to-string", []) => Some(format!("$formatNumber({r})")),
         ("eq?", [other]) => {
@@ -1829,6 +1837,10 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         ("empty", []) => Some(format!("(({r}), new Uint8Array(0))")),
         ("to-utf8", []) => Some(format!("$bufferToUtf8({r})")),
         ("to-bytes", []) => Some(format!("$bufferToBytes({r})")),
+        ("get", [idx]) => Some(format!("$bufferGet({r}, {})", emit_expr(idx, ctx))),
+        ("slice", [start]) => Some(format!("$bufferSlice({r}, {})", emit_expr(start, ctx))),
+        ("slice", [start, end]) => Some(format!("$slice({r}, {}, {})", emit_expr(start, ctx), emit_expr(end, ctx))),
+        ("concat", [other]) => Some(format!("$bufferConcat({r}, {})", emit_expr(other, ctx))),
         ("eq?", [other]) => Some(format!("$eq({r}, {})", emit_expr(other, ctx))),
         _ => None,
       }

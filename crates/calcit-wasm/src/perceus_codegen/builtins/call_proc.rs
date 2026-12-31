@@ -900,6 +900,15 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity("&buffer:to-bytes", args, 1)?;
         self.emit_buffer_to_bytes(&args[0])
       }
+      CalcitProc::NativeBufferGet => {
+        self.expect_arity("&buffer:get", args, 2)?;
+        self.emit_buffer_get(expr_ty, &args[0], &args[1])
+      }
+      CalcitProc::NativeBufferSlice => self.emit_buffer_slice(args),
+      CalcitProc::NativeBufferConcat => {
+        self.expect_arity("&buffer:concat", args, 2)?;
+        self.emit_buffer_concat(&args[0], &args[1])
+      }
       CalcitProc::NativeEnum => {
         if args.is_empty() {
           return Err(PerceusCodegenError::new(self.owner, "`&::` expects at least 1 tag argument"));

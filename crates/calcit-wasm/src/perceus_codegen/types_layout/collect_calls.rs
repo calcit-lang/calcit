@@ -230,6 +230,9 @@ impl TypeRegistry {
       CalcitProc::NativeStrFirst | CalcitProc::NativeStrNth => {
         self.collect_option_for_elem(Arc::new(CalcitTypeAnnotation::String));
       }
+      CalcitProc::NativeBufferGet => {
+        self.collect_option_for_elem(Arc::new(CalcitTypeAnnotation::Number));
+      }
       CalcitProc::NativeStr | CalcitProc::TurnString | CalcitProc::NativeStrReplace | CalcitProc::Raise => {
         self.uses_str_format = true;
       }
@@ -578,6 +581,9 @@ impl TypeRegistry {
     }
     if matches!(clean_m, "nth" | "first") && matches!(recv_eff.as_ref(), CalcitTypeAnnotation::String) {
       self.collect_option_for_elem(Arc::new(CalcitTypeAnnotation::String));
+    }
+    if clean_m == "get" && matches!(recv_eff.as_ref(), CalcitTypeAnnotation::Buffer) {
+      self.collect_option_for_elem(Arc::new(CalcitTypeAnnotation::Number));
     }
     if clean_m == "keys"
       && let Some((kt, _)) = extract_map_kv_types(recv_eff.as_ref())

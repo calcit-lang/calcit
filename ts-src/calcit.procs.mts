@@ -4340,6 +4340,63 @@ export let _$n_buffer_$o_to_bytes = function (buf: CalcitValue): CalcitSliceList
   return new CalcitSliceList(out);
 };
 
+/** Read a single byte (0..=255) from an immutable Buffer at `idx`, returning Option<Number>. */
+export let _$n_buffer_$o_get = function (buf: CalcitValue, idx: CalcitValue): CalcitValue {
+  if (arguments.length !== 2) {
+    throw new Error("&buffer:get takes 2 arguments");
+  }
+  if (!(buf instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:get expected a Buffer, got: ${toString(buf, true)}`);
+  }
+  if (typeof idx !== "number") {
+    throw new TypeError(`&buffer:get expected a Number index, got: ${toString(idx, true)}`);
+  }
+  if (Number.isInteger(idx) && idx >= 0 && idx < buf.length) {
+    return option_some(buf[idx]);
+  }
+  return option_none();
+};
+
+/** Slice an immutable Buffer [start..end), matching `&str:slice` clamping/range semantics. */
+export let _$n_buffer_$o_slice = function (buf: CalcitValue, start: CalcitValue, end?: CalcitValue): Uint8Array {
+  if (arguments.length < 2 || arguments.length > 3) {
+    throw new Error("&buffer:slice takes 2 or 3 arguments");
+  }
+  if (!(buf instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:slice expected a Buffer, got: ${toString(buf, true)}`);
+  }
+  if (typeof start !== "number" || !Number.isInteger(start) || start < 0) {
+    throw new Error(`&buffer:slice expected a valid index, but received: ${String(start)}`);
+  }
+  if (end !== undefined) {
+    if (typeof end !== "number" || !Number.isInteger(end) || end < 0) {
+      throw new Error(`&buffer:slice expected a valid index, but received: ${String(end)}`);
+    }
+    if (start >= end) {
+      return new Uint8Array(0);
+    }
+    return buf.slice(start, end);
+  }
+  return buf.slice(start);
+};
+
+/** Concatenate two immutable Buffers into a new Buffer. */
+export let _$n_buffer_$o_concat = function (a: CalcitValue, b: CalcitValue): Uint8Array {
+  if (arguments.length !== 2) {
+    throw new Error("&buffer:concat takes 2 arguments");
+  }
+  if (!(a instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:concat expected a Buffer, got: ${toString(a, true)}`);
+  }
+  if (!(b instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:concat expected a Buffer, got: ${toString(b, true)}`);
+  }
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+};
+
 const assertJsStringValue = (value: unknown, op: string): string => {
   if (typeof value !== "string") {
     throw new TypeError(`${op} expected a JavaScript string primitive, got: ${toString(value as CalcitValue, true)}`);

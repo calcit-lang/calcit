@@ -925,6 +925,84 @@ fn buffer_from_bytes_and_to_bytes_roundtrip_and_validate() {
 }
 
 #[test]
+fn buffer_get_slice_and_concat_validate_arity_types_and_bounds() {
+  let buf = Calcit::Buffer(vec![10, 20, 30, 40].into());
+
+  // `&buffer:get` arity/type errors
+  assert_eq!(buffer_get(&[]).expect_err("0 args").kind, CalcitErrKind::Arity);
+  assert_eq!(
+    buffer_get(std::slice::from_ref(&buf)).expect_err("1 arg").kind,
+    CalcitErrKind::Arity
+  );
+  assert_eq!(
+    buffer_get(&[Calcit::Number(1.0), Calcit::Number(0.0)])
+      .expect_err("non-Buffer")
+      .kind,
+    CalcitErrKind::Type
+  );
+  assert_eq!(
+    buffer_get(&[buf.clone(), Calcit::new_str("0")]).expect_err("non-Number idx").kind,
+    CalcitErrKind::Type
+  );
+
+  // `&buffer:slice` happy path + clamping + arity/type errors
+  assert_eq!(
+    buffer_slice(&[buf.clone(), Calcit::Number(1.0), Calcit::Number(3.0)]).unwrap(),
+    Calcit::Buffer(vec![20, 30].into())
+  );
+  assert_eq!(
+    buffer_slice(&[buf.clone(), Calcit::Number(2.0)]).unwrap(),
+    Calcit::Buffer(vec![30, 40].into())
+  );
+  assert_eq!(
+    buffer_slice(&[buf.clone(), Calcit::Number(2.0), Calcit::Number(99.0)]).unwrap(),
+    Calcit::Buffer(vec![30, 40].into())
+  );
+  assert_eq!(
+    buffer_slice(&[buf.clone(), Calcit::Number(3.0), Calcit::Number(1.0)]).unwrap(),
+    Calcit::Buffer(vec![].into())
+  );
+  assert_eq!(
+    buffer_slice(&[buf.clone(), Calcit::Number(1e20)]).unwrap(),
+    Calcit::Buffer(vec![].into())
+  );
+  assert_eq!(
+    buffer_slice(&[buf.clone(), Calcit::Number(-1.0)]).expect_err("neg start").kind,
+    CalcitErrKind::Type
+  );
+  assert_eq!(
+    buffer_slice(&[buf.clone(), Calcit::Number(0.5)]).expect_err("frac start").kind,
+    CalcitErrKind::Type
+  );
+  assert_eq!(
+    buffer_slice(&[buf.clone(), Calcit::Number(0.0), Calcit::Number(-1.0)])
+      .expect_err("neg end")
+      .kind,
+    CalcitErrKind::Type
+  );
+  assert_eq!(
+    buffer_slice(std::slice::from_ref(&buf)).expect_err("1 arg").kind,
+    CalcitErrKind::Arity
+  );
+
+  // `&buffer:concat` happy path + arity/type errors
+  let b2 = Calcit::Buffer(vec![50, 60].into());
+  assert_eq!(
+    buffer_concat(&[buf.clone(), b2]).unwrap(),
+    Calcit::Buffer(vec![10, 20, 30, 40, 50, 60].into())
+  );
+  assert_eq!(buffer_concat(&[Calcit::Buffer(vec![].into()), buf.clone()]).unwrap(), buf);
+  assert_eq!(
+    buffer_concat(std::slice::from_ref(&buf)).expect_err("1 arg").kind,
+    CalcitErrKind::Arity
+  );
+  assert_eq!(
+    buffer_concat(&[buf, Calcit::Number(1.0)]).expect_err("non-Buffer").kind,
+    CalcitErrKind::Type
+  );
+}
+
+#[test]
 fn generate_id_honors_size_charset_and_validates_bounds() {
   let default_a = generate_id(&[]).expect("0-arg generate-id!");
   let default_b = generate_id(&[]).expect("0-arg generate-id! second call");

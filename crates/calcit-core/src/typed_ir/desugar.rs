@@ -793,6 +793,9 @@ fn direct_core_call_to_proc(def_name: &str, argc: usize) -> Option<CalcitProc> {
     ("str:to-utf8-bytes" | "string-to-utf8" | "&buffer:from-utf8", 1) => Some(CalcitProc::NativeBufferFromUtf8),
     ("buffer:from-bytes" | "&buffer:from-bytes", 1) => Some(CalcitProc::NativeBufferFromBytes),
     ("&buffer:to-bytes", 1) => Some(CalcitProc::NativeBufferToBytes),
+    ("buffer:get" | "&buffer:get", 2) => Some(CalcitProc::NativeBufferGet),
+    ("&buffer:slice", 2 | 3) => Some(CalcitProc::NativeBufferSlice),
+    ("buffer:concat" | "&buffer:concat", 2) => Some(CalcitProc::NativeBufferConcat),
 
     // Refs
     ("ref", 1) => Some(CalcitProc::Ref),
@@ -850,6 +853,7 @@ fn core_facade_to_method(def_name: &str, argc: usize) -> Option<&'static str> {
     // Buffer & String facades
     ("buffer:to-utf8" | "buffer-to-utf8", 1) => Some("to-utf8"),
     ("buffer:to-bytes", 1) => Some("to-bytes"),
+    ("buffer:slice", 2 | 3) => Some("slice"),
     ("to-string", 1) => Some("to-string"),
     ("strip-prefix", 2) => Some("strip-prefix"),
     ("strip-suffix", 2) => Some("strip-suffix"),

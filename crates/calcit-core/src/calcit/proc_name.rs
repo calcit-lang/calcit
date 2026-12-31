@@ -46,6 +46,12 @@ pub enum CalcitProc {
   NativeBufferFromBytes,
   #[strum(serialize = "&buffer:to-bytes")]
   NativeBufferToBytes,
+  #[strum(serialize = "&buffer:get")]
+  NativeBufferGet,
+  #[strum(serialize = "&buffer:slice")]
+  NativeBufferSlice,
+  #[strum(serialize = "&buffer:concat")]
+  NativeBufferConcat,
   #[strum(serialize = "&hash")]
   NativeHash,
   #[strum(serialize = "&extract-code-into-edn")]
@@ -780,8 +786,8 @@ impl CalcitProc {
     use CalcitProc::*;
     match self {
       GenerateId | Range | NativeListRange | NativeTraitNew => 2,
-      NativeInspectType | Trim | NativeStrSlice | Sort | NativeListSort | NativeListSlice | NativeStructNth | NativeFsReadDir
-      | ReadDir | FormatCirru | FormatCirruEdn | Raise | Todo | Unreachable => 1,
+      NativeInspectType | Trim | NativeStrSlice | NativeBufferSlice | Sort | NativeListSort | NativeListSlice | NativeStructNth
+      | NativeFsReadDir | ReadDir | FormatCirru | FormatCirruEdn | Raise | Todo | Unreachable => 1,
       _ => 0,
     }
   }
@@ -850,6 +856,7 @@ mod tests {
       CalcitProc::NativeInspectType,
       CalcitProc::Trim,
       CalcitProc::NativeStrSlice,
+      CalcitProc::NativeBufferSlice,
       CalcitProc::Sort,
       CalcitProc::NativeListSort,
       CalcitProc::NativeListSlice,
@@ -888,6 +895,7 @@ mod tests {
       (CalcitProc::NativeInspectType, ProcArity { min: 1, max: Some(2) }),
       (CalcitProc::Trim, ProcArity { min: 1, max: Some(2) }),
       (CalcitProc::NativeStrSlice, ProcArity { min: 2, max: Some(3) }),
+      (CalcitProc::NativeBufferSlice, ProcArity { min: 2, max: Some(3) }),
       (CalcitProc::Sort, ProcArity { min: 1, max: Some(2) }),
       (CalcitProc::NativeListSort, ProcArity { min: 1, max: Some(2) }),
       (CalcitProc::NativeListSlice, ProcArity { min: 2, max: Some(3) }),

@@ -53,6 +53,8 @@ pub(super) fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::
   const EXACT_1: RangeInclusive<usize> = 1..=1;
   const EXACT_2: RangeInclusive<usize> = 2..=2;
   const EXACT_3: RangeInclusive<usize> = 3..=3;
+  const EXACT_4: RangeInclusive<usize> = 4..=4;
+  const TWO_OR_THREE: RangeInclusive<usize> = 2..=3;
   const ANY: RangeInclusive<usize> = 0..=usize::MAX;
   const AT_LEAST_1: RangeInclusive<usize> = 1..=usize::MAX;
   const AT_LEAST_2: RangeInclusive<usize> = 2..=usize::MAX;
@@ -199,6 +201,13 @@ pub(super) fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::
     "buffer:to-utf8" | "buffer-to-utf8" => ("$bufferToUtf8", EXACT_1),
     "buffer:from-bytes" => ("$bufferFromBytes", EXACT_1),
     "buffer:to-bytes" => ("$bufferToBytes", EXACT_1),
+    "buffer:get" => ("$bufferGet", EXACT_2),
+    "buffer:slice" | "&slice-buffer" => ("$slice", TWO_OR_THREE),
+    "buffer:concat" => ("$bufferConcat", EXACT_2),
+    "&buffer-empty?" => ("$isEmpty", EXACT_1),
+    "parse-int-radix" => ("$parseIntRadix", EXACT_2),
+    "parse-int" => ("$parseInt", EXACT_1),
+    "format-radix" => ("$formatRadix", EXACT_2),
     "str:to-utf8-bytes" | "string-to-utf8" => ("$utf8Encode", EXACT_1),
     "&tuple:nth" => ("$tupleNth", EXACT_2),
     "&list:map" => ("$listMap", EXACT_2),
@@ -239,6 +248,7 @@ pub(super) fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::
     "map:pick" => ("$mapPick", EXACT_2),
     "map:omit" => ("$mapOmit", EXACT_2),
     "map:get-or" => ("$mapGetOr", EXACT_3),
+    "map:upsert" => ("$mapUpsert", EXACT_4),
     "map:invert" => ("$mapInvert", EXACT_1),
     "subset?" => ("$setSubset", EXACT_2),
     "superset?" => ("$setSuperset", EXACT_2),
@@ -372,7 +382,7 @@ pub(super) fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> Stri
     "buffer?" => "(($v) => $v instanceof Uint8Array)".to_owned(),
     "non-nil?" => "(($v) => $v !== null)".to_owned(),
     "concat" => "((...$xs) => [].concat(...$xs))".to_owned(),
-    "slice" | "&slice-list" | "&slice-string" => "$slice".to_owned(),
+    "slice" | "&slice-list" | "&slice-string" | "&slice-buffer" | "buffer:slice" => "$slice".to_owned(),
     "+" => "((...$xs) => $xs.reduce(($a, $b) => $a + $b, 0))".to_owned(),
     "-" => "(($x, ...$ys) => $ys.length === 0 ? -$x : $ys.reduce(($a, $b) => $a - $b, $x))".to_owned(),
     "*" => "((...$xs) => $xs.reduce(($a, $b) => $a * $b, 1))".to_owned(),
@@ -1169,6 +1179,16 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     },
     NativeBufferFromBytes => check_unary(proc, &emitted, ctx, |xs| format!("$bufferFromBytes({xs})")),
     NativeBufferToBytes => check_unary(proc, &emitted, ctx, |b| format!("$bufferToBytes({b})")),
+    NativeBufferGet => check_binary(proc, &emitted, ctx, |b, idx| format!("$bufferGet({b}, {idx})")),
+    NativeBufferSlice => match emitted.as_slice() {
+      [b, start] => format!("$bufferSlice({b}, {start})"),
+      [b, start, end] => format!("$bufferSlice({b}, {start}, {end})"),
+      _ => {
+        ctx.push_error(format!("proc `{proc}` expects 2 or 3 arguments, got {}", emitted.len()));
+        "undefined".to_owned()
+      }
+    },
+    NativeBufferConcat => check_binary(proc, &emitted, ctx, |a, b| format!("$bufferConcat({a}, {b})")),
 
     // Refs & Watches
     Ref => check_unary(proc, &emitted, ctx, |v| format!("new $Ref({v})")),

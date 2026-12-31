@@ -1,4 +1,6 @@
+use crate::builtins::option_value;
 use crate::calcit::{Calcit, CalcitErr, CalcitErrKind, CalcitSyntax};
+use crate::util::number::f64_to_usize;
 
 use super::cirru_format::result_from_parse;
 use super::type_of;
@@ -151,6 +153,97 @@ pub fn buffer_to_bytes(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   };
   let items: Vec<Calcit> = bytes.iter().map(|b| Calcit::Number(f64::from(*b))).collect();
   Ok(Calcit::from(items))
+}
+
+/// Read a single byte (`0..=255`) from an immutable Buffer at `idx`, returning `Option<Number>`.
+/// Returns `None` for out-of-bounds, negative, non-integer, NaN, or infinite indices.
+pub fn buffer_get(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if xs.len() != 2 {
+    return Err(CalcitErr::use_str(
+      CalcitErrKind::Arity,
+      format!("&buffer:get expected 2 arguments, got {}", xs.len()),
+    ));
+  }
+  let [Calcit::Buffer(bytes), Calcit::Number(n)] = xs else {
+    let msg = format!(
+      "&buffer:get expected a Buffer and a Number, but received: {} and {}",
+      type_of(std::slice::from_ref(&xs[0]))?.lisp_str(),
+      type_of(std::slice::from_ref(&xs[1]))?.lisp_str(),
+    );
+    return Err(CalcitErr::use_str(CalcitErrKind::Type, msg));
+  };
+  let found = if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n < bytes.len() as f64 {
+    bytes.get(*n as usize).map(|b| Calcit::Number(f64::from(*b)))
+  } else {
+    None
+  };
+  option_value::from_lookup(found)
+}
+
+/// Slice an immutable Buffer `[start..end)`, matching `&str:slice` clamping/range semantics.
+pub fn buffer_slice(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  match (xs.first(), xs.get(1), xs.get(2)) {
+    (Some(Calcit::Buffer(bytes)), Some(Calcit::Number(n_from)), n_to) if xs.len() <= 3 => {
+      let from = f64_to_usize(*n_from).map_err(|e| {
+        CalcitErr::use_str(
+          CalcitErrKind::Type,
+          format!("&buffer:slice expected a valid index, but received: {e}"),
+        )
+      })?;
+      let to = match n_to {
+        Some(Calcit::Number(n)) => f64_to_usize(*n).map_err(|e| {
+          CalcitErr::use_str(
+            CalcitErrKind::Type,
+            format!("&buffer:slice expected a valid index, but received: {e}"),
+          )
+        })?,
+        Some(a) => {
+          return CalcitErr::err_str(
+            CalcitErrKind::Type,
+            format!("&buffer:slice expected a number for index, but received: {a}"),
+          );
+        }
+        None => bytes.len(),
+      };
+      let from = from.min(bytes.len());
+      let to = to.min(bytes.len());
+      if from >= to {
+        Ok(Calcit::Buffer(Vec::new().into()))
+      } else {
+        Ok(Calcit::Buffer(bytes[from..to].to_vec().into()))
+      }
+    }
+    (Some(a), Some(b), ..) if xs.len() == 2 || xs.len() == 3 => CalcitErr::err_str(
+      CalcitErrKind::Type,
+      format!("&buffer:slice expected a Buffer and numbers, but received: {a} {b}"),
+    ),
+    _ => CalcitErr::err_str(
+      CalcitErrKind::Arity,
+      format!("&buffer:slice expected 2 or 3 arguments, got {}", xs.len()),
+    ),
+  }
+}
+
+/// Concatenate two immutable Buffers into a new Buffer.
+pub fn buffer_concat(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if xs.len() != 2 {
+    return Err(CalcitErr::use_str(
+      CalcitErrKind::Arity,
+      format!("&buffer:concat expected 2 arguments, got {}", xs.len()),
+    ));
+  }
+  let [Calcit::Buffer(a), Calcit::Buffer(b)] = xs else {
+    let msg = format!(
+      "&buffer:concat expected two Buffers, but received: {} and {}",
+      type_of(std::slice::from_ref(&xs[0]))?.lisp_str(),
+      type_of(std::slice::from_ref(&xs[1]))?.lisp_str(),
+    );
+    return Err(CalcitErr::use_str(CalcitErrKind::Type, msg));
+  };
+  let mut out = Vec::with_capacity(a.len() + b.len());
+  out.extend_from_slice(a);
+  out.extend_from_slice(b);
+  Ok(Calcit::Buffer(out.into()))
 }
 
 fn unary_predicate(xs: &[Calcit], proc_name: &str, predicate: impl FnOnce(&Calcit) -> bool) -> Result<Calcit, CalcitErr> {

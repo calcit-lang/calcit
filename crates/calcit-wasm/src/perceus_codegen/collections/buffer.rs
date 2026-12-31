@@ -816,4 +816,418 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalGet(dst));
     Ok(())
   }
+
+  pub(in crate::perceus_codegen) fn emit_buffer_get(
+    &mut self,
+    expr_ty: &CalcitTypeAnnotation,
+    buf_expr: &PerceusExpr,
+    idx_expr: &PerceusExpr,
+  ) -> Result<(), PerceusCodegenError> {
+    let fallback_opt = CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Option"),
+      Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]),
+    );
+    let opt_ty = if expr_ty.is_option_type() && !contains_incomplete_type_slot(expr_ty) {
+      expr_ty
+    } else {
+      &fallback_opt
+    };
+    let opt_layout = self.resolve_enum_layout(None, opt_ty, None)?;
+    let some_idx = opt_layout
+      .resolve_variant_index(&EdnTag::new("some"), Some(0))
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, "Option layout missing `:some` variant"))?;
+    let none_idx = opt_layout
+      .resolve_variant_index(&EdnTag::new("none"), Some(1))
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, "Option layout missing `:none` variant"))?;
+
+    self.emit_expr(buf_expr)?;
+    let buf_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalSet(buf_tmp));
+
+    self.emit_expr(idx_expr)?;
+    let idx_f = self.alloc_local(ValType::F64);
+    self.emit(Instruction::LocalSet(idx_f));
+
+    let len = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(buf_tmp));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(len));
+
+    // Valid index iff idx_f == trunc(idx_f) && idx_f >= 0.0 && idx_f < (len as f64).
+    // NaN fails all comparisons; +Inf fails `< len as f64`; -Inf fails `>= 0.0`.
+    self.emit(Instruction::LocalGet(idx_f));
+    self.emit(Instruction::LocalGet(idx_f));
+    self.emit(Instruction::F64Trunc);
+    self.emit(Instruction::F64Eq);
+    self.emit(Instruction::LocalGet(idx_f));
+    self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+    self.emit(Instruction::F64Ge);
+    self.emit(Instruction::I32And);
+    self.emit(Instruction::LocalGet(idx_f));
+    self.emit(Instruction::LocalGet(len));
+    self.emit(Instruction::F64ConvertI32U);
+    self.emit(Instruction::F64Lt);
+    self.emit(Instruction::I32And);
+
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    {
+      let byte_f = self.alloc_local(ValType::F64);
+      self.emit(Instruction::LocalGet(buf_tmp));
+      self.emit(Instruction::LocalGet(idx_f));
+      self.emit(Instruction::I32TruncSatF64U);
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::I32Load8U(mem_u8(12)));
+      self.emit(Instruction::F64ConvertI32U);
+      self.emit(Instruction::LocalSet(byte_f));
+
+      if !buf_expr.borrowed {
+        self.emit_rc_drop(buf_tmp);
+      }
+
+      let opt_ptr = self.alloc_local(ValType::I32);
+      self.emit(Instruction::I32Const(opt_layout.total_bytes));
+      self.emit(Instruction::Call(FN_ALLOC));
+      self.emit(Instruction::LocalTee(opt_ptr));
+      self.emit(Instruction::I32Const(opt_layout.kind_and_size));
+      self.emit(Instruction::I32Store(mem_i32(4)));
+
+      self.emit(Instruction::LocalGet(opt_ptr));
+      self.emit(Instruction::I32Const(some_idx as i32));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+
+      self.emit(Instruction::LocalGet(opt_ptr));
+      self.emit(Instruction::LocalGet(byte_f));
+      self.emit(Instruction::F64Store(mem_f64(EnumLayout::payload_offset(0))));
+
+      self.emit(Instruction::LocalGet(opt_ptr));
+    }
+    self.emit(Instruction::Else);
+    {
+      if !buf_expr.borrowed {
+        self.emit_rc_drop(buf_tmp);
+      }
+
+      let opt_ptr = self.alloc_local(ValType::I32);
+      self.emit(Instruction::I32Const(opt_layout.total_bytes));
+      self.emit(Instruction::Call(FN_ALLOC));
+      self.emit(Instruction::LocalTee(opt_ptr));
+      self.emit(Instruction::I32Const(opt_layout.kind_and_size));
+      self.emit(Instruction::I32Store(mem_i32(4)));
+
+      self.emit(Instruction::LocalGet(opt_ptr));
+      self.emit(Instruction::I32Const(none_idx as i32));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+
+      self.emit(Instruction::LocalGet(opt_ptr));
+    }
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    Ok(())
+  }
+
+  pub(in crate::perceus_codegen) fn emit_buffer_slice(&mut self, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+    if args.len() < 2 || args.len() > 3 {
+      return Err(PerceusCodegenError::new(
+        self.owner,
+        format!("`&buffer:slice` expects 2 or 3 arguments, got {}", args.len()),
+      ));
+    }
+    self.emit_expr(&args[0])?;
+    let buf_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalSet(buf_tmp));
+
+    self.emit_expr(&args[1])?;
+    let from_f = self.alloc_local(ValType::F64);
+    self.emit(Instruction::LocalSet(from_f));
+
+    let end_opt_tmp: Option<(u32, bool)> = if args.len() == 3 {
+      let arg2_eff = self.effective_type(&args[2]);
+      self.emit_expr(&args[2])?;
+      if wasm_val_type(arg2_eff.as_ref()) == ValType::I32 {
+        let opt_ptr = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalSet(opt_ptr));
+        Some((opt_ptr, true))
+      } else {
+        let to_f = self.alloc_local(ValType::F64);
+        self.emit(Instruction::LocalSet(to_f));
+        Some((to_f, false))
+      }
+    } else {
+      None
+    };
+
+    // Validate `from_f` is a finite non-negative integer.
+    self.emit(Instruction::LocalGet(from_f));
+    self.emit(Instruction::LocalGet(from_f));
+    self.emit(Instruction::F64Trunc);
+    self.emit(Instruction::F64Ne);
+    self.emit(Instruction::LocalGet(from_f));
+    self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+    self.emit(Instruction::F64Lt);
+    self.emit(Instruction::I32Or);
+    self.emit(Instruction::LocalGet(from_f));
+    self.emit(Instruction::F64Const(Ieee64::from(f64::INFINITY)));
+    self.emit(Instruction::F64Eq);
+    self.emit(Instruction::I32Or);
+    self.emit_trap_if();
+
+    let len = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(buf_tmp));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(len));
+
+    let from_raw = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(from_f));
+    self.emit(Instruction::I32TruncSatF64U);
+    self.emit(Instruction::LocalSet(from_raw));
+
+    // start_i = min(from_raw, len)
+    let start_i = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(from_raw));
+    self.emit(Instruction::LocalGet(len));
+    self.emit(Instruction::LocalGet(from_raw));
+    self.emit(Instruction::LocalGet(len));
+    self.emit(Instruction::I32LtU);
+    self.emit(Instruction::Select);
+    self.emit(Instruction::LocalSet(start_i));
+
+    let end_i = self.alloc_local(ValType::I32);
+    if let Some((arg2_local, is_option)) = end_opt_tmp {
+      if is_option {
+        let arg2_eff = self.effective_type(&args[2]);
+        let opt_layout = self.resolve_enum_layout(None, arg2_eff.as_ref(), None)?;
+        let some_idx = opt_layout
+          .resolve_variant_index(&EdnTag::new("some"), Some(0))
+          .ok_or_else(|| PerceusCodegenError::new(self.owner, "Option layout missing `:some`"))?;
+        self.emit(Instruction::LocalGet(arg2_local));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::I32Const(some_idx as i32));
+        self.emit(Instruction::I32Eq);
+        self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+        self.block_depth += 1;
+        {
+          let to_f = self.alloc_local(ValType::F64);
+          self.emit(Instruction::LocalGet(arg2_local));
+          self.emit(Instruction::F64Load(mem_f64(EnumLayout::payload_offset(0))));
+          self.emit(Instruction::LocalSet(to_f));
+          if !args[2].borrowed {
+            self.emit_rc_drop(arg2_local);
+          }
+          self.emit(Instruction::LocalGet(to_f));
+          self.emit(Instruction::LocalGet(to_f));
+          self.emit(Instruction::F64Trunc);
+          self.emit(Instruction::F64Ne);
+          self.emit(Instruction::LocalGet(to_f));
+          self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+          self.emit(Instruction::F64Lt);
+          self.emit(Instruction::I32Or);
+          self.emit(Instruction::LocalGet(to_f));
+          self.emit(Instruction::F64Const(Ieee64::from(f64::INFINITY)));
+          self.emit(Instruction::F64Eq);
+          self.emit(Instruction::I32Or);
+          self.emit_trap_if();
+
+          let to_raw = self.alloc_local(ValType::I32);
+          self.emit(Instruction::LocalGet(to_f));
+          self.emit(Instruction::I32TruncSatF64U);
+          self.emit(Instruction::LocalSet(to_raw));
+          self.emit(Instruction::LocalGet(to_raw));
+          self.emit(Instruction::LocalGet(len));
+          self.emit(Instruction::LocalGet(to_raw));
+          self.emit(Instruction::LocalGet(len));
+          self.emit(Instruction::I32LtU);
+          self.emit(Instruction::Select);
+        }
+        self.emit(Instruction::Else);
+        {
+          if !args[2].borrowed {
+            self.emit_rc_drop(arg2_local);
+          }
+          self.emit(Instruction::LocalGet(len));
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+        self.emit(Instruction::LocalSet(end_i));
+      } else {
+        let to_f = arg2_local;
+        self.emit(Instruction::LocalGet(to_f));
+        self.emit(Instruction::LocalGet(to_f));
+        self.emit(Instruction::F64Trunc);
+        self.emit(Instruction::F64Ne);
+        self.emit(Instruction::LocalGet(to_f));
+        self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+        self.emit(Instruction::F64Lt);
+        self.emit(Instruction::I32Or);
+        self.emit(Instruction::LocalGet(to_f));
+        self.emit(Instruction::F64Const(Ieee64::from(f64::INFINITY)));
+        self.emit(Instruction::F64Eq);
+        self.emit(Instruction::I32Or);
+        self.emit_trap_if();
+
+        let to_raw = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalGet(to_f));
+        self.emit(Instruction::I32TruncSatF64U);
+        self.emit(Instruction::LocalSet(to_raw));
+        self.emit(Instruction::LocalGet(to_raw));
+        self.emit(Instruction::LocalGet(len));
+        self.emit(Instruction::LocalGet(to_raw));
+        self.emit(Instruction::LocalGet(len));
+        self.emit(Instruction::I32LtU);
+        self.emit(Instruction::Select);
+        self.emit(Instruction::LocalSet(end_i));
+      }
+    } else {
+      self.emit(Instruction::LocalGet(len));
+      self.emit(Instruction::LocalSet(end_i));
+    }
+
+    let slice_len = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(end_i));
+    self.emit(Instruction::LocalGet(start_i));
+    self.emit(Instruction::I32Sub);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalGet(end_i));
+    self.emit(Instruction::LocalGet(start_i));
+    self.emit(Instruction::I32GtU);
+    self.emit(Instruction::Select);
+    self.emit(Instruction::LocalSet(slice_len));
+
+    let dst = self.emit_alloc_bytes_of_len(slice_len, DESC_BUFFER);
+    let i_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(i_tmp));
+    self.emit(Instruction::Block(BlockType::Empty));
+    self.emit(Instruction::Loop(BlockType::Empty));
+    self.block_depth += 2;
+    {
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::LocalGet(slice_len));
+      self.emit(Instruction::I32GeU);
+      self.emit(Instruction::BrIf(1));
+
+      self.emit(Instruction::LocalGet(dst));
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalGet(buf_tmp));
+      self.emit(Instruction::LocalGet(start_i));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::I32Load8U(mem_u8(12)));
+      self.emit(Instruction::I32Store8(mem_u8(12)));
+
+      self.emit_inc_i32(i_tmp);
+      self.emit(Instruction::Br(0));
+    }
+    self.emit(Instruction::End);
+    self.emit(Instruction::End);
+    self.block_depth -= 2;
+
+    if !args[0].borrowed {
+      self.emit_rc_drop(buf_tmp);
+    }
+    self.emit(Instruction::LocalGet(dst));
+    Ok(())
+  }
+
+  pub(in crate::perceus_codegen) fn emit_buffer_concat(
+    &mut self,
+    a_expr: &PerceusExpr,
+    b_expr: &PerceusExpr,
+  ) -> Result<(), PerceusCodegenError> {
+    self.emit_expr(a_expr)?;
+    let a_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalSet(a_tmp));
+
+    self.emit_expr(b_expr)?;
+    let b_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalSet(b_tmp));
+
+    let len_a = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(a_tmp));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(len_a));
+
+    let len_b = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(b_tmp));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(len_b));
+
+    let total = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalGet(len_a));
+    self.emit(Instruction::LocalGet(len_b));
+    self.emit(Instruction::I32Add);
+    self.emit(Instruction::LocalSet(total));
+
+    let dst = self.emit_alloc_bytes_of_len(total, DESC_BUFFER);
+    let i_tmp = self.alloc_local(ValType::I32);
+
+    // Copy bytes from a_tmp.
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(i_tmp));
+    self.emit(Instruction::Block(BlockType::Empty));
+    self.emit(Instruction::Loop(BlockType::Empty));
+    self.block_depth += 2;
+    {
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::LocalGet(len_a));
+      self.emit(Instruction::I32GeU);
+      self.emit(Instruction::BrIf(1));
+
+      self.emit(Instruction::LocalGet(dst));
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalGet(a_tmp));
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::I32Load8U(mem_u8(12)));
+      self.emit(Instruction::I32Store8(mem_u8(12)));
+
+      self.emit_inc_i32(i_tmp);
+      self.emit(Instruction::Br(0));
+    }
+    self.emit(Instruction::End);
+    self.emit(Instruction::End);
+    self.block_depth -= 2;
+
+    // Copy bytes from b_tmp at offset len_a.
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::LocalSet(i_tmp));
+    self.emit(Instruction::Block(BlockType::Empty));
+    self.emit(Instruction::Loop(BlockType::Empty));
+    self.block_depth += 2;
+    {
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::LocalGet(len_b));
+      self.emit(Instruction::I32GeU);
+      self.emit(Instruction::BrIf(1));
+
+      self.emit(Instruction::LocalGet(dst));
+      self.emit(Instruction::LocalGet(len_a));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalGet(b_tmp));
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::I32Load8U(mem_u8(12)));
+      self.emit(Instruction::I32Store8(mem_u8(12)));
+
+      self.emit_inc_i32(i_tmp);
+      self.emit(Instruction::Br(0));
+    }
+    self.emit(Instruction::End);
+    self.emit(Instruction::End);
+    self.block_depth -= 2;
+
+    if !a_expr.borrowed {
+      self.emit_rc_drop(a_tmp);
+    }
+    if !b_expr.borrowed {
+      self.emit_rc_drop(b_tmp);
+    }
+    self.emit(Instruction::LocalGet(dst));
+    Ok(())
+  }
 }

@@ -24,6 +24,14 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.83.0：三端不可变 `Buffer` 切片/拼接/索引、不可变更新语法、`let-ok?` 与安全整数进制解析/格式化
+
+次版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），在 Native / JS（`@calcit/procs` 与 typed IR）/ Perceus WASM（`calcit wasm` 与 `calcit wasi`）三端统一扩展不可变字节缓冲、值更新人体工学与整数编解码基础能力：
+- **三端不可变 `Buffer` 原语与 Trait 补齐**：新增 `&buffer:get` / `buffer:get`（越界、负数或非整数返回 `None`）、`&buffer:slice` / `buffer:slice`（左闭右开且按 `&str:slice` 语义截断）与 `&buffer:concat` / `buffer:concat`；在 `&core-buffer-methods` 暴露 `.get` / `.slice` / `.concat` / `.empty?`，并在 `&core-buffer-impls` 注册 `Lookup`、`Sliceable` 与 `EmptyCheck` 实现。
+- **不可变 copy-update 人体工学**：`struct-with` 在保留 `(:field value)` 的基础上新增 `(:field :by updater-fn)` 子句（含 `:by` 时仅求值一次目标结构体并在单次 `&struct:with` 中完成更新）；新增 `map:upsert` 与 Map 方法 `.upsert`。
+- **`Result` 早退宏 `let-ok?`**：作为 `let-some?` 的 `Result<T, E>` 对应宏，支持 `(name expr)` 拆包 `:ok` / 短路 `:err`、`(:let name expr)` 纯绑定、通配符 `_` 与多表达式主体。
+- **纯 `static-core` 安全整数解析与进制格式化**：新增 `parse-int-radix`（`2..=36` 进制、安全整数溢出检查与 `-0` 归一化）、`parse-int`（及 String 方法 `.parse-int`）与 `format-radix`（及 Number 方法 `.to-radix`）。
+
 ## 0.82.0：三端 `Buffer` 字节列表互转 `buffer:from-bytes` 与 `.to-bytes`
 
 次版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），在 Native / JS（`@calcit/procs` 与 typed IR）/ Perceus WASM（`calcit wasm` 与 `calcit wasi`）三端统一补齐 `Buffer` 与 `List Number` 之间的双向转换能力：
