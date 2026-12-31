@@ -840,7 +840,7 @@ fn buffer_zero_args_and_buffer_count_validate_arity_and_type() {
 #[test]
 fn buffer_from_bytes_and_to_bytes_roundtrip_and_validate() {
   let empty_list = Calcit::from(Vec::<Calcit>::new());
-  let empty_buf = buffer_from_bytes(&[empty_list.clone()]).expect("empty list should build empty buffer");
+  let empty_buf = buffer_from_bytes(std::slice::from_ref(&empty_list)).expect("empty list should build empty buffer");
   assert_eq!(empty_buf, Calcit::Buffer(Vec::new().into()));
   assert_eq!(buffer_to_bytes(&[empty_buf]).unwrap(), empty_list);
 
@@ -873,8 +873,8 @@ fn buffer_from_bytes_and_to_bytes_roundtrip_and_validate() {
 
   let large_nums: Vec<Calcit> = (0..1024).map(|i| Calcit::Number((i % 256) as f64)).collect();
   let large_list = Calcit::from(large_nums);
-  let large_buf = buffer_from_bytes(&[large_list.clone()]).expect("1024-byte list should build buffer");
-  assert_eq!(buffer_count(&[large_buf.clone()]).unwrap(), Calcit::Number(1024.0));
+  let large_buf = buffer_from_bytes(std::slice::from_ref(&large_list)).expect("1024-byte list should build buffer");
+  assert_eq!(buffer_count(std::slice::from_ref(&large_buf)).unwrap(), Calcit::Number(1024.0));
   assert_eq!(buffer_to_bytes(&[large_buf]).unwrap(), large_list);
 
   // Arity and type validation for `&buffer:from-bytes`.
