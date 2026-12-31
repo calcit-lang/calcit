@@ -187,6 +187,40 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-linux-arm64:
+    name: Build and smoke Linux ARM64 release binary
+    needs: verify_source
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0
+
+      - name: Build and smoke Linux ARM64 release binary
+        run: |
+          test "$(uname -m)" = "aarch64"
+          mkdir -p target/release/assets
+          cargo build --locked --release --bin calcit
+          cp target/release/calcit target/release/assets/calcit-linux-aarch64
+          file target/release/assets/calcit-linux-aarch64
+          ldd target/release/assets/calcit-linux-aarch64
+          test "$(target/release/assets/calcit-linux-aarch64 -v)" = "$RELEASE_TAG"
+          target/release/assets/calcit-linux-aarch64 calcit/test.cirru --check-only --no-proof-audit
+          target/release/assets/calcit-linux-aarch64 wasi tests/fixtures/wasi-command-03.cirru --emit-path target/release/arm64-wasi-smoke
+          test -s target/release/arm64-wasi-smoke/program.wasm
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-linux-aarch64
+          path: target/release/assets/calcit-linux-aarch64
+          if-no-files-found: error
+          retention-days: 7
+
   package_dry_run:
     name: Dry-run crate and npm packages
     needs: verify_source
@@ -232,7 +266,7 @@ jobs:
 
   publish:
     name: Publish to cargo
-    needs: [verify_source, branch_ci, standard_binary, no_wasm_binary, package_dry_run]
+    needs: [verify_source, branch_ci, standard_binary, no_wasm_binary, build-linux-arm64, package_dry_run]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -268,13 +302,18 @@ jobs:
         with:
           name: release-no-wasm
           path: target/release/assets
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-linux-aarch64
+          path: target/release/assets
 
       - name: Generate release asset manifest
         run: |
-          chmod +x target/release/assets/calcit target/release/assets/calcit-ubuntu22.04-x86_64-no-wasm
+          chmod +x target/release/assets/calcit target/release/assets/calcit-ubuntu22.04-x86_64-no-wasm target/release/assets/calcit-linux-aarch64
           node scripts/release-manifest.mjs "$RELEASE_TAG" \
             target/release/assets/calcit \
             target/release/assets/calcit-ubuntu22.04-x86_64-no-wasm \
+            target/release/assets/calcit-linux-aarch64 \
             > target/release/assets/calcit-release-manifest.json
 
       - name: Release
@@ -285,6 +324,7 @@ jobs:
           files: |
             target/release/assets/calcit
             target/release/assets/calcit-ubuntu22.04-x86_64-no-wasm
+            target/release/assets/calcit-linux-aarch64
             target/release/assets/calcit-release-manifest.json
 
       - name: Publish or verify exact workspace crates

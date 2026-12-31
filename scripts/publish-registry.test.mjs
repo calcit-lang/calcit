@@ -18,17 +18,17 @@ const runs = ["Test", "Push on main"].map((name, index) => ({
   head_branch: "main", status: "completed", conclusion: "success",
 }));
 
-const workflowJobs = workflow => Object.fromEntries(workflow.split(/\n(?=  [a-z_]+:\n)/).slice(1)
-  .map(block => [/^  ([a-z_]+):/.exec(block)[1], block]));
+const workflowJobs = workflow => Object.fromEntries(workflow.split(/\n(?=  [a-z0-9_-]+:\n)/).slice(1)
+  .map(block => [/^  ([a-z0-9_-]+):/.exec(block)[1], block]));
 
 test("publication runs only after every parallel release gate and never repeats branch CI", () => {
   const workflow = readFileSync(new URL("../.github/workflows/publish.yaml", import.meta.url), "utf8");
   const jobs = workflowJobs(workflow.slice(workflow.indexOf("\njobs:\n")));
   assert.deepEqual(Object.keys(jobs),
-    ["verify_source", "branch_ci", "standard_binary", "no_wasm_binary", "package_dry_run", "publish"]);
+    ["verify_source", "branch_ci", "standard_binary", "no_wasm_binary", "build-linux-arm64", "package_dry_run", "publish"]);
   assert.match(jobs.publish,
-    /^    needs: \[verify_source, branch_ci, standard_binary, no_wasm_binary, package_dry_run\]$/m);
-  for (const gate of ["branch_ci", "standard_binary", "no_wasm_binary", "package_dry_run"]) {
+    /^    needs: \[verify_source, branch_ci, standard_binary, no_wasm_binary, build-linux-arm64, package_dry_run\]$/m);
+  for (const gate of ["branch_ci", "standard_binary", "no_wasm_binary", "build-linux-arm64", "package_dry_run"]) {
     assert.match(jobs[gate], /^    needs: verify_source$/m, `${gate} must start from the verified tag`);
   }
   assert.match(jobs.branch_ci, /publish-registry\.mjs ci "\$RELEASE_TAG"/);
