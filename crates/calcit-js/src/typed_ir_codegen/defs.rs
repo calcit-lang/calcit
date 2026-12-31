@@ -147,6 +147,7 @@ pub(super) fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContex
 pub(super) fn emit_typed_def(def: &TypedDef, ctx: &mut EmitContext<'_>, out: &mut String) {
   ctx.current_ns = def.ns.clone();
   ctx.current_owner = format!("{}/{}", def.ns, def.name);
+  ctx.lambda_counter = 0;
   let js_name = ctx.top_level_ident(&def.ns, &def.name);
 
   match &def.kind {
@@ -338,6 +339,7 @@ fn emit_impl_lambda_fn(
   out: &mut String,
 ) {
   let prev_owner = std::mem::replace(&mut ctx.current_owner, format!("{}/{}#.{method_name}", def.ns, def.name));
+  let prev_lambda_counter = std::mem::replace(&mut ctx.lambda_counter, 0);
   let (params_str, param_names, mut recur_target) = format_fn_params(typed_fn);
   let has_recur = body_has_recur(&typed_fn.body);
   let prev_recur = ctx.recur_params.take();
@@ -399,6 +401,7 @@ fn emit_impl_lambda_fn(
   ctx.in_scope = prev_scope;
   ctx.recur_params = prev_recur;
   ctx.current_owner = prev_owner;
+  ctx.lambda_counter = prev_lambda_counter;
 }
 
 pub(super) fn emit_impl_def(def: &TypedDef, js_name: &str, impl_def: &TypedImplDef, ctx: &mut EmitContext<'_>, out: &mut String) {

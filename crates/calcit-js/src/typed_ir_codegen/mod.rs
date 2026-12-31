@@ -843,6 +843,9 @@ pub(super) struct EmitContext<'a> {
   devirt: DevirtIndex,
   errors: Vec<String>,
   tmp_counter: usize,
+  /// Per-definition deterministic counter for named lambda function expressions
+  /// (`<sanitized_owner>$fn_<counter>`).
+  lambda_counter: usize,
   /// Active tail-recursion parameter metadata for the innermost `TypedFn` loop, if any.
   recur_params: Option<RecurTarget>,
   /// Lexical bindings currently in scope in enclosing blocks/functions, used to
@@ -883,6 +886,7 @@ impl<'a> EmitContext<'a> {
       devirt: DevirtIndex::build(program),
       errors: Vec::new(),
       tmp_counter: 0,
+      lambda_counter: 0,
       recur_params: None,
       in_scope: HashSet::new(),
       local_renames: BTreeMap::new(),
@@ -938,6 +942,15 @@ impl<'a> EmitContext<'a> {
     let id = self.tmp_counter;
     self.tmp_counter += 1;
     format!("${prefix}_{id}")
+  }
+
+  pub(super) fn next_lambda_name(&mut self) -> Option<String> {
+    if self.current_owner.is_empty() {
+      return None;
+    }
+    let id = self.lambda_counter;
+    self.lambda_counter += 1;
+    Some(format!("{}$fn_{id}", mangle::mangle_lambda_owner(&self.current_owner)))
   }
 
   fn try_alloc_hoisted_temp(&mut self, prefix: &str) -> Option<String> {

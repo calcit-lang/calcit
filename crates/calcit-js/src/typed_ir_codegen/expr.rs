@@ -112,9 +112,32 @@ pub(super) fn emit_stmt_effect(expr: &TypedExpr, indent: usize, ctx: &mut EmitCo
         emit_stmt_effect(item, indent, ctx, out);
       }
     }
-    _ if extract_inline_loop_call(expr).is_some() => {
+    _ if extract_inline_loop_call(expr).is_some() || should_emit_init_as_stmt(expr, ctx) => {
+      let prev_recur = ctx.recur_params.take();
+      let prev_scope = ctx.in_scope.clone();
+      let prev_renames = ctx.local_renames.clone();
       let mut effect_bound = ctx.in_scope.clone();
-      emit_stmt_to_target(expr, StmtTarget::Discard { break_label: None }, indent, &mut effect_bound, ctx, out);
+      let needs_block = matches!(expr.kind, TypedExprKind::Let { .. } | TypedExprKind::Do(_));
+      let inner_indent = if needs_block {
+        let _ = writeln!(out, "{pad}{{");
+        indent + 2
+      } else {
+        indent
+      };
+      emit_stmt_to_target(
+        expr,
+        StmtTarget::Discard { break_label: None },
+        inner_indent,
+        &mut effect_bound,
+        ctx,
+        out,
+      );
+      if needs_block {
+        let _ = writeln!(out, "{pad}}}");
+      }
+      ctx.in_scope = prev_scope;
+      ctx.local_renames = prev_renames;
+      ctx.recur_params = prev_recur;
     }
     _ => {
       let expr_js = emit_expr(expr, ctx);
@@ -201,7 +224,14 @@ pub(super) fn emit_stmt_to_target(
       if init_as_stmt {
         // Emit statement-level `init` BEFORE activating `binding`'s rename/scope so any
         // outer binding with the same name remains visible inside `init` without TDZ hazards.
-        let dest_lhs = if shadowing { ctx.fresh_tmp("let") } else { bind_name.clone() };
+        // If `init` itself introduces a local binding with the same JS name, assign into a
+        // fresh temp first so the inner binding cannot shadow `dest_lhs`.
+        let init_shadows_dest = expr_binds_ident(init, &bind_name);
+        let dest_lhs = if shadowing || init_shadows_dest {
+          ctx.fresh_tmp("let")
+        } else {
+          bind_name.clone()
+        };
         let _ = writeln!(out, "{pad}let {dest_lhs};");
         {
           let prev_recur = ctx.recur_params.take();
@@ -251,6 +281,9 @@ pub(super) fn emit_stmt_to_target(
           ctx.in_scope = prev_scope;
           let _ = writeln!(out, "{pad}}}");
         } else {
+          if init_shadows_dest {
+            let _ = writeln!(out, "{pad}{decl_kw} {bind_name} = {dest_lhs};");
+          }
           let prev_scope = ctx.in_scope.clone();
           bound.insert(bind_name.clone());
           ctx.in_scope.insert(bind_name);
@@ -1657,7 +1690,182 @@ pub(super) fn emit_struct_field_update(target: &TypedExpr, updates: &[TypedStruc
   format!("$cloneStruct({target_js}, {{ {} }})", parts.join(", "))
 }
 
+/// Returns `true` if `expr` (when lowered in statement position) could declare a JS local
+/// binding with identifier `target_ident` in a scope that would shadow an outer `dest_lhs`.
+fn expr_binds_ident(expr: &TypedExpr, target_ident: &str) -> bool {
+  match &expr.kind {
+    TypedExprKind::Let { binding, init, body } => {
+      (binding.sym.as_ref() != "_" && mangle_local(binding) == target_ident)
+        || expr_binds_ident(init, target_ident)
+        || body.iter().any(|e| expr_binds_ident(e, target_ident))
+    }
+    TypedExprKind::Do(items) => items.iter().any(|e| expr_binds_ident(e, target_ident)),
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      expr_binds_ident(cond, target_ident) || expr_binds_ident(then_branch, target_ident) || expr_binds_ident(else_branch, target_ident)
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      expr_binds_ident(scrutinee, target_ident)
+        || arms.iter().any(|arm| {
+          let pattern_binds = match &arm.pattern {
+            TypedMatchPattern::Variant { bindings, .. } => {
+              bindings.iter().any(|b| b.sym.as_ref() != "_" && mangle_local(b) == target_ident)
+            }
+            TypedMatchPattern::Wildcard => false,
+          };
+          pattern_binds || expr_binds_ident(&arm.body, target_ident)
+        })
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      if let TypedExprKind::Lambda(f) = &callee.kind {
+        f.params.iter().any(|p| p.sym.as_ref() != "_" && mangle_local(p) == target_ident)
+          || f.body.iter().any(|e| expr_binds_ident(e, target_ident))
+          || args.iter().any(|a| expr_binds_ident(a, target_ident))
+      } else {
+        false
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      expr_binds_ident(receiver, target_ident) || args.iter().any(|a| expr_or_inline_lambda_binds_ident(a, target_ident))
+    }
+    TypedExprKind::CallDirect { args, .. } | TypedExprKind::CallProc { args, .. } => {
+      args.iter().any(|a| expr_or_inline_lambda_binds_ident(a, target_ident))
+    }
+    _ => false,
+  }
+}
+
+fn expr_or_inline_lambda_binds_ident(expr: &TypedExpr, target_ident: &str) -> bool {
+  match &expr.kind {
+    TypedExprKind::Lambda(f) => {
+      f.params.iter().any(|p| p.sym.as_ref() != "_" && mangle_local(p) == target_ident)
+        || f.body.iter().any(|e| expr_binds_ident(e, target_ident))
+    }
+    _ => expr_binds_ident(expr, target_ident),
+  }
+}
+
+/// Returns `true` if `raw` JS source contains `ident` as a standalone identifier token.
+fn js_raw_contains_ident(raw: &str, ident: &str) -> bool {
+  let bytes = raw.as_bytes();
+  let ident_bytes = ident.as_bytes();
+  if ident_bytes.is_empty() || bytes.len() < ident_bytes.len() {
+    return false;
+  }
+  let is_ident_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+  let mut idx = 0;
+  while let Some(pos) = raw[idx..].find(ident) {
+    let start = idx + pos;
+    let end = start + ident_bytes.len();
+    let left_ok = start == 0 || !is_ident_char(bytes[start - 1]);
+    let right_ok = end == bytes.len() || !is_ident_char(bytes[end]);
+    if left_ok && right_ok {
+      return true;
+    }
+    idx = start + 1;
+  }
+  false
+}
+
+/// Returns `true` if any expression in `exprs` (including nested lambdas, since nested arrows
+/// inherit lexical `this`/`arguments` from their enclosing function) may reference JS `this`,
+/// `arguments`, or `super`.
+fn exprs_reference_js_this_or_arguments(exprs: &[TypedExpr]) -> bool {
+  exprs.iter().any(expr_references_js_this_or_arguments)
+}
+
+fn expr_references_js_this_or_arguments(expr: &TypedExpr) -> bool {
+  match &expr.kind {
+    TypedExprKind::JsHostBoundary(op) => {
+      match op {
+        TypedJsHostOp::Global { name } | TypedJsHostOp::GlobalCall { name, .. } => {
+          let root = name.split(['.', '?', '[']).next().unwrap_or(name);
+          if matches!(root, "this" | "arguments" | "super") {
+            return true;
+          }
+        }
+        TypedJsHostOp::RawCode(raw)
+          if js_raw_contains_ident(raw, "this") || js_raw_contains_ident(raw, "arguments") || js_raw_contains_ident(raw, "super") =>
+        {
+          return true;
+        }
+        _ => {}
+      }
+      let mut hit = false;
+      op.for_each_child(|child| {
+        if !hit && expr_references_js_this_or_arguments(child) {
+          hit = true;
+        }
+      });
+      hit
+    }
+    TypedExprKind::Lambda(f) => exprs_reference_js_this_or_arguments(&f.body),
+    TypedExprKind::Let { init, body, .. } => expr_references_js_this_or_arguments(init) || exprs_reference_js_this_or_arguments(body),
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      expr_references_js_this_or_arguments(cond)
+        || expr_references_js_this_or_arguments(then_branch)
+        || expr_references_js_this_or_arguments(else_branch)
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => exprs_reference_js_this_or_arguments(xs),
+    TypedExprKind::CallDynamic { callee, args } => {
+      expr_references_js_this_or_arguments(callee) || exprs_reference_js_this_or_arguments(args)
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      expr_references_js_this_or_arguments(receiver) || exprs_reference_js_this_or_arguments(args)
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      expr_references_js_this_or_arguments(trait_ref)
+        || expr_references_js_this_or_arguments(receiver)
+        || exprs_reference_js_this_or_arguments(args)
+    }
+    TypedExprKind::StructConstruct { fields, .. } => fields.iter().any(|(_, v)| expr_references_js_this_or_arguments(v)),
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => expr_references_js_this_or_arguments(target),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      expr_references_js_this_or_arguments(target) || updates.iter().any(|u| expr_references_js_this_or_arguments(&u.value))
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      expr_references_js_this_or_arguments(scrutinee) || arms.iter().any(|a| expr_references_js_this_or_arguments(&a.body))
+    }
+    TypedExprKind::MapLiteral { entries, .. } => entries
+      .iter()
+      .any(|(k, v)| expr_references_js_this_or_arguments(k) || expr_references_js_this_or_arguments(v)),
+    TypedExprKind::ResetRef { target, value } => {
+      expr_references_js_this_or_arguments(target) || expr_references_js_this_or_arguments(value)
+    }
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_) => false,
+  }
+}
+
 pub(super) fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) -> String {
+  let fn_name = if !ctx.current_owner.is_empty() && !exprs_reference_js_this_or_arguments(&typed_fn.body) {
+    ctx.next_lambda_name()
+  } else {
+    None
+  };
   let (params_str, param_names, mut recur_target) = format_fn_params(typed_fn);
   let has_recur = body_has_recur(&typed_fn.body);
   let prev_recur = ctx.recur_params.take();
@@ -1689,7 +1897,11 @@ pub(super) fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) ->
     format!("  let {};\n", hoisted.join(", "))
   };
   let async_kw = if typed_fn.is_async { "async " } else { "" };
-  format!("({async_kw}({params_str}) => {{\n{hoisted_prefix}{body_out}}})")
+  if let Some(name) = fn_name {
+    format!("({async_kw}function {name}({params_str}) {{\n{hoisted_prefix}{body_out}}})")
+  } else {
+    format!("({async_kw}({params_str}) => {{\n{hoisted_prefix}{body_out}}})")
+  }
 }
 
 pub(super) fn emit_literal(lit: &TypedLiteral) -> String {

@@ -5260,7 +5260,7 @@ fn let_bound_loop_unwraps_into_labeled_block_with_cow_nested_loops_and_inner_lam
   assert!(
     lambda_fn.contains("$loop_")
       && lambda_fn.contains("break $loop_")
-      && lambda_fn.contains("=>")
+      && lambda_fn.contains("function demo_letloop__loop_with_inner_lambda$fn_0(")
       && lambda_fn.contains("return (x * 10);")
       && lambda_fn.contains("return (x + 1);")
       && lambda_fn.contains("return (res + 100);"),
@@ -5619,5 +5619,238 @@ console.log(JSON.stringify({ boomMsg, boomSite, implMsg, implSite, boolMsg, cast
       stdout,
       r#"{"boomMsg":"plain-boom","boomSite":"demo.dbg/boom!","implMsg":"neg-box","implSite":"demo.dbg/Box:ShowBox#.render-box","boolMsg":"if condition expects a Bool at demo.dbg/cond, got number","castSite":"demo.dbg/cast-here","hasCastAt":true}"#
     );
+  }
+}
+
+#[test]
+fn named_lambda_function_expressions_improve_stack_traces_and_preserve_lexical_this() {
+  let _guard = program::lock_program_test_state();
+
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.stack/make-nested) (:mode :js) (:reload-fn 'demo.stack/make-nested)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.stack $ %{} 'FileEntry
+      :defs $ {}
+        'make-nested $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-nested (base)
+            let
+                outer $ fn (x)
+                  let
+                      inner $ fn (y)
+                        if (< y 0)
+                          raise |negative-y
+                          + base (+ x y)
+                    inner x
+                sibling $ fn (z)
+                  * z 2
+              outer (sibling base)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'make-async-handler $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-async-handler ()
+            fn (x)
+              fn-type $ Fn Number (-> Number) (:async)
+              if (< x 0)
+                raise |async-neg
+                + x 1
+          :examples $ []
+          :schema $ quote $ Fn (-> (Fn Number (-> Number) (:async)))
+        'other-def $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn other-def ()
+            fn (n)
+              + n 10
+          :examples $ []
+          :schema $ quote $ Fn (-> (Fn Number (-> Number)))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.stack
+"#;
+  let prog = compile_and_lower_snapshot(snap, "demo.stack", &["make-nested", "make-async-handler", "other-def"]);
+  let js = emit_typed_program_to_js(&prog).expect("emit js");
+
+  let nested_js = extract_js_function_block(&js, "export function make_nested(");
+  assert!(
+    nested_js.contains("(function demo_stack__make_nested$fn_0(x)"),
+    "expected outer lambda named $fn_0:\n{nested_js}"
+  );
+  assert!(
+    nested_js.contains("(function demo_stack__make_nested$fn_1(y)"),
+    "expected inner lambda named $fn_1:\n{nested_js}"
+  );
+  assert!(
+    nested_js.contains("(function demo_stack__make_nested$fn_2(z)"),
+    "expected sibling lambda named $fn_2:\n{nested_js}"
+  );
+
+  let async_js = extract_js_function_block(&js, "export function make_async_handler(");
+  assert!(
+    async_js.contains("(async function demo_stack__make_async_handler$fn_0(x)"),
+    "expected async named function expression with per-def counter reset to 0:\n{async_js}"
+  );
+
+  let other_js = extract_js_function_block(&js, "export function other_def(");
+  assert!(
+    other_js.contains("(function demo_stack__other_def$fn_0(n)"),
+    "expected per-def lambda counter reset to 0:\n{other_js}"
+  );
+
+  // Verify `this`-referencing lambda falls back to arrow function rather than rebinding `this`.
+  let this_lambda = TypedFn {
+    params: vec![],
+    rest_param: None,
+    return_ty: Arc::new(CalcitTypeAnnotation::Number),
+    body: vec![TypedExpr {
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Global { name: "this.val".into() }),
+      ty: Arc::new(CalcitTypeAnnotation::Number),
+      location: None,
+    }],
+    is_async: false,
+    export_kind: TypedExportKind::Normal,
+  };
+  let mut synth_prog = prog;
+  synth_prog.modules.get_mut("demo.stack").expect("demo.stack").defs.insert(
+    Arc::from("this-reader"),
+    TypedDef {
+      ns: Arc::from("demo.stack"),
+      name: Arc::from("this-reader"),
+      schema: Arc::new(CalcitTypeAnnotation::Dynamic),
+      effects: calcit_core::typed_ir::TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+        body: vec![TypedExpr {
+          kind: TypedExprKind::Lambda(this_lambda),
+          ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+          location: None,
+        }],
+        is_async: false,
+        export_kind: TypedExportKind::Normal,
+      }),
+    },
+  );
+  let synth_js = emit_typed_program_to_js_with_options(
+    &synth_prog,
+    &TypedJsEmitOptions {
+      strict_audit: false,
+      ..TypedJsEmitOptions::default()
+    },
+  )
+  .expect("emit synth js");
+  let this_reader_js = extract_js_function_block(&synth_js, "export function this_reader(");
+  assert!(
+    this_reader_js.contains("(() => {") && !this_reader_js.contains("function demo_stack__this_reader$fn_"),
+    "expected lambda referencing `this` to remain an arrow function:\n{this_reader_js}"
+  );
+
+  let driver = r#"
+const okVal = make_nested(3);
+let syncStack = "";
+try {
+  make_nested(-2);
+} catch (e) {
+  syncStack = String(e.stack || "");
+}
+const asyncFn = make_async_handler();
+const thisBoundVal = this_reader.call({ val: 77 })();
+asyncFn(-1).catch((e) => {
+  const asyncStack = String(e.stack || "");
+  console.log(JSON.stringify({
+    okVal,
+    hasOuterFrame: syncStack.includes("demo_stack__make_nested$fn_0"),
+    hasInnerFrame: syncStack.includes("demo_stack__make_nested$fn_1"),
+    hasAsyncFrame: asyncStack.includes("demo_stack__make_async_handler$fn_0"),
+    otherVal: other_def()(5),
+    thisBoundVal,
+  }));
+});
+"#;
+  if let Some(stdout) = run_in_node(&synth_js, driver) {
+    assert_eq!(
+      stdout,
+      r#"{"okVal":15,"hasOuterFrame":true,"hasInnerFrame":true,"hasAsyncFrame":true,"otherVal":15,"thisBoundVal":77}"#
+    );
+  }
+}
+
+#[test]
+fn statement_hoisting_eliminates_iifes_for_let_do_match_and_preserves_shadowing() {
+  let _guard = program::lock_program_test_state();
+
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hoist/run-all) (:mode :js) (:reload-fn 'demo.hoist/run-all)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.hoist $ %{} 'FileEntry
+      :defs $ {}
+        'Shape $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Shape
+            :circle Number
+            :rect Number Number
+            :empty
+          :examples $ []
+          :schema nil
+        'hoist-bindings $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn hoist-bindings (s flag)
+            let
+                a $ let
+                    a 10
+                    b 5
+                  + a b
+                c $ do
+                  let ((tmp 1)) (+ tmp 2)
+                  + a 3
+                d $ match s
+                  (:circle r) (* r r)
+                  (:rect w h) (* w h)
+                  (:empty) 0
+                e $ if flag
+                  let ((e 20)) (+ e 1)
+                  match s
+                    (:circle e) (+ e 2)
+                    (:rect w _) w
+                    (:empty) 9
+              let
+                  _ $ match s
+                    (:circle r) (+ r 1)
+                    (:rect w h) (+ w h)
+                    (:empty) 0
+                + (+ a c) (+ d e)
+          :examples $ []
+          :schema $ quote $ Fn Shape Bool (-> Number)
+        'run-all $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-all ()
+            let
+                r1 $ hoist-bindings (Shape :circle 4) true
+                r2 $ hoist-bindings (Shape :circle 4) false
+                r3 $ hoist-bindings (Shape :rect 3 5) false
+                r4 $ hoist-bindings (Shape :empty) false
+              [] r1 r2 r3 r4
+          :examples $ []
+          :schema $ quote $ Fn (-> (List Number))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hoist
+"#;
+  let prog = compile_and_lower_snapshot(snap, "demo.hoist", &["Shape", "hoist-bindings", "run-all"]);
+  let js = emit_typed_program_to_js(&prog).expect("emit js");
+
+  let hoist_js = extract_js_function_block(&js, "export function hoist_bindings(");
+  assert!(
+    !hoist_js.contains("(() =>"),
+    "expected zero anonymous IIFEs in hoist_bindings:\n{hoist_js}"
+  );
+
+  // r1: a=15, c=18, d=16, e=21 => 70
+  // r2: a=15, c=18, d=16, e=6 => 55
+  // r3: a=15, c=18, d=15, e=3 => 51
+  // r4: a=15, c=18, d=0, e=9 => 42
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(run_all()));") {
+    assert_eq!(stdout, "[70,55,51,42]");
   }
 }
