@@ -672,8 +672,8 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
 pub(super) fn emit_calcit_test_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_>) -> String {
   let emitted: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
   match (def, emitted.as_slice()) {
-    ("fail", []) => "$raise(\"test failed\")".to_owned(),
-    ("fail", [msg]) => format!("$raise({msg})"),
+    ("fail", []) => format!("$raise(\"test failed\"{})", ctx.site_arg_suffix()),
+    ("fail", [msg]) => format!("$raise({msg}{})", ctx.site_arg_suffix()),
     _ => {
       ctx.push_error(format!(
         "unsupported `calcit.test/{def}` call with {} argument(s) in typed-ir JS codegen",
@@ -1192,7 +1192,7 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     },
     Raise | Unreachable | NativeUnreachable | Todo => {
       let msg = emitted.first().cloned().unwrap_or_else(|| js_string(&format!("trap: {proc}")));
-      format!("$raise({msg})")
+      format!("$raise({msg}{})", ctx.site_arg_suffix())
     }
     NativeHash => check_unary(proc, &emitted, ctx, |v| format!("$hash({v})")),
     TypeOf => check_unary(proc, &emitted, ctx, |v| format!("$typeOf({v})")),

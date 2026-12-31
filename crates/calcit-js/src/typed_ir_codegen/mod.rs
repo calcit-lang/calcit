@@ -952,8 +952,25 @@ impl<'a> EmitContext<'a> {
     }
   }
 
-  fn push_error(&mut self, msg: impl Into<String>) {
+  pub(super) fn push_error(&mut self, msg: impl Into<String>) {
     self.errors.push(format!("{}: {}", self.current_owner, msg.into()));
+  }
+
+  pub(super) fn site_arg_suffix(&self) -> String {
+    if self.current_owner.is_empty() {
+      String::new()
+    } else {
+      format!(", {}", js_string(&self.current_owner))
+    }
+  }
+
+  pub(super) fn non_exhaustive_match_err_js(&self, scrut_tmp: &str) -> String {
+    if self.current_owner.is_empty() {
+      format!("new Error(`Non-exhaustive match on tag: ${{{scrut_tmp}?.tag}}`)")
+    } else {
+      let suffix = js_string(&format!(" ({})", self.current_owner));
+      format!("new Error(\"Non-exhaustive match on tag: \" + ({scrut_tmp}?.tag) + {suffix})")
+    }
   }
 
   fn is_def_guaranteed_emitted(&self, ns: &Arc<str>, def: &Arc<str>) -> bool {
