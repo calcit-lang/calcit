@@ -74,6 +74,8 @@ const primitives = [
   ["bit-xor", [numbers, numbers], "number"],
   ["bit-shl", [numbers, indices], "number"],
   ["bit-shr", [numbers, indices], "number"],
+  ["bit-ushr", [numbers, indices], "number"],
+  ["bit-imul", [numbers, numbers], "number"],
   ["bit-not", [numbers], "number"],
   ["to-string", [numbers], "string"],
   ["&str:count", [strings], "number"],

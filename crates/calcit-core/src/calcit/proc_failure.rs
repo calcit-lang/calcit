@@ -138,7 +138,9 @@ impl CalcitProc {
       NativeNumberFormat => Raises("the digit count is not an integer in 0..100"),
       NativeNumberDisplayBy => Raises("the value is not a non-negative safe integer, or the base is not 2, 8 or 16"),
       NativeNumberFits => Raises("the target is not a numeric refinement tag"),
-      BitShl | BitShr | BitAnd | BitOr | BitXor | BitNot => Raises("an operand is not an integer within i32"),
+      BitShl | BitShr | BitUshr | BitAnd | BitOr | BitXor | BitNot | BitImul => {
+        Raises("an operand is not an integer within i32 or u32 (-2147483648..=4294967295)")
+      }
 
       // strings
       NativeStrConcat

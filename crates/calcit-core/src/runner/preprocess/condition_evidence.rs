@@ -766,10 +766,12 @@ fn non_invoking_value_proc(proc: CalcitProc) -> bool {
       | CalcitProc::NativeNumberFits
       | CalcitProc::BitShl
       | CalcitProc::BitShr
+      | CalcitProc::BitUshr
       | CalcitProc::BitAnd
       | CalcitProc::BitOr
       | CalcitProc::BitXor
       | CalcitProc::BitNot
+      | CalcitProc::BitImul
       | CalcitProc::NativeStrConcat
       | CalcitProc::Trim
       | CalcitProc::TurnString

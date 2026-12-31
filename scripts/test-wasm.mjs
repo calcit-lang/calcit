@@ -430,15 +430,24 @@ check("test-bit-xor(0xFF,0x0F)", 0xf0, e["test-bit-xor"], 0xff, 0x0f);
 check("test-bit-not(0)", -1, e["test-bit-not"], 0);
 check("test-bit-shl(1,8)", 256, e["test-bit-shl"], 1, 8);
 check("test-bit-shr(256,4)", 16, e["test-bit-shr"], 256, 4);
-// Bitwise operands are integers within i32; anything else traps (#1849).
+check("test-bit-ushr(-1,0)", 4294967295, e["test-bit-ushr"], -1, 0);
+check("test-bit-ushr(-1,1)", 2147483647, e["test-bit-ushr"], -1, 1);
+check("test-bit-ushr(0xffffffff,16)", 65535, e["test-bit-ushr"], 0xffffffff, 16);
+check("test-bit-imul(2654435761,2)", 1013904226, e["test-bit-imul"], 2654435761, 2);
+check("test-bit-imul(0xffffffff,5)", -5, e["test-bit-imul"], 0xffffffff, 5);
+check("test-bit-imul(-2147483648,-1)", -2147483648, e["test-bit-imul"], -2147483648, -1);
+// Bitwise operands are integers within i32 ∪ u32 (-2147483648..=4294967295); anything else traps.
 check("test-bit-and(-2147483648,2147483647)", 0, e["test-bit-and"], -2147483648, 2147483647);
+check("test-bit-xor(2147483648,0)", -2147483648, e["test-bit-xor"], 2147483648, 0);
+check("test-bit-xor(0xffffffff,0x12345678)", -305419897, e["test-bit-xor"], 0xffffffff, 0x12345678);
 checkTrap("test-bit-and(5.5,3)", () => e["test-bit-and"](5.5, 3));
 checkTrap("test-bit-and(4294967296,1)", () => e["test-bit-and"](4294967296, 1));
 checkTrap("test-bit-or(1,NaN)", () => e["test-bit-or"](1, NaN));
-checkTrap("test-bit-xor(2147483648,0)", () => e["test-bit-xor"](2147483648, 0));
 checkTrap("test-bit-not(-2147483649)", () => e["test-bit-not"](-2147483649));
 checkTrap("test-bit-shl(1,1.5)", () => e["test-bit-shl"](1, 1.5));
 checkTrap("test-bit-shr(Infinity,1)", () => e["test-bit-shr"](Infinity, 1));
+checkTrap("test-bit-ushr(4294967296,1)", () => e["test-bit-ushr"](4294967296, 1));
+checkTrap("test-bit-imul(4294967296,1)", () => e["test-bit-imul"](4294967296, 1));
 
 // --- Match tests ---
 check("test-match-tag(3,7)", 10, e["test-match-tag"], 3, 7);

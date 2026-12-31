@@ -276,6 +276,8 @@ pub enum CalcitProc {
   BitShl,
   #[strum(serialize = "bit-shr")]
   BitShr,
+  #[strum(serialize = "bit-ushr")]
+  BitUshr,
   #[strum(serialize = "bit-and")]
   BitAnd,
   #[strum(serialize = "bit-or")]
@@ -284,6 +286,8 @@ pub enum CalcitProc {
   BitXor,
   #[strum(serialize = "bit-not")]
   BitNot,
+  #[strum(serialize = "bit-imul")]
+  BitImul,
   // strings
   #[strum(serialize = "&str:concat")]
   NativeStrConcat,

@@ -244,7 +244,7 @@ impl<'a> FnCodegen<'a> {
   }
 
   pub(super) fn emit_f64_to_i32_checked(&mut self) {
-    // Trap unless `x` is a finite exact integer within `i32::MIN..=i32::MAX`.
+    // Trap unless `x` is a finite exact integer within `i32::MIN..=u32::MAX` (-2147483648..=4294967295).
     let x_tmp = self.alloc_local(ValType::F64);
     self.emit(Instruction::LocalTee(x_tmp));
     self.emit(Instruction::LocalGet(x_tmp));
@@ -255,7 +255,7 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::F64Lt);
     self.emit(Instruction::I32Or);
     self.emit(Instruction::LocalGet(x_tmp));
-    self.emit(Instruction::F64Const(Ieee64::from(f64::from(i32::MAX))));
+    self.emit(Instruction::F64Const(Ieee64::from(f64::from(u32::MAX))));
     self.emit(Instruction::F64Gt);
     self.emit(Instruction::I32Or);
     self.emit(Instruction::If(BlockType::Empty));
@@ -264,13 +264,15 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::End);
     self.block_depth -= 1;
     self.emit(Instruction::LocalGet(x_tmp));
-    self.emit(Instruction::I32TruncF64S);
+    self.emit(Instruction::I64TruncF64S);
+    self.emit(Instruction::I32WrapI64);
   }
 
   pub(super) fn emit_i32_bit_binop(
     &mut self,
     args: &[PerceusExpr],
     op: Instruction<'static>,
+    unsigned_result: bool,
     name: &str,
   ) -> Result<(), PerceusCodegenError> {
     self.expect_arity(name, args, 2)?;
@@ -305,7 +307,11 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalGet(a_i32));
     self.emit(Instruction::LocalGet(b_i32));
     self.emit(op);
-    self.emit(Instruction::F64ConvertI32S);
+    self.emit(if unsigned_result {
+      Instruction::F64ConvertI32U
+    } else {
+      Instruction::F64ConvertI32S
+    });
     Ok(())
   }
 
@@ -597,8 +603,11 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::NativeNumberRem => {
         target.is_int() && args.len() == 2 && args.iter().all(|a| self.expr_is_native_compatible(a, target))
       }
-      CalcitProc::BitAnd | CalcitProc::BitOr | CalcitProc::BitXor | CalcitProc::BitShl | CalcitProc::BitShr => {
+      CalcitProc::BitAnd | CalcitProc::BitOr | CalcitProc::BitXor | CalcitProc::BitShl | CalcitProc::BitShr | CalcitProc::BitImul => {
         target == NativeNumericKind::I32S && args.len() == 2 && args.iter().all(|a| self.expr_is_signed_i32_proven(a))
+      }
+      CalcitProc::BitUshr => {
+        target == NativeNumericKind::I32U && args.len() == 2 && args.iter().all(|a| self.expr_is_signed_i32_proven(a))
       }
       CalcitProc::BitNot => target == NativeNumericKind::I32S && args.len() == 1 && self.expr_is_signed_i32_proven(&args[0]),
       _ => false,
@@ -1000,6 +1009,16 @@ impl<'a> FnCodegen<'a> {
             self.emit_native_numeric_expr(&args[0], NativeNumericKind::I32S)?;
             self.emit_native_numeric_expr(&args[1], NativeNumericKind::I32S)?;
             self.emit(Instruction::I32ShrS);
+          }
+          CalcitProc::BitUshr => {
+            self.emit_native_numeric_expr(&args[0], NativeNumericKind::I32S)?;
+            self.emit_native_numeric_expr(&args[1], NativeNumericKind::I32S)?;
+            self.emit(Instruction::I32ShrU);
+          }
+          CalcitProc::BitImul => {
+            self.emit_native_numeric_expr(&args[0], NativeNumericKind::I32S)?;
+            self.emit_native_numeric_expr(&args[1], NativeNumericKind::I32S)?;
+            self.emit(Instruction::I32Mul);
           }
           CalcitProc::BitNot => {
             self.emit_native_numeric_expr(&args[0], NativeNumericKind::I32S)?;
@@ -1514,9 +1533,14 @@ impl<'a> FnCodegen<'a> {
         let pos_b = exact_non_neg_zero_int_lit(&args[1]).is_some_and(|v| v > 0);
         (prod <= SAFE_INT_MAX_U128).then_some((prod, (nza && pos_b) || (nzb && pos_a)))
       }
-      CalcitProc::BitAnd | CalcitProc::BitOr | CalcitProc::BitXor | CalcitProc::BitShl | CalcitProc::BitShr | CalcitProc::BitNot => {
-        Some((2_147_483_648, true))
-      }
+      CalcitProc::BitAnd
+      | CalcitProc::BitOr
+      | CalcitProc::BitXor
+      | CalcitProc::BitShl
+      | CalcitProc::BitShr
+      | CalcitProc::BitImul
+      | CalcitProc::BitNot => Some((2_147_483_648, true)),
+      CalcitProc::BitUshr => Some((u32::MAX as u128, true)),
       CalcitProc::NativeListCount
       | CalcitProc::NativeMapCount
       | CalcitProc::NativeSetCount

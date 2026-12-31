@@ -839,8 +839,8 @@ function $numberFormat(a, n) {
   return a.toFixed(n);
 }
 function $assertI32(x, op) {
-  if (!Number.isInteger(x) || x < -2147483648 || x > 2147483647) {
-    throw new Error(`${op} expected 32-bit signed integer, got ${x}`);
+  if (!Number.isInteger(x) || x < -2147483648 || x > 4294967295) {
+    throw new Error(`${op} expected 32-bit integer (-2147483648..=4294967295), got ${x}`);
   }
 }
 function $bitOp(a, b, op) {
@@ -851,6 +851,8 @@ function $bitOp(a, b, op) {
     case "|": return a | b;
     case "^": return a ^ b;
     case "<<": return a << b;
+    case ">>>": return a >>> b;
+    case "imul": return Math.imul(a, b);
     default: return a >> b;
   }
 }

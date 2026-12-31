@@ -4100,15 +4100,18 @@ export let _$n_map_$o_diff_triple = (a: CalcitValue, b: CalcitValue): CalcitSlic
   }
 };
 
-// Bitwise operands are integers within i32 (docs/data/number.md); JS would otherwise wrap or truncate them.
+// Bitwise operands are integers within i32 ∪ u32 (-2147483648..=4294967295) (docs/data/number.md); JS would otherwise wrap or truncate out-of-range values.
 let bit_operand = (name: string, x: number): number => {
-  if (typeof x !== "number" || !Number.isInteger(x) || x < -2147483648 || x > 2147483647) {
-    throw new Error(`&math:${name} operand expected an integer within i32, but got: ${x}`);
+  if (typeof x !== "number" || !Number.isInteger(x) || x < -2147483648 || x > 4294967295) {
+    throw new Error(`&math:${name} operand expected an integer within 32-bit range (-2147483648..=4294967295), but got: ${x}`);
   }
   return x;
 };
 export let bit_shr = (base: number, step: number): number => {
   return bit_operand("bit-shr", base) >> bit_operand("bit-shr", step);
+};
+export let bit_ushr = (base: number, step: number): number => {
+  return bit_operand("bit-ushr", base) >>> bit_operand("bit-ushr", step);
 };
 export let bit_shl = (base: number, step: number): number => {
   return bit_operand("bit-shl", base) << bit_operand("bit-shl", step);
@@ -4121,6 +4124,9 @@ export let bit_or = (a: number, b: number): number => {
 };
 export let bit_xor = (a: number, b: number): number => {
   return bit_operand("bit-xor", a) ^ bit_operand("bit-xor", b);
+};
+export let bit_imul = (a: number, b: number): number => {
+  return Math.imul(bit_operand("bit-imul", a), bit_operand("bit-imul", b));
 };
 export let bit_not = (a: number): number => {
   return ~bit_operand("bit-not", a);

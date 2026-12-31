@@ -747,8 +747,8 @@ fn is_nonzero_finite_literal(expr: &TypedExpr) -> bool {
   as_finite_number(expr).is_some_and(|n| n != 0.0)
 }
 
-fn is_i32_integer_literal(expr: &TypedExpr) -> bool {
-  as_finite_number(expr).is_some_and(|n| n.fract() == 0.0 && n >= i32::MIN as f64 && n <= i32::MAX as f64)
+fn is_bit_operand_literal(expr: &TypedExpr) -> bool {
+  as_finite_number(expr).is_some_and(|n| n.fract() == 0.0 && n >= i32::MIN as f64 && n <= u32::MAX as f64)
 }
 
 fn is_pure_total_proc(proc: CalcitProc, args: &[TypedExpr]) -> bool {
@@ -757,7 +757,9 @@ fn is_pure_total_proc(proc: CalcitProc, args: &[TypedExpr]) -> bool {
     NativeAdd | NativeMinus | NativeMultiply | Round | Floor | Ceil | Sin | Cos | NativeNumberFract | NativeEquals | NativeLessThan
     | NativeGreaterThan | Not | Identical | NativeCompare | NilQuestion | BoolQuestion | NumberQuestion | StringQuestion
     | TagQuestion | SymbolQuestion | ListQuestion | NativeListQ | MapQuestion | SetQuestion => true,
-    BitAnd | BitOr | BitXor | BitNot | BitShl | BitShr => !args.is_empty() && args.iter().all(is_i32_integer_literal),
+    BitAnd | BitOr | BitXor | BitNot | BitShl | BitShr | BitUshr | BitImul => {
+      !args.is_empty() && args.iter().all(is_bit_operand_literal)
+    }
     EnumQuestion
     | StructQuestion
     | FnQuestion

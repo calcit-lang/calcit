@@ -57,12 +57,16 @@ pub fn f64_to_index(f: f64) -> Result<usize, String> {
   }
 }
 
-/// Bitwise operand domain: an integer within i32, so no value is saturated or wrapped.
+/// Bitwise operand domain: an integer within i32 ∪ u32 (`-2147483648..=4294967295`).
+/// Values in `2147483648..=4294967295` are reinterpreted as their low 32 bits (`(v as u32) as i32`).
 pub fn f64_to_bit_operand(f: f64) -> Result<i32, String> {
-  if f.trunc() == f && f >= i32::MIN as f64 && f <= i32::MAX as f64 {
-    Ok(f as i32)
+  if f.trunc() == f && f >= i32::MIN as f64 && f <= u32::MAX as f64 {
+    if f >= 0.0 { Ok((f as u32) as i32) } else { Ok(f as i32) }
   } else {
-    Err(format!("expected an integer within i32, but got: {}", format_calcit_number(f)))
+    Err(format!(
+      "expected an integer within 32-bit range (-2147483648..=4294967295), but got: {}",
+      format_calcit_number(f)
+    ))
   }
 }
 

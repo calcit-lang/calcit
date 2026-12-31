@@ -115,11 +115,13 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::I32Eqz);
         Ok(())
       }
-      CalcitProc::BitAnd => self.emit_i32_bit_binop(args, Instruction::I32And, "bit-and"),
-      CalcitProc::BitOr => self.emit_i32_bit_binop(args, Instruction::I32Or, "bit-or"),
-      CalcitProc::BitXor => self.emit_i32_bit_binop(args, Instruction::I32Xor, "bit-xor"),
-      CalcitProc::BitShl => self.emit_i32_bit_binop(args, Instruction::I32Shl, "bit-shl"),
-      CalcitProc::BitShr => self.emit_i32_bit_binop(args, Instruction::I32ShrS, "bit-shr"),
+      CalcitProc::BitAnd => self.emit_i32_bit_binop(args, Instruction::I32And, false, "bit-and"),
+      CalcitProc::BitOr => self.emit_i32_bit_binop(args, Instruction::I32Or, false, "bit-or"),
+      CalcitProc::BitXor => self.emit_i32_bit_binop(args, Instruction::I32Xor, false, "bit-xor"),
+      CalcitProc::BitShl => self.emit_i32_bit_binop(args, Instruction::I32Shl, false, "bit-shl"),
+      CalcitProc::BitShr => self.emit_i32_bit_binop(args, Instruction::I32ShrS, false, "bit-shr"),
+      CalcitProc::BitUshr => self.emit_i32_bit_binop(args, Instruction::I32ShrU, true, "bit-ushr"),
+      CalcitProc::BitImul => self.emit_i32_bit_binop(args, Instruction::I32Mul, false, "bit-imul"),
       CalcitProc::BitNot => {
         self.expect_arity("bit-not", args, 1)?;
         if self.expr_is_signed_i32_proven(&args[0]) {

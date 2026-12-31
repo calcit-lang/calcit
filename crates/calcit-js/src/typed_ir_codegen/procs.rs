@@ -798,9 +798,11 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     IsInteger => check_unary(proc, &emitted, ctx, |a| format!("Number.isInteger({a})")),
     BitShl => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \"<<\")")),
     BitShr => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \">>\")")),
+    BitUshr => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \">>>\")")),
     BitAnd => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \"&\")")),
     BitOr => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \"|\")")),
     BitXor => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \"^\")")),
+    BitImul => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \"imul\")")),
     BitNot => check_unary(proc, &emitted, ctx, |a| format!("$bitNot({a})")),
 
     // Comparison & logic

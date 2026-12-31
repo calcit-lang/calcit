@@ -265,6 +265,41 @@ pub fn bit_shr(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
 }
 
+pub fn bit_ushr(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  match (xs.first(), xs.get(1)) {
+    (Some(Calcit::Number(n)), Some(Calcit::Number(m))) => match (f64_to_bit_operand(*n), f64_to_bit_operand(*m)) {
+      // only the low five bits of the step count, same as JS `>>>` and WASM `i32.shr_u`
+      (Ok(value), Ok(step)) => Ok(Calcit::Number((value as u32).wrapping_shr(step as u32) as f64)),
+      (Err(e), _) | (_, Err(e)) => CalcitErr::err_str(CalcitErrKind::Type, format!("&math:bit-ushr operand {e}")),
+    },
+    (Some(a), Some(b)) => CalcitErr::err_str(
+      CalcitErrKind::Type,
+      format!("&math:bit-ushr expected 2 numbers, but received: {a} {b}"),
+    ),
+    (a, b) => CalcitErr::err_str(
+      CalcitErrKind::Arity,
+      format!("&math:bit-ushr expected 2 numbers, but received: {a:?} {b:?}"),
+    ),
+  }
+}
+
+pub fn bit_imul(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  match (xs.first(), xs.get(1)) {
+    (Some(Calcit::Number(n)), Some(Calcit::Number(m))) => match (f64_to_bit_operand(*n), f64_to_bit_operand(*m)) {
+      (Ok(value), Ok(other)) => Ok(Calcit::Number(value.wrapping_mul(other) as f64)),
+      (Err(e), _) | (_, Err(e)) => CalcitErr::err_str(CalcitErrKind::Type, format!("&math:bit-imul operand {e}")),
+    },
+    (Some(a), Some(b)) => CalcitErr::err_str(
+      CalcitErrKind::Type,
+      format!("&math:bit-imul expected 2 numbers, but received: {a} {b}"),
+    ),
+    (a, b) => CalcitErr::err_str(
+      CalcitErrKind::Arity,
+      format!("&math:bit-imul expected 2 numbers, but received: {a:?} {b:?}"),
+    ),
+  }
+}
+
 pub fn bit_shl(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   match (xs.first(), xs.get(1)) {
     (Some(Calcit::Number(n)), Some(Calcit::Number(m))) => match (f64_to_bit_operand(*n), f64_to_bit_operand(*m)) {
@@ -396,17 +431,31 @@ mod remainder_safety_tests {
 
 #[cfg(test)]
 mod shift_safety_tests {
-  use super::{bit_and, bit_not, bit_shl, bit_shr};
+  use super::{bit_and, bit_imul, bit_not, bit_shl, bit_shr, bit_ushr, bit_xor};
   use crate::calcit::Calcit;
 
   #[test]
-  fn bitwise_operands_outside_i32_are_rejected() {
+  fn bitwise_operands_accept_i32_and_u32_and_reject_outside() {
     let call2 =
       |f: fn(&[Calcit]) -> Result<Calcit, crate::calcit::CalcitErr>, a: f64, b: f64| f(&[Calcit::Number(a), Calcit::Number(b)]);
     assert_eq!(call2(bit_and, i32::MIN as f64, i32::MAX as f64), Ok(Calcit::Number(0.0)));
-    for bad in [4_294_967_296.0, 2_147_483_648.0, -2_147_483_649.0, 5.5, f64::NAN, f64::INFINITY] {
+    assert_eq!(call2(bit_and, u32::MAX as f64, 0xff as f64), Ok(Calcit::Number(0xff as f64)));
+    assert_eq!(call2(bit_xor, 2_147_483_648.0, 0.0), Ok(Calcit::Number(-2_147_483_648.0)));
+    assert_eq!(
+      call2(bit_xor, 0xffffffffu32 as f64, 0x12345678 as f64),
+      Ok(Calcit::Number(-305_419_897.0))
+    );
+    assert_eq!(call2(bit_ushr, -1.0, 0.0), Ok(Calcit::Number(4_294_967_295.0)));
+    assert_eq!(call2(bit_ushr, -1.0, 1.0), Ok(Calcit::Number(2_147_483_647.0)));
+    assert_eq!(call2(bit_ushr, 0xffffffffu32 as f64, 16.0), Ok(Calcit::Number(65535.0)));
+    assert_eq!(call2(bit_imul, 2_654_435_761.0, 2.0), Ok(Calcit::Number(1_013_904_226.0)));
+    assert_eq!(call2(bit_imul, 0xffffffffu32 as f64, 5.0), Ok(Calcit::Number(-5.0)));
+    assert_eq!(call2(bit_imul, -2_147_483_648.0, -1.0), Ok(Calcit::Number(-2_147_483_648.0)));
+    for bad in [4_294_967_296.0, -2_147_483_649.0, 5.5, f64::NAN, f64::INFINITY] {
       assert!(call2(bit_and, bad, 1.0).is_err(), "bit-and must reject {bad}");
       assert!(call2(bit_shl, 1.0, bad).is_err(), "bit-shl must reject step {bad}");
+      assert!(call2(bit_ushr, bad, 1.0).is_err(), "bit-ushr must reject {bad}");
+      assert!(call2(bit_imul, bad, 1.0).is_err(), "bit-imul must reject {bad}");
       assert!(bit_not(&[Calcit::Number(bad)]).is_err(), "bit-not must reject {bad}");
     }
   }
@@ -420,16 +469,30 @@ mod shift_safety_tests {
 
   #[test]
   fn shift_counts_use_their_low_five_bits_without_panicking() {
-    // same results as JS `<<` / `>>` and WASM `i32.shl` / `i32.shr_s`
+    // same results as JS `<<` / `>>` / `>>>` and WASM `i32.shl` / `i32.shr_s` / `i32.shr_u`
     assert_eq!(shift(bit_shl, 1.0, 32.0), 1.0);
     assert_eq!(shift(bit_shl, 1.0, 33.0), 2.0);
     assert_eq!(shift(bit_shl, 1.0, -1.0), i32::MIN as f64);
     assert_eq!(shift(bit_shr, 8.0, 32.0), 8.0);
     assert_eq!(shift(bit_shr, -8.0, -1.0), -1.0);
     assert_eq!(shift(bit_shr, 5.0, 100.0), 0.0);
-    for step in [i32::MIN as f64, -33.0, -1.0, 0.0, 31.0, 32.0, 1000.0, i32::MAX as f64] {
+    assert_eq!(shift(bit_ushr, 8.0, 32.0), 8.0);
+    assert_eq!(shift(bit_ushr, -1.0, -1.0), 1.0);
+    assert_eq!(shift(bit_ushr, -8.0, 1.0), 2_147_483_644.0);
+    for step in [
+      i32::MIN as f64,
+      -33.0,
+      -1.0,
+      0.0,
+      31.0,
+      32.0,
+      1000.0,
+      i32::MAX as f64,
+      u32::MAX as f64,
+    ] {
       let _ = shift(bit_shl, 123.0, step);
       let _ = shift(bit_shr, -123.0, step);
+      let _ = shift(bit_ushr, -123.0, step);
     }
   }
 }

@@ -478,11 +478,13 @@ fn handle_proc_internal(name: CalcitProc, args: &[Calcit], call_stack: &CallStac
     NativeNumberDisplayBy => strings::display_number_by(args),
     NativeNumberFits => math::number_fits(args),
     BitShr => math::bit_shr(args),
+    BitUshr => math::bit_ushr(args),
     BitShl => math::bit_shl(args),
     BitAnd => math::bit_and(args),
     BitOr => math::bit_or(args),
     BitXor => math::bit_xor(args),
     BitNot => math::bit_not(args),
+    BitImul => math::bit_imul(args),
     // strings
     Trim => strings::trim(args),
     NativeStr => strings::call_str(args),
