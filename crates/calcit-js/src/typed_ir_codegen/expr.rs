@@ -75,6 +75,139 @@ pub(super) fn extract_inline_loop_call(expr: &TypedExpr) -> Option<(&TypedFn, &[
   }
 }
 
+/// Emit an inline tail-recursive `loop` (`CallDynamic { callee: Lambda(f), args }`) as a
+/// block-scoped `while (true)` loop. When `own_handoff` is `Some((inner_slot_idx, outer_own))`,
+/// initializes the inner loop's COW ownership flag from `outer_own` and propagates ownership
+/// back to `outer_own` upon loop exit.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_inline_loop_stmt(
+  expr: &TypedExpr,
+  target: StmtTarget<'_>,
+  own_handoff: Option<(usize, &str)>,
+  indent: usize,
+  bound: &mut HashSet<String>,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) {
+  let Some((f, args)) = extract_inline_loop_call(expr) else {
+    unreachable!();
+  };
+  let pad = " ".repeat(indent);
+  let emitted_inits: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+  let prev_scope = ctx.in_scope.clone();
+  let prev_renames = ctx.local_renames.clone();
+  let prev_recur = ctx.recur_params.take();
+  let prev_transferred = std::mem::take(&mut ctx.linear_transferred);
+
+  let _ = writeln!(out, "{pad}{{");
+  let inner_pad = " ".repeat(indent + 2);
+  let mut inner_bound = bound.clone();
+  let mut seen_params = HashSet::with_capacity(f.params.len());
+  let mut fixed_params = Vec::with_capacity(f.params.len());
+
+  for (param, init_js) in f.params.iter().zip(emitted_inits) {
+    let bind_name = if param.sym.as_ref() == "_" {
+      ctx.fresh_tmp("discard")
+    } else {
+      let raw_name = mangle_local(param);
+      let top_level_collision = ctx
+        .program
+        .modules
+        .get(&ctx.current_ns)
+        .is_some_and(|m| m.defs.keys().any(|d| mangle_ident(d) == raw_name))
+        || raw_name.contains("__");
+      if inner_bound.contains(&raw_name)
+        || ctx.in_scope.contains(&raw_name)
+        || top_level_collision
+        || !seen_params.insert(raw_name.clone())
+      {
+        let fresh = ctx.fresh_tmp(&raw_name);
+        ctx.local_renames.insert((param.sym.clone(), param.idx), fresh.clone());
+        fresh
+      } else {
+        ctx.local_renames.remove(&(param.sym.clone(), param.idx));
+        raw_name
+      }
+    };
+    let _ = writeln!(out, "{inner_pad}let {bind_name} = {init_js};");
+    inner_bound.insert(bind_name.clone());
+    ctx.in_scope.insert(bind_name.clone());
+    fixed_params.push((bind_name, super::defs::is_core_option_param_type(&param.ty)));
+  }
+
+  let linear_slots = super::linear_loop::analyze_linear_loop_params(f, ctx);
+  let active_handoff: Option<(usize, &str, String)> = own_handoff.and_then(|(h_idx, outer_own)| {
+    linear_slots
+      .get(h_idx)
+      .and_then(Option::as_ref)
+      .map(|slot| (h_idx, outer_own, slot.own_flag_ident.clone()))
+  });
+
+  // When propagating ownership back to an outer loop on exit, always break to a dedicated
+  // inner loop label so `$own_outer = $own_inner;` runs on every exit path.
+  let needs_backprop = active_handoff.is_some() && !matches!(target, StmtTarget::Return);
+  let outer_break_label = match target {
+    StmtTarget::Assign { break_label, .. } | StmtTarget::Discard { break_label } => break_label,
+    StmtTarget::Return => None,
+  };
+  let fresh_loop_lbl = if needs_backprop {
+    Some(ctx.fresh_tmp("loop"))
+  } else {
+    match target {
+      StmtTarget::Assign { break_label: None, .. } | StmtTarget::Discard { break_label: None } => Some(ctx.fresh_tmp("loop")),
+      _ => None,
+    }
+  };
+  let body_target = match (&target, fresh_loop_lbl.as_deref()) {
+    (StmtTarget::Return, _) => StmtTarget::Return,
+    (StmtTarget::Assign { lhs, .. }, Some(new_lbl)) if needs_backprop => StmtTarget::Assign {
+      lhs,
+      break_label: Some(new_lbl),
+    },
+    (StmtTarget::Discard { .. }, Some(new_lbl)) if needs_backprop => StmtTarget::Discard {
+      break_label: Some(new_lbl),
+    },
+    (StmtTarget::Assign { lhs, break_label }, new_lbl) => StmtTarget::Assign {
+      lhs,
+      break_label: break_label.or(new_lbl),
+    },
+    (StmtTarget::Discard { break_label }, new_lbl) => StmtTarget::Discard {
+      break_label: break_label.or(new_lbl),
+    },
+  };
+
+  ctx.recur_params = Some(super::RecurTarget {
+    fixed_params,
+    rest_param: None,
+    linear_slots: linear_slots.clone(),
+  });
+  super::linear_loop::emit_own_flag_decls_with_handoff(
+    &linear_slots,
+    active_handoff.as_ref().map(|(idx, outer_own, _)| (*idx, *outer_own)),
+    indent + 2,
+    out,
+  );
+  if let Some(lbl) = &fresh_loop_lbl {
+    let _ = writeln!(out, "{inner_pad}{lbl}: while (true) {{");
+  } else {
+    let _ = writeln!(out, "{inner_pad}while (true) {{");
+  }
+  emit_body_to_target(&f.body, body_target, indent + 4, &mut inner_bound, ctx, out);
+  let _ = writeln!(out, "{inner_pad}}}");
+  if needs_backprop && let Some((_, outer_own, inner_own)) = &active_handoff {
+    let _ = writeln!(out, "{inner_pad}{outer_own} = {inner_own};");
+    if let Some(outer_lbl) = outer_break_label {
+      let _ = writeln!(out, "{inner_pad}break {outer_lbl};");
+    }
+  }
+  let _ = writeln!(out, "{pad}}}");
+
+  ctx.in_scope = prev_scope;
+  ctx.local_renames = prev_renames;
+  ctx.recur_params = prev_recur;
+  ctx.linear_transferred = prev_transferred;
+}
+
 /// Emit a sequence of expressions in return (tail) position inside a function or IIFE.
 pub(super) fn emit_body_return(
   body: &[TypedExpr],
@@ -233,9 +366,66 @@ pub(super) fn emit_stmt_to_target(
         } else {
           bind_name.clone()
         };
-        let _ = writeln!(out, "{pad}let {dest_lhs};");
+        let init_handoff: Option<(usize, usize, String)> = if extract_inline_loop_call(init).is_some()
+          && !exprs_mutate_local(body, binding)
+          && let Some(rp) = ctx.recur_params.as_ref()
         {
+          let mut found = None;
+          for (slot_idx, slot_opt) in rp.linear_slots.iter().enumerate() {
+            let Some(slot) = slot_opt else { continue };
+            let outer_dead_after = (slot.param.idx == binding.idx && slot.param.sym == binding.sym)
+              || !body.iter().any(|e| super::linear_loop::expr_mentions_local(e, &slot.param));
+            if outer_dead_after
+              && let Some(inner_idx) = super::linear_loop::match_linear_inner_loop_handoff(init, &slot.param, slot.kind)
+            {
+              found = Some((slot_idx, inner_idx, slot.own_flag_ident.clone()));
+              break;
+            }
+          }
+          if found.is_none() {
+            for ((t_sym, t_idx), &slot_idx) in &ctx.linear_transferred {
+              let Some(Some(slot)) = rp.linear_slots.get(slot_idx) else {
+                continue;
+              };
+              let alias_param = TypedParam {
+                sym: t_sym.clone(),
+                idx: *t_idx,
+                ty: slot.param.ty.clone(),
+              };
+              let alias_dead_after = (alias_param.idx == binding.idx && alias_param.sym == binding.sym)
+                || !body.iter().any(|e| super::linear_loop::expr_mentions_local(e, &alias_param));
+              if alias_dead_after
+                && let Some(inner_idx) = super::linear_loop::match_linear_inner_loop_handoff(init, &alias_param, slot.kind)
+              {
+                found = Some((slot_idx, inner_idx, slot.own_flag_ident.clone()));
+                break;
+              }
+            }
+          }
+          found
+        } else {
+          None
+        };
+
+        let _ = writeln!(out, "{pad}let {dest_lhs};");
+        if let Some((_, inner_idx, ref outer_own)) = init_handoff {
+          let mut init_bound = bound.clone();
+          init_bound.insert(dest_lhs.clone());
+          emit_inline_loop_stmt(
+            init,
+            StmtTarget::Assign {
+              lhs: &dest_lhs,
+              break_label: None,
+            },
+            Some((inner_idx, outer_own.as_str())),
+            indent,
+            &mut init_bound,
+            ctx,
+            out,
+          );
+        } else {
           let prev_recur = ctx.recur_params.take();
+          let prev_transferred = std::mem::take(&mut ctx.linear_transferred);
           let prev_scope = ctx.in_scope.clone();
           let prev_renames = ctx.local_renames.clone();
           let mut init_bound = bound.clone();
@@ -264,7 +454,12 @@ pub(super) fn emit_stmt_to_target(
           ctx.in_scope = prev_scope;
           ctx.local_renames = prev_renames;
           ctx.recur_params = prev_recur;
+          ctx.linear_transferred = prev_transferred;
         }
+
+        let prev_transferred_entry = init_handoff
+          .as_ref()
+          .map(|(slot_idx, _, _)| ctx.linear_transferred.insert((binding.sym.clone(), binding.idx), *slot_idx));
 
         let prev_rename = if collides_recur {
           ctx.local_renames.insert((binding.sym.clone(), binding.idx), bind_name.clone())
@@ -290,6 +485,13 @@ pub(super) fn emit_stmt_to_target(
           ctx.in_scope.insert(bind_name);
           emit_body_to_target(body, target, indent, bound, ctx, out);
           ctx.in_scope = prev_scope;
+        }
+        if let Some(prev_slot) = prev_transferred_entry {
+          if let Some(ps) = prev_slot {
+            ctx.linear_transferred.insert((binding.sym.clone(), binding.idx), ps);
+          } else {
+            ctx.linear_transferred.remove(&(binding.sym.clone(), binding.idx));
+          }
         }
         if let Some(prev) = prev_rename {
           ctx.local_renames.insert((binding.sym.clone(), binding.idx), prev);
@@ -378,84 +580,25 @@ pub(super) fn emit_stmt_to_target(
       let _ = writeln!(out, "{pad}}}");
     }
     _ if extract_inline_loop_call(expr).is_some() => {
-      let Some((f, args)) = extract_inline_loop_call(expr) else {
-        unreachable!();
-      };
-      let emitted_inits: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
-      let prev_scope = ctx.in_scope.clone();
-      let prev_renames = ctx.local_renames.clone();
-      let prev_recur = ctx.recur_params.take();
-
-      let fresh_loop_lbl = match target {
-        StmtTarget::Assign { break_label: None, .. } | StmtTarget::Discard { break_label: None } => Some(ctx.fresh_tmp("loop")),
-        _ => None,
-      };
-      let body_target = match (&target, fresh_loop_lbl.as_deref()) {
-        (StmtTarget::Return, _) => StmtTarget::Return,
-        (StmtTarget::Assign { lhs, break_label }, new_lbl) => StmtTarget::Assign {
-          lhs,
-          break_label: break_label.or(new_lbl),
-        },
-        (StmtTarget::Discard { break_label }, new_lbl) => StmtTarget::Discard {
-          break_label: break_label.or(new_lbl),
-        },
-      };
-
-      let _ = writeln!(out, "{pad}{{");
-      let inner_pad = " ".repeat(indent + 2);
-      let mut inner_bound = bound.clone();
-      let mut seen_params = HashSet::with_capacity(f.params.len());
-      let mut fixed_params = Vec::with_capacity(f.params.len());
-
-      for (param, init_js) in f.params.iter().zip(emitted_inits) {
-        let bind_name = if param.sym.as_ref() == "_" {
-          ctx.fresh_tmp("discard")
-        } else {
-          let raw_name = mangle_local(param);
-          let top_level_collision = ctx
-            .program
-            .modules
-            .get(&ctx.current_ns)
-            .is_some_and(|m| m.defs.keys().any(|d| mangle_ident(d) == raw_name))
-            || raw_name.contains("__");
-          if inner_bound.contains(&raw_name)
-            || ctx.in_scope.contains(&raw_name)
-            || top_level_collision
-            || !seen_params.insert(raw_name.clone())
-          {
-            let fresh = ctx.fresh_tmp(&raw_name);
-            ctx.local_renames.insert((param.sym.clone(), param.idx), fresh.clone());
-            fresh
-          } else {
-            ctx.local_renames.remove(&(param.sym.clone(), param.idx));
-            raw_name
-          }
-        };
-        let _ = writeln!(out, "{inner_pad}let {bind_name} = {init_js};");
-        inner_bound.insert(bind_name.clone());
-        ctx.in_scope.insert(bind_name.clone());
-        fixed_params.push((bind_name, super::defs::is_core_option_param_type(&param.ty)));
-      }
-
-      let linear_slots = super::linear_loop::analyze_linear_loop_params(f, ctx);
-      ctx.recur_params = Some(super::RecurTarget {
-        fixed_params,
-        rest_param: None,
-        linear_slots: linear_slots.clone(),
-      });
-      super::linear_loop::emit_own_flag_decls(&linear_slots, indent + 2, out);
-      if let Some(lbl) = &fresh_loop_lbl {
-        let _ = writeln!(out, "{inner_pad}{lbl}: while (true) {{");
+      let tail_handoff: Option<(usize, String)> = if matches!(target, StmtTarget::Return)
+        && let Some(rp) = ctx.recur_params.as_ref()
+      {
+        rp.linear_slots.iter().flatten().find_map(|slot| {
+          super::linear_loop::match_linear_inner_loop_handoff(expr, &slot.param, slot.kind)
+            .map(|inner_idx| (inner_idx, slot.own_flag_ident.clone()))
+        })
       } else {
-        let _ = writeln!(out, "{inner_pad}while (true) {{");
-      }
-      emit_body_to_target(&f.body, body_target, indent + 4, &mut inner_bound, ctx, out);
-      let _ = writeln!(out, "{inner_pad}}}");
-      let _ = writeln!(out, "{pad}}}");
-
-      ctx.in_scope = prev_scope;
-      ctx.local_renames = prev_renames;
-      ctx.recur_params = prev_recur;
+        None
+      };
+      emit_inline_loop_stmt(
+        expr,
+        target,
+        tail_handoff.as_ref().map(|(idx, own)| (*idx, own.as_str())),
+        indent,
+        bound,
+        ctx,
+        out,
+      );
     }
     TypedExprKind::Recur(args) => {
       let Some(target_recur) = ctx.recur_params.clone() else {

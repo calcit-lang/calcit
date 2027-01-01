@@ -6898,3 +6898,392 @@ console.log(JSON.stringify({
     }
   }
 }
+
+#[test]
+fn nested_linear_cow_loops_hand_off_ownership_and_guard_aliases() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.nested_cow/main!) (:mode :js) (:reload-fn 'demo.nested_cow/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.nested_cow
+    %{} 'FileEntry
+      :defs $ {}
+        'sieve-let $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn sieve-let (init-flags limit)
+              loop ((p 2) (flags init-flags))
+                if (> (* p p) limit) flags
+                  if (.unwrap-or (.get flags p) false)
+                    let
+                        next-flags
+                          loop ((j (* p p)) (f flags))
+                            if (>= j limit) f
+                              recur (+ j p)
+                                if (.unwrap-or (.get f j) false)
+                                  .assoc f j false
+                                  , f
+                      recur (+ p 1) next-flags
+                    recur (+ p 1) flags
+          :examples $ []
+          :schema $ quote $ Fn (List Bool) Number (-> (List Bool))
+        'sieve-direct-recur $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn sieve-direct-recur (init-flags limit)
+              loop ((p 2) (flags init-flags))
+                if (> (* p p) limit) flags
+                  if (.unwrap-or (.get flags p) false)
+                    recur (+ p 1)
+                      loop ((j (* p p)) (f flags))
+                        if (>= j limit) f
+                          recur (+ j p) (.assoc f j false)
+                    recur (+ p 1) flags
+          :examples $ []
+          :schema $ quote $ Fn (List Bool) Number (-> (List Bool))
+        'aliased-after-inner $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn aliased-after-inner (init-flags limit)
+              loop ((p 2) (flags init-flags) (old-hits 0))
+                if (> (* p p) limit) (+ old-hits (if (.unwrap-or (.get flags 4) false) 100 0))
+                  if (.unwrap-or (.get flags p) false)
+                    let
+                        next-flags
+                          loop ((j (* p p)) (f flags))
+                            if (>= j limit) f
+                              recur (+ j p) (.assoc f j false)
+                        still-true (if (.unwrap-or (.get flags (* p p)) false) 1 0)
+                      recur (+ p 1) next-flags (+ old-hits still-true)
+                    recur (+ p 1) flags old-hits
+          :examples $ []
+          :schema $ quote $ Fn (List Bool) Number (-> Number)
+        'captured-by-closure $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn captured-by-closure (init-flags limit)
+              loop ((p 2) (flags init-flags) (acc 0))
+                if (> (* p p) limit) acc
+                  let
+                      reader (fn () (if (.unwrap-or (.get flags 4) false) 1 0))
+                      next-flags
+                        loop ((j (* p p)) (f flags))
+                          if (>= j limit) f
+                            recur (+ j p) (.assoc f j false)
+                      hit (reader)
+                    recur (+ p 1) next-flags (+ acc hit)
+          :examples $ []
+          :schema $ quote $ Fn (List Bool) Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn main! ()
+              let
+                  init (loop ((i 0) (acc ([]))) (if (>= i 20) acc (recur (+ i 1) (.append acc true))))
+                  s1 (sieve-let init 20)
+                  s2 (sieve-direct-recur init 20)
+                  a1 (aliased-after-inner init 20)
+                  c1 (captured-by-closure init 20)
+                + (.len s1) (.len s2) a1 c1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.nested_cow
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.nested_cow",
+    &[
+      "sieve-let",
+      "sieve-direct-recur",
+      "aliased-after-inner",
+      "captured-by-closure",
+      "main!",
+    ],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit nested COW handoff JS");
+
+  // 1. `sieve_let` must hand off ownership into the inner loop (`let $own_inner = $own_outer;`)
+  //    and propagate it back (`$own_outer = $own_inner;`).
+  let sieve_let_js = extract_js_function_block(&js, "export function sieve_let(");
+  assert!(
+    sieve_let_js.contains("let $own_")
+      && sieve_let_js.lines().any(|l| {
+        let t = l.trim();
+        t.starts_with("let $own_") && t.contains("= $own_") && !t.ends_with("false;")
+      })
+      && sieve_let_js.lines().any(|l| {
+        let t = l.trim();
+        t.starts_with("$own_") && t.contains("= $own_")
+      }),
+    "expected sieve_let to hand off and back-propagate COW ownership across nested loops:\n{sieve_let_js}"
+  );
+
+  // 2. `sieve_direct_recur` must also hand off and back-propagate COW ownership.
+  let sieve_direct_js = extract_js_function_block(&js, "export function sieve_direct_recur(");
+  assert!(
+    sieve_direct_js.lines().any(|l| {
+      let t = l.trim();
+      t.starts_with("let $own_") && t.contains("= $own_") && !t.ends_with("false;")
+    }) && sieve_direct_js.lines().any(|l| {
+      let t = l.trim();
+      t.starts_with("$own_") && t.contains("= $own_")
+    }),
+    "expected sieve_direct_recur to hand off and back-propagate COW ownership:\n{sieve_direct_js}"
+  );
+
+  // 3. `aliased_after_inner` reads `flags` after the inner loop -> MUST NOT hand off ownership.
+  let aliased_js = extract_js_function_block(&js, "export function aliased_after_inner(");
+  assert!(
+    !aliased_js.lines().any(|l| {
+      let t = l.trim();
+      t.starts_with("let $own_") && t.contains("= $own_")
+    }),
+    "expected aliased_after_inner to refuse ownership handoff when outer `flags` is read after inner loop:\n{aliased_js}"
+  );
+
+  // 4. `captured_by_closure` captures `flags` in a closure -> MUST NOT hand off ownership.
+  let captured_js = extract_js_function_block(&js, "export function captured_by_closure(");
+  assert!(
+    !captured_js.lines().any(|l| {
+      let t = l.trim();
+      t.starts_with("let $own_") && t.contains("= $own_")
+    }),
+    "expected captured_by_closure to refuse ownership handoff when outer `flags` is captured by closure:\n{captured_js}"
+  );
+
+  // Node.js runtime parity + clone count verification:
+  // Instrument Array.prototype.slice to prove `sieve_let(orig, 200)` and `sieve_direct_recur(orig, 200)`
+  // each clone the array AT MOST ONCE (exactly 1 clone total across all primes <= sqrt(200)),
+  // while leaving `orig` completely unmodified and preserving immutability in aliased/captured cases.
+  let driver = r#"
+const origSlice = Array.prototype.slice;
+let sliceCount = 0;
+Array.prototype.slice = function (...args) {
+  sliceCount += 1;
+  return origSlice.apply(this, args);
+};
+
+const orig1 = Array.from({ length: 200 }, () => true);
+sliceCount = 0;
+const res1 = sieve_let(orig1, 200);
+const clonesLet = sliceCount;
+
+const orig2 = Array.from({ length: 200 }, () => true);
+sliceCount = 0;
+const res2 = sieve_direct_recur(orig2, 200);
+const clonesDirect = sliceCount;
+
+const orig3 = Array.from({ length: 20 }, () => true);
+const aliasedRes = aliased_after_inner(orig3, 20);
+const capturedRes = captured_by_closure(orig3, 20);
+
+Array.prototype.slice = origSlice;
+
+let primes1 = 0;
+let primes2 = 0;
+for (let i = 2; i < 200; i++) {
+  if (res1[i]) primes1++;
+  if (res2[i]) primes2++;
+}
+
+console.log(JSON.stringify({
+  clonesLet,
+  clonesDirect,
+  primes1,
+  primes2,
+  orig1Untouched: orig1[4] === true && orig1[9] === true && orig1[196] === true,
+  orig2Untouched: orig2[4] === true && orig2[9] === true && orig2[196] === true,
+  orig3Untouched: orig3[4] === true && orig3[9] === true,
+  aliasedRes,
+  capturedRes,
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    // Primes < 200 = 46; aliasedRes: p=2 (flags[4]==true -> +1), p=3 (flags[9]==true -> +1), p=4 skipped -> total 2.
+    // capturedRes: p=2 (flags[4]==true -> +1), p=3 (flags[4]==false -> +0), p=4 (flags[4]==false -> +0) -> total 1.
+    assert_eq!(
+      stdout,
+      r#"{"clonesLet":1,"clonesDirect":1,"primes1":46,"primes2":46,"orig1Untouched":true,"orig2Untouched":true,"orig3Untouched":true,"aliasedRes":2,"capturedRes":1}"#
+    );
+  }
+}
+
+#[test]
+fn pre_emit_small_helper_inlining_and_tail_loop_struct_sroa() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.sroa/main!) (:mode :js) (:reload-fn 'demo.sroa/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.sroa
+    %{} 'FileEntry
+      :defs $ {}
+        'Particle $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Particle (:x Number) (:y Number) (:z Number) (:vx Number) (:vy Number) (:vz Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'step-particle $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn step-particle (p i)
+            let
+                nx $ .rem (+ (:x p) (:vx p) i) 1000000007
+                ny $ .rem (+ (:y p) (:vy p) (* i 2)) 1000000007
+                nz $ .rem (+ (:z p) (:vz p) (* i 3)) 1000000007
+                nvx $ .rem (+ (:vx p) 1) 97
+                nvy $ .rem (+ (:vy p) 3) 89
+                nvz $ .rem (+ (:vz p) 5) 83
+              Particle :x nx :y ny :z nz :vx nvx :vy nvy :vz nvz
+          :examples $ []
+          :schema $ quote $ Fn Particle Number (-> Particle)
+        'struct-update $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn struct-update (n)
+            let
+                init $ Particle :x 1 :y 2 :z 3 :vx 4 :vy 5 :vz 6
+              loop ((i 0) (p init))
+                if (>= i n)
+                  .rem (+ (:x p) (:y p) (:z p)) 1000000007
+                  recur (+ i 1) (step-particle p i)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'walk-point-with-exit $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn walk-point-with-exit (start n)
+            loop ((i 0) (pt start))
+              if (>= i n) pt
+                recur (+ i 1)
+                  if (= (.rem i 2) 0)
+                    &struct:with pt :x (+ (:x pt) i)
+                    &struct:with pt :y (+ (:y pt) i)
+          :examples $ []
+          :schema $ quote $ Fn Point Number (-> Point)
+        'top-level-recur-point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn top-level-recur-point (i pt)
+            if (<= i 0) pt
+              recur (- i 1) (&struct:with pt :x (+ (:x pt) 1) :y (+ (:y pt) 2))
+          :examples $ []
+          :schema $ quote $ Fn Number Point (-> Point)
+        'bump-shadow-helper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump-shadow-helper (pt delta)
+            let
+                nx (+ (:x pt) delta)
+                ny (+ (:y pt) (* delta 2))
+              Point :x nx :y ny
+          :examples $ []
+          :schema $ quote $ Fn Point Number (-> Point)
+        'alpha-rename-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn alpha-rename-loop (n)
+            let
+                nx 100
+                ny 200
+              loop ((i 0) (pt (Point :x 1 :y 2)))
+                if (>= i n) (+ (:x pt) (:y pt) nx ny)
+                  recur (+ i 1) (bump-shadow-helper pt 3)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'escaping-point-history $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn escaping-point-history (n)
+            loop ((i 0) (pt (Point :x 0 :y 0)) (hist ([])))
+              if (>= i n) hist
+                recur (+ i 1) (&struct:with pt :x (+ (:x pt) 1)) (.append hist pt)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> (List Point))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            struct-update 1000
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.sroa
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.sroa",
+    &[
+      "Particle",
+      "Point",
+      "step-particle",
+      "struct-update",
+      "walk-point-with-exit",
+      "top-level-recur-point",
+      "bump-shadow-helper",
+      "alpha-rename-loop",
+      "escaping-point-history",
+      "main!",
+    ],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit SROA + inlining JS");
+
+  // 1. `struct_update` must inline `step_particle` AND completely scalarize `Particle`,
+  //    eliminating all `{ __struct: ... }` allocations inside the `while (true)` loop.
+  let struct_update_js = extract_js_function_block(&js, "export function struct_update(");
+  assert!(
+    !struct_update_js.contains("step_particle("),
+    "expected `step_particle` to be inlined into `struct_update`:\n{struct_update_js}"
+  );
+  let while_pos = struct_update_js.find("while (true)").expect("while loop in struct_update");
+  let loop_body_js = &struct_update_js[while_pos..];
+  assert!(
+    !loop_body_js.contains("__struct"),
+    "expected zero struct object allocations inside `struct_update` loop after SROA:\n{struct_update_js}"
+  );
+
+  // 2. `walk_point_with_exit` must allocate `{ __struct: ... }` ONLY on loop exit (exactly 1 occurrence),
+  //    not on either `if` branch of `recur`.
+  let walk_js = extract_js_function_block(&js, "export function walk_point_with_exit(");
+  assert_eq!(
+    walk_js.matches("__struct").count(),
+    1,
+    "expected `walk_point_with_exit` to reconstruct struct only once on loop exit:\n{walk_js}"
+  );
+
+  // 3. `top_level_recur_point` must scalarize inside the loop and reconstruct only once on exit.
+  let top_js = extract_js_function_block(&js, "export function top_level_recur_point(");
+  assert_eq!(
+    top_js.matches("__struct").count(),
+    1,
+    "expected `top_level_recur_point` to reconstruct struct only once on loop exit:\n{top_js}"
+  );
+
+  // 4. `alpha_rename_loop` must inline `bump_shadow_helper` and eliminate all struct allocations
+  //    without capturing outer `nx = 100, ny = 200`.
+  let alpha_js = extract_js_function_block(&js, "export function alpha_rename_loop(");
+  assert!(
+    !alpha_js.contains("bump_shadow_helper(") && !alpha_js.contains("__struct"),
+    "expected `alpha_rename_loop` to inline `bump_shadow_helper` and eliminate all struct allocations:\n{alpha_js}"
+  );
+
+  // Node.js runtime parity verification across all cases.
+  let driver = r#"
+const startPt = { __struct: "demo.sroa/Point", x: 10, y: 20 };
+const walked = walk_point_with_exit(startPt, 5);
+const topRes = top_level_recur_point(4, startPt);
+const hist = escaping_point_history(3);
+console.log(JSON.stringify({
+  structUpdate1000: struct_update(1000),
+  startUntouched: startPt.x === 10 && startPt.y === 20,
+  walkedX: walked.x,
+  walkedY: walked.y,
+  walkedStruct: walked.__struct,
+  topX: topRes.x,
+  topY: topRes.y,
+  alphaRes: alpha_rename_loop(4),
+  histXs: hist.map((p) => p.x),
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    // struct_update(1000) == 3128822 (bench-suite checksum)
+    // walk_point_with_exit((10, 20), 5): even i=0,2,4 -> x += 6 => 16; odd i=1,3 -> y += 4 => 24
+    // top_level_recur_point(4, (10, 20)): x=14, y=28
+    // alpha_rename_loop(4): x = 1 + 12 = 13, y = 2 + 24 = 26, + nx(100) + ny(200) = 339
+    // escaping_point_history(3): [0, 1, 2]
+    assert_eq!(
+      stdout,
+      r#"{"structUpdate1000":3128822,"startUntouched":true,"walkedX":16,"walkedY":24,"walkedStruct":"demo.sroa/Point","topX":14,"topY":28,"alphaRes":339,"histXs":[0,1,2]}"#
+    );
+  }
+}

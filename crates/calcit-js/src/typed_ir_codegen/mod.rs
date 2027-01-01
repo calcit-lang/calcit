@@ -35,6 +35,7 @@ mod init_order;
 mod linear_loop;
 mod mangle;
 mod nominal;
+mod opt_sroa;
 mod preamble;
 mod procs;
 mod reachability;
@@ -101,6 +102,7 @@ pub fn emit_typed_program_to_js_with_options(program: &TypedProgram, options: &T
   }
   let mut optimized = program.clone();
   let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut optimized);
+  opt_sroa::optimize_typed_program_for_js(&mut optimized);
   let program = &optimized;
 
   let multi_module = program.modules.len() > 1;
@@ -150,7 +152,13 @@ pub fn emit_typed_modules_to_js(
   program: &TypedProgram,
   options: &TypedJsEmitOptions,
 ) -> Result<BTreeMap<Arc<str>, String>, Vec<String>> {
-  emit_typed_modules_to_js_internal(program, options, None, None, false)
+  if options.strict_audit {
+    check_static_core_audit(program)?;
+  }
+  let mut optimized = program.clone();
+  let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut optimized);
+  opt_sroa::optimize_typed_program_for_js(&mut optimized);
+  emit_typed_modules_to_js_internal(&optimized, options, None, None, false)
     .map(|modules| modules.into_iter().map(|(ns, m)| (ns, m.js_code)).collect())
 }
 
@@ -436,6 +444,7 @@ fn prepare_typed_js_program<'a>(
     validate_reachable_typed_js_target(&pruned_program, &entry_roots)?;
   }
   let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut pruned_program);
+  opt_sroa::optimize_typed_program_for_js(&mut pruned_program);
   let reachable_defs = collect_reachable_typed_defs(&pruned_program, &entry_roots);
   let unreached_wasm_imports = collect_unreached_wasm_imports(
     &pruned_program,
@@ -848,6 +857,9 @@ pub(super) struct EmitContext<'a> {
   lambda_counter: usize,
   /// Active tail-recursion parameter metadata for the innermost `TypedFn` loop, if any.
   recur_params: Option<RecurTarget>,
+  /// Local bindings introduced inside the current loop body that hold a linearly transferred
+  /// container from `recur_params.linear_slots[slot_idx]`, preserving ownership across `recur`.
+  linear_transferred: BTreeMap<(Arc<str>, u16), usize>,
   /// Lexical bindings currently in scope in enclosing blocks/functions, used to
   /// avoid JS Temporal Dead Zone errors when `let` shadows an outer name.
   in_scope: HashSet<String>,
@@ -888,6 +900,7 @@ impl<'a> EmitContext<'a> {
       tmp_counter: 0,
       lambda_counter: 0,
       recur_params: None,
+      linear_transferred: BTreeMap::new(),
       in_scope: HashSet::new(),
       local_renames: BTreeMap::new(),
       self_aliases: BTreeSet::new(),

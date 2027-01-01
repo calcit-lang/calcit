@@ -14,7 +14,7 @@ use calcit_core::typed_ir::{TypedExpr, TypedExprKind, TypedFn, TypedMatchArm, Ty
 
 use super::EmitContext;
 use super::defs::{expr_has_recur, exprs_mutate_local};
-use super::expr::emit_expr;
+use super::expr::{StmtTarget, emit_expr, emit_inline_loop_stmt, extract_inline_loop_call};
 use super::nominal::{is_primitive_js_key_type, is_primitive_map_key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +114,7 @@ fn arm_shadows_param(arm: &TypedMatchArm, param: &TypedParam) -> bool {
   }
 }
 
-fn expr_mentions_local(expr: &TypedExpr, param: &TypedParam) -> bool {
+pub(super) fn expr_mentions_local(expr: &TypedExpr, param: &TypedParam) -> bool {
   match &expr.kind {
     TypedExprKind::Local { sym, idx } => *idx == param.idx && sym == &param.sym,
     TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => false,
@@ -530,8 +530,81 @@ pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, k
   }
 }
 
+fn body_exits_with_local(body: &[TypedExpr], param: &TypedParam) -> bool {
+  let Some(last) = body.last() else {
+    return false;
+  };
+  expr_exits_with_local(last, param)
+}
+
+fn expr_exits_with_local(expr: &TypedExpr, param: &TypedParam) -> bool {
+  match &expr.kind {
+    TypedExprKind::Recur(_) => true,
+    TypedExprKind::Local { .. } => is_local_param(expr, param),
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => expr_exits_with_local(then_branch, param) && expr_exits_with_local(else_branch, param),
+    TypedExprKind::Do(items) => body_exits_with_local(items, param),
+    TypedExprKind::Let { binding, body, .. } => !is_same_param(binding, param) && body_exits_with_local(body, param),
+    TypedExprKind::Match { arms, .. } => {
+      !arms.is_empty()
+        && arms
+          .iter()
+          .all(|arm| !arm_shadows_param(arm, param) && expr_exits_with_local(&arm.body, param))
+    }
+    _ => false,
+  }
+}
+
+/// Detect when `expr` is an inline linear COW loop that linearly consumes `outer_param`
+/// into one of its own linear COW slots and returns that slot on every exit path.
+/// Returns the inner loop's parameter index receiving `outer_param`.
+pub(super) fn match_linear_inner_loop_handoff(expr: &TypedExpr, outer_param: &TypedParam, kind: LinearCollKind) -> Option<usize> {
+  let (inner_fn, args) = extract_inline_loop_call(expr)?;
+  let TypedExprKind::CallDynamic { callee, .. } = &expr.kind else {
+    return None;
+  };
+  // Inner loop body must not capture `outer_param` as a free variable.
+  if expr_mentions_local(callee, outer_param) {
+    return None;
+  }
+  let mut matched_idx: Option<usize> = None;
+  for (idx, arg) in args.iter().enumerate() {
+    if is_local_param(arg, outer_param) {
+      if matched_idx.is_some() {
+        // Passing `outer_param` to two inner parameters aliases it.
+        return None;
+      }
+      matched_idx = Some(idx);
+    } else if !expr_non_escaping(arg, outer_param) {
+      return None;
+    }
+  }
+  let inner_idx = matched_idx?;
+  let inner_param = inner_fn.params.get(inner_idx)?;
+  if inner_param.sym.as_ref() == "_" || classify_coll_type(&inner_param.ty) != Some(kind) {
+    return None;
+  }
+  if exprs_mutate_local(&inner_fn.body, inner_param) {
+    return None;
+  }
+  if !body_exits_with_local(&inner_fn.body, inner_param) {
+    return None;
+  }
+  let mut inner_saw_update = false;
+  if body_preserves_linear_param(&inner_fn.body, inner_param, inner_idx, kind, &mut inner_saw_update) && inner_saw_update {
+    Some(inner_idx)
+  } else {
+    None
+  }
+}
+
 fn slot_arg_preserves_linear_param(slot_arg: &TypedExpr, param: &TypedParam, kind: LinearCollKind, saw_update: &mut bool) -> bool {
   if is_local_param(slot_arg, param) {
+    return true;
+  }
+  if match_linear_inner_loop_handoff(slot_arg, param, kind).is_some() {
+    *saw_update = true;
     return true;
   }
   if kind == LinearCollKind::List
@@ -595,6 +668,14 @@ fn tail_preserves_linear_param(
     }
     TypedExprKind::Do(items) => body_preserves_linear_param(items, param, param_idx, kind, saw_update),
     TypedExprKind::Let { binding, init, body } => {
+      if binding.sym.as_ref() != "_"
+        && !exprs_mutate_local(body, binding)
+        && match_linear_inner_loop_handoff(init, param, kind).is_some()
+        && (is_same_param(binding, param) || !body.iter().any(|e| expr_mentions_local(e, param)))
+      {
+        *saw_update = true;
+        return body_preserves_linear_param(body, binding, param_idx, kind, saw_update);
+      }
       expr_non_escaping(init, param)
         && (is_same_param(binding, param) || body_preserves_linear_param(body, param, param_idx, kind, saw_update))
     }
@@ -613,6 +694,11 @@ fn tail_preserves_linear_param(
       let Some(slot_arg) = args.get(param_idx) else {
         return true;
       };
+      if match_linear_inner_loop_handoff(slot_arg, param, kind).is_some()
+        && args[param_idx + 1..].iter().any(|a| expr_mentions_local(a, param))
+      {
+        return false;
+      }
       slot_arg_preserves_linear_param(slot_arg, param, kind, saw_update)
     }
     _ => !expr_has_recur(expr),
@@ -655,9 +741,24 @@ pub(super) fn analyze_linear_loop_params(typed_fn: &TypedFn, ctx: &mut EmitConte
 }
 
 pub(super) fn emit_own_flag_decls(slots: &[Option<LinearParamSlot>], indent: usize, out: &mut String) {
+  emit_own_flag_decls_with_handoff(slots, None, indent, out);
+}
+
+pub(super) fn emit_own_flag_decls_with_handoff(
+  slots: &[Option<LinearParamSlot>],
+  handoff: Option<(usize, &str)>,
+  indent: usize,
+  out: &mut String,
+) {
   let pad = " ".repeat(indent);
-  for slot in slots.iter().flatten() {
-    let _ = writeln!(out, "{pad}let {} = false;", slot.own_flag_ident);
+  for (idx, slot_opt) in slots.iter().enumerate() {
+    if let Some(slot) = slot_opt {
+      let init_expr = match handoff {
+        Some((h_idx, outer_own)) if h_idx == idx => outer_own,
+        _ => "false",
+      };
+      let _ = writeln!(out, "{pad}let {} = {init_expr};", slot.own_flag_ident);
+    }
   }
 }
 
@@ -753,9 +854,11 @@ fn emit_phase1_tmp(
   tmp
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_linear_slot_phase1(
   arg: &TypedExpr,
   lhs_name: &str,
+  slot_idx: usize,
   slot: &LinearParamSlot,
   mut hoisted_decls: Option<&mut Vec<String>>,
   indent: usize,
@@ -765,6 +868,44 @@ fn plan_linear_slot_phase1(
   let pad = " ".repeat(indent);
   if is_local_param(arg, &slot.param) {
     return PlannedSlot::Noop;
+  }
+  if let TypedExprKind::Local { sym, idx } = &arg.kind
+    && ctx.linear_transferred.get(&(sym.clone(), *idx)) == Some(&slot_idx)
+  {
+    let rhs_js = emit_expr(arg, ctx);
+    let tmp = emit_phase1_tmp("rn", &rhs_js, &mut hoisted_decls, &pad, ctx, out);
+    return PlannedSlot::Assign {
+      lhs: lhs_name.to_owned(),
+      tmp,
+      reset_own: None,
+    };
+  }
+  if let Some(inner_idx) = match_linear_inner_loop_handoff(arg, &slot.param, slot.kind) {
+    let tmp = ctx.fresh_tmp("rn");
+    if let Some(decls) = hoisted_decls.as_deref_mut() {
+      decls.push(tmp.clone());
+    } else {
+      let _ = writeln!(out, "{pad}let {tmp};");
+    }
+    let mut inner_bound = ctx.in_scope.clone();
+    inner_bound.insert(tmp.clone());
+    emit_inline_loop_stmt(
+      arg,
+      StmtTarget::Assign {
+        lhs: &tmp,
+        break_label: None,
+      },
+      Some((inner_idx, slot.own_flag_ident.as_str())),
+      indent,
+      &mut inner_bound,
+      ctx,
+      out,
+    );
+    return PlannedSlot::Assign {
+      lhs: lhs_name.to_owned(),
+      tmp,
+      reset_own: None,
+    };
   }
   if slot.kind == LinearCollKind::List
     && let Some(steps) = match_chained_list_updates(arg, &slot.param)
@@ -960,12 +1101,48 @@ fn plan_linear_slot_phase1(
     let mut then_code = String::new();
     let mut else_code = String::new();
     let (then_plan, else_plan) = if let Some(parent_decls) = hoisted_decls {
-      let then_plan = plan_linear_slot_phase1(then_branch, lhs_name, slot, Some(parent_decls), indent + 2, ctx, &mut then_code);
-      let else_plan = plan_linear_slot_phase1(else_branch, lhs_name, slot, Some(parent_decls), indent + 2, ctx, &mut else_code);
+      let then_plan = plan_linear_slot_phase1(
+        then_branch,
+        lhs_name,
+        slot_idx,
+        slot,
+        Some(parent_decls),
+        indent + 2,
+        ctx,
+        &mut then_code,
+      );
+      let else_plan = plan_linear_slot_phase1(
+        else_branch,
+        lhs_name,
+        slot_idx,
+        slot,
+        Some(parent_decls),
+        indent + 2,
+        ctx,
+        &mut else_code,
+      );
       (then_plan, else_plan)
     } else {
-      let then_plan = plan_linear_slot_phase1(then_branch, lhs_name, slot, Some(&mut local_decls), indent + 2, ctx, &mut then_code);
-      let else_plan = plan_linear_slot_phase1(else_branch, lhs_name, slot, Some(&mut local_decls), indent + 2, ctx, &mut else_code);
+      let then_plan = plan_linear_slot_phase1(
+        then_branch,
+        lhs_name,
+        slot_idx,
+        slot,
+        Some(&mut local_decls),
+        indent + 2,
+        ctx,
+        &mut then_code,
+      );
+      let else_plan = plan_linear_slot_phase1(
+        else_branch,
+        lhs_name,
+        slot_idx,
+        slot,
+        Some(&mut local_decls),
+        indent + 2,
+        ctx,
+        &mut else_code,
+      );
       for decl in &local_decls {
         let _ = writeln!(out, "{pad}let {decl};");
       }
@@ -1126,7 +1303,7 @@ pub(super) fn emit_linear_recur(
     let arg_opt = args.get(idx);
     if let Some(slot) = slots.get(idx).and_then(Option::as_ref) {
       if let Some(arg) = arg_opt {
-        plans.push(plan_linear_slot_phase1(arg, lhs_name, slot, None, indent, ctx, out));
+        plans.push(plan_linear_slot_phase1(arg, lhs_name, idx, slot, None, indent, ctx, out));
       } else {
         let tmp = ctx.fresh_tmp("rn");
         let _ = writeln!(out, "{pad}const {tmp} = $none;");
