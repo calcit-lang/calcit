@@ -6329,3 +6329,572 @@ fn stream_fused_filter_map_foldl_lowers_to_single_flat_js_for_loop() {
     assert_eq!(stdout, "127");
   }
 }
+
+#[test]
+fn linear_loop_cow_supports_conditional_if_chained_list_updates_and_trait_call_reads() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.cow_adv/main!) (:mode :js) (:reload-fn 'demo.cow_adv/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.cow_adv
+    %{} 'FileEntry
+      :defs $ {}
+        'sieve-mark $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn sieve-mark (flags p limit)
+              loop ((j (* p p)) (f flags))
+                if (>= j limit) f
+                  recur (+ j p)
+                    if (.unwrap-or (.get f j) false)
+                      .assoc f j false
+                      , f
+          :examples $ []
+          :schema $ quote $ Fn (List Bool) Number Number (-> (List Bool))
+        'flip-prefix $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn flip-prefix (xs k)
+              loop ((i 0) (j (- k 1)) (p xs))
+                if (>= i j) p
+                  let
+                      vi (.get-or p i 0)
+                      vj (.get-or p j 0)
+                    recur (+ i 1) (- j 1)
+                      .assoc (.assoc p i vj) j vi
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> (List Number))
+        'push-pairs $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn push-pairs (base n)
+              loop ((i 0) (acc base))
+                if (>= i n) acc
+                  recur (+ i 1) (.append (.append acc i) (* i 10))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> (List Number))
+        'bf-step-tape $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn bf-step-tape (tape steps)
+              loop ((i 0) (dp 0) (t tape))
+                if (>= i steps) t
+                  let
+                      cur (.unwrap-or (.get t dp) 0)
+                      next-dp (.rem (+ dp 1) (.len t))
+                    recur (+ i 1) next-dp (.assoc t dp (+ cur 1))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> (List Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn main! ()
+              let
+                  flags (sieve-mark ([] true true true true true true true true true true) 2 10)
+                  flipped (flip-prefix ([] 10 20 30 40 50) 4)
+                  pairs (push-pairs ([]) 3)
+                  tape (bf-step-tape ([] 0 0 0) 5)
+                + (.len flags) (.len flipped) (.len pairs) (.len tape)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.cow_adv
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.cow_adv",
+    &["sieve-mark", "flip-prefix", "push-pairs", "bf-step-tape", "main!"],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit advanced linear loop COW typed JS");
+
+  let sieve_js = extract_js_function_block(&js, "export function sieve_mark(");
+  assert!(
+    sieve_js.contains("$listAssocCow(") && sieve_js.contains("$own"),
+    "expected sieve_mark conditional If recur to use COW `$listAssocCow` and `$own`:\n{sieve_js}"
+  );
+  assert!(
+    !sieve_js.contains("$nth(") && !sieve_js.contains("$optionUnwrapOr("),
+    "expected sieve_mark `(.unwrap-or (.get f j) false)` to inline without `$nth`/`$optionUnwrapOr`:\n{sieve_js}"
+  );
+
+  let flip_js = extract_js_function_block(&js, "export function flip_prefix(");
+  assert!(
+    flip_js.matches("$listAssocCow(").count() == 2 && flip_js.contains("$own"),
+    "expected flip_prefix chained `.assoc` to emit two `$listAssocCow` calls with `$own`:\n{flip_js}"
+  );
+
+  let push_js = extract_js_function_block(&js, "export function push_pairs(");
+  assert!(
+    push_js.matches(".push(").count() == 2 && push_js.contains("$own"),
+    "expected push_pairs chained `.append` to emit two `.push(` calls with `$own`:\n{push_js}"
+  );
+
+  let bf_js = extract_js_function_block(&js, "export function bf_step_tape(");
+  assert!(
+    bf_js.contains("$listAssocCow(") && bf_js.contains("$own"),
+    "expected bf_step_tape loop to use COW `$listAssocCow` and `$own`:\n{bf_js}"
+  );
+
+  let driver = r#"
+const origFlags = [true, true, true, true, true, true, true, true, true, true];
+const sieved = sieve_mark(origFlags, 2, 10);
+const origFlip = [10, 20, 30, 40, 50];
+const flipped = flip_prefix(origFlip, 4);
+const origPairs = [99];
+const pairs = push_pairs(origPairs, 3);
+const origTape = [0, 0, 0];
+const tape = bf_step_tape(origTape, 5);
+console.log(JSON.stringify({
+  origFlags4: origFlags[4],
+  sieved,
+  origFlip,
+  flipped,
+  origPairs,
+  pairs,
+  origTape,
+  tape,
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(
+      stdout,
+      r#"{"origFlags4":true,"sieved":[true,true,true,true,false,true,false,true,false,true],"origFlip":[10,20,30,40,50],"flipped":[40,30,20,10,50],"origPairs":[99],"pairs":[99,0,0,1,10,2,20],"origTape":[0,0,0],"tape":[2,2,1]}"#
+    );
+  }
+
+  // Directly verify TypedExprKind::TraitCall `.get` read + `.assoc` update in a COW loop on TypedIR.
+  {
+    use std::collections::BTreeMap;
+    let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+    let list_num_ty = Arc::new(CalcitTypeAnnotation::List(num_ty.clone()));
+    let opt_num_ty = Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Option"),
+      Arc::new(vec![num_ty.clone()]),
+    ));
+    let bool_ty = Arc::new(CalcitTypeAnnotation::Bool);
+    let dyn_ty = calcit_core::calcit::DYNAMIC_TYPE.clone();
+
+    let p_i = TypedParam {
+      sym: Arc::from("i"),
+      idx: 0,
+      ty: num_ty.clone(),
+    };
+    let p_tape = TypedParam {
+      sym: Arc::from("tape"),
+      idx: 1,
+      ty: list_num_ty.clone(),
+    };
+    let local_i = TypedExpr {
+      ty: num_ty.clone(),
+      kind: TypedExprKind::Local {
+        sym: Arc::from("i"),
+        idx: 0,
+      },
+      location: None,
+    };
+    let local_tape = TypedExpr {
+      ty: list_num_ty.clone(),
+      kind: TypedExprKind::Local {
+        sym: Arc::from("tape"),
+        idx: 1,
+      },
+      location: None,
+    };
+    let trait_ref = TypedExpr {
+      ty: dyn_ty.clone(),
+      kind: TypedExprKind::GlobalRef {
+        ns: Arc::from("calcit.core"),
+        def: Arc::from("Indexable"),
+        def_id: None,
+      },
+      location: None,
+    };
+    let trait_get = TypedExpr {
+      ty: opt_num_ty,
+      kind: TypedExprKind::TraitCall {
+        trait_def: None,
+        trait_ref: Box::new(trait_ref.clone()),
+        method: cirru_edn::EdnTag::new(".get"),
+        receiver: Box::new(local_tape.clone()),
+        args: vec![local_i.clone()],
+      },
+      location: None,
+    };
+    let cur_val = TypedExpr {
+      ty: num_ty.clone(),
+      kind: TypedExprKind::CallMethod {
+        receiver: Box::new(trait_get),
+        method: Arc::from("unwrap-or"),
+        args: vec![TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::Literal(calcit_core::typed_ir::TypedLiteral::Number(0.0)),
+          location: None,
+        }],
+      },
+      location: None,
+    };
+    let next_val = TypedExpr {
+      ty: num_ty.clone(),
+      kind: TypedExprKind::CallProc {
+        proc: CalcitProc::NativeAdd,
+        args: vec![
+          cur_val,
+          TypedExpr {
+            ty: num_ty.clone(),
+            kind: TypedExprKind::Literal(calcit_core::typed_ir::TypedLiteral::Number(1.0)),
+            location: None,
+          },
+        ],
+      },
+      location: None,
+    };
+    let trait_assoc = TypedExpr {
+      ty: list_num_ty.clone(),
+      kind: TypedExprKind::TraitCall {
+        trait_def: None,
+        trait_ref: Box::new(trait_ref),
+        method: cirru_edn::EdnTag::new(".assoc"),
+        receiver: Box::new(local_tape.clone()),
+        args: vec![local_i.clone(), next_val],
+      },
+      location: None,
+    };
+    let cond = TypedExpr {
+      ty: bool_ty,
+      kind: TypedExprKind::CallProc {
+        proc: CalcitProc::NativeGreaterThan,
+        args: vec![
+          local_i.clone(),
+          TypedExpr {
+            ty: num_ty.clone(),
+            kind: TypedExprKind::Literal(calcit_core::typed_ir::TypedLiteral::Number(2.0)),
+            location: None,
+          },
+        ],
+      },
+      location: None,
+    };
+    let next_i = TypedExpr {
+      ty: num_ty.clone(),
+      kind: TypedExprKind::CallProc {
+        proc: CalcitProc::NativeAdd,
+        args: vec![
+          local_i,
+          TypedExpr {
+            ty: num_ty,
+            kind: TypedExprKind::Literal(calcit_core::typed_ir::TypedLiteral::Number(1.0)),
+            location: None,
+          },
+        ],
+      },
+      location: None,
+    };
+    let body_if = TypedExpr {
+      ty: list_num_ty.clone(),
+      kind: TypedExprKind::If {
+        cond: Box::new(cond),
+        then_branch: Box::new(local_tape),
+        else_branch: Box::new(TypedExpr {
+          ty: list_num_ty.clone(),
+          kind: TypedExprKind::Recur(vec![next_i, trait_assoc]),
+          location: None,
+        }),
+      },
+      location: None,
+    };
+
+    let mut defs = BTreeMap::new();
+    defs.insert(
+      Arc::from("trait-cow-loop"),
+      TypedDef {
+        ns: Arc::from("demo.traitcow"),
+        name: Arc::from("trait-cow-loop"),
+        schema: dyn_ty,
+        effects: TypedEffects::default(),
+        kind: TypedDefKind::Function(TypedFn {
+          params: vec![p_i, p_tape],
+          rest_param: None,
+          return_ty: list_num_ty,
+          is_async: false,
+          export_kind: TypedExportKind::Normal,
+          body: vec![body_if],
+        }),
+      },
+    );
+    let mut modules = BTreeMap::new();
+    modules.insert(
+      Arc::from("demo.traitcow"),
+      TypedModule {
+        namespace: Arc::from("demo.traitcow"),
+        defs,
+      },
+    );
+    let prog = TypedProgram {
+      modules,
+      external_schemas: BTreeMap::new(),
+    };
+    let trait_js = emit_typed_program_to_js_with_options(
+      &prog,
+      &TypedJsEmitOptions {
+        strict_audit: false,
+        include_runtime_preamble: true,
+        reload_fn: None,
+      },
+    )
+    .expect("emit trait COW loop JS");
+    let fn_js = extract_js_function_block(&trait_js, "export function trait_cow_loop(");
+    assert!(
+      fn_js.contains("$listAssocCow(")
+        && fn_js.contains("$own")
+        && fn_js.contains("Number.isInteger(")
+        && !fn_js.contains("$nth(")
+        && !fn_js.contains("$optionUnwrapOr("),
+      "expected TraitCall `.get` + `.assoc` loop to specialize to `$listAssocCow` and inline `Number.isInteger`:\n{fn_js}"
+    );
+    if let Some(stdout) = run_in_node(
+      &trait_js,
+      "const t = [10, 20, 30]; const out = trait_cow_loop(0, t); console.log(JSON.stringify({ t, out }));",
+    ) {
+      assert_eq!(stdout, r#"{"t":[10,20,30],"out":[11,21,31]}"#);
+    }
+  }
+}
+
+#[test]
+fn inline_list_and_buffer_get_or_and_unwrap_or_fast_paths_preserve_edge_semantics() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.getor/main!) (:mode :js) (:reload-fn 'demo.getor/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.getor
+    %{} 'FileEntry
+      :defs $ {}
+        'list-get-or-direct $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn list-get-or-direct (xs i d)
+              .get-or xs i d
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number Number (-> Number)
+        'list-unwrap-or-get $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn list-unwrap-or-get (xs i d)
+              .unwrap-or (.get xs i) d
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number Number (-> Number)
+        'buf-get-or-direct $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn buf-get-or-direct (b i d)
+              .get-or b i d
+          :examples $ []
+          :schema $ quote $ Fn Buffer Number Number (-> Number)
+        'buf-unwrap-or-get $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn buf-unwrap-or-get (b i d)
+              .unwrap-or (.get b i) d
+          :examples $ []
+          :schema $ quote $ Fn Buffer Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn main! ()
+              let
+                  xs ([] 10 20 30)
+                  b (&buffer 7 8 9)
+                + (list-get-or-direct xs 1 -1) (list-unwrap-or-get xs 9 -1) (buf-get-or-direct b 2 -1) (buf-unwrap-or-get b 9 -1)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.getor
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.getor",
+    &[
+      "list-get-or-direct",
+      "list-unwrap-or-get",
+      "buf-get-or-direct",
+      "buf-unwrap-or-get",
+      "main!",
+    ],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit inline get-or typed JS");
+
+  let list_unwrap_js = extract_js_function_block(&js, "export function list_unwrap_or_get(");
+  assert!(
+    list_unwrap_js.contains("Number.isInteger(") && !list_unwrap_js.contains("$nth(") && !list_unwrap_js.contains("$optionUnwrapOr("),
+    "expected inline `Number.isInteger` fast path without `$nth`/`$optionUnwrapOr` in `list_unwrap_or_get`:\n{list_unwrap_js}"
+  );
+
+  let buf_unwrap_js = extract_js_function_block(&js, "export function buf_unwrap_or_get(");
+  assert!(
+    buf_unwrap_js.contains("Number.isInteger(")
+      && !buf_unwrap_js.contains("$bufferGet(")
+      && !buf_unwrap_js.contains("$bufferGetOr(")
+      && !buf_unwrap_js.contains("$optionUnwrapOr("),
+    "expected inline `Number.isInteger` fast path without `$bufferGet`/`$bufferGetOr`/`$optionUnwrapOr` in `buf_unwrap_or_get`:\n{buf_unwrap_js}"
+  );
+
+  let driver = r#"
+const xs = [10, 20, 30];
+const buf = new Uint8Array([7, 8, 9]);
+let listDirectFracThrew = false;
+try { list_get_or_direct(xs, 0.5, -1); } catch (e) { listDirectFracThrew = true; }
+let listUnwrapFracThrew = false;
+try { list_unwrap_or_get(xs, 0.5, -1); } catch (e) { listUnwrapFracThrew = true; }
+console.log(JSON.stringify({
+  listHit: list_get_or_direct(xs, 1, -1),
+  listNeg: list_get_or_direct(xs, -1, -1),
+  listOob: list_get_or_direct(xs, 3, -1),
+  listDirectFracThrew,
+  listUnwrapHit: list_unwrap_or_get(xs, 2, -1),
+  listUnwrapOob: list_unwrap_or_get(xs, 5, -1),
+  listUnwrapFracThrew,
+  bufHit: buf_get_or_direct(buf, 1, -1),
+  bufNeg: buf_get_or_direct(buf, -1, -1),
+  bufOob: buf_get_or_direct(buf, 3, -1),
+  bufFrac: buf_get_or_direct(buf, 0.5, -1),
+  bufUnwrapHit: buf_unwrap_or_get(buf, 2, -1),
+  bufUnwrapFrac: buf_unwrap_or_get(buf, 0.5, -1),
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(
+      stdout,
+      r#"{"listHit":20,"listNeg":-1,"listOob":-1,"listDirectFracThrew":true,"listUnwrapHit":30,"listUnwrapOob":-1,"listUnwrapFracThrew":true,"bufHit":8,"bufNeg":-1,"bufOob":-1,"bufFrac":-1,"bufUnwrapHit":9,"bufUnwrapFrac":-1}"#
+    );
+  }
+
+  // Directly test `CallMethod { method: "get-or" }` on `List<Number>` and `Buffer`
+  // (emitted after `calcit-core` desugars `list:get-or`/`buffer:get-or` to `.get-or`).
+  {
+    use std::collections::BTreeMap;
+    let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+    let list_num_ty = Arc::new(CalcitTypeAnnotation::List(num_ty.clone()));
+    let buf_ty = Arc::new(CalcitTypeAnnotation::Buffer);
+    let dyn_ty = calcit_core::calcit::DYNAMIC_TYPE.clone();
+
+    let make_get_or_def = |name: &str, recv_ty: Arc<CalcitTypeAnnotation>| TypedDef {
+      ns: Arc::from("demo.getor_ir"),
+      name: Arc::from(name),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![
+          TypedParam {
+            sym: Arc::from("c"),
+            idx: 0,
+            ty: recv_ty.clone(),
+          },
+          TypedParam {
+            sym: Arc::from("i"),
+            idx: 1,
+            ty: num_ty.clone(),
+          },
+          TypedParam {
+            sym: Arc::from("d"),
+            idx: 2,
+            ty: num_ty.clone(),
+          },
+        ],
+        rest_param: None,
+        return_ty: num_ty.clone(),
+        is_async: false,
+        export_kind: TypedExportKind::Normal,
+        body: vec![TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::CallMethod {
+            receiver: Box::new(TypedExpr {
+              ty: recv_ty,
+              kind: TypedExprKind::Local {
+                sym: Arc::from("c"),
+                idx: 0,
+              },
+              location: None,
+            }),
+            method: Arc::from("get-or"),
+            args: vec![
+              TypedExpr {
+                ty: num_ty.clone(),
+                kind: TypedExprKind::Local {
+                  sym: Arc::from("i"),
+                  idx: 1,
+                },
+                location: None,
+              },
+              TypedExpr {
+                ty: num_ty.clone(),
+                kind: TypedExprKind::Local {
+                  sym: Arc::from("d"),
+                  idx: 2,
+                },
+                location: None,
+              },
+            ],
+          },
+          location: None,
+        }],
+      }),
+    };
+
+    let mut defs = BTreeMap::new();
+    defs.insert(Arc::from("list-method-get-or"), make_get_or_def("list-method-get-or", list_num_ty));
+    defs.insert(Arc::from("buf-method-get-or"), make_get_or_def("buf-method-get-or", buf_ty));
+    let mut modules = BTreeMap::new();
+    modules.insert(
+      Arc::from("demo.getor_ir"),
+      TypedModule {
+        namespace: Arc::from("demo.getor_ir"),
+        defs,
+      },
+    );
+    let ir_prog = TypedProgram {
+      modules,
+      external_schemas: BTreeMap::new(),
+    };
+    let ir_js = emit_typed_program_to_js_with_options(
+      &ir_prog,
+      &TypedJsEmitOptions {
+        strict_audit: false,
+        include_runtime_preamble: true,
+        reload_fn: None,
+      },
+    )
+    .expect("emit method get-or JS");
+
+    let list_m_js = extract_js_function_block(&ir_js, "export function list_method_get_or(");
+    assert!(
+      list_m_js.contains("Number.isInteger(") && !list_m_js.contains("$nth(") && !list_m_js.contains("$optionUnwrapOr("),
+      "expected inline `Number.isInteger` fast path for List `.get-or`:\n{list_m_js}"
+    );
+    let buf_m_js = extract_js_function_block(&ir_js, "export function buf_method_get_or(");
+    assert!(
+      buf_m_js.contains("Number.isInteger(") && !buf_m_js.contains("$bufferGetOr(") && !buf_m_js.contains("$optionUnwrapOr("),
+      "expected inline `Number.isInteger` fast path for Buffer `.get-or`:\n{buf_m_js}"
+    );
+
+    let ir_driver = r#"
+const xs = [10, 20, 30];
+const buf = new Uint8Array([7, 8, 9]);
+let listFracThrew = false;
+try { list_method_get_or(xs, 0.5, -1); } catch (e) { listFracThrew = true; }
+console.log(JSON.stringify({
+  lHit: list_method_get_or(xs, 1, -1),
+  lNeg: list_method_get_or(xs, -1, -1),
+  lOob: list_method_get_or(xs, 3, -1),
+  listFracThrew,
+  bHit: buf_method_get_or(buf, 1, -1),
+  bNeg: buf_method_get_or(buf, -1, -1),
+  bOob: buf_method_get_or(buf, 3, -1),
+  bFrac: buf_method_get_or(buf, 0.5, -1),
+}));
+"#;
+    if let Some(stdout) = run_in_node(&ir_js, ir_driver) {
+      assert_eq!(
+        stdout,
+        r#"{"lHit":20,"lNeg":-1,"lOob":-1,"listFracThrew":true,"bHit":8,"bNeg":-1,"bOob":-1,"bFrac":-1}"#
+      );
+    }
+  }
+}

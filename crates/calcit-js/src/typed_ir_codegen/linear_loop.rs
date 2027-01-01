@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 
-use calcit_core::calcit::{CORE_NS, CalcitProc, CalcitTypeAnnotation};
+use calcit_core::calcit::{CALCIT_INTERNAL_NS, CORE_NS, CalcitProc, CalcitTypeAnnotation};
 use calcit_core::typed_ir::{TypedExpr, TypedExprKind, TypedFn, TypedMatchArm, TypedMatchPattern, TypedParam};
 
 use super::EmitContext;
@@ -31,6 +31,20 @@ pub(super) struct LinearParamSlot {
   pub(super) param: TypedParam,
   pub(super) kind: LinearCollKind,
   pub(super) own_flag_ident: String,
+}
+
+enum ListStepOp<'a> {
+  Append(&'a TypedExpr),
+  Assoc(&'a [TypedExpr]),
+}
+
+impl<'a> ListStepOp<'a> {
+  fn operands(&self) -> &'a [TypedExpr] {
+    match self {
+      Self::Append(v) => std::slice::from_ref(v),
+      Self::Assoc(xs) => xs,
+    }
+  }
 }
 
 pub(super) enum LinearUpdateOp<'a> {
@@ -169,6 +183,7 @@ fn expr_mentions_local(expr: &TypedExpr, param: &TypedParam) -> bool {
 }
 
 fn is_non_escaping_read_method(method: &str) -> bool {
+  let method = method.trim_start_matches('.').trim_start_matches(':');
   matches!(
     method,
     "len"
@@ -179,6 +194,7 @@ fn is_non_escaping_read_method(method: &str) -> bool {
       | "contains-index?"
       | "includes?"
       | "get"
+      | "get-or"
       | "nth"
       | "first"
       | "last"
@@ -220,11 +236,25 @@ fn expr_non_escaping(expr: &TypedExpr, param: &TypedParam) -> bool {
     | TypedExprKind::JsHostBoundary(_)
     | TypedExprKind::ResetRef { .. }
     | TypedExprKind::Opaque(_)
-    | TypedExprKind::TraitCall { .. }
     | TypedExprKind::CallDynamic { .. } => false,
     TypedExprKind::CallMethod { receiver, method, args } => {
       if is_local_param(receiver, param) {
         is_non_escaping_read_method(method.as_ref()) && args.iter().all(|a| expr_non_escaping(a, param))
+      } else {
+        expr_non_escaping(receiver, param) && args.iter().all(|a| expr_non_escaping(a, param))
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref,
+      receiver,
+      method,
+      args,
+      ..
+    } => {
+      if expr_mentions_local(trait_ref, param) {
+        false
+      } else if is_local_param(receiver, param) {
+        is_non_escaping_read_method(method.ref_str()) && args.iter().all(|a| expr_non_escaping(a, param))
       } else {
         expr_non_escaping(receiver, param) && args.iter().all(|a| expr_non_escaping(a, param))
       }
@@ -243,6 +273,18 @@ fn expr_non_escaping(expr: &TypedExpr, param: &TypedParam) -> bool {
     } => {
       if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&try-catch" {
         false
+      } else if (callee_ns.as_ref() == CORE_NS || callee_ns.as_ref() == CALCIT_INTERNAL_NS)
+        && args.first().is_some_and(|first| is_local_param(first, param))
+      {
+        let is_read = matches!(
+          (callee_def.as_ref(), args.len()),
+          (
+            "nth" | "&seq-list-nth" | "get" | "buffer:get" | "includes?" | "contains?" | "contains-index?" | "index-of",
+            2
+          ) | ("first" | "last" | "count" | "len" | "empty?", 1)
+            | ("list:get-or" | "map:get-or" | "buffer:get-or", 3)
+        );
+        is_read && args[1..].iter().all(|a| expr_non_escaping(a, param))
       } else {
         args.iter().all(|a| expr_non_escaping(a, param))
       }
@@ -282,13 +324,119 @@ fn expr_non_escaping(expr: &TypedExpr, param: &TypedParam) -> bool {
   }
 }
 
-pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, kind: LinearCollKind) -> Option<LinearUpdateOp<'a>> {
-  match (&expr.kind, kind) {
-    (TypedExprKind::CallMethod { receiver, method, args }, LinearCollKind::List)
-      if is_local_param(receiver, param) && method.as_ref() == "append" && args.len() == 1 =>
-    {
-      Some(LinearUpdateOp::ListAppend(&args[0]))
+fn extract_method_or_trait_call<'a>(expr: &'a TypedExpr, param: &TypedParam) -> Option<(&'a TypedExpr, &'a str, &'a [TypedExpr])> {
+  match &expr.kind {
+    TypedExprKind::CallMethod { receiver, method, args } => Some((
+      receiver,
+      method.as_ref().trim_start_matches('.').trim_start_matches(':'),
+      args.as_slice(),
+    )),
+    TypedExprKind::TraitCall {
+      trait_ref,
+      receiver,
+      method,
+      args,
+      ..
+    } if !expr_mentions_local(trait_ref, param) => Some((
+      receiver,
+      method.ref_str().trim_start_matches('.').trim_start_matches(':'),
+      args.as_slice(),
+    )),
+    _ => None,
+  }
+}
+
+fn extract_list_update_step<'a>(expr: &'a TypedExpr, param: &TypedParam) -> Option<(&'a TypedExpr, ListStepOp<'a>)> {
+  if let Some((receiver, method, args)) = extract_method_or_trait_call(expr, param) {
+    return match (method, args) {
+      ("append", [v]) => Some((receiver, ListStepOp::Append(v))),
+      ("assoc", [_, _]) => Some((receiver, ListStepOp::Assoc(args))),
+      _ => None,
+    };
+  }
+  match &expr.kind {
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeListAppend,
+      args,
+    } if args.len() == 2 => Some((&args[0], ListStepOp::Append(&args[1]))),
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeListAssoc,
+      args,
+    } if args.len() == 3 => Some((&args[0], ListStepOp::Assoc(&args[1..]))),
+    _ => None,
+  }
+}
+
+fn match_chained_list_updates<'a>(expr: &'a TypedExpr, param: &TypedParam) -> Option<Vec<ListStepOp<'a>>> {
+  let mut rev_steps = Vec::new();
+  let mut cur = expr;
+  while let Some((receiver, step)) = extract_list_update_step(cur, param) {
+    rev_steps.push(step);
+    cur = receiver;
+    if is_local_param(cur, param) {
+      rev_steps.reverse();
+      return Some(rev_steps);
     }
+  }
+  None
+}
+
+pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, kind: LinearCollKind) -> Option<LinearUpdateOp<'a>> {
+  if let Some((receiver, method, args)) = extract_method_or_trait_call(expr, param)
+    && is_local_param(receiver, param)
+  {
+    match (method, kind) {
+      ("append", LinearCollKind::List) if args.len() == 1 => {
+        return Some(LinearUpdateOp::ListAppend(&args[0]));
+      }
+      ("assoc", LinearCollKind::List) if args.len() == 2 => {
+        return Some(LinearUpdateOp::ListAssoc(args));
+      }
+      ("assoc", LinearCollKind::PrimMap | LinearCollKind::GenMap) if args.len() >= 2 && args.len().is_multiple_of(2) => {
+        let all_prim = args.as_chunks::<2>().0.iter().all(|kv| is_primitive_map_key(receiver, &kv[0]));
+        return Some(if all_prim {
+          LinearUpdateOp::PrimMapAssoc(args)
+        } else {
+          LinearUpdateOp::GenMapAssoc(args)
+        });
+      }
+      ("dissoc", LinearCollKind::PrimMap | LinearCollKind::GenMap) if !args.is_empty() => {
+        let all_prim = args.iter().all(|k| is_primitive_map_key(receiver, k));
+        return Some(if all_prim {
+          LinearUpdateOp::PrimMapDissoc(args)
+        } else {
+          LinearUpdateOp::GenMapDissoc(args)
+        });
+      }
+      ("merge", LinearCollKind::PrimMap | LinearCollKind::GenMap) if !args.is_empty() => {
+        let all_prim =
+          kind == LinearCollKind::PrimMap && args.iter().all(|m| classify_coll_type(&m.ty) == Some(LinearCollKind::PrimMap));
+        return Some(if all_prim {
+          LinearUpdateOp::PrimMapMerge(args)
+        } else {
+          LinearUpdateOp::GenMapMerge(args)
+        });
+      }
+      ("include", LinearCollKind::PrimSet | LinearCollKind::GenSet) if !args.is_empty() => {
+        let all_prim = kind == LinearCollKind::PrimSet || args.iter().all(|x| is_primitive_js_key_type(&x.ty));
+        return Some(if all_prim {
+          LinearUpdateOp::PrimSetInclude(args)
+        } else {
+          LinearUpdateOp::GenSetInclude(args)
+        });
+      }
+      ("exclude", LinearCollKind::PrimSet | LinearCollKind::GenSet) if !args.is_empty() => {
+        let all_prim = kind == LinearCollKind::PrimSet || args.iter().all(|x| is_primitive_js_key_type(&x.ty));
+        return Some(if all_prim {
+          LinearUpdateOp::PrimSetExclude(args)
+        } else {
+          LinearUpdateOp::GenSetExclude(args)
+        });
+      }
+      _ => {}
+    }
+  }
+  match (&expr.kind, kind) {
     (
       TypedExprKind::CallProc {
         proc: CalcitProc::NativeListAppend,
@@ -296,11 +444,6 @@ pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, k
       },
       LinearCollKind::List,
     ) if args.len() == 2 && is_local_param(&args[0], param) => Some(LinearUpdateOp::ListAppend(&args[1])),
-    (TypedExprKind::CallMethod { receiver, method, args }, LinearCollKind::List)
-      if is_local_param(receiver, param) && method.as_ref() == "assoc" && args.len() == 2 =>
-    {
-      Some(LinearUpdateOp::ListAssoc(args))
-    }
     (
       TypedExprKind::CallProc {
         proc: CalcitProc::NativeListAssoc,
@@ -308,16 +451,6 @@ pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, k
       },
       LinearCollKind::List,
     ) if args.len() == 3 && is_local_param(&args[0], param) => Some(LinearUpdateOp::ListAssoc(&args[1..])),
-    (TypedExprKind::CallMethod { receiver, method, args }, LinearCollKind::PrimMap | LinearCollKind::GenMap)
-      if is_local_param(receiver, param) && method.as_ref() == "assoc" && args.len() >= 2 && args.len().is_multiple_of(2) =>
-    {
-      let all_prim = args.as_chunks::<2>().0.iter().all(|kv| is_primitive_map_key(receiver, &kv[0]));
-      Some(if all_prim {
-        LinearUpdateOp::PrimMapAssoc(args)
-      } else {
-        LinearUpdateOp::GenMapAssoc(args)
-      })
-    }
     (
       TypedExprKind::CallProc {
         proc: CalcitProc::NativeMapAssoc,
@@ -331,16 +464,6 @@ pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, k
         LinearUpdateOp::PrimMapAssoc(kvs)
       } else {
         LinearUpdateOp::GenMapAssoc(kvs)
-      })
-    }
-    (TypedExprKind::CallMethod { receiver, method, args }, LinearCollKind::PrimMap | LinearCollKind::GenMap)
-      if is_local_param(receiver, param) && method.as_ref() == "dissoc" && !args.is_empty() =>
-    {
-      let all_prim = args.iter().all(|k| is_primitive_map_key(receiver, k));
-      Some(if all_prim {
-        LinearUpdateOp::PrimMapDissoc(args)
-      } else {
-        LinearUpdateOp::GenMapDissoc(args)
       })
     }
     (
@@ -358,16 +481,6 @@ pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, k
         LinearUpdateOp::GenMapDissoc(ks)
       })
     }
-    (TypedExprKind::CallMethod { receiver, method, args }, LinearCollKind::PrimMap | LinearCollKind::GenMap)
-      if is_local_param(receiver, param) && method.as_ref() == "merge" && !args.is_empty() =>
-    {
-      let all_prim = kind == LinearCollKind::PrimMap && args.iter().all(|m| classify_coll_type(&m.ty) == Some(LinearCollKind::PrimMap));
-      Some(if all_prim {
-        LinearUpdateOp::PrimMapMerge(args)
-      } else {
-        LinearUpdateOp::GenMapMerge(args)
-      })
-    }
     (
       TypedExprKind::CallProc {
         proc: CalcitProc::NativeMerge,
@@ -383,16 +496,6 @@ pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, k
         LinearUpdateOp::GenMapMerge(others)
       })
     }
-    (TypedExprKind::CallMethod { receiver, method, args }, LinearCollKind::PrimSet | LinearCollKind::GenSet)
-      if is_local_param(receiver, param) && method.as_ref() == "include" && !args.is_empty() =>
-    {
-      let all_prim = kind == LinearCollKind::PrimSet || args.iter().all(|x| is_primitive_js_key_type(&x.ty));
-      Some(if all_prim {
-        LinearUpdateOp::PrimSetInclude(args)
-      } else {
-        LinearUpdateOp::GenSetInclude(args)
-      })
-    }
     (
       TypedExprKind::CallProc {
         proc: CalcitProc::NativeInclude,
@@ -406,16 +509,6 @@ pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, k
         LinearUpdateOp::PrimSetInclude(xs)
       } else {
         LinearUpdateOp::GenSetInclude(xs)
-      })
-    }
-    (TypedExprKind::CallMethod { receiver, method, args }, LinearCollKind::PrimSet | LinearCollKind::GenSet)
-      if is_local_param(receiver, param) && method.as_ref() == "exclude" && !args.is_empty() =>
-    {
-      let all_prim = kind == LinearCollKind::PrimSet || args.iter().all(|x| is_primitive_js_key_type(&x.ty));
-      Some(if all_prim {
-        LinearUpdateOp::PrimSetExclude(args)
-      } else {
-        LinearUpdateOp::GenSetExclude(args)
       })
     }
     (
@@ -435,6 +528,39 @@ pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, k
     }
     _ => None,
   }
+}
+
+fn slot_arg_preserves_linear_param(slot_arg: &TypedExpr, param: &TypedParam, kind: LinearCollKind, saw_update: &mut bool) -> bool {
+  if is_local_param(slot_arg, param) {
+    return true;
+  }
+  if kind == LinearCollKind::List
+    && let Some(steps) = match_chained_list_updates(slot_arg, param)
+  {
+    if steps.iter().all(|s| s.operands().iter().all(|a| expr_non_escaping(a, param))) {
+      *saw_update = true;
+      return true;
+    }
+    return false;
+  }
+  if let Some(op) = match_linear_update(slot_arg, param, kind) {
+    if op.operands().iter().all(|a| expr_non_escaping(a, param)) {
+      *saw_update = true;
+      return true;
+    }
+    return false;
+  }
+  if let TypedExprKind::If {
+    cond,
+    then_branch,
+    else_branch,
+  } = &slot_arg.kind
+  {
+    return expr_non_escaping(cond, param)
+      && slot_arg_preserves_linear_param(then_branch, param, kind, saw_update)
+      && slot_arg_preserves_linear_param(else_branch, param, kind, saw_update);
+  }
+  expr_non_escaping(slot_arg, param)
 }
 
 fn body_preserves_linear_param(
@@ -487,18 +613,7 @@ fn tail_preserves_linear_param(
       let Some(slot_arg) = args.get(param_idx) else {
         return true;
       };
-      if is_local_param(slot_arg, param) {
-        true
-      } else if let Some(op) = match_linear_update(slot_arg, param, kind) {
-        if op.operands().iter().all(|a| expr_non_escaping(a, param)) {
-          *saw_update = true;
-          true
-        } else {
-          false
-        }
-      } else {
-        expr_non_escaping(slot_arg, param)
-      }
+      slot_arg_preserves_linear_param(slot_arg, param, kind, saw_update)
     }
     _ => !expr_has_recur(expr),
   }
@@ -546,6 +661,455 @@ pub(super) fn emit_own_flag_decls(slots: &[Option<LinearParamSlot>], indent: usi
   }
 }
 
+enum PlannedListStep {
+  Append(String),
+  Assoc(String, String),
+}
+
+enum PlannedSlot {
+  Noop,
+  Assign {
+    lhs: String,
+    tmp: String,
+    reset_own: Option<String>,
+  },
+  ListChain {
+    lhs: String,
+    own: String,
+    steps: Vec<PlannedListStep>,
+  },
+  PrimMapAssoc {
+    lhs: String,
+    own: String,
+    kv_tmps: Vec<(String, String)>,
+  },
+  GenMapAssoc {
+    lhs: String,
+    own: String,
+    kv_tmps: Vec<String>,
+  },
+  PrimMapDissoc {
+    lhs: String,
+    own: String,
+    k_tmps: Vec<String>,
+  },
+  GenMapDissoc {
+    lhs: String,
+    own: String,
+    k_tmps: Vec<String>,
+  },
+  PrimMapMerge {
+    lhs: String,
+    own: String,
+    m_tmps: Vec<String>,
+  },
+  GenMapMerge {
+    lhs: String,
+    own: String,
+    m_tmps: Vec<String>,
+  },
+  PrimSetInclude {
+    lhs: String,
+    own: String,
+    x_tmps: Vec<String>,
+  },
+  GenSetInclude {
+    lhs: String,
+    own: String,
+    x_tmps: Vec<String>,
+  },
+  PrimSetExclude {
+    lhs: String,
+    own: String,
+    x_tmps: Vec<String>,
+  },
+  GenSetExclude {
+    lhs: String,
+    own: String,
+    x_tmps: Vec<String>,
+  },
+  If {
+    cond_tmp: String,
+    then_plan: Box<PlannedSlot>,
+    else_plan: Box<PlannedSlot>,
+  },
+}
+
+fn emit_phase1_tmp(
+  prefix: &str,
+  rhs_js: &str,
+  hoisted_decls: &mut Option<&mut Vec<String>>,
+  pad: &str,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) -> String {
+  let tmp = ctx.fresh_tmp(prefix);
+  if let Some(decls) = hoisted_decls.as_deref_mut() {
+    decls.push(tmp.clone());
+    let _ = writeln!(out, "{pad}{tmp} = {rhs_js};");
+  } else {
+    let _ = writeln!(out, "{pad}const {tmp} = {rhs_js};");
+  }
+  tmp
+}
+
+fn plan_linear_slot_phase1(
+  arg: &TypedExpr,
+  lhs_name: &str,
+  slot: &LinearParamSlot,
+  mut hoisted_decls: Option<&mut Vec<String>>,
+  indent: usize,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) -> PlannedSlot {
+  let pad = " ".repeat(indent);
+  if is_local_param(arg, &slot.param) {
+    return PlannedSlot::Noop;
+  }
+  if slot.kind == LinearCollKind::List
+    && let Some(steps) = match_chained_list_updates(arg, &slot.param)
+  {
+    let mut planned_steps = Vec::with_capacity(steps.len());
+    for step in steps {
+      match step {
+        ListStepOp::Append(v) => {
+          let v_js = emit_expr(v, ctx);
+          let v_tmp = emit_phase1_tmp("lv", &v_js, &mut hoisted_decls, &pad, ctx, out);
+          planned_steps.push(PlannedListStep::Append(v_tmp));
+        }
+        ListStepOp::Assoc(iv) => {
+          let idx_js = emit_expr(&iv[0], ctx);
+          let val_js = emit_expr(&iv[1], ctx);
+          let idx_tmp = emit_phase1_tmp("li", &idx_js, &mut hoisted_decls, &pad, ctx, out);
+          let val_tmp = emit_phase1_tmp("lv", &val_js, &mut hoisted_decls, &pad, ctx, out);
+          planned_steps.push(PlannedListStep::Assoc(idx_tmp, val_tmp));
+        }
+      }
+    }
+    return PlannedSlot::ListChain {
+      lhs: lhs_name.to_owned(),
+      own: slot.own_flag_ident.clone(),
+      steps: planned_steps,
+    };
+  }
+  if let Some(op) = match_linear_update(arg, &slot.param, slot.kind) {
+    return match op {
+      LinearUpdateOp::ListAppend(v) => {
+        let v_js = emit_expr(v, ctx);
+        let v_tmp = emit_phase1_tmp("lv", &v_js, &mut hoisted_decls, &pad, ctx, out);
+        PlannedSlot::ListChain {
+          lhs: lhs_name.to_owned(),
+          own: slot.own_flag_ident.clone(),
+          steps: vec![PlannedListStep::Append(v_tmp)],
+        }
+      }
+      LinearUpdateOp::ListAssoc(iv) => {
+        let idx_js = emit_expr(&iv[0], ctx);
+        let val_js = emit_expr(&iv[1], ctx);
+        let idx_tmp = emit_phase1_tmp("li", &idx_js, &mut hoisted_decls, &pad, ctx, out);
+        let val_tmp = emit_phase1_tmp("lv", &val_js, &mut hoisted_decls, &pad, ctx, out);
+        PlannedSlot::ListChain {
+          lhs: lhs_name.to_owned(),
+          own: slot.own_flag_ident.clone(),
+          steps: vec![PlannedListStep::Assoc(idx_tmp, val_tmp)],
+        }
+      }
+      LinearUpdateOp::PrimMapAssoc(kvs) => {
+        let mut kv_tmps = Vec::with_capacity(kvs.len() / 2);
+        for kv in kvs.as_chunks::<2>().0 {
+          let k_js = emit_expr(&kv[0], ctx);
+          let v_js = emit_expr(&kv[1], ctx);
+          let k_tmp = emit_phase1_tmp("mk", &k_js, &mut hoisted_decls, &pad, ctx, out);
+          let v_tmp = emit_phase1_tmp("mv", &v_js, &mut hoisted_decls, &pad, ctx, out);
+          kv_tmps.push((k_tmp, v_tmp));
+        }
+        PlannedSlot::PrimMapAssoc {
+          lhs: lhs_name.to_owned(),
+          own: slot.own_flag_ident.clone(),
+          kv_tmps,
+        }
+      }
+      LinearUpdateOp::GenMapAssoc(kvs) => {
+        let mut kv_tmps = Vec::with_capacity(kvs.len());
+        for e in kvs {
+          let e_js = emit_expr(e, ctx);
+          let tmp = emit_phase1_tmp("ma", &e_js, &mut hoisted_decls, &pad, ctx, out);
+          kv_tmps.push(tmp);
+        }
+        PlannedSlot::GenMapAssoc {
+          lhs: lhs_name.to_owned(),
+          own: slot.own_flag_ident.clone(),
+          kv_tmps,
+        }
+      }
+      LinearUpdateOp::PrimMapDissoc(ks) => {
+        let mut k_tmps = Vec::with_capacity(ks.len());
+        for k in ks {
+          let k_js = emit_expr(k, ctx);
+          let tmp = emit_phase1_tmp("md", &k_js, &mut hoisted_decls, &pad, ctx, out);
+          k_tmps.push(tmp);
+        }
+        PlannedSlot::PrimMapDissoc {
+          lhs: lhs_name.to_owned(),
+          own: slot.own_flag_ident.clone(),
+          k_tmps,
+        }
+      }
+      LinearUpdateOp::GenMapDissoc(ks) => {
+        let mut k_tmps = Vec::with_capacity(ks.len());
+        for k in ks {
+          let k_js = emit_expr(k, ctx);
+          let tmp = emit_phase1_tmp("md", &k_js, &mut hoisted_decls, &pad, ctx, out);
+          k_tmps.push(tmp);
+        }
+        PlannedSlot::GenMapDissoc {
+          lhs: lhs_name.to_owned(),
+          own: slot.own_flag_ident.clone(),
+          k_tmps,
+        }
+      }
+      LinearUpdateOp::PrimMapMerge(ms) => {
+        let mut m_tmps = Vec::with_capacity(ms.len());
+        for m in ms {
+          let m_js = emit_expr(m, ctx);
+          let tmp = emit_phase1_tmp("mm", &m_js, &mut hoisted_decls, &pad, ctx, out);
+          m_tmps.push(tmp);
+        }
+        PlannedSlot::PrimMapMerge {
+          lhs: lhs_name.to_owned(),
+          own: slot.own_flag_ident.clone(),
+          m_tmps,
+        }
+      }
+      LinearUpdateOp::GenMapMerge(ms) => {
+        let mut m_tmps = Vec::with_capacity(ms.len());
+        for m in ms {
+          let m_js = emit_expr(m, ctx);
+          let tmp = emit_phase1_tmp("mm", &m_js, &mut hoisted_decls, &pad, ctx, out);
+          m_tmps.push(tmp);
+        }
+        PlannedSlot::GenMapMerge {
+          lhs: lhs_name.to_owned(),
+          own: slot.own_flag_ident.clone(),
+          m_tmps,
+        }
+      }
+      LinearUpdateOp::PrimSetInclude(xs) => {
+        let mut x_tmps = Vec::with_capacity(xs.len());
+        for x in xs {
+          let x_js = emit_expr(x, ctx);
+          let tmp = emit_phase1_tmp("si", &x_js, &mut hoisted_decls, &pad, ctx, out);
+          x_tmps.push(tmp);
+        }
+        PlannedSlot::PrimSetInclude {
+          lhs: lhs_name.to_owned(),
+          own: slot.own_flag_ident.clone(),
+          x_tmps,
+        }
+      }
+      LinearUpdateOp::GenSetInclude(xs) => {
+        let mut x_tmps = Vec::with_capacity(xs.len());
+        for x in xs {
+          let x_js = emit_expr(x, ctx);
+          let tmp = emit_phase1_tmp("si", &x_js, &mut hoisted_decls, &pad, ctx, out);
+          x_tmps.push(tmp);
+        }
+        PlannedSlot::GenSetInclude {
+          lhs: lhs_name.to_owned(),
+          own: slot.own_flag_ident.clone(),
+          x_tmps,
+        }
+      }
+      LinearUpdateOp::PrimSetExclude(xs) => {
+        let mut x_tmps = Vec::with_capacity(xs.len());
+        for x in xs {
+          let x_js = emit_expr(x, ctx);
+          let tmp = emit_phase1_tmp("se", &x_js, &mut hoisted_decls, &pad, ctx, out);
+          x_tmps.push(tmp);
+        }
+        PlannedSlot::PrimSetExclude {
+          lhs: lhs_name.to_owned(),
+          own: slot.own_flag_ident.clone(),
+          x_tmps,
+        }
+      }
+      LinearUpdateOp::GenSetExclude(xs) => {
+        let mut x_tmps = Vec::with_capacity(xs.len());
+        for x in xs {
+          let x_js = emit_expr(x, ctx);
+          let tmp = emit_phase1_tmp("se", &x_js, &mut hoisted_decls, &pad, ctx, out);
+          x_tmps.push(tmp);
+        }
+        PlannedSlot::GenSetExclude {
+          lhs: lhs_name.to_owned(),
+          own: slot.own_flag_ident.clone(),
+          x_tmps,
+        }
+      }
+    };
+  }
+  if let TypedExprKind::If {
+    cond,
+    then_branch,
+    else_branch,
+  } = &arg.kind
+  {
+    let cond_js = emit_expr(cond, ctx);
+    let cond_tmp = emit_phase1_tmp("lc", &cond_js, &mut hoisted_decls, &pad, ctx, out);
+    let mut local_decls = Vec::new();
+    let mut then_code = String::new();
+    let mut else_code = String::new();
+    let (then_plan, else_plan) = if let Some(parent_decls) = hoisted_decls {
+      let then_plan = plan_linear_slot_phase1(then_branch, lhs_name, slot, Some(parent_decls), indent + 2, ctx, &mut then_code);
+      let else_plan = plan_linear_slot_phase1(else_branch, lhs_name, slot, Some(parent_decls), indent + 2, ctx, &mut else_code);
+      (then_plan, else_plan)
+    } else {
+      let then_plan = plan_linear_slot_phase1(then_branch, lhs_name, slot, Some(&mut local_decls), indent + 2, ctx, &mut then_code);
+      let else_plan = plan_linear_slot_phase1(else_branch, lhs_name, slot, Some(&mut local_decls), indent + 2, ctx, &mut else_code);
+      for decl in &local_decls {
+        let _ = writeln!(out, "{pad}let {decl};");
+      }
+      (then_plan, else_plan)
+    };
+    if !then_code.is_empty() && !else_code.is_empty() {
+      let _ = writeln!(out, "{pad}if ({cond_tmp}) {{");
+      out.push_str(&then_code);
+      let _ = writeln!(out, "{pad}}} else {{");
+      out.push_str(&else_code);
+      let _ = writeln!(out, "{pad}}}");
+    } else if !then_code.is_empty() {
+      let _ = writeln!(out, "{pad}if ({cond_tmp}) {{");
+      out.push_str(&then_code);
+      let _ = writeln!(out, "{pad}}}");
+    } else if !else_code.is_empty() {
+      let _ = writeln!(out, "{pad}if (!{cond_tmp}) {{");
+      out.push_str(&else_code);
+      let _ = writeln!(out, "{pad}}}");
+    }
+    return PlannedSlot::If {
+      cond_tmp,
+      then_plan: Box::new(then_plan),
+      else_plan: Box::new(else_plan),
+    };
+  }
+  let rhs_js = emit_expr(arg, ctx);
+  let tmp = emit_phase1_tmp("rn", &rhs_js, &mut hoisted_decls, &pad, ctx, out);
+  PlannedSlot::Assign {
+    lhs: lhs_name.to_owned(),
+    tmp,
+    reset_own: Some(slot.own_flag_ident.clone()),
+  }
+}
+
+fn emit_planned_slot_phase2(plan: PlannedSlot, indent: usize, out: &mut String) {
+  let pad = " ".repeat(indent);
+  match plan {
+    PlannedSlot::Noop => {}
+    PlannedSlot::Assign { lhs, tmp, reset_own } => {
+      let _ = writeln!(out, "{pad}{lhs} = {tmp};");
+      if let Some(own) = reset_own {
+        let _ = writeln!(out, "{pad}{own} = false;");
+      }
+    }
+    PlannedSlot::ListChain { lhs, own, steps } => {
+      let mut guaranteed_owned = false;
+      for step in steps {
+        match step {
+          PlannedListStep::Append(val_tmp) => {
+            if !guaranteed_owned {
+              let _ = writeln!(out, "{pad}if (!{own}) {{ {lhs} = {lhs}.slice(); {own} = true; }}");
+              guaranteed_owned = true;
+            }
+            let _ = writeln!(out, "{pad}{lhs}.push({val_tmp});");
+          }
+          PlannedListStep::Assoc(idx_tmp, val_tmp) => {
+            let own_arg = if guaranteed_owned { "true" } else { own.as_str() };
+            let _ = writeln!(out, "{pad}{lhs} = $listAssocCow({lhs}, {own_arg}, {idx_tmp}, {val_tmp});");
+            if !guaranteed_owned {
+              let _ = writeln!(out, "{pad}{own} = true;");
+              guaranteed_owned = true;
+            }
+          }
+        }
+      }
+    }
+    PlannedSlot::PrimMapAssoc { lhs, own, kv_tmps } => {
+      let _ = writeln!(out, "{pad}if (!{own}) {{ {lhs} = new Map({lhs}); {own} = true; }}");
+      for (k, v) in kv_tmps {
+        let _ = writeln!(out, "{pad}{lhs}.set({k}, {v});");
+      }
+    }
+    PlannedSlot::GenMapAssoc { lhs, own, kv_tmps } => {
+      let _ = writeln!(out, "{pad}{lhs} = $mapAssocCow({lhs}, {own}, {});", kv_tmps.join(", "));
+      let _ = writeln!(out, "{pad}{own} = true;");
+    }
+    PlannedSlot::PrimMapDissoc { lhs, own, k_tmps } => {
+      let _ = writeln!(out, "{pad}if (!{own}) {{ {lhs} = new Map({lhs}); {own} = true; }}");
+      for k in k_tmps {
+        let _ = writeln!(out, "{pad}{lhs}.delete({k});");
+      }
+    }
+    PlannedSlot::GenMapDissoc { lhs, own, k_tmps } => {
+      let _ = writeln!(out, "{pad}{lhs} = $mapDissocCow({lhs}, {own}, {});", k_tmps.join(", "));
+      let _ = writeln!(out, "{pad}{own} = true;");
+    }
+    PlannedSlot::PrimMapMerge { lhs, own, m_tmps } => {
+      let _ = writeln!(out, "{pad}{lhs} = $mapMergePrimCow({lhs}, {own}, {});", m_tmps.join(", "));
+      let _ = writeln!(out, "{pad}{own} = true;");
+    }
+    PlannedSlot::GenMapMerge { lhs, own, m_tmps } => {
+      let _ = writeln!(out, "{pad}{lhs} = $mapMergeCow({lhs}, {own}, {});", m_tmps.join(", "));
+      let _ = writeln!(out, "{pad}{own} = true;");
+    }
+    PlannedSlot::PrimSetInclude { lhs, own, x_tmps } => {
+      let _ = writeln!(out, "{pad}if (!{own}) {{ {lhs} = new Set({lhs}); {own} = true; }}");
+      for x in x_tmps {
+        let _ = writeln!(out, "{pad}{lhs}.add({x});");
+      }
+    }
+    PlannedSlot::GenSetInclude { lhs, own, x_tmps } => {
+      let _ = writeln!(out, "{pad}{lhs} = $setIncludeCow({lhs}, {own}, {});", x_tmps.join(", "));
+      let _ = writeln!(out, "{pad}{own} = true;");
+    }
+    PlannedSlot::PrimSetExclude { lhs, own, x_tmps } => {
+      let _ = writeln!(out, "{pad}if (!{own}) {{ {lhs} = new Set({lhs}); {own} = true; }}");
+      for x in x_tmps {
+        let _ = writeln!(out, "{pad}{lhs}.delete({x});");
+      }
+    }
+    PlannedSlot::GenSetExclude { lhs, own, x_tmps } => {
+      let _ = writeln!(out, "{pad}{lhs} = $setExcludeCow({lhs}, {own}, {});", x_tmps.join(", "));
+      let _ = writeln!(out, "{pad}{own} = true;");
+    }
+    PlannedSlot::If {
+      cond_tmp,
+      then_plan,
+      else_plan,
+    } => {
+      let then_is_noop = matches!(*then_plan, PlannedSlot::Noop);
+      let else_is_noop = matches!(*else_plan, PlannedSlot::Noop);
+      if then_is_noop && else_is_noop {
+        return;
+      }
+      if else_is_noop {
+        let _ = writeln!(out, "{pad}if ({cond_tmp}) {{");
+        emit_planned_slot_phase2(*then_plan, indent + 2, out);
+        let _ = writeln!(out, "{pad}}}");
+      } else if then_is_noop {
+        let _ = writeln!(out, "{pad}if (!{cond_tmp}) {{");
+        emit_planned_slot_phase2(*else_plan, indent + 2, out);
+        let _ = writeln!(out, "{pad}}}");
+      } else {
+        let _ = writeln!(out, "{pad}if ({cond_tmp}) {{");
+        emit_planned_slot_phase2(*then_plan, indent + 2, out);
+        let _ = writeln!(out, "{pad}}} else {{");
+        emit_planned_slot_phase2(*else_plan, indent + 2, out);
+        let _ = writeln!(out, "{pad}}}");
+      }
+    }
+  }
+}
+
 pub(super) fn emit_linear_recur(
   args: &[TypedExpr],
   fixed_params: &[(String, bool)],
@@ -554,269 +1118,24 @@ pub(super) fn emit_linear_recur(
   ctx: &mut EmitContext<'_>,
   out: &mut String,
 ) {
-  enum PlannedSlot {
-    Noop,
-    Assign {
-      lhs: String,
-      tmp: String,
-      reset_own: Option<String>,
-    },
-    ListAppend {
-      lhs: String,
-      own: String,
-      val_tmp: String,
-    },
-    ListAssoc {
-      lhs: String,
-      own: String,
-      idx_tmp: String,
-      val_tmp: String,
-    },
-    PrimMapAssoc {
-      lhs: String,
-      own: String,
-      kv_tmps: Vec<(String, String)>,
-    },
-    GenMapAssoc {
-      lhs: String,
-      own: String,
-      kv_tmps: Vec<String>,
-    },
-    PrimMapDissoc {
-      lhs: String,
-      own: String,
-      k_tmps: Vec<String>,
-    },
-    GenMapDissoc {
-      lhs: String,
-      own: String,
-      k_tmps: Vec<String>,
-    },
-    PrimMapMerge {
-      lhs: String,
-      own: String,
-      m_tmps: Vec<String>,
-    },
-    GenMapMerge {
-      lhs: String,
-      own: String,
-      m_tmps: Vec<String>,
-    },
-    PrimSetInclude {
-      lhs: String,
-      own: String,
-      x_tmps: Vec<String>,
-    },
-    GenSetInclude {
-      lhs: String,
-      own: String,
-      x_tmps: Vec<String>,
-    },
-    PrimSetExclude {
-      lhs: String,
-      own: String,
-      x_tmps: Vec<String>,
-    },
-    GenSetExclude {
-      lhs: String,
-      own: String,
-      x_tmps: Vec<String>,
-    },
-  }
-
   let pad = " ".repeat(indent);
   let mut plans = Vec::with_capacity(fixed_params.len());
 
-  // Phase 1: evaluate all next-iteration operands into `const` temporaries before mutating any container.
+  // Phase 1: evaluate all next-iteration operands into temporaries before mutating any container.
   for (idx, (lhs_name, _)) in fixed_params.iter().enumerate() {
     let arg_opt = args.get(idx);
     if let Some(slot) = slots.get(idx).and_then(Option::as_ref) {
       if let Some(arg) = arg_opt {
-        if is_local_param(arg, &slot.param) {
-          plans.push(PlannedSlot::Noop);
-          continue;
-        }
-        if let Some(op) = match_linear_update(arg, &slot.param, slot.kind) {
-          match op {
-            LinearUpdateOp::ListAppend(v) => {
-              let v_js = emit_expr(v, ctx);
-              let v_tmp = ctx.fresh_tmp("lv");
-              let _ = writeln!(out, "{pad}const {v_tmp} = {v_js};");
-              plans.push(PlannedSlot::ListAppend {
-                lhs: lhs_name.clone(),
-                own: slot.own_flag_ident.clone(),
-                val_tmp: v_tmp,
-              });
-            }
-            LinearUpdateOp::ListAssoc(iv) => {
-              let idx_js = emit_expr(&iv[0], ctx);
-              let val_js = emit_expr(&iv[1], ctx);
-              let idx_tmp = ctx.fresh_tmp("li");
-              let val_tmp = ctx.fresh_tmp("lv");
-              let _ = writeln!(out, "{pad}const {idx_tmp} = {idx_js};");
-              let _ = writeln!(out, "{pad}const {val_tmp} = {val_js};");
-              plans.push(PlannedSlot::ListAssoc {
-                lhs: lhs_name.clone(),
-                own: slot.own_flag_ident.clone(),
-                idx_tmp,
-                val_tmp,
-              });
-            }
-            LinearUpdateOp::PrimMapAssoc(kvs) => {
-              let mut kv_tmps = Vec::with_capacity(kvs.len() / 2);
-              for kv in kvs.as_chunks::<2>().0 {
-                let k_js = emit_expr(&kv[0], ctx);
-                let v_js = emit_expr(&kv[1], ctx);
-                let k_tmp = ctx.fresh_tmp("mk");
-                let v_tmp = ctx.fresh_tmp("mv");
-                let _ = writeln!(out, "{pad}const {k_tmp} = {k_js};");
-                let _ = writeln!(out, "{pad}const {v_tmp} = {v_js};");
-                kv_tmps.push((k_tmp, v_tmp));
-              }
-              plans.push(PlannedSlot::PrimMapAssoc {
-                lhs: lhs_name.clone(),
-                own: slot.own_flag_ident.clone(),
-                kv_tmps,
-              });
-            }
-            LinearUpdateOp::GenMapAssoc(kvs) => {
-              let mut kv_tmps = Vec::with_capacity(kvs.len());
-              for e in kvs {
-                let e_js = emit_expr(e, ctx);
-                let tmp = ctx.fresh_tmp("ma");
-                let _ = writeln!(out, "{pad}const {tmp} = {e_js};");
-                kv_tmps.push(tmp);
-              }
-              plans.push(PlannedSlot::GenMapAssoc {
-                lhs: lhs_name.clone(),
-                own: slot.own_flag_ident.clone(),
-                kv_tmps,
-              });
-            }
-            LinearUpdateOp::PrimMapDissoc(ks) => {
-              let mut k_tmps = Vec::with_capacity(ks.len());
-              for k in ks {
-                let k_js = emit_expr(k, ctx);
-                let tmp = ctx.fresh_tmp("md");
-                let _ = writeln!(out, "{pad}const {tmp} = {k_js};");
-                k_tmps.push(tmp);
-              }
-              plans.push(PlannedSlot::PrimMapDissoc {
-                lhs: lhs_name.clone(),
-                own: slot.own_flag_ident.clone(),
-                k_tmps,
-              });
-            }
-            LinearUpdateOp::GenMapDissoc(ks) => {
-              let mut k_tmps = Vec::with_capacity(ks.len());
-              for k in ks {
-                let k_js = emit_expr(k, ctx);
-                let tmp = ctx.fresh_tmp("md");
-                let _ = writeln!(out, "{pad}const {tmp} = {k_js};");
-                k_tmps.push(tmp);
-              }
-              plans.push(PlannedSlot::GenMapDissoc {
-                lhs: lhs_name.clone(),
-                own: slot.own_flag_ident.clone(),
-                k_tmps,
-              });
-            }
-            LinearUpdateOp::PrimMapMerge(ms) => {
-              let mut m_tmps = Vec::with_capacity(ms.len());
-              for m in ms {
-                let m_js = emit_expr(m, ctx);
-                let tmp = ctx.fresh_tmp("mm");
-                let _ = writeln!(out, "{pad}const {tmp} = {m_js};");
-                m_tmps.push(tmp);
-              }
-              plans.push(PlannedSlot::PrimMapMerge {
-                lhs: lhs_name.clone(),
-                own: slot.own_flag_ident.clone(),
-                m_tmps,
-              });
-            }
-            LinearUpdateOp::GenMapMerge(ms) => {
-              let mut m_tmps = Vec::with_capacity(ms.len());
-              for m in ms {
-                let m_js = emit_expr(m, ctx);
-                let tmp = ctx.fresh_tmp("mm");
-                let _ = writeln!(out, "{pad}const {tmp} = {m_js};");
-                m_tmps.push(tmp);
-              }
-              plans.push(PlannedSlot::GenMapMerge {
-                lhs: lhs_name.clone(),
-                own: slot.own_flag_ident.clone(),
-                m_tmps,
-              });
-            }
-            LinearUpdateOp::PrimSetInclude(xs) => {
-              let mut x_tmps = Vec::with_capacity(xs.len());
-              for x in xs {
-                let x_js = emit_expr(x, ctx);
-                let tmp = ctx.fresh_tmp("si");
-                let _ = writeln!(out, "{pad}const {tmp} = {x_js};");
-                x_tmps.push(tmp);
-              }
-              plans.push(PlannedSlot::PrimSetInclude {
-                lhs: lhs_name.clone(),
-                own: slot.own_flag_ident.clone(),
-                x_tmps,
-              });
-            }
-            LinearUpdateOp::GenSetInclude(xs) => {
-              let mut x_tmps = Vec::with_capacity(xs.len());
-              for x in xs {
-                let x_js = emit_expr(x, ctx);
-                let tmp = ctx.fresh_tmp("si");
-                let _ = writeln!(out, "{pad}const {tmp} = {x_js};");
-                x_tmps.push(tmp);
-              }
-              plans.push(PlannedSlot::GenSetInclude {
-                lhs: lhs_name.clone(),
-                own: slot.own_flag_ident.clone(),
-                x_tmps,
-              });
-            }
-            LinearUpdateOp::PrimSetExclude(xs) => {
-              let mut x_tmps = Vec::with_capacity(xs.len());
-              for x in xs {
-                let x_js = emit_expr(x, ctx);
-                let tmp = ctx.fresh_tmp("se");
-                let _ = writeln!(out, "{pad}const {tmp} = {x_js};");
-                x_tmps.push(tmp);
-              }
-              plans.push(PlannedSlot::PrimSetExclude {
-                lhs: lhs_name.clone(),
-                own: slot.own_flag_ident.clone(),
-                x_tmps,
-              });
-            }
-            LinearUpdateOp::GenSetExclude(xs) => {
-              let mut x_tmps = Vec::with_capacity(xs.len());
-              for x in xs {
-                let x_js = emit_expr(x, ctx);
-                let tmp = ctx.fresh_tmp("se");
-                let _ = writeln!(out, "{pad}const {tmp} = {x_js};");
-                x_tmps.push(tmp);
-              }
-              plans.push(PlannedSlot::GenSetExclude {
-                lhs: lhs_name.clone(),
-                own: slot.own_flag_ident.clone(),
-                x_tmps,
-              });
-            }
-          }
-          continue;
-        }
+        plans.push(plan_linear_slot_phase1(arg, lhs_name, slot, None, indent, ctx, out));
+      } else {
+        let tmp = ctx.fresh_tmp("rn");
+        let _ = writeln!(out, "{pad}const {tmp} = $none;");
+        plans.push(PlannedSlot::Assign {
+          lhs: lhs_name.clone(),
+          tmp,
+          reset_own: Some(slot.own_flag_ident.clone()),
+        });
       }
-      let rhs_js = arg_opt.map_or_else(|| "$none".to_owned(), |a| emit_expr(a, ctx));
-      let tmp = ctx.fresh_tmp("rn");
-      let _ = writeln!(out, "{pad}const {tmp} = {rhs_js};");
-      plans.push(PlannedSlot::Assign {
-        lhs: lhs_name.clone(),
-        tmp,
-        reset_own: Some(slot.own_flag_ident.clone()),
-      });
     } else {
       let rhs_js = arg_opt.map_or_else(|| "$none".to_owned(), |a| emit_expr(a, ctx));
       if rhs_js == *lhs_name {
@@ -835,76 +1154,7 @@ pub(super) fn emit_linear_recur(
 
   // Phase 2: apply assignments and COW mutations.
   for plan in plans {
-    match plan {
-      PlannedSlot::Noop => {}
-      PlannedSlot::Assign { lhs, tmp, reset_own } => {
-        let _ = writeln!(out, "{pad}{lhs} = {tmp};");
-        if let Some(own) = reset_own {
-          let _ = writeln!(out, "{pad}{own} = false;");
-        }
-      }
-      PlannedSlot::ListAppend { lhs, own, val_tmp } => {
-        let _ = writeln!(out, "{pad}if (!{own}) {{ {lhs} = {lhs}.slice(); {own} = true; }}");
-        let _ = writeln!(out, "{pad}{lhs}.push({val_tmp});");
-      }
-      PlannedSlot::ListAssoc {
-        lhs,
-        own,
-        idx_tmp,
-        val_tmp,
-      } => {
-        let _ = writeln!(out, "{pad}{lhs} = $listAssocCow({lhs}, {own}, {idx_tmp}, {val_tmp});");
-        let _ = writeln!(out, "{pad}{own} = true;");
-      }
-      PlannedSlot::PrimMapAssoc { lhs, own, kv_tmps } => {
-        let _ = writeln!(out, "{pad}if (!{own}) {{ {lhs} = new Map({lhs}); {own} = true; }}");
-        for (k, v) in kv_tmps {
-          let _ = writeln!(out, "{pad}{lhs}.set({k}, {v});");
-        }
-      }
-      PlannedSlot::GenMapAssoc { lhs, own, kv_tmps } => {
-        let _ = writeln!(out, "{pad}{lhs} = $mapAssocCow({lhs}, {own}, {});", kv_tmps.join(", "));
-        let _ = writeln!(out, "{pad}{own} = true;");
-      }
-      PlannedSlot::PrimMapDissoc { lhs, own, k_tmps } => {
-        let _ = writeln!(out, "{pad}if (!{own}) {{ {lhs} = new Map({lhs}); {own} = true; }}");
-        for k in k_tmps {
-          let _ = writeln!(out, "{pad}{lhs}.delete({k});");
-        }
-      }
-      PlannedSlot::GenMapDissoc { lhs, own, k_tmps } => {
-        let _ = writeln!(out, "{pad}{lhs} = $mapDissocCow({lhs}, {own}, {});", k_tmps.join(", "));
-        let _ = writeln!(out, "{pad}{own} = true;");
-      }
-      PlannedSlot::PrimMapMerge { lhs, own, m_tmps } => {
-        let _ = writeln!(out, "{pad}{lhs} = $mapMergePrimCow({lhs}, {own}, {});", m_tmps.join(", "));
-        let _ = writeln!(out, "{pad}{own} = true;");
-      }
-      PlannedSlot::GenMapMerge { lhs, own, m_tmps } => {
-        let _ = writeln!(out, "{pad}{lhs} = $mapMergeCow({lhs}, {own}, {});", m_tmps.join(", "));
-        let _ = writeln!(out, "{pad}{own} = true;");
-      }
-      PlannedSlot::PrimSetInclude { lhs, own, x_tmps } => {
-        let _ = writeln!(out, "{pad}if (!{own}) {{ {lhs} = new Set({lhs}); {own} = true; }}");
-        for x in x_tmps {
-          let _ = writeln!(out, "{pad}{lhs}.add({x});");
-        }
-      }
-      PlannedSlot::GenSetInclude { lhs, own, x_tmps } => {
-        let _ = writeln!(out, "{pad}{lhs} = $setIncludeCow({lhs}, {own}, {});", x_tmps.join(", "));
-        let _ = writeln!(out, "{pad}{own} = true;");
-      }
-      PlannedSlot::PrimSetExclude { lhs, own, x_tmps } => {
-        let _ = writeln!(out, "{pad}if (!{own}) {{ {lhs} = new Set({lhs}); {own} = true; }}");
-        for x in x_tmps {
-          let _ = writeln!(out, "{pad}{lhs}.delete({x});");
-        }
-      }
-      PlannedSlot::GenSetExclude { lhs, own, x_tmps } => {
-        let _ = writeln!(out, "{pad}{lhs} = $setExcludeCow({lhs}, {own}, {});", x_tmps.join(", "));
-        let _ = writeln!(out, "{pad}{own} = true;");
-      }
-    }
+    emit_planned_slot_phase2(plan, indent, out);
   }
   let _ = writeln!(out, "{pad}continue;");
 }

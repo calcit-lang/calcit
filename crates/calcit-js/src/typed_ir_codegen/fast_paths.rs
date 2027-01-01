@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use calcit_core::calcit::{CORE_NS, CalcitProc, CalcitTypeAnnotation};
+use calcit_core::calcit::{CALCIT_INTERNAL_NS, CORE_NS, CalcitProc, CalcitTypeAnnotation};
 use calcit_core::typed_ir::{TypedExpr, TypedExprKind, TypedFn, TypedMatchArm, TypedMatchPattern, TypedParam};
 
 use super::EmitContext;
@@ -52,6 +52,18 @@ pub(super) fn extract_prim_map_get_args(expr: &TypedExpr) -> Option<(&TypedExpr,
     {
       Some((receiver, &args[0]))
     }
+    TypedExprKind::TraitCall {
+      receiver, method, args, ..
+    } if method.ref_str().trim_start_matches('.').trim_start_matches(':') == "get"
+      && args.len() == 1
+      && matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&receiver.ty).as_ref(),
+        CalcitTypeAnnotation::Map(_, _)
+      )
+      && is_primitive_map_key(receiver, &args[0]) =>
+    {
+      Some((receiver, &args[0]))
+    }
     _ => None,
   }
 }
@@ -91,6 +103,112 @@ pub(super) fn extract_list_first_or_last_arg(expr: &TypedExpr) -> Option<(&Typed
         ) =>
     {
       Some((receiver, method.as_ref() == "first"))
+    }
+    TypedExprKind::TraitCall {
+      receiver, method, args, ..
+    } if matches!(method.ref_str().trim_start_matches('.').trim_start_matches(':'), "first" | "last")
+      && args.is_empty()
+      && matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&receiver.ty).as_ref(),
+        CalcitTypeAnnotation::List(_)
+      ) =>
+    {
+      Some((
+        receiver,
+        method.ref_str().trim_start_matches('.').trim_start_matches(':') == "first",
+      ))
+    }
+    _ => None,
+  }
+}
+
+/// Match `(&list:nth xs i)`, `(nth xs i)`, `(get xs i)`, or `(.get xs i)` / `(.nth xs i)` on a `List`.
+fn extract_list_get_args(expr: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr)> {
+  match &expr.kind {
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeListNth,
+      args,
+    } if args.len() == 2 => Some((&args[0], &args[1])),
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if (callee_ns.as_ref() == CORE_NS || callee_ns.as_ref() == CALCIT_INTERNAL_NS)
+      && matches!(callee_def.as_ref(), "nth" | "&seq-list-nth" | "get")
+      && args.len() == 2
+      && matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref(),
+        CalcitTypeAnnotation::List(_)
+      ) =>
+    {
+      Some((&args[0], &args[1]))
+    }
+    TypedExprKind::CallMethod { receiver, method, args }
+      if matches!(method.as_ref(), "nth" | "get")
+        && args.len() == 1
+        && matches!(
+          CalcitTypeAnnotation::expand_schema_alias(&receiver.ty).as_ref(),
+          CalcitTypeAnnotation::List(_)
+        ) =>
+    {
+      Some((receiver, &args[0]))
+    }
+    TypedExprKind::TraitCall {
+      receiver, method, args, ..
+    } if matches!(method.ref_str().trim_start_matches('.').trim_start_matches(':'), "nth" | "get")
+      && args.len() == 1
+      && matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&receiver.ty).as_ref(),
+        CalcitTypeAnnotation::List(_)
+      ) =>
+    {
+      Some((receiver, &args[0]))
+    }
+    _ => None,
+  }
+}
+
+/// Match `(&buffer:get buf i)`, `(get buf i)`, or `(.get buf i)` on a `Buffer`.
+fn extract_buffer_get_args(expr: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr)> {
+  match &expr.kind {
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeBufferGet,
+      args,
+    } if args.len() == 2 => Some((&args[0], &args[1])),
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if (callee_ns.as_ref() == CORE_NS || callee_ns.as_ref() == CALCIT_INTERNAL_NS)
+      && matches!(callee_def.as_ref(), "get" | "buffer:get")
+      && args.len() == 2
+      && matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref(),
+        CalcitTypeAnnotation::Buffer
+      ) =>
+    {
+      Some((&args[0], &args[1]))
+    }
+    TypedExprKind::CallMethod { receiver, method, args }
+      if method.as_ref() == "get"
+        && args.len() == 1
+        && matches!(
+          CalcitTypeAnnotation::expand_schema_alias(&receiver.ty).as_ref(),
+          CalcitTypeAnnotation::Buffer
+        ) =>
+    {
+      Some((receiver, &args[0]))
+    }
+    TypedExprKind::TraitCall {
+      receiver, method, args, ..
+    } if method.ref_str().trim_start_matches('.').trim_start_matches(':') == "get"
+      && args.len() == 1
+      && matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&receiver.ty).as_ref(),
+        CalcitTypeAnnotation::Buffer
+      ) =>
+    {
+      Some((receiver, &args[0]))
     }
     _ => None,
   }
@@ -150,6 +268,26 @@ pub(super) fn emit_option_unwrap_or(opt: &TypedExpr, fallback: &TypedExpr, ctx: 
     }
   }
   if is_simple_pure_expr(fallback) {
+    if let Some((xs, idx)) = extract_list_get_args(opt)
+      && is_simple_pure_expr(xs)
+      && is_simple_pure_expr(idx)
+    {
+      let r = emit_expr(xs, ctx);
+      let i_js = emit_expr(idx, ctx);
+      let d_js = emit_expr(fallback, ctx);
+      return format!(
+        "(Number.isInteger({i_js}) ? ((({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js})) : $listGetOr({r}, {i_js}, {d_js}))"
+      );
+    }
+    if let Some((buf, idx)) = extract_buffer_get_args(opt)
+      && is_simple_pure_expr(buf)
+      && is_simple_pure_expr(idx)
+    {
+      let r = emit_expr(buf, ctx);
+      let i_js = emit_expr(idx, ctx);
+      let d_js = emit_expr(fallback, ctx);
+      return format!("((Number.isInteger({i_js}) && ({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js}))");
+    }
     if let Some((xs, is_first)) = extract_list_first_or_last_arg(opt)
       && is_simple_pure_expr(xs)
     {
@@ -1805,7 +1943,17 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         ("append", [a]) => Some(format!("[...({r}), {}]", emit_expr(a, ctx))),
         ("prepend", [a]) => Some(format!("[{}, ...({r})]", emit_expr(a, ctx))),
         ("nth" | "get", [i]) => Some(format!("$nth({r}, {})", emit_expr(i, ctx))),
-        ("get-or", [i, d]) => Some(format!("$listGetOr({r}, {}, {})", emit_expr(i, ctx), emit_expr(d, ctx))),
+        ("get-or", [i, d]) => {
+          let i_js = emit_expr(i, ctx);
+          let d_js = emit_expr(d, ctx);
+          if is_simple_pure_expr(receiver) && is_simple_pure_expr(i) && is_simple_pure_expr(d) {
+            Some(format!(
+              "(Number.isInteger({i_js}) ? ((({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js})) : $listGetOr({r}, {i_js}, {d_js}))"
+            ))
+          } else {
+            Some(format!("$listGetOr({r}, {i_js}, {d_js})"))
+          }
+        }
         ("contains?" | "contains-index?", [i]) => Some(format!("$listContains({r}, {})", emit_expr(i, ctx))),
         ("includes?", [item]) => {
           let item_js = emit_expr(item, ctx);
@@ -2026,7 +2174,17 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         ("to-utf8", []) => Some(format!("$bufferToUtf8({r})")),
         ("to-bytes", []) => Some(format!("$bufferToBytes({r})")),
         ("get", [idx]) => Some(format!("$bufferGet({r}, {})", emit_expr(idx, ctx))),
-        ("get-or", [idx, d]) => Some(format!("$bufferGetOr({r}, {}, {})", emit_expr(idx, ctx), emit_expr(d, ctx))),
+        ("get-or", [idx, d]) => {
+          let i_js = emit_expr(idx, ctx);
+          let d_js = emit_expr(d, ctx);
+          if is_simple_pure_expr(receiver) && is_simple_pure_expr(idx) && is_simple_pure_expr(d) {
+            Some(format!(
+              "((Number.isInteger({i_js}) && ({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js}))"
+            ))
+          } else {
+            Some(format!("$bufferGetOr({r}, {i_js}, {d_js})"))
+          }
+        }
         ("slice", [start]) => Some(format!("$bufferSlice({r}, {})", emit_expr(start, ctx))),
         ("slice", [start, end]) => Some(format!("$slice({r}, {}, {})", emit_expr(start, ctx), emit_expr(end, ctx))),
         ("concat", [other]) => Some(format!("$bufferConcat({r}, {})", emit_expr(other, ctx))),
