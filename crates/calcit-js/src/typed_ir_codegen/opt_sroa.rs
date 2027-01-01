@@ -35,6 +35,7 @@ struct OptState {
   candidates: HashMap<DefKey, TypedFn>,
   struct_defs: BTreeMap<DefKey, Arc<CalcitStructDef>>,
   inline_counter: usize,
+  anf_counter: usize,
   sroa_counter: usize,
   next_local_idx: u16,
 }
@@ -47,6 +48,14 @@ impl OptState {
       self.next_local_idx = 10_000;
     }
     idx
+  }
+
+  fn fresh_anf_param(&mut self, ty: Arc<CalcitTypeAnnotation>) -> TypedParam {
+    let id = self.anf_counter;
+    self.anf_counter += 1;
+    let sym: Arc<str> = Arc::from(format!("anf_{id}"));
+    let idx = self.fresh_idx();
+    TypedParam { sym, idx, ty }
   }
 
   fn fresh_param(&mut self, prefix: &str, ty: Arc<CalcitTypeAnnotation>) -> TypedParam {
@@ -143,6 +152,7 @@ pub(super) fn optimize_typed_program_for_js(program: &mut TypedProgram) {
     candidates,
     struct_defs,
     inline_counter: 0,
+    anf_counter: 0,
     sroa_counter: 0,
     next_local_idx: 10_000,
   };
@@ -160,6 +170,7 @@ pub(super) fn optimize_typed_program_for_js(program: &mut TypedProgram) {
           for expr in &mut f.body {
             inline_in_expr(expr, in_loop, 0, &mut stack, &mut state);
           }
+          hoist_body_lets(&mut f.body, &mut state);
           sroa_in_body(&mut f.body, ns, &mut state);
           if !f.is_async && f.rest_param.is_none() && f.export_kind == TypedExportKind::Normal && body_has_recur(&f.body) {
             try_sroa_top_level_fn(f, ns, &mut state);
@@ -168,19 +179,310 @@ pub(super) fn optimize_typed_program_for_js(program: &mut TypedProgram) {
         TypedDefKind::ImplDef(impl_def) => {
           for (_, method_expr) in &mut impl_def.methods {
             inline_in_expr(method_expr, false, 0, &mut stack, &mut state);
+            hoist_expr_lets(method_expr, &mut state);
             sroa_in_expr(method_expr, ns, &mut state);
           }
         }
         TypedDefKind::Const(expr) => {
           inline_in_expr(expr, false, 0, &mut stack, &mut state);
+          hoist_expr_lets(expr, &mut state);
           sroa_in_expr(expr, ns, &mut state);
         }
         TypedDefKind::GlobalRef { init, .. } => {
           inline_in_expr(init, false, 0, &mut stack, &mut state);
+          hoist_expr_lets(init, &mut state);
           sroa_in_expr(init, ns, &mut state);
         }
         TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
       }
+    }
+  }
+}
+
+// ============================================================================
+// Pass 1.5: Order-preserving ANF `Let`-floating out of strict sub-expressions
+// ============================================================================
+
+fn is_trivial_anf_atom(expr: &TypedExpr) -> bool {
+  matches!(expr.kind, TypedExprKind::Literal(_) | TypedExprKind::TypeValue(_))
+}
+
+fn wrap_lifted_lets(lifted: Vec<(TypedParam, TypedExpr)>, mut tail: TypedExpr) -> TypedExpr {
+  let result_ty = tail.ty.clone();
+  let result_loc = tail.location.clone();
+  for (binding, init) in lifted.into_iter().rev() {
+    tail = TypedExpr {
+      kind: TypedExprKind::Let {
+        binding,
+        init: Box::new(init),
+        body: vec![tail],
+      },
+      ty: result_ty.clone(),
+      location: result_loc.clone(),
+    };
+  }
+  tail
+}
+
+fn hoist_body_lets(body: &mut [TypedExpr], state: &mut OptState) {
+  for expr in body {
+    hoist_expr_lets(expr, state);
+  }
+}
+
+fn hoist_expr_lets(expr: &mut TypedExpr, state: &mut OptState) {
+  match &mut expr.kind {
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_) => {}
+    TypedExprKind::Do(items) => {
+      hoist_body_lets(items, state);
+    }
+    TypedExprKind::Let { init, body, .. } => {
+      let mut lifted = Vec::new();
+      lift_expr_lets(init, &mut lifted, state);
+      hoist_body_lets(body, state);
+      if !lifted.is_empty() {
+        let taken = std::mem::replace(
+          expr,
+          TypedExpr {
+            kind: TypedExprKind::Literal(TypedLiteral::Unit),
+            ty: expr.ty.clone(),
+            location: expr.location.clone(),
+          },
+        );
+        *expr = wrap_lifted_lets(lifted, taken);
+      }
+    }
+    TypedExprKind::Lambda(f) => {
+      hoist_body_lets(&mut f.body, state);
+    }
+    _ => {
+      let mut lifted = Vec::new();
+      lift_expr_lets(expr, &mut lifted, state);
+      if !lifted.is_empty() {
+        let taken = std::mem::replace(
+          expr,
+          TypedExpr {
+            kind: TypedExprKind::Literal(TypedLiteral::Unit),
+            ty: expr.ty.clone(),
+            location: expr.location.clone(),
+          },
+        );
+        *expr = wrap_lifted_lets(lifted, taken);
+      }
+    }
+  }
+}
+
+/// Normalize a slice of operands evaluated strictly left-to-right.
+/// Whenever operand `k` lifts bindings, any preceding sibling operand `0..k` that is not a
+/// pure trivial atom (`Literal` / `TypeValue`) is bound to a fresh `Let` temporary first in
+/// left-to-right order to preserve exact evaluation order and prevent lexical shadowing.
+fn lift_operands_ltr(operands: &mut [&mut TypedExpr], lifted: &mut Vec<(TypedParam, TypedExpr)>, state: &mut OptState) {
+  let mut per_op_lifted: Vec<Vec<(TypedParam, TypedExpr)>> = Vec::with_capacity(operands.len());
+  for op in operands.iter_mut() {
+    let mut sub = Vec::new();
+    lift_expr_lets(op, &mut sub, state);
+    per_op_lifted.push(sub);
+  }
+  let Some(last_lifting) = per_op_lifted.iter().rposition(|sub| !sub.is_empty()) else {
+    return;
+  };
+  for (i, (op, sub)) in operands.iter_mut().zip(per_op_lifted).enumerate() {
+    lifted.extend(sub);
+    if i < last_lifting && !is_trivial_anf_atom(op) {
+      let tmp = state.fresh_anf_param(op.ty.clone());
+      let replacement = TypedExpr {
+        kind: TypedExprKind::Local {
+          sym: tmp.sym.clone(),
+          idx: tmp.idx,
+        },
+        ty: op.ty.clone(),
+        location: op.location.clone(),
+      };
+      let old_op = std::mem::replace(*op, replacement);
+      lifted.push((tmp, old_op));
+    }
+  }
+}
+
+fn lift_expr_lets(expr: &mut TypedExpr, lifted: &mut Vec<(TypedParam, TypedExpr)>, state: &mut OptState) {
+  if is_inline_loop_expr(expr) {
+    if let TypedExprKind::CallDynamic { callee, args } = &mut expr.kind {
+      let mut ops: Vec<&mut TypedExpr> = args.iter_mut().collect();
+      lift_operands_ltr(&mut ops, lifted, state);
+      if let TypedExprKind::Lambda(f) = &mut callee.kind {
+        hoist_body_lets(&mut f.body, state);
+      }
+    }
+    return;
+  }
+
+  match &mut expr.kind {
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_) => {}
+    TypedExprKind::Lambda(f) => {
+      hoist_body_lets(&mut f.body, state);
+    }
+    TypedExprKind::Let { .. } => {
+      let taken = std::mem::replace(
+        expr,
+        TypedExpr {
+          kind: TypedExprKind::Literal(TypedLiteral::Unit),
+          ty: expr.ty.clone(),
+          location: expr.location.clone(),
+        },
+      );
+      let TypedExprKind::Let {
+        mut binding,
+        mut init,
+        mut body,
+      } = taken.kind
+      else {
+        unreachable!();
+      };
+      lift_expr_lets(&mut init, lifted, state);
+      if binding.sym.as_ref() != "_" {
+        let id = state.anf_counter;
+        state.anf_counter += 1;
+        let fresh_sym: Arc<str> = Arc::from(format!("{}_anf{id}", binding.sym));
+        let fresh_idx = state.fresh_idx();
+        let mut rename_map = HashMap::with_capacity(1);
+        rename_map.insert((binding.sym.clone(), binding.idx), (fresh_sym.clone(), fresh_idx));
+        for item in &mut body {
+          rename_locals_simple(item, &rename_map);
+        }
+        binding.sym = fresh_sym;
+        binding.idx = fresh_idx;
+      }
+      lifted.push((binding, *init));
+      if let Some(mut tail) = body.pop() {
+        for mut item in body {
+          lift_expr_lets(&mut item, lifted, state);
+          let discard = TypedParam {
+            sym: Arc::from("_"),
+            idx: state.fresh_idx(),
+            ty: item.ty.clone(),
+          };
+          lifted.push((discard, item));
+        }
+        lift_expr_lets(&mut tail, lifted, state);
+        *expr = tail;
+      } else {
+        *expr = TypedExpr {
+          kind: TypedExprKind::Literal(TypedLiteral::Unit),
+          ty: taken.ty,
+          location: taken.location,
+        };
+      }
+    }
+    TypedExprKind::Do(items) => {
+      if items.is_empty() {
+        return;
+      }
+      let mut taken_items = std::mem::take(items);
+      let mut tail = taken_items.pop().unwrap();
+      for mut item in taken_items {
+        lift_expr_lets(&mut item, lifted, state);
+        let discard = TypedParam {
+          sym: Arc::from("_"),
+          idx: state.fresh_idx(),
+          ty: item.ty.clone(),
+        };
+        lifted.push((discard, item));
+      }
+      lift_expr_lets(&mut tail, lifted, state);
+      *expr = tail;
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      lift_expr_lets(cond, lifted, state);
+      hoist_expr_lets(then_branch, state);
+      hoist_expr_lets(else_branch, state);
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      lift_expr_lets(scrutinee, lifted, state);
+      for arm in arms {
+        hoist_expr_lets(&mut arm.body, state);
+      }
+    }
+    TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::EnumConstruct { payloads: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::SetLiteral { elements: xs, .. } => {
+      let mut ops: Vec<&mut TypedExpr> = xs.iter_mut().collect();
+      lift_operands_ltr(&mut ops, lifted, state);
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      let mut ops: Vec<&mut TypedExpr> = Vec::with_capacity(1 + args.len());
+      ops.push(callee.as_mut());
+      ops.extend(args.iter_mut());
+      lift_operands_ltr(&mut ops, lifted, state);
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      let mut ops: Vec<&mut TypedExpr> = Vec::with_capacity(1 + args.len());
+      ops.push(receiver.as_mut());
+      ops.extend(args.iter_mut());
+      lift_operands_ltr(&mut ops, lifted, state);
+    }
+    TypedExprKind::TraitCall {
+      trait_def,
+      trait_ref,
+      receiver,
+      args,
+      ..
+    } => {
+      let mut ops: Vec<&mut TypedExpr> = Vec::with_capacity(2 + args.len());
+      if trait_def.is_none() {
+        ops.push(trait_ref.as_mut());
+      }
+      ops.push(receiver.as_mut());
+      ops.extend(args.iter_mut());
+      lift_operands_ltr(&mut ops, lifted, state);
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      let mut ops: Vec<&mut TypedExpr> = fields.iter_mut().map(|(_, v)| v).collect();
+      lift_operands_ltr(&mut ops, lifted, state);
+    }
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
+      lift_expr_lets(target, lifted, state);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      let mut ops: Vec<&mut TypedExpr> = Vec::with_capacity(1 + updates.len());
+      ops.push(target.as_mut());
+      ops.extend(updates.iter_mut().map(|u| &mut u.value));
+      lift_operands_ltr(&mut ops, lifted, state);
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      let mut ops: Vec<&mut TypedExpr> = Vec::with_capacity(entries.len() * 2);
+      for (k, v) in entries {
+        ops.push(k);
+        ops.push(v);
+      }
+      lift_operands_ltr(&mut ops, lifted, state);
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      let mut ops: Vec<&mut TypedExpr> = vec![target.as_mut(), value.as_mut()];
+      lift_operands_ltr(&mut ops, lifted, state);
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child_mut(|child| hoist_expr_lets(child, state));
     }
   }
 }

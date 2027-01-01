@@ -15,7 +15,7 @@
 //!   with exact `Option` (`{ __enum: "calcit.core/Option", tag: "some" | "none", fields }`) return values.
 //! - Tail recursion (`recur`): lowered to `while (true)` loops with simultaneous parameter reassignment.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -871,6 +871,14 @@ pub(super) struct EmitContext<'a> {
   /// Function-scoped hoisted `let $mv_N;` temporaries allocated by inline single-lookup
   /// expression fast paths (`(($mv_N = m.get(k)) !== undefined ? $mv_N : fb)`).
   hoisted_temps: Option<Vec<String>>,
+  /// Conservative upper bound `B >= 0` (`B <= 9_007_199_254_740_991`) on `|val|` for
+  /// intra-function proven safe-integer locals.
+  local_int_bounds: HashMap<(Arc<str>, u16), i64>,
+  /// Conservative upper bound `B >= 0` on `|val|` for fields of non-mutated locals initialized
+  /// directly from a `StructConstruct` (enabling SROA scalarized loop-init bounds).
+  local_struct_field_int_bounds: HashMap<(Arc<str>, u16), HashMap<Arc<str>, i64>>,
+  /// Locals proven to hold a guaranteed JS boolean (`true` or `false`).
+  proven_bool_locals: HashSet<(Arc<str>, u16)>,
   /// In directory-bundle mode (`emit_typed_js_to_dir`), unreferenced `WasmImport`
   /// definitions emit a throwing stub so unrelated host imports in the same
   /// namespace do not block JS compilation of static-core entrypoints.
@@ -905,6 +913,9 @@ impl<'a> EmitContext<'a> {
       local_renames: BTreeMap::new(),
       self_aliases: BTreeSet::new(),
       hoisted_temps: None,
+      local_int_bounds: HashMap::new(),
+      local_struct_field_int_bounds: HashMap::new(),
+      proven_bool_locals: HashSet::new(),
       unreached_wasm_imports: None,
       reachable_defs: None,
       skipped_unreachable_defs: None,

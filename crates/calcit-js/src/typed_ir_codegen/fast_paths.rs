@@ -12,7 +12,9 @@ use calcit_core::typed_ir::{TypedExpr, TypedExprKind, TypedFn, TypedMatchArm, Ty
 
 use super::EmitContext;
 use super::defs::{body_has_recur, expr_has_await_js, expr_has_recur, expr_mutates_local, exprs_mutate_local};
-use super::expr::{StmtTarget, emit_body_to_target, emit_expr, emit_leaf_to_target, emit_stmt_to_target, extract_inline_loop_call};
+use super::expr::{
+  StmtTarget, emit_body_to_target, emit_expr, emit_leaf_to_target, emit_stmt_to_target, expr_int_abs_bound, extract_inline_loop_call,
+};
 use super::mangle::{mangle_ident, mangle_local};
 use super::nominal::{
   DevirtResolution, can_use_strict_js_eq, concrete_nominal_type_id, enum_id, is_primitive_js_key_type, is_primitive_map_key,
@@ -123,7 +125,7 @@ pub(super) fn extract_list_first_or_last_arg(expr: &TypedExpr) -> Option<(&Typed
 }
 
 /// Match `(&list:nth xs i)`, `(nth xs i)`, `(get xs i)`, or `(.get xs i)` / `(.nth xs i)` on a `List`.
-fn extract_list_get_args(expr: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr)> {
+pub(super) fn extract_list_get_args(expr: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr)> {
   match &expr.kind {
     TypedExprKind::CallProc {
       proc: CalcitProc::NativeListNth,
@@ -169,7 +171,7 @@ fn extract_list_get_args(expr: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr)> {
 }
 
 /// Match `(&buffer:get buf i)`, `(get buf i)`, or `(.get buf i)` on a `Buffer`.
-fn extract_buffer_get_args(expr: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr)> {
+pub(super) fn extract_buffer_get_args(expr: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr)> {
   match &expr.kind {
     TypedExprKind::CallProc {
       proc: CalcitProc::NativeBufferGet,
@@ -268,25 +270,77 @@ pub(super) fn emit_option_unwrap_or(opt: &TypedExpr, fallback: &TypedExpr, ctx: 
     }
   }
   if is_simple_pure_expr(fallback) {
-    if let Some((xs, idx)) = extract_list_get_args(opt)
-      && is_simple_pure_expr(xs)
-      && is_simple_pure_expr(idx)
-    {
-      let r = emit_expr(xs, ctx);
-      let i_js = emit_expr(idx, ctx);
-      let d_js = emit_expr(fallback, ctx);
-      return format!(
-        "(Number.isInteger({i_js}) ? ((({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js})) : $listGetOr({r}, {i_js}, {d_js}))"
-      );
+    if let Some((xs, idx)) = extract_list_get_args(opt) {
+      let xs_simple = is_simple_pure_expr(xs);
+      let idx_simple = is_simple_pure_expr(idx);
+      let idx_proven_int = expr_int_abs_bound(idx, ctx).is_some();
+      let format_list_access = |xs_ref: &str, idx_ref: &str, fb_js: &str| {
+        if idx_proven_int {
+          format!("((({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? ({xs_ref})[{idx_ref}] : ({fb_js}))")
+        } else {
+          format!(
+            "(Number.isInteger({idx_ref}) ? ((({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? ({xs_ref})[{idx_ref}] : ({fb_js})) : $listGetOr({xs_ref}, {idx_ref}, {fb_js}))"
+          )
+        }
+      };
+      if xs_simple && idx_simple {
+        let r = emit_expr(xs, ctx);
+        let i_js = emit_expr(idx, ctx);
+        let d_js = emit_expr(fallback, ctx);
+        return format_list_access(&r, &i_js, &d_js);
+      }
+      if ctx.hoisted_temps.is_some() {
+        let lx = if xs_simple { None } else { ctx.try_alloc_hoisted_temp("lx") };
+        let li = if idx_simple { None } else { ctx.try_alloc_hoisted_temp("li") };
+        let r = emit_expr(xs, ctx);
+        let i_js = emit_expr(idx, ctx);
+        let d_js = emit_expr(fallback, ctx);
+        let xs_ref = lx.as_deref().unwrap_or(&r);
+        let idx_ref = li.as_deref().unwrap_or(&i_js);
+        let access = format_list_access(xs_ref, idx_ref, &d_js);
+        return match (lx, li) {
+          (Some(tx), Some(ti)) => format!("(({tx} = ({r})), ({ti} = ({i_js})), {access})"),
+          (Some(tx), None) => format!("(({tx} = ({r})), {access})"),
+          (None, Some(ti)) => format!("(({ti} = ({i_js})), {access})"),
+          (None, None) => access,
+        };
+      }
     }
-    if let Some((buf, idx)) = extract_buffer_get_args(opt)
-      && is_simple_pure_expr(buf)
-      && is_simple_pure_expr(idx)
-    {
-      let r = emit_expr(buf, ctx);
-      let i_js = emit_expr(idx, ctx);
-      let d_js = emit_expr(fallback, ctx);
-      return format!("((Number.isInteger({i_js}) && ({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js}))");
+    if let Some((buf, idx)) = extract_buffer_get_args(opt) {
+      let buf_simple = is_simple_pure_expr(buf);
+      let idx_simple = is_simple_pure_expr(idx);
+      let idx_proven_int = expr_int_abs_bound(idx, ctx).is_some();
+      let format_buf_access = |buf_ref: &str, idx_ref: &str, fb_js: &str| {
+        if idx_proven_int {
+          format!("((({idx_ref}) >= 0 && ({idx_ref}) < ({buf_ref}).length) ? ({buf_ref})[{idx_ref}] : ({fb_js}))")
+        } else {
+          format!(
+            "((Number.isInteger({idx_ref}) && ({idx_ref}) >= 0 && ({idx_ref}) < ({buf_ref}).length) ? ({buf_ref})[{idx_ref}] : ({fb_js}))"
+          )
+        }
+      };
+      if buf_simple && idx_simple {
+        let r = emit_expr(buf, ctx);
+        let i_js = emit_expr(idx, ctx);
+        let d_js = emit_expr(fallback, ctx);
+        return format_buf_access(&r, &i_js, &d_js);
+      }
+      if ctx.hoisted_temps.is_some() {
+        let lx = if buf_simple { None } else { ctx.try_alloc_hoisted_temp("lx") };
+        let li = if idx_simple { None } else { ctx.try_alloc_hoisted_temp("li") };
+        let r = emit_expr(buf, ctx);
+        let i_js = emit_expr(idx, ctx);
+        let d_js = emit_expr(fallback, ctx);
+        let buf_ref = lx.as_deref().unwrap_or(&r);
+        let idx_ref = li.as_deref().unwrap_or(&i_js);
+        let access = format_buf_access(buf_ref, idx_ref, &d_js);
+        return match (lx, li) {
+          (Some(tx), Some(ti)) => format!("(({tx} = ({r})), ({ti} = ({i_js})), {access})"),
+          (Some(tx), None) => format!("(({tx} = ({r})), {access})"),
+          (None, Some(ti)) => format!("(({ti} = ({i_js})), {access})"),
+          (None, None) => access,
+        };
+      }
     }
     if let Some((xs, is_first)) = extract_list_first_or_last_arg(opt)
       && is_simple_pure_expr(xs)
@@ -907,7 +961,7 @@ pub(super) fn try_emit_option_result_match_stmt_to_target(
 
 /// Extract `(is_option, op_name, receiver, op_args)` for built-in `Option`/`Result` combinator calls
 /// (both dot-methods without custom `defimpl` overrides and `calcit.core` direct calls).
-fn extract_option_result_combinator<'a>(
+pub(super) fn extract_option_result_combinator<'a>(
   expr: &'a TypedExpr,
   ctx: &EmitContext<'_>,
 ) -> Option<(bool, &'a str, &'a TypedExpr, &'a [TypedExpr])> {
@@ -1016,17 +1070,74 @@ pub(super) fn try_emit_option_result_combinator_stmt_to_target(
 
     match (op, args) {
       ("unwrap-or", [fb_expr]) => {
-        if is_simple_pure_expr(fb_expr)
-          && let Some((m, k)) = extract_prim_map_get_args(receiver)
-          && map_value_never_js_undefined(ctx.program, m)
-        {
-          let m_js = emit_expr(m, ctx);
-          let k_js = emit_expr(k, ctx);
-          let fb_js = emit_expr(fb_expr, ctx);
-          let val_tmp = ctx.fresh_tmp("mv");
-          let _ = writeln!(out, "{pad}const {val_tmp} = ({m_js}).get({k_js});");
-          emit_leaf_to_target(&format!("({val_tmp} !== undefined ? {val_tmp} : ({fb_js}))"), target, indent, out);
-          return true;
+        if is_simple_pure_expr(fb_expr) {
+          if let Some((m, k)) = extract_prim_map_get_args(receiver)
+            && map_value_never_js_undefined(ctx.program, m)
+          {
+            let m_js = emit_expr(m, ctx);
+            let k_js = emit_expr(k, ctx);
+            let fb_js = emit_expr(fb_expr, ctx);
+            let val_tmp = ctx.fresh_tmp("mv");
+            let _ = writeln!(out, "{pad}const {val_tmp} = ({m_js}).get({k_js});");
+            emit_leaf_to_target(&format!("({val_tmp} !== undefined ? {val_tmp} : ({fb_js}))"), target, indent, out);
+            return true;
+          }
+          if let Some((xs, idx)) = extract_list_get_args(receiver) {
+            let xs_js = emit_expr(xs, ctx);
+            let xs_ref = if is_simple_pure_expr(xs) {
+              xs_js
+            } else {
+              let tmp = ctx.fresh_tmp("lx");
+              let _ = writeln!(out, "{pad}const {tmp} = {xs_js};");
+              tmp
+            };
+            let idx_js = emit_expr(idx, ctx);
+            let idx_ref = if is_simple_pure_expr(idx) {
+              idx_js
+            } else {
+              let tmp = ctx.fresh_tmp("li");
+              let _ = writeln!(out, "{pad}const {tmp} = {idx_js};");
+              tmp
+            };
+            let fb_js = emit_expr(fb_expr, ctx);
+            let leaf = if expr_int_abs_bound(idx, ctx).is_some() {
+              format!("((({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? ({xs_ref})[{idx_ref}] : ({fb_js}))")
+            } else {
+              format!(
+                "(Number.isInteger({idx_ref}) ? ((({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? ({xs_ref})[{idx_ref}] : ({fb_js})) : $listGetOr({xs_ref}, {idx_ref}, {fb_js}))"
+              )
+            };
+            emit_leaf_to_target(&leaf, target, indent, out);
+            return true;
+          }
+          if let Some((buf, idx)) = extract_buffer_get_args(receiver) {
+            let buf_js = emit_expr(buf, ctx);
+            let buf_ref = if is_simple_pure_expr(buf) {
+              buf_js
+            } else {
+              let tmp = ctx.fresh_tmp("lx");
+              let _ = writeln!(out, "{pad}const {tmp} = {buf_js};");
+              tmp
+            };
+            let idx_js = emit_expr(idx, ctx);
+            let idx_ref = if is_simple_pure_expr(idx) {
+              idx_js
+            } else {
+              let tmp = ctx.fresh_tmp("li");
+              let _ = writeln!(out, "{pad}const {tmp} = {idx_js};");
+              tmp
+            };
+            let fb_js = emit_expr(fb_expr, ctx);
+            let leaf = if expr_int_abs_bound(idx, ctx).is_some() {
+              format!("((({idx_ref}) >= 0 && ({idx_ref}) < ({buf_ref}).length) ? ({buf_ref})[{idx_ref}] : ({fb_js}))")
+            } else {
+              format!(
+                "((Number.isInteger({idx_ref}) && ({idx_ref}) >= 0 && ({idx_ref}) < ({buf_ref}).length) ? ({buf_ref})[{idx_ref}] : ({fb_js}))"
+              )
+            };
+            emit_leaf_to_target(&leaf, target, indent, out);
+            return true;
+          }
         }
       }
       ("unwrap-or-else", [f_expr]) => {
@@ -1510,10 +1621,22 @@ fn should_emit_init_as_stmt_inner(expr: &TypedExpr, ctx: &EmitContext<'_>) -> bo
   }
   if let Some((true, "unwrap-or", opt, [fb])) = extract_option_result_combinator(expr, ctx)
     && is_simple_pure_expr(fb)
-    && let Some((m, _)) = extract_prim_map_get_args(opt)
-    && map_value_never_js_undefined(ctx.program, m)
   {
-    return true;
+    if let Some((m, _)) = extract_prim_map_get_args(opt)
+      && map_value_never_js_undefined(ctx.program, m)
+    {
+      return true;
+    }
+    if let Some((xs, idx)) = extract_list_get_args(opt)
+      && (!is_simple_pure_expr(xs) || !is_simple_pure_expr(idx))
+    {
+      return true;
+    }
+    if let Some((buf, idx)) = extract_buffer_get_args(opt)
+      && (!is_simple_pure_expr(buf) || !is_simple_pure_expr(idx))
+    {
+      return true;
+    }
   }
   if let Some((true, "foldl" | "fold", _, [_, f_expr])) = extract_option_result_combinator(expr, ctx)
     && let TypedExprKind::Lambda(f) = &f_expr.kind
@@ -1947,9 +2070,13 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
           let i_js = emit_expr(i, ctx);
           let d_js = emit_expr(d, ctx);
           if is_simple_pure_expr(receiver) && is_simple_pure_expr(i) && is_simple_pure_expr(d) {
-            Some(format!(
-              "(Number.isInteger({i_js}) ? ((({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js})) : $listGetOr({r}, {i_js}, {d_js}))"
-            ))
+            if expr_int_abs_bound(i, ctx).is_some() {
+              Some(format!("((({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js}))"))
+            } else {
+              Some(format!(
+                "(Number.isInteger({i_js}) ? ((({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js})) : $listGetOr({r}, {i_js}, {d_js}))"
+              ))
+            }
           } else {
             Some(format!("$listGetOr({r}, {i_js}, {d_js})"))
           }
@@ -2133,7 +2260,7 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
       let r = emit_expr(receiver, ctx);
       match (method, args) {
         ("add" | "mappend", [other]) => Some(format!("(({r}) + ({}))", emit_expr(other, ctx))),
-        ("rem", [other]) => Some(emit_number_rem_expr(receiver, other, &r, &emit_expr(other, ctx))),
+        ("rem", [other]) => Some(emit_number_rem_expr(receiver, other, &r, &emit_expr(other, ctx), ctx)),
         ("fract", []) => Some(format!("$fract({r})")),
         ("round", []) => Some(format!("$round({r})")),
         ("floor", []) => Some(format!("Math.floor({r})")),
@@ -2148,7 +2275,10 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         ("to-string", []) => Some(format!("$formatNumber({r})")),
         ("eq?", [other]) => {
           let other_js = emit_expr(other, ctx);
-          if can_use_strict_js_eq(receiver, other) {
+          if can_use_strict_js_eq(receiver, other)
+            || (matches!(T::expand_schema_alias(&other.ty).as_ref(), T::Number | T::Numeric(_))
+              && (expr_int_abs_bound(receiver, ctx).is_some() || expr_int_abs_bound(other, ctx).is_some()))
+          {
             Some(format!("(({r}) === ({other_js}))"))
           } else {
             Some(format!("$eq({r}, {other_js})"))
@@ -2178,9 +2308,13 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
           let i_js = emit_expr(idx, ctx);
           let d_js = emit_expr(d, ctx);
           if is_simple_pure_expr(receiver) && is_simple_pure_expr(idx) && is_simple_pure_expr(d) {
-            Some(format!(
-              "((Number.isInteger({i_js}) && ({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js}))"
-            ))
+            if expr_int_abs_bound(idx, ctx).is_some() {
+              Some(format!("((({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js}))"))
+            } else {
+              Some(format!(
+                "((Number.isInteger({i_js}) && ({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js}))"
+              ))
+            }
           } else {
             Some(format!("$bufferGetOr({r}, {i_js}, {d_js})"))
           }
@@ -2209,31 +2343,28 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
   }
 }
 
-pub(super) fn emit_number_rem_expr(lhs: &TypedExpr, rhs: &TypedExpr, lhs_js: &str, rhs_js: &str) -> String {
+pub(super) fn emit_number_rem_expr(lhs: &TypedExpr, rhs: &TypedExpr, lhs_js: &str, rhs_js: &str, ctx: &EmitContext<'_>) -> String {
   let const_safe_rhs = matches!(
     &rhs.kind,
     TypedExprKind::Literal(calcit_core::typed_ir::TypedLiteral::Number(n))
       if n.is_finite() && n.fract() == 0.0 && *n != 0.0 && n.abs() <= 9_007_199_254_740_991.0
   );
   if const_safe_rhs {
-    let lhs_proven_safe_int = matches!(
-      &lhs.kind,
-      TypedExprKind::Literal(calcit_core::typed_ir::TypedLiteral::Number(n))
-        if n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0
-    ) || matches!(
-      CalcitTypeAnnotation::expand_schema_alias(&lhs.ty).as_ref(),
-      CalcitTypeAnnotation::Numeric(
-        calcit_core::calcit::CalcitNumericRefinement::Int8
-          | calcit_core::calcit::CalcitNumericRefinement::Int16
-          | calcit_core::calcit::CalcitNumericRefinement::Int32
-          | calcit_core::calcit::CalcitNumericRefinement::Int64
-          | calcit_core::calcit::CalcitNumericRefinement::UInt8
-          | calcit_core::calcit::CalcitNumericRefinement::UInt16
-          | calcit_core::calcit::CalcitNumericRefinement::UInt32
-          | calcit_core::calcit::CalcitNumericRefinement::UInt64
-          | calcit_core::calcit::CalcitNumericRefinement::Char
-      )
-    );
+    let lhs_proven_safe_int = expr_int_abs_bound(lhs, ctx).is_some()
+      || matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&lhs.ty).as_ref(),
+        CalcitTypeAnnotation::Numeric(
+          calcit_core::calcit::CalcitNumericRefinement::Int8
+            | calcit_core::calcit::CalcitNumericRefinement::Int16
+            | calcit_core::calcit::CalcitNumericRefinement::Int32
+            | calcit_core::calcit::CalcitNumericRefinement::Int64
+            | calcit_core::calcit::CalcitNumericRefinement::UInt8
+            | calcit_core::calcit::CalcitNumericRefinement::UInt16
+            | calcit_core::calcit::CalcitNumericRefinement::UInt32
+            | calcit_core::calcit::CalcitNumericRefinement::UInt64
+            | calcit_core::calcit::CalcitNumericRefinement::Char
+        )
+      );
     if lhs_proven_safe_int {
       format!("((({lhs_js}) % ({rhs_js})) + 0)")
     } else {

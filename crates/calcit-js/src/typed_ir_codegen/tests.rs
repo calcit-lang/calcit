@@ -7231,6 +7231,10 @@ fn pre_emit_small_helper_inlining_and_tail_loop_struct_sroa() {
     !loop_body_js.contains("__struct"),
     "expected zero struct object allocations inside `struct_update` loop after SROA:\n{struct_update_js}"
   );
+  assert!(
+    !struct_update_js.contains("$numberRemConst("),
+    "expected proven-int loop accumulators in `struct_update` to emit inline `%` with zero `$numberRemConst`:\n{struct_update_js}"
+  );
 
   // 2. `walk_point_with_exit` must allocate `{ __struct: ... }` ONLY on loop exit (exactly 1 occurrence),
   //    not on either `if` branch of `recur`.
@@ -7285,5 +7289,292 @@ console.log(JSON.stringify({
       stdout,
       r#"{"structUpdate1000":3128822,"startUntouched":true,"walkedX":16,"walkedY":24,"walkedStruct":"demo.sroa/Point","topX":14,"topY":28,"alphaRes":339,"histXs":[0,1,2]}"#
     );
+  }
+}
+
+#[test]
+fn anf_let_floating_eliminates_iifes_and_preserves_ltr_eval_order() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.anf/main!) (:mode :js) (:reload-fn 'demo.anf/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.anf
+    %{} 'FileEntry
+      :defs $ {}
+        'eval-a $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn eval-a (i j)
+            let
+                ij $ + i j
+              / 1.0 (+ (/ (* ij (+ ij 1)) 2.0) i 1.0)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'eval-a-times-u $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn eval-a-times-u (u i)
+            let
+                n $ count u
+              loop ((j 0) (sum 0.0))
+                if (>= j n)
+                  , sum
+                  recur (+ j 1) (+ sum (* (eval-a i j) (.unwrap-or (.get u j) 0.0)))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> Number)
+        '*log $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *log ([] 0)
+          :examples $ []
+          :schema $ quote $ Ref (List Number)
+        'record-step! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn record-step! (v)
+            swap! *log (fn (xs) (.append xs v))
+            , v
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'combine4 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn combine4 (a b c d)
+            + (* a 1000) (* b 100) (* c 10) d
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number Number (-> Number)
+        'ltr-eval-order $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ltr-eval-order ()
+            reset! *log ([] 0)
+            let
+                x 10
+                res $ combine4
+                  record-step! (+ x 1)
+                  let
+                      x $ record-step! 2
+                    + x 20
+                  record-step! (+ x 3)
+                  let
+                      y $ record-step! 4
+                    + x y
+              .append (deref *log) res
+          :examples $ []
+          :schema $ quote $ Fn (-> (List Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            eval-a-times-u ([] 1.0 1.0 1.0) 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.anf
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.anf",
+    &[
+      "*log",
+      "eval-a",
+      "eval-a-times-u",
+      "record-step!",
+      "combine4",
+      "ltr-eval-order",
+      "main!",
+    ],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit ANF JS");
+
+  let eval_u_js = extract_js_function_block(&js, "export function eval_a_times_u(");
+  assert!(
+    !eval_u_js.contains("eval_a("),
+    "expected `eval_a` to be inlined into `eval_a_times_u`:\n{eval_u_js}"
+  );
+  assert!(
+    !eval_u_js.contains("(() =>"),
+    "expected ANF Let-floating to eliminate arrow IIFEs in `eval_a_times_u`:\n{eval_u_js}"
+  );
+  assert!(
+    !eval_u_js.contains("$nth(") && !eval_u_js.contains("$optionUnwrapOr(") && !eval_u_js.contains("Number.isInteger("),
+    "expected zero-allocation proven-int list indexing in `eval_a_times_u`:\n{eval_u_js}"
+  );
+
+  let ltr_js = extract_js_function_block(&js, "export function ltr_eval_order(");
+  assert!(
+    !ltr_js.contains("(() =>"),
+    "expected ANF Let-floating to eliminate arrow IIFEs in `ltr_eval_order`:\n{ltr_js}"
+  );
+
+  let driver = r#"
+const aSum = eval_a_times_u([1, 1, 1, 1], 0);
+const out = ltr_eval_order();
+const res = out[out.length - 1];
+const log = out.slice(0, -1);
+console.log(JSON.stringify({
+  aSum: Number(aSum.toFixed(6)),
+  res,
+  log,
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    // eval_a(0, 0..3) = 1/1 + 1/2 + 1/4 + 1/7 = 1.892857...
+    // combine4(11, 22, 13, 14) = 11000 + 2200 + 130 + 14 = 13344
+    // log = [0, 11, 2, 13, 4] (strict left-to-right; arg 1's `x` does NOT shadow arg 0, arg 2, or arg 3!)
+    assert_eq!(stdout, r#"{"aSum":1.892857,"res":13344,"log":[0,11,2,13,4]}"#);
+  }
+}
+
+#[test]
+fn compound_index_list_buffer_unwrap_or_and_int_bool_proofs() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.opt4/main!) (:mode :js) (:reload-fn 'demo.opt4/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.opt4
+    %{} 'FileEntry
+      :defs $ {}
+        'flip-prefix $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn flip-prefix (perm k)
+            loop ((i 0) (p perm))
+              if (>= (* i 2) k)
+                , p
+                let
+                    a $ .unwrap-or (.get p i) 0
+                    b $ .unwrap-or (.get p (- k i)) 0
+                    p1 $ assoc p i b
+                    p2 $ assoc p1 (- k i) a
+                  recur (+ i 1) p2
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> (List Number))
+        'rotate-left $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rotate-left (perm r)
+            let
+                first-v $ .unwrap-or (.get perm 0) 0
+              loop ((i 0) (p perm))
+                if (>= i r)
+                  assoc p r first-v
+                  recur (+ i 1) (assoc p i (.unwrap-or (.get p (+ i 1)) 0))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> (List Number))
+        'buf-compound-sum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn buf-compound-sum (buf)
+            let
+                n $ .len buf
+              loop ((i 0) (acc 0))
+                if (>= i n)
+                  , acc
+                  recur (+ i 1) (+ acc (.unwrap-or (.get buf (- (- n 1) i)) 0))
+          :examples $ []
+          :schema $ quote $ Fn Buffer (-> Number)
+        'proven-int-rem-and-eq $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn proven-int-rem-and-eq (n target)
+            loop ((i 0) (acc 0) (hits 0))
+              if (>= i n)
+                + acc hits
+                let
+                    next-acc $ &number:rem (+ (* acc 31) i) 1000000007
+                    hit $ if (= i target) 1 0
+                  recur (+ i 1) next-acc (+ hits hit)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'sieve-and-bool-cond $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sieve-and-bool-cond (flags)
+            let
+                n $ count flags
+              loop ((i 0) (pairs 0))
+                if (>= (+ i 1) n)
+                  , pairs
+                  let
+                      both $ and (.unwrap-or (.get flags i) false) (.unwrap-or (.get flags (+ i 1)) false)
+                    recur (+ i 1) (if both (+ pairs 1) pairs)
+          :examples $ []
+          :schema $ quote $ Fn (List Bool) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            proven-int-rem-and-eq 10 3
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.opt4
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.opt4",
+    &[
+      "flip-prefix",
+      "rotate-left",
+      "buf-compound-sum",
+      "proven-int-rem-and-eq",
+      "sieve-and-bool-cond",
+      "main!",
+    ],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit opt4 JS");
+
+  // 1. Compound-index `List.get` + `.unwrap-or` in statement (`flip_prefix`) and expression (`rotate_left`) positions.
+  let flip_js = extract_js_function_block(&js, "export function flip_prefix(");
+  assert!(
+    !flip_js.contains("$nth(") && !flip_js.contains("$optionUnwrapOr("),
+    "expected zero `$nth`/`$optionUnwrapOr` in `flip_prefix`:\n{flip_js}"
+  );
+  let rot_js = extract_js_function_block(&js, "export function rotate_left(");
+  assert!(
+    !rot_js.contains("$nth(") && !rot_js.contains("$optionUnwrapOr(") && !rot_js.contains("Number.isInteger("),
+    "expected zero `$nth`/`$optionUnwrapOr`/`Number.isInteger` in `rotate_left`:\n{rot_js}"
+  );
+
+  // 2. Compound-index `Buffer.get` + `.unwrap-or` with proven-int index `(- (- n 1) i)`.
+  let buf_js = extract_js_function_block(&js, "export function buf_compound_sum(");
+  assert!(
+    !buf_js.contains("$bufferGet(") && !buf_js.contains("$optionUnwrapOr(") && !buf_js.contains("Number.isInteger("),
+    "expected zero `$bufferGet`/`$optionUnwrapOr`/`Number.isInteger` in `buf_compound_sum`:\n{buf_js}"
+  );
+
+  // 3. Proven-int `&number:rem` emits inline `%` and concrete `Number` equality `=` emits `===`.
+  let rem_eq_js = extract_js_function_block(&js, "export function proven_int_rem_and_eq(");
+  assert!(
+    !rem_eq_js.contains("$numberRemConst(") && !rem_eq_js.contains("$eq("),
+    "expected inline `%` and `===` in `proven_int_rem_and_eq`:\n{rem_eq_js}"
+  );
+
+  // 4. Recursive guaranteed-boolean proof for `and` over `List<Bool>` `.get` + `.unwrap-or` and `let`-bound bool.
+  let bool_js = extract_js_function_block(&js, "export function sieve_and_bool_cond(");
+  assert!(
+    !bool_js.contains("$assertBool(")
+      && !bool_js.contains("$nth(")
+      && !bool_js.contains("$optionUnwrapOr(")
+      && !bool_js.contains("Number.isInteger("),
+    "expected zero `$assertBool`/`$nth`/`$optionUnwrapOr`/`Number.isInteger` in `sieve_and_bool_cond`:\n{bool_js}"
+  );
+
+  let driver = r#"
+const flipped = flip_prefix([10, 20, 30, 40, 50], 3);
+const rotated = rotate_left([10, 20, 30, 40, 50], 3);
+const bufSum = buf_compound_sum(new Uint8Array([3, 5, 7, 11]));
+const remEq = proven_int_rem_and_eq(10, 3);
+const remEqNan = proven_int_rem_and_eq(10, NaN);
+const boolPairs = sieve_and_bool_cond([true, true, false, true, true, true]);
+console.log(JSON.stringify({
+  flipped,
+  rotated,
+  bufSum,
+  remEq,
+  remEqNan,
+  boolPairs,
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    // flipped([10,20,30,40,50], 3) => [40,30,20,10,50]
+    // rotated([10,20,30,40,50], 3) => [20,30,40,10,50]
+    // bufSum([3,5,7,11]) => 26
+    // proven_int_rem_and_eq(10, 3): acc = sum_{i=0..9} i * 31^(9-i) mod 1e9+7; hits = 1
+    // proven_int_rem_and_eq(10, NaN): same acc, hits = 0
+    // boolPairs([T,T,F,T,T,T]) => 3
+    let mut expected_acc: i64 = 0;
+    for i in 0..10_i64 {
+      expected_acc = (expected_acc * 31 + i) % 1_000_000_007;
+    }
+    let expected = format!(
+      r#"{{"flipped":[40,30,20,10,50],"rotated":[20,30,40,10,50],"bufSum":26,"remEq":{},"remEqNan":{},"boolPairs":3}}"#,
+      expected_acc + 1,
+      expected_acc
+    );
+    assert_eq!(stdout, expected);
   }
 }

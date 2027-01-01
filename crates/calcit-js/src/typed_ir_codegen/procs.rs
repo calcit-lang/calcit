@@ -5,7 +5,7 @@ use calcit_core::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral, TypedStructF
 
 use super::EmitContext;
 use super::defs::expr_has_await_js;
-use super::expr::{emit_expr, emit_struct_field_update};
+use super::expr::{emit_expr, emit_struct_field_update, expr_int_abs_bound};
 use super::fast_paths::{
   emit_option_or, emit_option_or_else, emit_option_unwrap_or, emit_option_unwrap_or_else, emit_result_unwrap_or,
 };
@@ -860,7 +860,7 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
       if !check_arity(2, ctx) {
         return "undefined".to_owned();
       }
-      super::fast_paths::emit_number_rem_expr(&args[0], &args[1], &emitted[0], &emitted[1])
+      super::fast_paths::emit_number_rem_expr(&args[0], &args[1], &emitted[0], &emitted[1], ctx)
     }
     NativeNumberFract => check_unary(proc, &emitted, ctx, |a| format!("$fract({a})")),
     NativeNumberFormat => check_binary(proc, &emitted, ctx, |a, n| format!("$numberFormat({a}, {n})")),
@@ -932,13 +932,26 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     }),
 
     // Comparison & logic
-    NativeEquals => check_binary(proc, &emitted, ctx, |a, b| {
-      if can_use_strict_js_eq(&args[0], &args[1]) {
-        format!("(({a}) === ({b}))")
-      } else {
-        format!("$eq({a}, {b})")
-      }
-    }),
+    NativeEquals => {
+      let use_strict_eq = args.len() == 2 && {
+        let both_concrete_number = matches!(
+          CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref(),
+          CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
+        ) && matches!(
+          CalcitTypeAnnotation::expand_schema_alias(&args[1].ty).as_ref(),
+          CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
+        );
+        can_use_strict_js_eq(&args[0], &args[1])
+          || (both_concrete_number && (expr_int_abs_bound(&args[0], ctx).is_some() || expr_int_abs_bound(&args[1], ctx).is_some()))
+      };
+      check_binary(proc, &emitted, ctx, |a, b| {
+        if use_strict_eq {
+          format!("(({a}) === ({b}))")
+        } else {
+          format!("$eq({a}, {b})")
+        }
+      })
+    }
     Identical => check_binary(proc, &emitted, ctx, |a, b| format!("(({a}) === ({b}))")),
     NativeLessThan => check_binary(proc, &emitted, ctx, |a, b| format!("({a} < {b})")),
     NativeGreaterThan => check_binary(proc, &emitted, ctx, |a, b| format!("({a} > {b})")),
