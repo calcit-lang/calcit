@@ -14,18 +14,41 @@ impl<'a> FnCodegen<'a> {
     };
     let func_ptr = std::ptr::from_ref(func.as_ref()) as usize;
     let &lambda_idx = self.registry.lambda_by_ptr.get(&func_ptr)?;
-    let reg_func = &self.registry.lambdas[lambda_idx].func;
-    if !captures.is_empty()
-      || reg_func.rest_param.is_some()
+    let entry = &self.registry.lambdas[lambda_idx];
+    let reg_func = &entry.func;
+    let c_layout = &self.registry.closures[entry.closure_layout_idx];
+    if reg_func.rest_param.is_some()
       || reg_func.params.len() != expected_params.len()
       || reg_func.body.is_empty()
       || reg_func.body.iter().any(super::super::expr_contains_recur)
       || wasm_val_type(reg_func.return_ty.as_ref()) != expected_ret
+      || c_layout.has_heap_captures()
+      || captures.len() != entry.captures.len()
+      || captures.len() != c_layout.captures.len()
     {
       return None;
     }
     for (p, &exp_vt) in reg_func.params.iter().zip(expected_params.iter()) {
       if wasm_val_type(p.ty.as_ref()) != exp_vt {
+        return None;
+      }
+    }
+    for (cap, ((_, cap_vt, cap_eff), &(_, cap_own))) in captures.iter().zip(entry.captures.iter().zip(c_layout.captures.iter())) {
+      if !cap_own.is_scalar() || !cap.ownership.is_scalar() || !effective_ownership(cap.ownership, cap_eff.as_ref()).is_scalar() {
+        return None;
+      }
+      let cap_local = cap.local();
+      if reg_func.params.iter().any(|p| p.local() == cap_local) {
+        return None;
+      }
+      let available = if self.lookup_native_local(&cap_local).is_some() {
+        *cap_vt == ValType::F64
+      } else if let Ok(wasm_idx) = self.lookup_local(&cap_local) {
+        self.local_wasm_type(wasm_idx) == *cap_vt
+      } else {
+        false
+      };
+      if !available {
         return None;
       }
     }
@@ -1973,4 +1996,195 @@ struct PairSlotLayout {
   v_val_ty: ValType,
   k_is_heap: bool,
   v_is_heap: bool,
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use calcit_core::call_stack::CallStackList;
+  use calcit_core::program;
+  use calcit_core::runner::preprocess;
+  use calcit_core::typed_ir::lower_compiled_program;
+  use wasmtime::{Engine, Instance, Module as WasmModule, Store};
+
+  struct HofRunMetrics {
+    result: f64,
+    live_allocs: i32,
+    total_allocs: i32,
+    wasm_bytes: Vec<u8>,
+  }
+
+  fn compile_and_run_hof_f64(body_code: &str) -> HofRunMetrics {
+    let _guard = program::lock_program_test_state();
+    let snap_text = format!(
+      r#"{{}} (:package |app)
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}} $ 'app.main
+    %{{}} 'FileEntry
+      :defs $ {{}}
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+{body_code}
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#
+    );
+    let edn = cirru_edn::parse(&snap_text).expect("parse snapshot");
+    let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+    let core = calcit_core::load_core_snapshot().expect("load core snapshot");
+    for (core_ns, file) in core.files {
+      snap.files.entry(core_ns).or_insert(file);
+    }
+    let project_ns: HashSet<String> = HashSet::from(["app.main".to_owned()]);
+    preprocess::set_project_namespaces(&project_ns);
+    {
+      let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+      *data = program::extract_program_data(&snap).expect("extract program data");
+    }
+    let core_warnings = RefCell::new(vec![]);
+    preprocess::ensure_ns_def_compiled(
+      calcit_core::calcit::CORE_NS,
+      calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+      &core_warnings,
+      &CallStackList::default(),
+    )
+    .expect("bootstrap core impls");
+    let warnings = RefCell::new(vec![]);
+    preprocess::ensure_ns_def_compiled("app.main", "main!", &warnings, &CallStackList::default()).expect("preprocess app.main/main!");
+    let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+    let typed = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to Typed Core IR");
+    let wasm_bytes = emit_perceus_wasm_module(
+      &typed,
+      &PerceusWasmOptions {
+        entry: Some(("app.main".to_owned(), "main!".to_owned())),
+        ..Default::default()
+      },
+    )
+    .expect("emit perceus wasm");
+
+    let engine = Engine::default();
+    let module = WasmModule::new(&engine, &wasm_bytes).expect("compile wasm");
+    let mut store = Store::new(&engine, ());
+    let instance = Instance::new(&mut store, &module, &[]).expect("instantiate wasm");
+    let result = instance
+      .get_typed_func::<(), f64>(&mut store, "main")
+      .expect("get main")
+      .call(&mut store, ())
+      .expect("call main");
+    let live_allocs = instance
+      .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+      .expect("get __perceus_live_allocs")
+      .call(&mut store, ())
+      .expect("call __perceus_live_allocs");
+    let total_allocs = instance
+      .get_typed_func::<(), i32>(&mut store, "__perceus_total_allocs")
+      .expect("get __perceus_total_allocs")
+      .call(&mut store, ())
+      .expect("call __perceus_total_allocs");
+    HofRunMetrics {
+      result,
+      live_allocs,
+      total_allocs,
+      wasm_bytes,
+    }
+  }
+
+  fn count_call_indirect_in_fn(wasm_bytes: &[u8], fn_name: &str) -> usize {
+    let mut import_count = 0u32;
+    let mut func_names: HashMap<u32, String> = HashMap::new();
+    let mut indirect_counts: HashMap<u32, usize> = HashMap::new();
+    let mut defined_idx = 0u32;
+    for payload in wasmparser::Parser::new(0).parse_all(wasm_bytes) {
+      match payload.expect("parse wasm") {
+        wasmparser::Payload::ImportSection(reader) => {
+          for imp in reader.into_imports() {
+            if matches!(imp.expect("import").ty, wasmparser::TypeRef::Func(_)) {
+              import_count += 1;
+            }
+          }
+        }
+        wasmparser::Payload::CodeSectionEntry(body) => {
+          let func_idx = import_count + defined_idx;
+          defined_idx += 1;
+          let mut count = 0usize;
+          for op in body.get_operators_reader().expect("ops") {
+            if matches!(op.expect("op"), wasmparser::Operator::CallIndirect { .. }) {
+              count += 1;
+            }
+          }
+          indirect_counts.insert(func_idx, count);
+        }
+        wasmparser::Payload::CustomSection(sec) if sec.name() == "name" => {
+          let reader = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(sec.data(), 0));
+          for name in reader {
+            if let wasmparser::Name::Function(map) = name.expect("name entry") {
+              for naming in map {
+                let naming = naming.expect("func naming");
+                func_names.insert(naming.index, naming.name.to_owned());
+              }
+            }
+          }
+        }
+        _ => {}
+      }
+    }
+    let target_idx = func_names
+      .iter()
+      .find(|(_, name)| name.as_str() == fn_name)
+      .map(|(&idx, _)| idx)
+      .unwrap_or_else(|| panic!("function `{fn_name}` not found in name section"));
+    *indirect_counts.get(&target_idx).expect("target function body")
+  }
+
+  #[test]
+  fn inlines_scalar_capturing_lambdas_in_map_filter_foldl_without_closure_alloc() {
+    let metrics = compile_and_run_hof_f64(
+      r#"            let
+                threshold 2
+                scale 3
+                add-bonus? true
+                mode :boost
+                xs $ [] 1 2 3 4 5
+              foldl
+                map
+                  filter xs $ fn (x) (> x threshold)
+                  fn (y)
+                    let
+                        base (* y scale)
+                      if (and add-bonus? (= mode :boost)) (+ base 1) base
+                , 0
+                fn (acc v) (+ acc v)"#,
+    );
+    // Kept: [3 4 5] -> mapped: [10 13 16] -> sum = 39.
+    assert_eq!(metrics.result, 39.0);
+    assert_eq!(metrics.live_allocs, 0);
+    assert_eq!(
+      metrics.total_allocs, 1,
+      "only the input list should be allocated (zero closures, zero intermediate lists)"
+    );
+    assert_eq!(
+      count_call_indirect_in_fn(&metrics.wasm_bytes, "app.main/main!"),
+      0,
+      "scalar-capturing HOF lambdas must inline with zero call_indirect"
+    );
+  }
+
+  #[test]
+  fn heap_capturing_hof_lambda_falls_back_cleanly_with_zero_leaks() {
+    let metrics = compile_and_run_hof_f64(
+      r#"            let
+                prefix $ str |pre- |-
+                xs $ [] |a |bb |ccc
+              foldl xs 0 $ fn (acc s) (+ acc (count (str prefix s)))"#,
+    );
+    // prefix len = 5 -> (5+1) + (5+2) + (5+3) = 21.
+    assert_eq!(metrics.result, 21.0);
+    assert_eq!(metrics.live_allocs, 0);
+  }
 }

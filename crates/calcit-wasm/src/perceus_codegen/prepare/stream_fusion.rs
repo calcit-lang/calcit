@@ -172,8 +172,9 @@ fn fuse_pipelines_in_expr(expr: &mut TypedExpr, synth_idx: &mut u16) {
   }
 
   // Repeatedly fuse at the current node so multi-stage pipelines like
-  // `foldl(map(filter(xs, p), f), init, g)` collapse in one bottom-up pass.
-  while try_fuse_once(expr, synth_idx) {}
+  // `foldl(map(filter(xs, p), f), init, g)` and single-use `let`-bound chains
+  // collapse in one bottom-up pass.
+  while try_fuse_once(expr, synth_idx) || try_fuse_let_bound_hof(expr, synth_idx) {}
 }
 
 fn ty_blocks_fusion(ty: &CalcitTypeAnnotation) -> bool {
@@ -854,6 +855,392 @@ fn try_fuse_once(expr: &mut TypedExpr, synth_idx: &mut u16) -> bool {
   true
 }
 
+fn fusion_rule_for(outer: ListHofKind, inner: ListHofKind) -> Option<(FusionRule, u16)> {
+  match (outer, inner) {
+    (ListHofKind::Map, ListHofKind::Map) => Some((FusionRule::MapMap, 2)),
+    (ListHofKind::Filter, ListHofKind::Filter) => Some((FusionRule::FilterFilter, 1)),
+    (ListHofKind::Foldl, ListHofKind::Map) => Some((FusionRule::FoldlMap, 3)),
+    (ListHofKind::Foldl, ListHofKind::Filter) => Some((FusionRule::FoldlFilter, 2)),
+    _ => None,
+  }
+}
+
+fn collect_free_vars(expr: &TypedExpr, bound: &mut HashSet<LocalKey>, out: &mut HashSet<LocalKey>) {
+  match &expr.kind {
+    TypedExprKind::Local { sym, idx } => {
+      let key = (*idx, sym.clone());
+      if !bound.contains(&key) {
+        out.insert(key);
+      }
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      collect_free_vars(init, bound, out);
+      let key = (binding.idx, binding.sym.clone());
+      let inserted = bound.insert(key.clone());
+      for e in body {
+        collect_free_vars(e, bound, out);
+      }
+      if inserted {
+        bound.remove(&key);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_free_vars(cond, bound, out);
+      collect_free_vars(then_branch, bound, out);
+      collect_free_vars(else_branch, bound, out);
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
+      for x in xs {
+        collect_free_vars(x, bound, out);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      collect_free_vars(callee, bound, out);
+      for a in args {
+        collect_free_vars(a, bound, out);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      collect_free_vars(receiver, bound, out);
+      for a in args {
+        collect_free_vars(a, bound, out);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      collect_free_vars(trait_ref, bound, out);
+      collect_free_vars(receiver, bound, out);
+      for a in args {
+        collect_free_vars(a, bound, out);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        collect_free_vars(v, bound, out);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
+      collect_free_vars(target, bound, out);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      collect_free_vars(target, bound, out);
+      for u in updates {
+        collect_free_vars(&u.value, bound, out);
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        collect_free_vars(k, bound, out);
+        collect_free_vars(v, bound, out);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      collect_free_vars(scrutinee, bound, out);
+      for arm in arms {
+        let mut added = Vec::new();
+        if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+          for b in bindings {
+            let key = (b.idx, b.sym.clone());
+            if bound.insert(key.clone()) {
+              added.push(key);
+            }
+          }
+        }
+        collect_free_vars(&arm.body, bound, out);
+        for key in added {
+          bound.remove(&key);
+        }
+      }
+    }
+    TypedExprKind::Lambda(func) => {
+      let mut added = Vec::new();
+      for p in func.params.iter().chain(func.rest_param.iter()) {
+        let key = (p.idx, p.sym.clone());
+        if bound.insert(key.clone()) {
+          added.push(key);
+        }
+      }
+      for e in &func.body {
+        collect_free_vars(e, bound, out);
+      }
+      for key in added {
+        bound.remove(&key);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      collect_free_vars(target, bound, out);
+      collect_free_vars(value, bound, out);
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child(|c| collect_free_vars(c, bound, out));
+    }
+    TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+  }
+}
+
+fn count_local_uses(expr: &TypedExpr, target: &LocalKey) -> usize {
+  match &expr.kind {
+    TypedExprKind::Local { sym, idx } => usize::from(*idx == target.0 && *sym == target.1),
+    TypedExprKind::Let { binding, init, body } => {
+      let mut n = count_local_uses(init, target);
+      if (binding.idx, binding.sym.clone()) != *target {
+        for e in body {
+          n += count_local_uses(e, target);
+        }
+      }
+      n
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => count_local_uses(cond, target) + count_local_uses(then_branch, target) + count_local_uses(else_branch, target),
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => xs.iter().map(|x| count_local_uses(x, target)).sum(),
+    TypedExprKind::CallDynamic { callee, args } => {
+      count_local_uses(callee, target) + args.iter().map(|a| count_local_uses(a, target)).sum::<usize>()
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      count_local_uses(receiver, target) + args.iter().map(|a| count_local_uses(a, target)).sum::<usize>()
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      count_local_uses(trait_ref, target)
+        + count_local_uses(receiver, target)
+        + args.iter().map(|a| count_local_uses(a, target)).sum::<usize>()
+    }
+    TypedExprKind::StructConstruct { fields, .. } => fields.iter().map(|(_, v)| count_local_uses(v, target)).sum(),
+    TypedExprKind::StructFieldGet { target: recv, .. }
+    | TypedExprKind::TupleNth { tuple: recv, .. }
+    | TypedExprKind::DynBox { value: recv, .. }
+    | TypedExprKind::AnyBox { value: recv, .. }
+    | TypedExprKind::AnyDowncast { boxed: recv, .. } => count_local_uses(recv, target),
+    TypedExprKind::StructFieldUpdate { target: recv, updates } => {
+      count_local_uses(recv, target) + updates.iter().map(|u| count_local_uses(&u.value, target)).sum::<usize>()
+    }
+    TypedExprKind::MapLiteral { entries, .. } => entries
+      .iter()
+      .map(|(k, v)| count_local_uses(k, target) + count_local_uses(v, target))
+      .sum(),
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      count_local_uses(scrutinee, target)
+        + arms
+          .iter()
+          .map(|arm| {
+            let shadowed = match &arm.pattern {
+              TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| (b.idx, b.sym.clone()) == *target),
+              TypedMatchPattern::Wildcard => false,
+            };
+            if shadowed { 0 } else { count_local_uses(&arm.body, target) }
+          })
+          .sum::<usize>()
+    }
+    TypedExprKind::Lambda(func) => {
+      let shadowed = func
+        .params
+        .iter()
+        .chain(func.rest_param.iter())
+        .any(|p| (p.idx, p.sym.clone()) == *target);
+      if shadowed {
+        0
+      } else {
+        func.body.iter().map(|e| count_local_uses(e, target)).sum()
+      }
+    }
+    TypedExprKind::ResetRef { target: ref_target, value } => count_local_uses(ref_target, target) + count_local_uses(value, target),
+    TypedExprKind::JsHostBoundary(op) => {
+      let mut n = 0usize;
+      op.for_each_child(|c| n += count_local_uses(c, target));
+      n
+    }
+    TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => 0,
+  }
+}
+
+/// Checks whether `expr` is a direct consumer HOF whose input list is `Local(target)`,
+/// where `(outer_kind, inner_kind)` is a valid fusion rule and `target` appears nowhere else in `expr`.
+fn is_direct_hof_consumer(expr: &TypedExpr, target: &LocalKey, inner_kind: ListHofKind, synth_idx: u16) -> bool {
+  let Some((outer_kind, outer_input)) = classify_list_hof(expr) else {
+    return false;
+  };
+  let Some((_, needed)) = fusion_rule_for(outer_kind, inner_kind) else {
+    return false;
+  };
+  if synth_idx.saturating_add(needed) > STREAM_FUSION_SYNTH_IDX_LIMIT {
+    return false;
+  }
+  matches!(&outer_input.kind, TypedExprKind::Local { sym, idx } if *idx == target.0 && *sym == target.1)
+    && count_local_uses(expr, target) == 1
+}
+
+/// Checks whether `target` can be forwarded along a straight-line `Let` / `Do` spine inside `expr`
+/// to a unique, unconditionally-executed fusable HOF consumer without reordering side effects or
+/// capturing any free variable of `init` under a shadowing binding.
+fn can_forward_in_expr(
+  expr: &TypedExpr,
+  target: &LocalKey,
+  inner_kind: ListHofKind,
+  init_free_vars: &HashSet<LocalKey>,
+  synth_idx: u16,
+) -> bool {
+  if is_direct_hof_consumer(expr, target, inner_kind, synth_idx) {
+    return true;
+  }
+  match &expr.kind {
+    TypedExprKind::Let { binding, init, body } => {
+      let init_uses = count_local_uses(init, target);
+      let b_key = (binding.idx, binding.sym.clone());
+      let body_uses: usize = if b_key == *target {
+        0
+      } else {
+        body.iter().map(|e| count_local_uses(e, target)).sum()
+      };
+      if init_uses == 1 && body_uses == 0 {
+        can_forward_in_expr(init, target, inner_kind, init_free_vars, synth_idx)
+      } else if init_uses == 0 && body_uses == 1 && is_pure_expr(init) && !init_free_vars.contains(&b_key) {
+        can_forward_in_stmts(body, target, inner_kind, init_free_vars, synth_idx)
+      } else {
+        false
+      }
+    }
+    TypedExprKind::Do(stmts) => can_forward_in_stmts(stmts, target, inner_kind, init_free_vars, synth_idx),
+    _ => false,
+  }
+}
+
+fn can_forward_in_stmts(
+  stmts: &[TypedExpr],
+  target: &LocalKey,
+  inner_kind: ListHofKind,
+  init_free_vars: &HashSet<LocalKey>,
+  synth_idx: u16,
+) -> bool {
+  let mut consumer_idx: Option<usize> = None;
+  for (i, stmt) in stmts.iter().enumerate() {
+    let uses = count_local_uses(stmt, target);
+    if uses == 0 {
+      if consumer_idx.is_none() && !is_pure_expr(stmt) {
+        return false;
+      }
+    } else if uses == 1 && consumer_idx.is_none() {
+      consumer_idx = Some(i);
+    } else {
+      return false;
+    }
+  }
+  let Some(idx) = consumer_idx else {
+    return false;
+  };
+  can_forward_in_expr(&stmts[idx], target, inner_kind, init_free_vars, synth_idx)
+}
+
+fn replace_hof_input(consumer: &mut TypedExpr, replacement: TypedExpr) {
+  match &mut consumer.kind {
+    TypedExprKind::CallMethod { receiver, .. } => {
+      **receiver = replacement;
+    }
+    TypedExprKind::CallProc { args, .. } | TypedExprKind::CallDirect { args, .. } => {
+      args[0] = replacement;
+    }
+    _ => unreachable!("validated HOF consumer"),
+  }
+}
+
+fn forward_and_fuse_in_expr(
+  expr: &mut TypedExpr,
+  target: &LocalKey,
+  inner_kind: ListHofKind,
+  producer: TypedExpr,
+  synth_idx: &mut u16,
+) {
+  if is_direct_hof_consumer(expr, target, inner_kind, *synth_idx) {
+    replace_hof_input(expr, producer);
+    while try_fuse_once(expr, synth_idx) {}
+    return;
+  }
+  match &mut expr.kind {
+    TypedExprKind::Let { init, body, .. } => {
+      if count_local_uses(init, target) == 1 {
+        forward_and_fuse_in_expr(init, target, inner_kind, producer, synth_idx);
+      } else {
+        forward_and_fuse_in_stmts(body, target, inner_kind, producer, synth_idx);
+      }
+    }
+    TypedExprKind::Do(stmts) => {
+      forward_and_fuse_in_stmts(stmts, target, inner_kind, producer, synth_idx);
+    }
+    _ => unreachable!("validated forwarding path"),
+  }
+}
+
+fn forward_and_fuse_in_stmts(
+  stmts: &mut [TypedExpr],
+  target: &LocalKey,
+  inner_kind: ListHofKind,
+  producer: TypedExpr,
+  synth_idx: &mut u16,
+) {
+  for stmt in stmts {
+    if count_local_uses(stmt, target) == 1 {
+      forward_and_fuse_in_expr(stmt, target, inner_kind, producer, synth_idx);
+      return;
+    }
+  }
+  unreachable!("validated forwarding path in stmts");
+}
+
+/// Fuses a single-use `let`-bound `map`/`filter` producer into its downstream `map`/`filter`/`foldl`
+/// consumer when the binding is used exactly once on a straight-line spine without crossing into
+/// branches, lambdas, or impure intervening expressions.
+fn try_fuse_let_bound_hof(expr: &mut TypedExpr, synth_idx: &mut u16) -> bool {
+  let TypedExprKind::Let { binding, init, body } = &expr.kind else {
+    return false;
+  };
+  let Some((inner_kind @ (ListHofKind::Map | ListHofKind::Filter), _)) = classify_list_hof(init) else {
+    return false;
+  };
+  let target = (binding.idx, binding.sym.clone());
+  let mut bound = HashSet::new();
+  let mut init_free_vars = HashSet::new();
+  collect_free_vars(init, &mut bound, &mut init_free_vars);
+  if !can_forward_in_stmts(body, &target, inner_kind, &init_free_vars, *synth_idx) {
+    return false;
+  }
+
+  let old_ty = expr.ty.clone();
+  let old_loc = expr.location.clone();
+  let old_kind = std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit));
+  let TypedExprKind::Let { init, mut body, .. } = old_kind else {
+    unreachable!("matched Let");
+  };
+  forward_and_fuse_in_stmts(&mut body, &target, inner_kind, *init, synth_idx);
+  *expr = stmts_to_expr(body, old_ty, old_loc);
+  true
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -1275,5 +1662,71 @@ mod tests {
     assert_eq!(metrics.result, 39.0);
     assert_eq!(metrics.live_allocs, 0, "zero leaks with heap strings and captured locals");
     assert_eq!(count_hof_calls_in_def(&prepared, "app.main", "main!"), (0, 0, 1));
+  }
+
+  #[test]
+  fn fuses_single_use_let_bound_three_stage_filter_map_foldl() {
+    let snap = build_single_main_snapshot(
+      r#"            let
+                xs $ [] 1 2 3 4 5 6 7 8
+                evens $ filter xs $ fn (x) (= (&number:rem x 2) 0)
+                scaled $ map evens $ fn (y) (+ (* y 3) 1)
+              foldl scaled 0 $ fn (acc v) (+ acc v)"#,
+    );
+    let (prepared, metrics) = compile_and_run_f64(&snap, "app.main", &["main!"]);
+    assert_eq!(metrics.result, 64.0);
+    assert_eq!(metrics.live_allocs, 0);
+    assert_eq!(count_hof_calls_in_def(&prepared, "app.main", "main!"), (0, 0, 1));
+    assert_eq!(metrics.total_allocs, 1, "only input list should be allocated");
+  }
+
+  #[test]
+  fn fuses_single_use_let_bound_map_map_and_interleaved_pure_let() {
+    let snap = build_single_main_snapshot(
+      r#"            let
+                xs $ [] 1 2 3 4
+                step1 $ map xs $ fn (x) (+ x 1)
+                bonus 10
+                step2 $ map step1 $ fn (y) (* y bonus)
+              + (&list:nth step2 0) (&list:nth step2 1) (&list:nth step2 2) (&list:nth step2 3)"#,
+    );
+    let (prepared, metrics) = compile_and_run_f64(&snap, "app.main", &["main!"]);
+    assert_eq!(metrics.result, 140.0);
+    assert_eq!(metrics.live_allocs, 0);
+    assert_eq!(count_hof_calls_in_def(&prepared, "app.main", "main!"), (1, 0, 0));
+  }
+
+  #[test]
+  fn skips_let_bound_fusion_on_multi_use_and_inner_lambda_capture() {
+    let multi_use = build_single_main_snapshot(
+      r#"            let
+                xs $ [] 1 2 3 4
+                ys $ map xs $ fn (x) (* x 2)
+              + (count ys) (foldl ys 0 $ fn (acc v) (+ acc v))"#,
+    );
+    let (prepared_multi, metrics_multi) = compile_and_run_f64(&multi_use, "app.main", &["main!"]);
+    assert_eq!(metrics_multi.result, 24.0);
+    assert_eq!(metrics_multi.live_allocs, 0);
+    assert_eq!(
+      count_hof_calls_in_def(&prepared_multi, "app.main", "main!"),
+      (1, 0, 1),
+      "multi-use let-bound map must not be fused"
+    );
+
+    let inner_lambda = build_single_main_snapshot(
+      r#"            let
+                xs $ [] 1 2 3
+                ys $ map xs $ fn (x) (* x 10)
+                outer $ [] 1 2
+              foldl outer 0 $ fn (acc _) (+ acc (foldl ys 0 $ fn (a b) (+ a b)))"#,
+    );
+    let (prepared_inner, metrics_inner) = compile_and_run_f64(&inner_lambda, "app.main", &["main!"]);
+    assert_eq!(metrics_inner.result, 120.0);
+    assert_eq!(metrics_inner.live_allocs, 0);
+    assert_eq!(
+      count_hof_calls_in_def(&prepared_inner, "app.main", "main!"),
+      (1, 0, 2),
+      "let-bound map captured by inner lambda must not be forwarded into inner loop"
+    );
   }
 }
