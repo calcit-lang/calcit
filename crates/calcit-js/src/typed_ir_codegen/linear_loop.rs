@@ -14,7 +14,8 @@ use calcit_core::typed_ir::{TypedExpr, TypedExprKind, TypedFn, TypedMatchArm, Ty
 
 use super::EmitContext;
 use super::defs::{expr_has_recur, exprs_mutate_local};
-use super::expr::{StmtTarget, emit_expr, emit_inline_loop_stmt, extract_inline_loop_call};
+use super::expr::{StmtTarget, emit_expr, emit_inline_loop_stmt, emit_leaf_to_target, expr_int_abs_bound, extract_inline_loop_call};
+use super::mangle::mangle_local;
 use super::nominal::{is_primitive_js_key_type, is_primitive_map_key};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,6 +364,17 @@ fn extract_list_update_step<'a>(expr: &'a TypedExpr, param: &TypedParam) -> Opti
       proc: CalcitProc::NativeListAssoc,
       args,
     } if args.len() == 3 => Some((&args[0], ListStepOp::Assoc(&args[1..]))),
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == CORE_NS
+      && callee_def.as_ref() == "assoc"
+      && args.len() == 3
+      && classify_coll_type(&args[0].ty) == Some(LinearCollKind::List) =>
+    {
+      Some((&args[0], ListStepOp::Assoc(&args[1..])))
+    }
     _ => None,
   }
 }
@@ -451,6 +463,16 @@ pub(super) fn match_linear_update<'a>(expr: &'a TypedExpr, param: &TypedParam, k
       },
       LinearCollKind::List,
     ) if args.len() == 3 && is_local_param(&args[0], param) => Some(LinearUpdateOp::ListAssoc(&args[1..])),
+    (
+      TypedExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      },
+      LinearCollKind::List,
+    ) if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "assoc" && args.len() == 3 && is_local_param(&args[0], param) => {
+      Some(LinearUpdateOp::ListAssoc(&args[1..]))
+    }
     (
       TypedExprKind::CallProc {
         proc: CalcitProc::NativeMapAssoc,
@@ -764,7 +786,11 @@ pub(super) fn emit_own_flag_decls_with_handoff(
 
 enum PlannedListStep {
   Append(String),
-  Assoc(String, String),
+  Assoc {
+    idx_tmp: String,
+    val_tmp: String,
+    idx_proven_int: bool,
+  },
 }
 
 enum PlannedSlot {
@@ -919,11 +945,16 @@ fn plan_linear_slot_phase1(
           planned_steps.push(PlannedListStep::Append(v_tmp));
         }
         ListStepOp::Assoc(iv) => {
+          let idx_proven_int = expr_int_abs_bound(&iv[0], ctx).is_some();
           let idx_js = emit_expr(&iv[0], ctx);
           let val_js = emit_expr(&iv[1], ctx);
           let idx_tmp = emit_phase1_tmp("li", &idx_js, &mut hoisted_decls, &pad, ctx, out);
           let val_tmp = emit_phase1_tmp("lv", &val_js, &mut hoisted_decls, &pad, ctx, out);
-          planned_steps.push(PlannedListStep::Assoc(idx_tmp, val_tmp));
+          planned_steps.push(PlannedListStep::Assoc {
+            idx_tmp,
+            val_tmp,
+            idx_proven_int,
+          });
         }
       }
     }
@@ -945,6 +976,7 @@ fn plan_linear_slot_phase1(
         }
       }
       LinearUpdateOp::ListAssoc(iv) => {
+        let idx_proven_int = expr_int_abs_bound(&iv[0], ctx).is_some();
         let idx_js = emit_expr(&iv[0], ctx);
         let val_js = emit_expr(&iv[1], ctx);
         let idx_tmp = emit_phase1_tmp("li", &idx_js, &mut hoisted_decls, &pad, ctx, out);
@@ -952,7 +984,11 @@ fn plan_linear_slot_phase1(
         PlannedSlot::ListChain {
           lhs: lhs_name.to_owned(),
           own: slot.own_flag_ident.clone(),
-          steps: vec![PlannedListStep::Assoc(idx_tmp, val_tmp)],
+          steps: vec![PlannedListStep::Assoc {
+            idx_tmp,
+            val_tmp,
+            idx_proven_int,
+          }],
         }
       }
       LinearUpdateOp::PrimMapAssoc(kvs) => {
@@ -1199,13 +1235,12 @@ fn emit_planned_slot_phase2(plan: PlannedSlot, indent: usize, out: &mut String) 
             }
             let _ = writeln!(out, "{pad}{lhs}.push({val_tmp});");
           }
-          PlannedListStep::Assoc(idx_tmp, val_tmp) => {
-            let own_arg = if guaranteed_owned { "true" } else { own.as_str() };
-            let _ = writeln!(out, "{pad}{lhs} = $listAssocCow({lhs}, {own_arg}, {idx_tmp}, {val_tmp});");
-            if !guaranteed_owned {
-              let _ = writeln!(out, "{pad}{own} = true;");
-              guaranteed_owned = true;
-            }
+          PlannedListStep::Assoc {
+            idx_tmp,
+            val_tmp,
+            idx_proven_int,
+          } => {
+            emit_cow_list_assoc_step(&lhs, &own, &idx_tmp, &val_tmp, idx_proven_int, &mut guaranteed_owned, &pad, out);
           }
         }
       }
@@ -1334,4 +1369,160 @@ pub(super) fn emit_linear_recur(
     emit_planned_slot_phase2(plan, indent, out);
   }
   let _ = writeln!(out, "{pad}continue;");
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_cow_list_assoc_step(
+  lhs: &str,
+  own: &str,
+  idx_tmp: &str,
+  val_tmp: &str,
+  idx_proven_int: bool,
+  guaranteed_owned: &mut bool,
+  pad: &str,
+  out: &mut String,
+) {
+  if idx_proven_int {
+    if *guaranteed_owned {
+      let _ = writeln!(
+        out,
+        "{pad}if ({idx_tmp} < 0 || {idx_tmp} >= {lhs}.length) $listAssocCow({lhs}, true, {idx_tmp}, {val_tmp}); else {lhs}[{idx_tmp}] = {val_tmp};"
+      );
+    } else {
+      let _ = writeln!(
+        out,
+        "{pad}if ({idx_tmp} < 0 || {idx_tmp} >= {lhs}.length) $listAssocCow({lhs}, {own}, {idx_tmp}, {val_tmp}); else {{ if (!{own}) {{ {lhs} = {lhs}.slice(); {own} = true; }} {lhs}[{idx_tmp}] = {val_tmp}; }}"
+      );
+      *guaranteed_owned = true;
+    }
+  } else {
+    let own_arg = if *guaranteed_owned { "true" } else { own };
+    let _ = writeln!(out, "{pad}{lhs} = $listAssocCow({lhs}, {own_arg}, {idx_tmp}, {val_tmp});");
+    if !*guaranteed_owned {
+      let _ = writeln!(out, "{pad}{own} = true;");
+      *guaranteed_owned = true;
+    }
+  }
+}
+
+fn extract_list_assoc_step<'a>(expr: &'a TypedExpr, param: &TypedParam) -> Option<(&'a TypedExpr, &'a TypedExpr, &'a TypedExpr)> {
+  if let Some((receiver, method, args)) = extract_method_or_trait_call(expr, param)
+    && method == "assoc"
+    && args.len() == 2
+  {
+    return Some((receiver, &args[0], &args[1]));
+  }
+  match &expr.kind {
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeListAssoc,
+      args,
+    } if args.len() == 3 => Some((&args[0], &args[1], &args[2])),
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == CORE_NS
+      && callee_def.as_ref() == "assoc"
+      && args.len() == 3
+      && classify_coll_type(&args[0].ty) == Some(LinearCollKind::List) =>
+    {
+      Some((&args[0], &args[1], &args[2]))
+    }
+    _ => None,
+  }
+}
+
+fn match_chained_list_assoc<'a>(expr: &'a TypedExpr, param: &TypedParam) -> Option<Vec<(&'a TypedExpr, &'a TypedExpr)>> {
+  let mut rev_steps = Vec::new();
+  let mut cur = expr;
+  while let Some((receiver, idx, val)) = extract_list_assoc_step(cur, param) {
+    rev_steps.push((idx, val));
+    cur = receiver;
+    if is_local_param(cur, param) {
+      rev_steps.reverse();
+      return Some(rev_steps);
+    }
+  }
+  None
+}
+
+/// In a linear COW loop tracking list parameter `p` with `$own_N`, emit a tail-exit
+/// `(.assoc p idx val)` (or chained `(.assoc (.assoc p ...) ...)`) using `$own_N`
+/// so iteration-0 exits still clone (`$own_N === false`) while owned exits mutate in place.
+pub(super) fn try_emit_linear_tail_exit_list_assoc(
+  expr: &TypedExpr,
+  target: StmtTarget<'_>,
+  indent: usize,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) -> bool {
+  let Some(rp) = ctx.recur_params.as_ref() else {
+    return false;
+  };
+  if !rp.has_linear_slots() {
+    return false;
+  }
+
+  let mut matched = None;
+  for (slot_idx, slot_opt) in rp.linear_slots.iter().enumerate() {
+    let Some(slot) = slot_opt else {
+      continue;
+    };
+    if slot.kind != LinearCollKind::List {
+      continue;
+    }
+    let Some((lhs_name, _)) = rp.fixed_params.get(slot_idx) else {
+      continue;
+    };
+    // Verify `slot.param` is not shadowed in the current scope.
+    let current_js_ident = ctx
+      .local_renames
+      .get(&(slot.param.sym.clone(), slot.param.idx))
+      .cloned()
+      .unwrap_or_else(|| mangle_local(&slot.param));
+    if current_js_ident != *lhs_name {
+      continue;
+    }
+    if let Some(steps) = match_chained_list_assoc(expr, &slot.param)
+      && steps
+        .iter()
+        .all(|(idx, val)| !expr_mentions_local(idx, &slot.param) && !expr_mentions_local(val, &slot.param))
+    {
+      matched = Some((lhs_name.clone(), slot.own_flag_ident.clone(), steps));
+      break;
+    }
+  }
+
+  let Some((lhs_name, own_ident, steps)) = matched else {
+    return false;
+  };
+
+  let pad = " ".repeat(indent);
+  let mut planned = Vec::with_capacity(steps.len());
+  for (idx_expr, val_expr) in steps {
+    let idx_proven_int = expr_int_abs_bound(idx_expr, ctx).is_some();
+    let idx_js = emit_expr(idx_expr, ctx);
+    let val_js = emit_expr(val_expr, ctx);
+    let idx_tmp = ctx.fresh_tmp("li");
+    let val_tmp = ctx.fresh_tmp("lv");
+    let _ = writeln!(out, "{pad}const {idx_tmp} = {idx_js};");
+    let _ = writeln!(out, "{pad}const {val_tmp} = {val_js};");
+    planned.push((idx_tmp, val_tmp, idx_proven_int));
+  }
+
+  let mut guaranteed_owned = false;
+  for (idx_tmp, val_tmp, idx_proven_int) in planned {
+    emit_cow_list_assoc_step(
+      &lhs_name,
+      &own_ident,
+      &idx_tmp,
+      &val_tmp,
+      idx_proven_int,
+      &mut guaranteed_owned,
+      &pad,
+      out,
+    );
+  }
+  emit_leaf_to_target(&lhs_name, target, indent, out);
+  true
 }

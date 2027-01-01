@@ -781,6 +781,9 @@ pub(super) fn emit_stmt_to_target(
       }
     }
     _ => {
+      if super::linear_loop::try_emit_linear_tail_exit_list_assoc(expr, target, indent, ctx, out) {
+        return;
+      }
       let expr_js = emit_expr(expr, ctx);
       emit_leaf_to_target(&expr_js, target, indent, out);
     }
@@ -2453,6 +2456,7 @@ fn expr_int_abs_bound_inner(
         let b2 = expr_int_abs_bound_inner(b, base, struct_fields, overlay, let_inits, depth + 1)?;
         b1.checked_mul(b2).filter(|&b| b <= MAX_SAFE_INT)
       }
+      (Floor, [inner]) => expr_floor_arg_abs_bound_inner(inner, base, struct_fields, overlay, let_inits, depth + 1),
       _ => None,
     },
     TypedExprKind::CallDirect {
@@ -2461,6 +2465,13 @@ fn expr_int_abs_bound_inner(
       args,
     } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "count" && args.len() == 1 => {
       is_count_target_type(&args[0].ty).then_some(2_147_483_647)
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "floor" && args.len() == 1 => {
+      expr_floor_arg_abs_bound_inner(&args[0], base, struct_fields, overlay, let_inits, depth + 1)
     }
     TypedExprKind::CallMethod { receiver, method, args } => {
       let m = method.as_ref();
@@ -2475,6 +2486,14 @@ fn expr_int_abs_bound_inner(
       {
         let d = is_safe_int_literal(&args[0])?;
         (d != 0 && d.abs() <= 2_147_483_647).then_some(d.abs())
+      } else if m == "floor"
+        && args.is_empty()
+        && matches!(
+          CalcitTypeAnnotation::expand_schema_alias(&receiver.ty).as_ref(),
+          CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
+        )
+      {
+        expr_floor_arg_abs_bound_inner(receiver, base, struct_fields, overlay, let_inits, depth + 1)
       } else {
         None
       }
@@ -2494,6 +2513,14 @@ fn expr_int_abs_bound_inner(
       {
         let d = is_safe_int_literal(&args[0])?;
         (d != 0 && d.abs() <= 2_147_483_647).then_some(d.abs())
+      } else if m == "floor"
+        && args.is_empty()
+        && matches!(
+          CalcitTypeAnnotation::expand_schema_alias(&receiver.ty).as_ref(),
+          CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
+        )
+      {
+        expr_floor_arg_abs_bound_inner(receiver, base, struct_fields, overlay, let_inits, depth + 1)
       } else {
         None
       }
@@ -2519,6 +2546,85 @@ fn expr_int_abs_bound_inner(
       let res = body
         .last()
         .and_then(|tail| expr_int_abs_bound_inner(tail, base, struct_fields, overlay, let_inits, depth + 1));
+      if let Some(p) = prev {
+        overlay.insert(key, p);
+      } else {
+        overlay.remove(&key);
+      }
+      res
+    }
+    _ => None,
+  }
+}
+
+fn expr_floor_arg_abs_bound_inner(
+  expr: &TypedExpr,
+  base: &HashMap<LocalKey, i64>,
+  struct_fields: &StructFieldBoundsMap,
+  overlay: &mut HashMap<LocalKey, Option<i64>>,
+  let_inits: Option<&HashMap<LocalKey, &TypedExpr>>,
+  depth: usize,
+) -> Option<i64> {
+  if depth > 16 {
+    return None;
+  }
+  if let Some(b) = expr_int_abs_bound_inner(expr, base, struct_fields, overlay, let_inits, depth + 1) {
+    return Some(b);
+  }
+  use CalcitProc::*;
+  match &expr.kind {
+    TypedExprKind::Literal(TypedLiteral::Number(n)) if n.is_finite() => {
+      let floored = n.floor().abs();
+      (floored <= MAX_SAFE_INT as f64).then_some(floored as i64)
+    }
+    TypedExprKind::CallProc { proc: NativeDivide, args } if args.len() == 2 => {
+      let b_num = expr_int_abs_bound_inner(&args[0], base, struct_fields, overlay, let_inits, depth + 1)?;
+      let d = is_safe_int_literal(&args[1])?;
+      let d_abs = d.checked_abs()?;
+      if d_abs > 0 {
+        (b_num / d_abs).checked_add(1).filter(|&b| b <= MAX_SAFE_INT)
+      } else {
+        None
+      }
+    }
+    TypedExprKind::CallProc {
+      proc: NativeAdd | NativeMinus,
+      args,
+    } if args.len() == 2 => {
+      let b1 = expr_floor_arg_abs_bound_inner(&args[0], base, struct_fields, overlay, let_inits, depth + 1)?;
+      let b2 = expr_floor_arg_abs_bound_inner(&args[1], base, struct_fields, overlay, let_inits, depth + 1)?;
+      b1.checked_add(b2).and_then(|s| s.checked_add(1)).filter(|&v| v <= MAX_SAFE_INT)
+    }
+    TypedExprKind::Local { sym, idx } => {
+      let key = (sym.clone(), *idx);
+      if let Some(inits) = let_inits
+        && let Some(init_expr) = inits.get(&key)
+      {
+        return expr_floor_arg_abs_bound_inner(init_expr, base, struct_fields, overlay, let_inits, depth + 1);
+      }
+      None
+    }
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => {
+      let bt = expr_floor_arg_abs_bound_inner(then_branch, base, struct_fields, overlay, let_inits, depth + 1)?;
+      let be = expr_floor_arg_abs_bound_inner(else_branch, base, struct_fields, overlay, let_inits, depth + 1)?;
+      Some(bt.max(be))
+    }
+    TypedExprKind::Do(items) => items
+      .last()
+      .and_then(|tail| expr_floor_arg_abs_bound_inner(tail, base, struct_fields, overlay, let_inits, depth + 1)),
+    TypedExprKind::Let { binding, init, body } => {
+      let init_b = if exprs_mutate_local(body, binding) {
+        None
+      } else {
+        expr_int_abs_bound_inner(init, base, struct_fields, overlay, let_inits, depth + 1)
+      };
+      let key = (binding.sym.clone(), binding.idx);
+      let prev = overlay.insert(key.clone(), init_b);
+      let res = body
+        .last()
+        .and_then(|tail| expr_floor_arg_abs_bound_inner(tail, base, struct_fields, overlay, let_inits, depth + 1));
       if let Some(p) = prev {
         overlay.insert(key, p);
       } else {
@@ -2701,29 +2807,39 @@ fn analyze_inline_loop_int_bounds(f: &TypedFn, args: &[TypedExpr], ctx: &EmitCon
         }
       }
 
-      // Rule 2: Monotone small-step induction counter (`b_init <= 1_000_000`, every recur arg
-      // is self pass-through, bounded `<= 1_000_000`, or `param_k +/- c` with `|c| <= 16`).
-      if b_init <= 1_000_000 {
-        let all_ok = recur_sites.iter().all(|(recur_args, site_lets)| {
+      // Rule 2: Monotone small-step induction counter (`b_init <= 2_000_000_000_000`, every recur arg
+      // is self pass-through, bounded `<= 2_000_000_000_000`, or `param_k +/- c` with `|c| <= 16`).
+      // Bound is `max_base + 1_000_000_000_000` (`<= 3e12 << MAX_SAFE_INT`) so nested loops
+      // initialized from outer counters (e.g. `j = i + 1`) inherit proven-integer status.
+      if b_init <= 2_000_000_000_000 {
+        let mut all_ok = true;
+        let mut max_base = b_init;
+        for (recur_args, site_lets) in &recur_sites {
           let Some(arg) = recur_args.get(k) else {
-            return false;
+            all_ok = false;
+            break;
           };
           if is_param_local(arg, &f.params[k], site_lets) || is_small_step_of_param(arg, &f.params[k], site_lets) {
-            return true;
+            continue;
           }
           let mut overlay = HashMap::new();
-          expr_int_abs_bound_inner(
+          if let Some(b) = expr_int_abs_bound_inner(
             arg,
             &candidate_base,
             &ctx.local_struct_field_int_bounds,
             &mut overlay,
             Some(site_lets),
             0,
-          )
-          .is_some_and(|b| b <= 1_000_000)
-        });
+          ) && b <= 2_000_000_000_000
+          {
+            max_base = max_base.max(b);
+          } else {
+            all_ok = false;
+            break;
+          }
+        }
         if all_ok {
-          proven[k] = Some(1_000_000_000_000);
+          proven[k] = Some(max_base + 1_000_000_000_000);
           changed = true;
         }
       }

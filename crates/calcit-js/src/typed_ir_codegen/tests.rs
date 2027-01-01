@@ -7578,3 +7578,227 @@ console.log(JSON.stringify({
     assert_eq!(stdout, expected);
   }
 }
+
+#[test]
+fn opt5_nested_int_proof_floor_inline_cow_assoc_and_tail_exit_reuse() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.opt5/main!) (:mode :js) (:reload-fn 'demo.opt5/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.opt5
+    %{} 'FileEntry
+      :defs $ {}
+        'nbody-pair-sum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn nbody-pair-sum (xs)
+            let
+                n $ .len xs
+              loop ((i 0) (acc 0))
+                if (>= i n)
+                  , acc
+                  let
+                      xi $ .unwrap-or (.get xs i) 0
+                      next-acc $ loop ((j (+ i 1)) (s acc))
+                        if (>= j n)
+                          , s
+                          recur (+ j 1) (+ s (* xi (.unwrap-or (.get xs j) 0)))
+                    recur (+ i 1) next-acc
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> Number)
+        'flip-prefix-floor $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn flip-prefix-floor (xs)
+            let
+                k $ - (.len xs) 1
+                k2 $ floor (/ (+ k 1) 2)
+              loop ((i 0) (p xs))
+                if (>= i k2)
+                  , p
+                  let
+                      j $ - k i
+                      a $ .unwrap-or (.get p i) 0
+                      b $ .unwrap-or (.get p j) 0
+                    recur (+ i 1) (.assoc (.assoc p i b) j a)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> (List Number))
+        'cow-assoc-oob $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn cow-assoc-oob (xs steps)
+            loop ((i 0) (p xs))
+              if (>= i steps)
+                , p
+                recur (+ i 1) (.assoc p i (+ i 100))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> (List Number))
+        'cow-assoc-neg-oob $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn cow-assoc-neg-oob (xs)
+            loop ((i -1) (p xs))
+              if (>= i 0)
+                , p
+                recur (+ i 1) (.assoc p i 99)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> (List Number))
+        'rotate-left-cow $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rotate-left-cow (xs r v)
+            loop ((i 0) (p xs))
+              if (>= i r)
+                .assoc p r v
+                recur (+ i 1) (.assoc p i (.unwrap-or (.get p (+ i 1)) 0))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number Number (-> (List Number))
+        'rotate-left-chained-exit $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rotate-left-chained-exit (xs r v)
+            loop ((i 0) (p xs))
+              if (>= i r)
+                .assoc (.assoc p 0 88) r v
+                recur (+ i 1) (.assoc p i (.unwrap-or (.get p (+ i 1)) 0))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number Number (-> (List Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            nbody-pair-sum ([] 1 2 3 4)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.opt5
+"#;
+
+  let ir = compile_and_lower_snapshot(
+    snapshot_text,
+    "demo.opt5",
+    &[
+      "nbody-pair-sum",
+      "flip-prefix-floor",
+      "cow-assoc-oob",
+      "cow-assoc-neg-oob",
+      "rotate-left-cow",
+      "rotate-left-chained-exit",
+      "main!",
+    ],
+  );
+  let js = emit_typed_program_to_js(&ir).expect("emit opt5 JS");
+
+  // 1. Nested loop `j = i + 1` inherits proven-integer status (no `Number.isInteger` / `$listGetOr`).
+  let nbody_js = extract_js_function_block(&js, "export function nbody_pair_sum(");
+  assert!(
+    !nbody_js.contains("Number.isInteger(") && !nbody_js.contains("$listGetOr(") && !nbody_js.contains("$nth("),
+    "expected nested loop `j = i + 1` to drop `Number.isInteger`/`$listGetOr`:\n{nbody_js}"
+  );
+
+  // 2. `floor((k + 1) / 2)` is proven integer and chained `.assoc` uses inline fast-elements store
+  //    while keeping `$listAssocCow(` in the cold OOB guard.
+  let flip_js = extract_js_function_block(&js, "export function flip_prefix_floor(");
+  assert!(
+    !flip_js.contains("Number.isInteger(") && !flip_js.contains("$listGetOr("),
+    "expected `flip_prefix_floor` to drop `Number.isInteger`/`$listGetOr`:\n{flip_js}"
+  );
+  assert!(
+    flip_js.matches("$listAssocCow(").count() == 2 && flip_js.contains("] = ") && flip_js.contains("$listAssocCow(p, true,"),
+    "expected inline fast-elements store + cold `$listAssocCow` OOB guards in `flip_prefix_floor`:\n{flip_js}"
+  );
+
+  // 3. Inline COW store in `cow_assoc_oob`.
+  let oob_js = extract_js_function_block(&js, "export function cow_assoc_oob(");
+  assert!(
+    oob_js.contains("$listAssocCow(") && oob_js.contains("else { if (!") && oob_js.contains("] = "),
+    "expected inline COW fast-elements store in `cow_assoc_oob`:\n{oob_js}"
+  );
+
+  // 4. Tail-exit `.assoc` reuses `$own` without unconditional `$listAssoc(`.
+  let rot_js = extract_js_function_block(&js, "export function rotate_left_cow(");
+  assert!(
+    !rot_js.contains("$listAssoc(") && rot_js.contains("$listAssocCow(") && rot_js.contains("$own"),
+    "expected `rotate_left_cow` tail-exit `.assoc` to reuse `$own` via `$listAssocCow`:\n{rot_js}"
+  );
+  let rot_chain_js = extract_js_function_block(&js, "export function rotate_left_chained_exit(");
+  assert!(
+    !rot_chain_js.contains("$listAssoc(") && rot_chain_js.contains("$listAssocCow(") && rot_chain_js.contains("$own"),
+    "expected `rotate_left_chained_exit` tail-exit chained `.assoc` to reuse `$own`:\n{rot_chain_js}"
+  );
+
+  let driver = r#"
+const origSlice = Array.prototype.slice;
+let sliceCount = 0;
+Array.prototype.slice = function (...args) {
+  sliceCount += 1;
+  return origSlice.apply(this, args);
+};
+
+const nbody = nbody_pair_sum([1, 2, 3, 4]);
+
+const origFlip = [10, 20, 30, 40, 50];
+sliceCount = 0;
+const flipped = flip_prefix_floor(origFlip);
+const flipSlices = sliceCount;
+
+const origCow = [1, 2, 3];
+sliceCount = 0;
+const cowOk = cow_assoc_oob(origCow, 3);
+const cowOkSlices = sliceCount;
+
+let oobErr = "";
+try {
+  cow_assoc_oob([1, 2], 3);
+} catch (e) {
+  oobErr = `${e.name}:${e.message}`;
+}
+
+let negOobErr = "";
+try {
+  cow_assoc_neg_oob([1, 2]);
+} catch (e) {
+  negOobErr = `${e.name}:${e.message}`;
+}
+
+const origRot = [10, 20, 30, 40, 50];
+sliceCount = 0;
+const rot3 = rotate_left_cow(origRot, 3, 999);
+const rot3Slices = sliceCount;
+
+const origRot0 = [10, 20, 30];
+sliceCount = 0;
+const rot0 = rotate_left_cow(origRot0, 0, 999);
+const rot0Slices = sliceCount;
+
+const origChain = [10, 20, 30, 40];
+sliceCount = 0;
+const chain2 = rotate_left_chained_exit(origChain, 2, 777);
+const chain2Slices = sliceCount;
+
+const origChain0 = [10, 20, 30];
+sliceCount = 0;
+const chain0 = rotate_left_chained_exit(origChain0, 0, 777);
+const chain0Slices = sliceCount;
+
+Array.prototype.slice = origSlice;
+console.log(JSON.stringify({
+  nbody,
+  origFlip,
+  flipped,
+  flipSlices,
+  origCow,
+  cowOk,
+  cowOkSlices,
+  oobErr,
+  negOobErr,
+  origRot,
+  rot3,
+  rot3Slices,
+  origRot0,
+  rot0,
+  rot0Slices,
+  origChain,
+  chain2,
+  chain2Slices,
+  origChain0,
+  chain0,
+  chain0Slices,
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(
+      stdout,
+      r#"{"nbody":35,"origFlip":[10,20,30,40,50],"flipped":[50,40,30,20,10],"flipSlices":1,"origCow":[1,2,3],"cowOk":[100,101,102],"cowOkSlices":1,"oobErr":"RangeError:&list:assoc index 2 out of bounds for length 2","negOobErr":"RangeError:&list:assoc index -1 out of bounds for length 2","origRot":[10,20,30,40,50],"rot3":[20,30,40,999,50],"rot3Slices":1,"origRot0":[10,20,30],"rot0":[999,20,30],"rot0Slices":1,"origChain":[10,20,30,40],"chain2":[88,30,777,40],"chain2Slices":1,"origChain0":[10,20,30],"chain0":[777,20,30],"chain0Slices":1}"#
+    );
+  }
+}
