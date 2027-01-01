@@ -14157,23 +14157,23 @@
                 err-num $ fn (msg)
                   fn-type $ Fn String $ -> (Result Number String)
                   Result :err msg
-                steps $ ref 0
+                steps $ &buf-list:new
                 r-ok $ let-ok?
                     a $ ok-num 10
                     :let b $ &+ a 5
                     _ $ ok-num 99
                     c $ ok-num $ &* b 2
-                  swap! steps inc
+                  &buf-list:push steps 1
                   Result :ok $ &+ a c
                 r-err $ let-ok?
                     a $ ok-num 10
                     b $ err-num |boom
-                    c $ do (swap! steps inc)
-                      ok-num $ &+ a b
+                    c $ do (&buf-list:push steps 2)
+                      assert-type (raise |unreached-after-err) (Result Number String)
                   Result :ok c
               assert= (Result :ok 40) r-ok
               assert= (Result :err |boom) r-err
-              assert= 1 $ deref steps
+              assert= 1 $ &buf-list:count steps
             :tags $ #{} :core :unit
         'let-some? $ %{} 'CodeEntry
           :doc "|Zero-overhead early-return binding macro over Option<T>. Evaluates each binding RHS once sequentially; (name expr) binds (:some x) into subsequent steps and body or short-circuits with None on (:none); (:let name expr) binds a plain value directly without unwrapping. Supports wildcard `_` bindings as well as empty or multiple body expressions."
@@ -18357,8 +18357,8 @@
                 e2 $ struct-with e0 $ :value :by inc
                 e3 $ struct-with e0 (:key :total)
                   :value :by $ fn (v) (&* v 3)
-                calls $ ref 0
-                next-entry $ fn () (swap! calls inc) (MapEntry :key :once :value 5)
+                calls $ &buf-list:new
+                next-entry $ fn () (&buf-list:push calls 1) (MapEntry :key :once :value 5)
                 e4 $ struct-with (next-entry)
                   :value :by $ fn (v) (&+ v 10)
                   :key :updated
@@ -18367,7 +18367,7 @@
               assert= :total $ :key e3
               assert= 30 $ :value e3
               assert= 10 $ :value e0
-              assert= 1 $ deref calls
+              assert= 1 $ &buf-list:count calls
               assert= :updated $ :key e4
               assert= 15 $ :value e4
             :tags $ #{} :core :unit
