@@ -480,11 +480,74 @@ impl<'a> TypedIrEvaluator<'a> {
         };
         let slice = &self.scope_stack[frame_base..];
         let val = slice.iter().rev().find(|pair| pair.key == *idx).map(|pair| &pair.value)?;
-        let Calcit::List(xs) = val else {
-          return None;
-        };
         let index = self.try_eval_number_expr(&args[0], frame_base, no_macro)?;
         let default_val = self.try_eval_number_expr(&args[1], frame_base, no_macro)?;
+        match val {
+          Calcit::List(xs) => {
+            if index.is_finite() && index >= 0.0 && index < xs.len() as f64 {
+              if index.fract() == 0.0 {
+                match xs[index as usize] {
+                  Calcit::Number(v) => Some(v),
+                  _ => None,
+                }
+              } else {
+                None
+              }
+            } else {
+              Some(default_val)
+            }
+          }
+          Calcit::Buffer(buf) => {
+            if index.is_finite() && index.fract() == 0.0 && index >= 0.0 && index < buf.len() as f64 {
+              Some(f64::from(buf[index as usize]))
+            } else {
+              Some(default_val)
+            }
+          }
+          _ => None,
+        }
+      }
+      TypedExprKind::CallMethod { receiver, method, args }
+        if args.len() == 1
+          && method.trim_start_matches('.').trim_start_matches(':') == "unwrap-or"
+          && !(receiver.ty.contains_dynamic() && builtins::meta::trace_dyn_method_enabled()) =>
+      {
+        self.try_eval_fused_number_lookup_unwrap_or(receiver, &args[0], frame_base, no_macro)
+      }
+      TypedExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if args.len() == 2
+        && callee_ns.as_ref() == CORE_NS
+        && callee_def.as_ref() == "option:unwrap-or"
+        && !(args[0].ty.contains_dynamic() && builtins::meta::trace_dyn_method_enabled()) =>
+      {
+        self.try_eval_fused_number_lookup_unwrap_or(&args[0], &args[1], frame_base, no_macro)
+      }
+      _ => None,
+    }
+  }
+
+  #[inline]
+  fn try_eval_fused_number_lookup_unwrap_or(
+    &self,
+    inner: &TypedExpr,
+    fallback: &TypedExpr,
+    frame_base: usize,
+    no_macro: bool,
+  ) -> Option<f64> {
+    let lookup = extract_fused_lookup(inner)?;
+    let (coll_expr, key_expr) = lookup.parts();
+    let TypedExprKind::Local { idx, .. } = &coll_expr.kind else {
+      return None;
+    };
+    let slice = &self.scope_stack[frame_base..];
+    let val = slice.iter().rev().find(|pair| pair.key == *idx).map(|pair| &pair.value)?;
+    let index = self.try_eval_number_expr(key_expr, frame_base, no_macro)?;
+    let default_val = self.try_eval_number_expr(fallback, frame_base, no_macro)?;
+    match (lookup, val) {
+      (FusedLookupKind::Any { .. } | FusedLookupKind::ListNth { .. }, Calcit::List(xs)) => {
         if index.is_finite() && index >= 0.0 && index < xs.len() as f64 {
           if index.fract() == 0.0 {
             match xs[index as usize] {
@@ -492,8 +555,16 @@ impl<'a> TypedIrEvaluator<'a> {
               _ => None,
             }
           } else {
+            // Fractional in-range index falls through so normal evaluation raises `&list:nth` error.
             None
           }
+        } else {
+          Some(default_val)
+        }
+      }
+      (FusedLookupKind::Any { .. } | FusedLookupKind::BufferGet { .. }, Calcit::Buffer(buf)) => {
+        if index.is_finite() && index.fract() == 0.0 && index >= 0.0 && index < buf.len() as f64 {
+          Some(f64::from(buf[index as usize]))
         } else {
           Some(default_val)
         }
@@ -796,6 +867,15 @@ impl<'a> TypedIrEvaluator<'a> {
           };
         }
 
+        if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "option:unwrap-or" && args.len() == 2 {
+          let trace_dyn = args[0].ty.contains_dynamic() && builtins::meta::trace_dyn_method_enabled();
+          if !trace_dyn
+            && let Some(res) = self.try_eval_fused_lookup_unwrap_or(&args[0], &args[1], None, frame_base, current_ns, call_stack)
+          {
+            return Ok(EvalOutcome::Value(res?));
+          }
+        }
+
         if let Some(indexed) = self.lookup_direct_fn(callee_ns, callee_def) {
           if !using_stack() && indexed.is_fixed_normal && args.len() == indexed.func.params.len() {
             let val = self.eval_direct_fixed_fn_no_stack(indexed, args, frame_base, current_ns, call_stack)?;
@@ -1036,53 +1116,125 @@ impl<'a> TypedIrEvaluator<'a> {
         args,
       } => {
         let trace_dyn = receiver.ty.contains_dynamic() && builtins::meta::trace_dyn_method_enabled();
-        if !trace_dyn && args.len() == 1 {
+        if !trace_dyn && args.len() <= 2 {
           let method_name = method.ref_str().trim_start_matches('.').trim_start_matches(':');
-          if matches!(method_name, "get" | "nth") {
-            let eval_trait_val = if trait_def.is_none() {
-              Some(self.eval_expr_in_frame(trait_ref, frame_base, current_ns, call_stack)?)
-            } else {
-              None
-            };
-            let recv_val = self.eval_operand_in_frame(receiver, frame_base, current_ns, call_stack)?;
-            let arg0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
-            let trait_fqn = match (trait_def, &eval_trait_val) {
-              (Some(td), _) => td.definition_ref.as_deref(),
-              (None, Some(Calcit::Trait(td))) => td.definition_ref.as_deref(),
-              _ => None,
-            };
-            match (trait_fqn, method_name, &recv_val, &arg0) {
-              (Some("calcit.core/Lookup"), "get", Calcit::Map(m), k) => {
-                return Ok(EvalOutcome::Value(builtins::option_value::from_lookup(m.get(k).cloned())?));
+          let eval_trait_val = if trait_def.is_none() {
+            Some(self.eval_expr_in_frame(trait_ref, frame_base, current_ns, call_stack)?)
+          } else {
+            None
+          };
+          let recv_val = self.eval_operand_in_frame(receiver, frame_base, current_ns, call_stack)?;
+          let trait_fqn = match (trait_def, &eval_trait_val) {
+            (Some(td), _) => td.definition_ref.as_deref(),
+            (None, Some(Calcit::Trait(td))) => td.definition_ref.as_deref(),
+            _ => None,
+          };
+
+          match args.len() {
+            0 => {
+              if matches!(
+                (trait_fqn, method_name),
+                (Some("calcit.core/Countable"), "count")
+                  | (Some("calcit.core/Len"), "len")
+                  | (Some("calcit.core/EmptyCheck"), "empty?")
+              ) && let Some(res) = try_fast_method_0(&recv_val, method_name, call_stack)
+              {
+                return Ok(EvalOutcome::Value(res?));
               }
-              (Some("calcit.core/Lookup"), "get", Calcit::List(xs), Calcit::Number(n))
-              | (Some("calcit.core/Sequence"), "nth", Calcit::List(xs), Calcit::Number(n)) => {
-                if n.is_finite() && *n >= 0.0 && *n < xs.len() as f64 {
-                  if n.fract() == 0.0 {
-                    return Ok(EvalOutcome::Value(builtins::option_value::some(xs[*n as usize].clone())?));
-                  }
-                  // Fractional in-range index falls through to preserve `&list:nth` error.
-                } else {
-                  return Ok(EvalOutcome::Value(builtins::option_value::none()?));
-                }
-              }
-              (Some("calcit.core/Lookup"), "get", Calcit::Buffer(buf), Calcit::Number(n)) => {
-                let found = if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n < buf.len() as f64 {
-                  buf.get(*n as usize).map(|b| Calcit::Number(f64::from(*b)))
-                } else {
-                  None
-                };
-                return Ok(EvalOutcome::Value(builtins::option_value::from_lookup(found)?));
-              }
-              _ => {}
+              let trait_val = match eval_trait_val {
+                Some(v) => v,
+                None => Calcit::Trait(trait_def.as_ref().expect("checked Some").clone()),
+              };
+              let call_args = [trait_val, Calcit::Tag(method.clone()), recv_val];
+              let val = builtins::meta::trait_call(&call_args, call_stack)?;
+              return Ok(EvalOutcome::Value(val));
             }
-            let trait_val = match eval_trait_val {
-              Some(v) => v,
-              None => Calcit::Trait(trait_def.as_ref().expect("checked Some").clone()),
-            };
-            let call_args = [trait_val, Calcit::Tag(method.clone()), recv_val, arg0];
-            let val = builtins::meta::trait_call(&call_args, call_stack)?;
-            return Ok(EvalOutcome::Value(val));
+            1 => {
+              let arg0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+              match (trait_fqn, method_name, &recv_val, &arg0) {
+                (Some("calcit.core/Lookup"), "get", Calcit::Map(m), k) => {
+                  return Ok(EvalOutcome::Value(builtins::option_value::from_lookup(m.get(k).cloned())?));
+                }
+                (Some("calcit.core/Lookup"), "get", Calcit::List(xs), Calcit::Number(n))
+                | (Some("calcit.core/Sequence"), "nth", Calcit::List(xs), Calcit::Number(n)) => {
+                  if n.is_finite() && *n >= 0.0 && *n < xs.len() as f64 {
+                    if n.fract() == 0.0 {
+                      return Ok(EvalOutcome::Value(builtins::option_value::some(xs[*n as usize].clone())?));
+                    }
+                    // Fractional in-range index falls through to preserve `&list:nth` error.
+                  } else {
+                    return Ok(EvalOutcome::Value(builtins::option_value::none()?));
+                  }
+                }
+                (Some("calcit.core/Lookup"), "get", Calcit::Buffer(buf), Calcit::Number(n)) => {
+                  let found = if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n < buf.len() as f64 {
+                    buf.get(*n as usize).map(|b| Calcit::Number(f64::from(*b)))
+                  } else {
+                    None
+                  };
+                  return Ok(EvalOutcome::Value(builtins::option_value::from_lookup(found)?));
+                }
+                (Some("calcit.core/ContainsKey"), "contains?", Calcit::Map(m), k) => {
+                  return Ok(EvalOutcome::Value(Calcit::Bool(m.contains_key(k))));
+                }
+                (Some("calcit.core/ContainsKey"), "contains?", Calcit::Set(s), v)
+                | (Some("calcit.core/Searchable"), "includes?", Calcit::Set(s), v) => {
+                  return Ok(EvalOutcome::Value(Calcit::Bool(s.contains(v))));
+                }
+                (Some("calcit.core/Searchable"), "includes?", Calcit::List(xs), v) => {
+                  return Ok(EvalOutcome::Value(Calcit::Bool(xs.index_of(v).is_some())));
+                }
+                (Some("calcit.core/Dissociable"), "dissoc", Calcit::Map(m), k) => {
+                  let mut next = m.clone();
+                  next.remove_mut(k);
+                  return Ok(EvalOutcome::Value(Calcit::Map(next)));
+                }
+                (Some("calcit.core/Dissociable"), "dissoc", Calcit::List(xs), Calcit::Number(n))
+                  if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n < xs.len() as f64 =>
+                {
+                  return Ok(EvalOutcome::Value(Calcit::from(xs.dissoc(*n as usize)?)));
+                }
+                _ => {}
+              }
+              let trait_val = match eval_trait_val {
+                Some(v) => v,
+                None => Calcit::Trait(trait_def.as_ref().expect("checked Some").clone()),
+              };
+              let call_args = [trait_val, Calcit::Tag(method.clone()), recv_val, arg0];
+              let val = builtins::meta::trait_call(&call_args, call_stack)?;
+              return Ok(EvalOutcome::Value(val));
+            }
+            2 => {
+              let arg0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+              let arg1 = self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?;
+              match (trait_fqn, method_name, &recv_val) {
+                (Some("calcit.core/Associable"), "assoc", Calcit::List(xs)) => {
+                  if let Calcit::Number(n) = &arg0
+                    && n.is_finite()
+                    && n.fract() == 0.0
+                    && *n >= 0.0
+                    && *n < xs.len() as f64
+                  {
+                    return Ok(EvalOutcome::Value(Calcit::List(Arc::new(xs.assoc(*n as usize, arg1)?))));
+                  }
+                  // OOB / fractional / non-number falls through to preserve exact diagnostics.
+                }
+                (Some("calcit.core/Associable"), "assoc", Calcit::Map(m)) => {
+                  let mut next = m.clone();
+                  next.insert_mut(arg0, arg1);
+                  return Ok(EvalOutcome::Value(Calcit::Map(next)));
+                }
+                _ => {}
+              }
+              let trait_val = match eval_trait_val {
+                Some(v) => v,
+                None => Calcit::Trait(trait_def.as_ref().expect("checked Some").clone()),
+              };
+              let call_args = [trait_val, Calcit::Tag(method.clone()), recv_val, arg0, arg1];
+              let val = builtins::meta::trait_call(&call_args, call_stack)?;
+              return Ok(EvalOutcome::Value(val));
+            }
+            _ => unreachable!(),
           }
         }
         let trait_val = match trait_def {
@@ -1626,9 +1778,19 @@ impl<'a> TypedIrEvaluator<'a> {
     current_ns: &Arc<str>,
     call_stack: &CallStackList,
   ) -> Result<Calcit, CalcitErr> {
-    let recv_val = self.eval_operand_in_frame(receiver, frame_base, current_ns, call_stack)?;
     let trace_dyn = warn_dynamic && builtins::meta::trace_dyn_method_enabled();
     let method_name = method.as_ref();
+
+    if !trace_dyn
+      && args.len() == 1
+      && method_name == "unwrap-or"
+      && let Some(res) =
+        self.try_eval_fused_lookup_unwrap_or(receiver, &args[0], Some((method, warn_dynamic)), frame_base, current_ns, call_stack)
+    {
+      return res;
+    }
+
+    let recv_val = self.eval_operand_in_frame(receiver, frame_base, current_ns, call_stack)?;
 
     match args.len() {
       0 => {
@@ -1650,6 +1812,24 @@ impl<'a> TypedIrEvaluator<'a> {
             }
             (Calcit::Map(m), "contains?" | "contains-key?", k) => {
               return Ok(Calcit::Bool(m.contains_key(k)));
+            }
+            (Calcit::Map(m), "dissoc", k) => {
+              let mut next = m.clone();
+              next.remove_mut(k);
+              return Ok(Calcit::Map(next));
+            }
+            (Calcit::Set(s), "includes?", v) => {
+              return Ok(Calcit::Bool(s.contains(v)));
+            }
+            (Calcit::Set(s), "include", v) => {
+              let mut next = s.clone();
+              next.insert_mut(v.clone());
+              return Ok(Calcit::Set(next));
+            }
+            (Calcit::Set(s), "exclude", v) => {
+              let mut next = s.clone();
+              next.remove_mut(v);
+              return Ok(Calcit::Set(next));
             }
             (Calcit::List(xs), "append", v) => {
               return Ok(Calcit::List(Arc::new(xs.push_right(v.clone()))));
@@ -1924,6 +2104,127 @@ impl<'a> TypedIrEvaluator<'a> {
         self.dispatch_fallback_method(current_ns, method, &method_args, warn_dynamic, false, call_stack)
       }
     }
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn try_eval_fused_lookup_unwrap_or(
+    &mut self,
+    inner: &TypedExpr,
+    fallback_expr: &TypedExpr,
+    outer_method: Option<(&Arc<str>, bool)>,
+    frame_base: usize,
+    current_ns: &Arc<str>,
+    call_stack: &CallStackList,
+  ) -> Option<Result<Calcit, CalcitErr>> {
+    let lookup = extract_fused_lookup(inner)?;
+    let (coll_expr, key_expr) = lookup.parts();
+    let coll_val = match self.eval_operand_in_frame(coll_expr, frame_base, current_ns, call_stack) {
+      Ok(v) => v,
+      Err(err) => return Some(Err(err)),
+    };
+    let key_val = match self.eval_operand_in_frame(key_expr, frame_base, current_ns, call_stack) {
+      Ok(v) => v,
+      Err(err) => return Some(Err(err)),
+    };
+
+    match (lookup, &coll_val, &key_val) {
+      (FusedLookupKind::Any { .. } | FusedLookupKind::MapGet { .. }, Calcit::Map(m), k) => {
+        if let Some(found) = m.get(k).cloned() {
+          // Strict call-by-value: evaluate non-literal fallback eagerly for side effects / errors.
+          if !matches!(fallback_expr.kind, TypedExprKind::Literal(_))
+            && let Err(err) = self.eval_operand_in_frame(fallback_expr, frame_base, current_ns, call_stack)
+          {
+            return Some(Err(err));
+          }
+          return Some(Ok(found));
+        }
+        return Some(self.eval_operand_in_frame(fallback_expr, frame_base, current_ns, call_stack));
+      }
+      (FusedLookupKind::Any { .. } | FusedLookupKind::ListNth { .. }, Calcit::List(xs), Calcit::Number(n)) => {
+        if n.is_finite() && *n >= 0.0 && *n < xs.len() as f64 {
+          if n.fract() == 0.0 {
+            let found = xs[*n as usize].clone();
+            if !matches!(fallback_expr.kind, TypedExprKind::Literal(_))
+              && let Err(err) = self.eval_operand_in_frame(fallback_expr, frame_base, current_ns, call_stack)
+            {
+              return Some(Err(err));
+            }
+            return Some(Ok(found));
+          }
+          // Fractional in-range index falls through below using already-evaluated `coll_val` and `key_val`.
+        } else {
+          return Some(self.eval_operand_in_frame(fallback_expr, frame_base, current_ns, call_stack));
+        }
+      }
+      (FusedLookupKind::Any { .. } | FusedLookupKind::BufferGet { .. }, Calcit::Buffer(buf), Calcit::Number(n)) => {
+        if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n < buf.len() as f64 {
+          let found = Calcit::Number(f64::from(buf[*n as usize]));
+          if !matches!(fallback_expr.kind, TypedExprKind::Literal(_))
+            && let Err(err) = self.eval_operand_in_frame(fallback_expr, frame_base, current_ns, call_stack)
+          {
+            return Some(Err(err));
+          }
+          return Some(Ok(found));
+        }
+        return Some(self.eval_operand_in_frame(fallback_expr, frame_base, current_ns, call_stack));
+      }
+      _ => {}
+    }
+
+    // Complete the inner lookup without re-evaluating `coll_expr` or `key_expr`.
+    let inner_res = match &inner.kind {
+      TypedExprKind::TraitCall {
+        trait_def: Some(td),
+        method,
+        ..
+      } => {
+        let call_args = [Calcit::Trait(td.clone()), Calcit::Tag(method.clone()), coll_val, key_val];
+        builtins::meta::trait_call(&call_args, call_stack)
+      }
+      TypedExprKind::CallMethod { receiver, method, .. } => {
+        let method_args = [coll_val, key_val];
+        self.dispatch_fallback_method(current_ns, method, &method_args, receiver.ty.contains_dynamic(), false, call_stack)
+      }
+      TypedExprKind::CallProc { proc, .. } => builtins::handle_proc(*proc, &[coll_val, key_val], call_stack),
+      TypedExprKind::CallDirect { callee_ns, callee_def, .. } => {
+        self.invoke_direct_non_fn(callee_ns, callee_def, &[coll_val, key_val], call_stack)
+      }
+      _ => unreachable!("extract_fused_lookup only matches TraitCall/CallMethod/CallProc/CallDirect"),
+    };
+    let opt_val = match inner_res {
+      Ok(v) => v,
+      Err(err) => return Some(Err(err)),
+    };
+    let fallback_val = match self.eval_operand_in_frame(fallback_expr, frame_base, current_ns, call_stack) {
+      Ok(v) => v,
+      Err(err) => return Some(Err(err)),
+    };
+    if let Calcit::Enum(enum_val) = &opt_val
+      && is_standard_core_option(enum_val, "unwrap-or")
+    {
+      match enum_val.tag.as_ref() {
+        Calcit::Tag(t) if t.ref_str() == "some" && enum_val.extra.len() == 1 => {
+          return Some(Ok(enum_val.extra[0].clone()));
+        }
+        Calcit::Tag(t) if t.ref_str() == "none" && enum_val.extra.is_empty() => {
+          return Some(Ok(fallback_val));
+        }
+        _ => {}
+      }
+    }
+    let final_res = match outer_method {
+      Some((method, warn_dynamic)) => {
+        let method_args = [opt_val, fallback_val];
+        self.dispatch_fallback_method(current_ns, method, &method_args, warn_dynamic, false, call_stack)
+      }
+      None => self.invoke_direct_non_fn(
+        &Arc::from(CORE_NS),
+        &Arc::from("option:unwrap-or"),
+        &[opt_val, fallback_val],
+        call_stack,
+      ),
+    };
+    Some(final_res)
   }
 
   fn dispatch_fallback_method(
@@ -2885,6 +3186,95 @@ fn is_standard_core_option(enum_val: &CalcitEnumValue, method_name: &str) -> boo
   enum_val.impls().iter().filter(|imp| imp.get(method_name).is_some()).count() <= 1
 }
 
+#[derive(Clone, Copy)]
+enum FusedLookupKind<'e> {
+  Any { coll: &'e TypedExpr, key: &'e TypedExpr },
+  ListNth { coll: &'e TypedExpr, key: &'e TypedExpr },
+  MapGet { coll: &'e TypedExpr, key: &'e TypedExpr },
+  BufferGet { coll: &'e TypedExpr, key: &'e TypedExpr },
+}
+
+impl<'e> FusedLookupKind<'e> {
+  #[inline(always)]
+  fn parts(self) -> (&'e TypedExpr, &'e TypedExpr) {
+    match self {
+      Self::Any { coll, key } | Self::ListNth { coll, key } | Self::MapGet { coll, key } | Self::BufferGet { coll, key } => (coll, key),
+    }
+  }
+}
+
+#[inline]
+fn extract_fused_lookup(expr: &TypedExpr) -> Option<FusedLookupKind<'_>> {
+  match &expr.kind {
+    TypedExprKind::TraitCall {
+      trait_def: Some(td),
+      method,
+      receiver,
+      args,
+      ..
+    } if args.len() == 1 && !(receiver.ty.contains_dynamic() && builtins::meta::trace_dyn_method_enabled()) => {
+      let method_name = method.ref_str().trim_start_matches('.').trim_start_matches(':');
+      match (td.definition_ref.as_deref(), method_name) {
+        (Some("calcit.core/Lookup"), "get") => Some(FusedLookupKind::Any {
+          coll: receiver,
+          key: &args[0],
+        }),
+        (Some("calcit.core/Sequence"), "nth") => Some(FusedLookupKind::ListNth {
+          coll: receiver,
+          key: &args[0],
+        }),
+        _ => None,
+      }
+    }
+    TypedExprKind::CallMethod { receiver, method, args }
+      if args.len() == 1 && !(receiver.ty.contains_dynamic() && builtins::meta::trace_dyn_method_enabled()) =>
+    {
+      match method.trim_start_matches('.').trim_start_matches(':') {
+        "get" => Some(FusedLookupKind::Any {
+          coll: receiver,
+          key: &args[0],
+        }),
+        "nth" => Some(FusedLookupKind::ListNth {
+          coll: receiver,
+          key: &args[0],
+        }),
+        _ => None,
+      }
+    }
+    TypedExprKind::CallProc { proc, args } if args.len() == 2 => match proc {
+      CalcitProc::NativeMapGet => Some(FusedLookupKind::MapGet {
+        coll: &args[0],
+        key: &args[1],
+      }),
+      CalcitProc::NativeBufferGet => Some(FusedLookupKind::BufferGet {
+        coll: &args[0],
+        key: &args[1],
+      }),
+      _ => None,
+    },
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if args.len() == 2 && callee_ns.as_ref() == CORE_NS => match callee_def.as_ref() {
+      "get" => Some(FusedLookupKind::Any {
+        coll: &args[0],
+        key: &args[1],
+      }),
+      "nth" => Some(FusedLookupKind::ListNth {
+        coll: &args[0],
+        key: &args[1],
+      }),
+      "buffer:get" => Some(FusedLookupKind::BufferGet {
+        coll: &args[0],
+        key: &args[1],
+      }),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
 #[inline]
 fn try_fast_method_0(recv: &Calcit, method_name: &str, _call_stack: &CallStackList) -> Option<Result<Calcit, CalcitErr>> {
   match (recv, method_name) {
@@ -2894,6 +3284,10 @@ fn try_fast_method_0(recv: &Calcit, method_name: &str, _call_stack: &CallStackLi
     (Calcit::Map(m), "empty?") => Some(Ok(Calcit::Bool(m.is_empty()))),
     (Calcit::Set(s), "count" | "len") => Some(Ok(Calcit::Number(s.size() as f64))),
     (Calcit::Set(s), "empty?") => Some(Ok(Calcit::Bool(s.is_empty()))),
+    (Calcit::Str(s), "count" | "len") => Some(Ok(Calcit::Number(s.chars().count() as f64))),
+    (Calcit::Str(s), "empty?") => Some(Ok(Calcit::Bool(s.is_empty()))),
+    (Calcit::Buffer(b), "count" | "len") => Some(Ok(Calcit::Number(b.len() as f64))),
+    (Calcit::Buffer(b), "empty?") => Some(Ok(Calcit::Bool(b.is_empty()))),
     (Calcit::Number(a), "inc") => Some(Ok(Calcit::Number(a + 1.0))),
     (Calcit::Number(a), "floor") => Some(Ok(Calcit::Number(a.floor()))),
     (Calcit::Number(a), "ceil") => Some(Ok(Calcit::Number(a.ceil()))),

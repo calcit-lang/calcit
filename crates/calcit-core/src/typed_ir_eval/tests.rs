@@ -1954,3 +1954,310 @@ fn fast_paths_for_list_assoc_append_trait_call_and_number_expr_struct_list_get_o
     .expect_err("fractional in-range list .get-or inside arithmetic must error");
   assert_eq!(frac_num_err.kind, CalcitErrKind::Type);
 }
+
+#[test]
+fn fast_paths_for_trait_calls_and_fused_lookup_unwrap_or() {
+  let _guard = program::lock_program_test_state();
+  let core = crate::load_core_snapshot().expect("embedded core");
+  let app_cirru = r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |demo.opt5/main!) (:reload-fn |demo.opt5/main!)
+  :files $ {}
+    |demo.opt5 $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote $ ns demo.opt5
+      :defs $ {}
+        |CustomCount $ %{} :CodeEntry (:doc |)
+          :code $ quote $ deftrait CustomCount
+            .count $ Fn Self $ -> Number
+        |BoxedNum $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defstruct BoxedNum (:v Number) (:impls CustomCount)
+        |BoxedNumCustomCount $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defimpl BoxedNum CustomCount
+            .count $ fn (self) (+ (:v self) 100)
+        |test-trait-call-zero-arg $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-trait-call-zero-arg ()
+            let
+                xs $ [] 10 20 30
+                empty-xs $ []
+                m $ {} (:a 1) (:b 2)
+                empty-m $ {}
+                s $ #{} :x :y
+                empty-s $ #{}
+                txt |你好😀
+                empty-txt |
+                buf $ &buffer 1 2 3 4
+                empty-buf $ &buffer
+                b $ BoxedNum :v 7
+              []
+                &trait-call Countable :count xs
+                &trait-call Len :len xs
+                if (&trait-call EmptyCheck :empty? xs) 1 0
+                if (&trait-call EmptyCheck :empty? empty-xs) 1 0
+                &trait-call Countable :count m
+                &trait-call Len :len m
+                if (&trait-call EmptyCheck :empty? empty-m) 1 0
+                &trait-call Countable :count s
+                &trait-call Len :len s
+                if (&trait-call EmptyCheck :empty? empty-s) 1 0
+                &trait-call Countable :count txt
+                &trait-call Len :len txt
+                if (&trait-call EmptyCheck :empty? txt) 1 0
+                if (&trait-call EmptyCheck :empty? empty-txt) 1 0
+                &trait-call Countable :count buf
+                &trait-call Len :len buf
+                if (&trait-call EmptyCheck :empty? buf) 1 0
+                if (&trait-call EmptyCheck :empty? empty-buf) 1 0
+                &trait-call CustomCount :count b
+        |test-trait-call-one-and-two-arg $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-trait-call-one-and-two-arg ()
+            let
+                xs $ [] 10 20 30
+                xs-assoc $ &trait-call Associable :assoc xs 1 99
+                xs-dissoc $ &trait-call Dissociable :dissoc xs-assoc 0
+                m $ {} (:a 1) (:b 2)
+                m-assoc $ &trait-call Associable :assoc m :c 3
+                m-dissoc $ &trait-call Dissociable :dissoc m-assoc :a
+                s $ #{} 5 6
+                s2 $ .exclude (.include s 7) 5
+              []
+                .unwrap-or (.get xs-assoc 1) -1
+                .len xs-dissoc
+                .unwrap-or (.get xs-dissoc 0) -1
+                .unwrap-or (.get m-assoc :c) -1
+                if (&trait-call ContainsKey :contains? m-dissoc :a) 1 0
+                if (&trait-call ContainsKey :contains? m-dissoc :b) 1 0
+                if (&trait-call ContainsKey :contains? s2 7) 1 0
+                if (&trait-call Searchable :includes? s2 5) 1 0
+                if (&trait-call Searchable :includes? s2 6) 1 0
+                if (&trait-call Searchable :includes? xs 20) 1 0
+                if (&trait-call Searchable :includes? xs 404) 1 0
+                .len (.dissoc m-assoc :b)
+        |test-trait-call-list-assoc-oob $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-trait-call-list-assoc-oob ()
+            &trait-call Associable :assoc ([] 1 2) 5 99
+        |test-trait-call-list-assoc-frac $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-trait-call-list-assoc-frac ()
+            &trait-call Associable :assoc ([] 1 2) 0.5 99
+        |test-fused-unwrap-or-collections $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-fused-unwrap-or-collections ()
+            let
+                xs $ [] 10 20 30
+                m $ {} (:a 11) (:b 22)
+                buf $ &buffer 7 88 250
+              []
+                + (.unwrap-or (.get xs 1) 0) (.unwrap-or (.get xs 99) 5)
+                + (.unwrap-or (.get xs -1) 3) (.unwrap-or (nth xs 2) 0)
+                + (.unwrap-or (get xs 0) 0) (.unwrap-or (nth xs 9) 4)
+                + (option:unwrap-or (.get xs 1) 0) (option:unwrap-or (.get buf 2) 0)
+                + (.unwrap-or (&buffer:get buf 1) 0) (.unwrap-or (buffer:get buf 9) 6)
+                + (.unwrap-or (&buffer:get buf -1) 8) (.unwrap-or (&buffer:get buf 0.5) 9)
+                .unwrap-or (.get m :a) -1
+                .unwrap-or (.get m :missing) -2
+                .unwrap-or (&map:get m :b) -3
+                option:unwrap-or (&map:get m :none) -4
+                .unwrap-or (&trait-call Lookup :get xs 2) -5
+                .unwrap-or (&trait-call Sequence :nth xs -2) -6
+                .unwrap-or (&trait-call Lookup :get buf 0) -7
+        |test-fused-unwrap-or-list-frac-err $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote $ defn test-fused-unwrap-or-list-frac-err ()
+            let
+                xs $ [] 10 20
+              .unwrap-or (.get xs 0.5) 9
+        |test-fused-unwrap-or-arith-list-frac-err $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote $ defn test-fused-unwrap-or-arith-list-frac-err ()
+            let
+                xs $ [] 10 20
+              + (.unwrap-or (.get xs 0.5) 9) 1
+        |test-fused-unwrap-or-eager-fallback $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-fused-unwrap-or-eager-fallback ()
+            let
+                xs $ [] 10 20
+                m $ {} (:k 30)
+                buf $ &buffer 40
+                hits $ ref 0
+                bump $ fn ()
+                  reset! hits (+ @hits 1)
+                  , 999
+                v1 $ .unwrap-or (.get xs 1) (bump)
+                v2 $ .unwrap-or (.get m :k) (bump)
+                v3 $ .unwrap-or (&buffer:get buf 0) (bump)
+                v4 $ option:unwrap-or (.get xs 9) (bump)
+              [] v1 v2 v3 v4 @hits
+        |test-native-list-nth-option-not-falsely-fused $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-native-list-nth-option-not-falsely-fused ()
+            let
+                opts $ [] (Some 42) None
+              []
+                .unwrap-or (&list:nth opts 0) -1
+                .unwrap-or (&list:nth opts 1) -2
+        |test-native-list-nth-oob-still-traps $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote $ defn test-native-list-nth-oob-still-traps ()
+            let
+                opts $ [] (Some 42)
+              .unwrap-or (&list:nth opts 5) -1
+        |main! $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn main! () (test-fused-unwrap-or-collections)
+"#;
+  let edn = cirru_edn::parse(app_cirru).expect("parse snapshot");
+  let snap = crate::snapshot::load_snapshot_data(&edn, "<opt5-test>").expect("load snapshot");
+  let mut data = program::extract_program_data(&core).expect("core program");
+  data.extend(program::extract_program_data(&snap).expect("app program"));
+  *program::PROGRAM_CODE_DATA.write().expect("program lock") = data;
+
+  let warnings = std::cell::RefCell::new(Vec::new());
+  let stack = CallStackList::default();
+  for def in [
+    "CustomCount",
+    "BoxedNum",
+    "BoxedNumCustomCount",
+    "test-trait-call-zero-arg",
+    "test-trait-call-one-and-two-arg",
+    "test-trait-call-list-assoc-oob",
+    "test-trait-call-list-assoc-frac",
+    "test-fused-unwrap-or-collections",
+    "test-fused-unwrap-or-list-frac-err",
+    "test-fused-unwrap-or-arith-list-frac-err",
+    "test-fused-unwrap-or-eager-fallback",
+    "test-native-list-nth-option-not-falsely-fused",
+    "test-native-list-nth-oob-still-traps",
+    "main!",
+  ] {
+    crate::runner::preprocess::ensure_ns_def_compiled("demo.opt5", def, &warnings, &stack)
+      .unwrap_or_else(|e| panic!("preprocess demo.opt5/{def} failed: {e}"));
+  }
+
+  let compiled = program::clone_reachable_compiled_program_snapshot().expect("compiled program");
+  let target_ns = HashSet::from(["demo.opt5".to_owned()]);
+  let typed = crate::typed_ir::lower_compiled_program(&compiled, Some(&target_ns)).expect("lower typed program");
+  let (_report, lint_errs) = crate::typed_ir_lint::lint_typed_program(&typed);
+  assert!(lint_errs.is_empty(), "CoreLint failed: {lint_errs:?}");
+
+  let mut evaluator = TypedIrEvaluator::new(&typed);
+
+  // 1. 0-arg TraitCall fast paths (Countable / Len / EmptyCheck + custom trait not hijacked)
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.opt5", "test-trait-call-zero-arg", &[], &stack)
+      .expect("test-trait-call-zero-arg"),
+    Calcit::from(vec![
+      Calcit::Number(3.0),
+      Calcit::Number(3.0),
+      Calcit::Number(0.0),
+      Calcit::Number(1.0),
+      Calcit::Number(2.0),
+      Calcit::Number(2.0),
+      Calcit::Number(1.0),
+      Calcit::Number(2.0),
+      Calcit::Number(2.0),
+      Calcit::Number(1.0),
+      Calcit::Number(3.0), // Unicode scalar count for "你好😀"
+      Calcit::Number(3.0),
+      Calcit::Number(0.0),
+      Calcit::Number(1.0),
+      Calcit::Number(4.0),
+      Calcit::Number(4.0),
+      Calcit::Number(0.0),
+      Calcit::Number(1.0),
+      Calcit::Number(107.0), // CustomCount :count not hijacked
+    ])
+  );
+
+  // 2. 1-arg & 2-arg TraitCall fast paths (Associable / Dissociable / ContainsKey / Searchable)
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.opt5", "test-trait-call-one-and-two-arg", &[], &stack)
+      .expect("test-trait-call-one-and-two-arg"),
+    Calcit::from(vec![
+      Calcit::Number(99.0),
+      Calcit::Number(2.0),
+      Calcit::Number(99.0),
+      Calcit::Number(3.0),
+      Calcit::Number(0.0),
+      Calcit::Number(1.0),
+      Calcit::Number(1.0),
+      Calcit::Number(0.0),
+      Calcit::Number(1.0),
+      Calcit::Number(1.0),
+      Calcit::Number(0.0),
+      Calcit::Number(2.0),
+    ])
+  );
+  let assoc_oob_err = evaluator
+    .eval_entry("demo.opt5", "test-trait-call-list-assoc-oob", &[], &stack)
+    .expect_err("OOB Associable :assoc on List must error");
+  assert_eq!(assoc_oob_err.kind, CalcitErrKind::Unexpected);
+  let assoc_frac_err = evaluator
+    .eval_entry("demo.opt5", "test-trait-call-list-assoc-frac", &[], &stack)
+    .expect_err("fractional Associable :assoc on List must error");
+  assert_eq!(assoc_frac_err.kind, CalcitErrKind::Type);
+
+  // 3. Fused `.unwrap-or` / `option:unwrap-or` on List, Map, and Buffer (both arithmetic & general)
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.opt5", "test-fused-unwrap-or-collections", &[], &stack)
+      .expect("test-fused-unwrap-or-collections"),
+    Calcit::from(vec![
+      Calcit::Number(25.0),
+      Calcit::Number(33.0),
+      Calcit::Number(14.0),
+      Calcit::Number(270.0),
+      Calcit::Number(94.0),
+      Calcit::Number(17.0),
+      Calcit::Number(11.0),
+      Calcit::Number(-2.0),
+      Calcit::Number(22.0),
+      Calcit::Number(-4.0),
+      Calcit::Number(30.0),
+      Calcit::Number(-6.0),
+      Calcit::Number(7.0),
+    ])
+  );
+
+  // 4. Fractional in-bounds List index error preservation (standalone & inside arithmetic)
+  let frac_standalone = evaluator
+    .eval_entry("demo.opt5", "test-fused-unwrap-or-list-frac-err", &[], &stack)
+    .expect_err("fractional List .get inside .unwrap-or must error");
+  assert_eq!(frac_standalone.kind, CalcitErrKind::Type);
+  let frac_arith = evaluator
+    .eval_entry("demo.opt5", "test-fused-unwrap-or-arith-list-frac-err", &[], &stack)
+    .expect_err("fractional List .get inside arithmetic .unwrap-or must error");
+  assert_eq!(frac_arith.kind, CalcitErrKind::Type);
+
+  // 5. Eager fallback side-effect preservation
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.opt5", "test-fused-unwrap-or-eager-fallback", &[], &stack)
+      .expect("test-fused-unwrap-or-eager-fallback"),
+    Calcit::from(vec![
+      Calcit::Number(20.0),
+      Calcit::Number(30.0),
+      Calcit::Number(40.0),
+      Calcit::Number(999.0),
+      Calcit::Number(4.0), // all 4 fallback calls executed eagerly
+    ])
+  );
+
+  // 6. `&list:nth` (`NativeListNth`) returns element directly and traps OOB; must not be fused
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.opt5", "test-native-list-nth-option-not-falsely-fused", &[], &stack)
+      .expect("test-native-list-nth-option-not-falsely-fused"),
+    Calcit::from(vec![Calcit::Number(42.0), Calcit::Number(-2.0)])
+  );
+  let nth_oob = evaluator
+    .eval_entry("demo.opt5", "test-native-list-nth-oob-still-traps", &[], &stack)
+    .expect_err("OOB &list:nth inside .unwrap-or must still trap");
+  assert_eq!(nth_oob.kind, CalcitErrKind::Type);
+}
