@@ -485,7 +485,18 @@ pub(super) fn resolve_effective_fn_contract(
   });
   let mut effective_fn_schema: Option<Arc<CalcitFnTypeAnnotation>> = body_fn_hint.or_else(|| match def_schema.as_ref() {
     CalcitTypeAnnotation::Fn(fn_annot) => Some(fn_annot.clone()),
-    CalcitTypeAnnotation::Dynamic => expected_fn_schema.clone(),
+    CalcitTypeAnnotation::Dynamic => expected_fn_schema.clone().map(|signature| {
+      if signature.generics.is_empty()
+        || signature
+          .generics
+          .iter()
+          .any(|name| crate::calcit::type_annotation::source_type_variable(name) != name.as_ref())
+      {
+        signature
+      } else {
+        Arc::new(signature.with_lexical_binders())
+      }
+    }),
     _ => None,
   });
   let mut function_generic_aliases = None;

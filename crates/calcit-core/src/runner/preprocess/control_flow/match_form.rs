@@ -1,6 +1,7 @@
 //! Enum `match` preprocessing, exhaustiveness checking, and indexed match table construction.
 
 use super::match_lowering::try_lower_literal_match;
+use super::nested_match::try_desugar_nested_match;
 use super::*;
 
 pub(in crate::runner::preprocess) fn resolve_enum_type_for_match(
@@ -147,6 +148,10 @@ pub(in crate::runner::preprocess) fn process_match(
       )
       .with_code("E_MATCH_SHAPE"),
     );
+  }
+
+  if let Some(desugared) = try_desugar_nested_match(head, head_ns, args, ctx, &mut phase)? {
+    return Ok(desugared);
   }
 
   if let Some(lowered) = try_lower_literal_match(args, ctx, &mut phase)? {

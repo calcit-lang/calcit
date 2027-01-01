@@ -4,6 +4,7 @@ mod if_form;
 mod match_form;
 mod match_lowering;
 mod narrowing;
+mod nested_match;
 #[cfg(test)]
 mod tests;
 

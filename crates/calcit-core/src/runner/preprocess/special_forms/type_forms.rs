@@ -222,14 +222,24 @@ pub(in super::super) fn preprocess_assert_type_with_obligation(
   // collection literals, constructors, bare enum tags, and inline `fn`
   // callbacks are typed bidirectionally.
   let target_form = {
-    let callback_ctx = asserted_type.resolve_to_nonoptional_fn().map(|signature| ExpectedFunctionContext {
-      signature,
-      member_inputs: false,
-      immediate: false,
-      callee_owned_generics: Arc::from([]),
-      offered_return: None,
-      check_return: false,
-      redundant_hint: RedundantHintContext::SameAsExpected,
+    let callback_ctx = asserted_type.resolve_to_nonoptional_fn().map(|signature| {
+      let signature = if signature.generics.is_empty() {
+        signature
+      } else {
+        Arc::new(signature.with_lexical_binders())
+      };
+      // `signature.generics` are this lambda's own rigid lexical binders (bound via
+      // `bind_function_generics` in `resolve_effective_fn_contract`), not unresolved
+      // output inference slots owned by an outer callee.
+      ExpectedFunctionContext {
+        signature,
+        member_inputs: true,
+        immediate: false,
+        callee_owned_generics: Arc::from([]),
+        offered_return: None,
+        check_return: true,
+        redundant_hint: RedundantHintContext::SameAsExpected,
+      }
     });
     let expected = (!matches!(asserted_type.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)).then(|| {
       tail_context::Expected {

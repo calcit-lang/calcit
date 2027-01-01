@@ -14535,3 +14535,372 @@ fn closed_exact_numeric_refinement_arithmetic_preserves_refinement_and_degrades_
     Some(num_ty)
   );
 }
+
+#[test]
+fn the_fn_with_generics_unification_binds_lexical_generics_and_metadata() {
+  let _guard = lock_preprocess_test_state();
+  let file_ns = "tests.the_fn_generics";
+  let app_code = r#"
+ns tests.the_fn_generics
+
+defn outer-with-acc (init)
+  fn-type $ Fn Acc (-> Acc) (:generics Acc)
+  let
+      f $ the (Fn Acc K V (-> Acc) (:generics K V)) $ fn (acc k v)
+        let
+            k2 $ the K k
+            v2 $ the V v
+          , acc
+    f init 1 |a
+
+defn standalone-generics ()
+  fn-type $ Fn (-> Number)
+  let
+      f $ the (Fn Acc K V (-> Acc) (:generics Acc K V)) $ fn (acc k v)
+        let
+            k2 $ the K k
+            v2 $ the V v
+          , acc
+    f 42 |k true
+
+defn async-lambda ()
+  fn-type $ Fn (-> (Fn Number (-> Number) (:async)))
+  the (Fn Number (-> Number) (:async)) $ fn (x)
+    &+ x 1
+
+defn open-lambda ()
+  fn-type $ Fn (-> (Fn Dynamic (-> Number) (:open :reflect)))
+  the (Fn Dynamic (-> Number) (:open :reflect)) $ fn (x)
+    , 1
+
+defn log-io (x)
+  fn-type $ Fn Number (-> Unit) (:features :io)
+  , &unit
+
+defn io-lambda ()
+  fn-type $ Fn (-> (Fn Number (-> Number) (:features :io)))
+  the (Fn Number (-> Number) (:features :io)) $ fn (x)
+    log-io x
+    , x
+
+defn bad-return-type ()
+  fn-type $ Fn (-> Number)
+  let
+      f $ the (Fn Acc K V (-> Acc) (:generics Acc K V)) $ fn (acc k v)
+        , k
+    f 1 |k true
+
+defn bad-body-return-concrete ()
+  fn-type $ Fn (-> Number)
+  let
+      f $ the (Fn Acc K V (-> Acc) (:generics Acc K V)) $ fn (acc k v)
+        , 123
+    f 1 |k true
+
+defn bad-mismatch-arg ()
+  fn-type $ Fn (-> Number)
+  let
+      f $ the (Fn Number (-> Number)) $ fn (x)
+        count x
+    f 1
+"#;
+
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  let app_file = crate::snapshot::create_file_from_snippet(app_code).expect("snippet parses");
+  snap.files.insert(file_ns.to_owned(), app_file);
+  set_project_namespaces(&HashSet::from([file_ns.to_owned()]));
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program");
+  }
+  program::clear_runtime_caches_for_reload(file_ns.into(), file_ns.into(), true).expect("clear caches");
+
+  for def in ["outer-with-acc", "standalone-generics", "async-lambda", "open-lambda", "io-lambda"] {
+    let warnings = RefCell::new(vec![]);
+    ensure_ns_def_compiled(file_ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("{file_ns}/{def} should compile cleanly: {e}"));
+    let project_warnings: Vec<_> = warnings
+      .borrow()
+      .iter()
+      .filter(|w| w.location().ns.as_ref() == file_ns)
+      .cloned()
+      .collect();
+    assert!(
+      project_warnings.is_empty(),
+      "expected 0 warnings for {file_ns}/{def}, got: {project_warnings:?}"
+    );
+  }
+
+  // Runtime check on standalone-generics and outer-with-acc.
+  let standalone_fn =
+    runner::evaluate_symbol_from_program("standalone-generics", file_ns, None, &CallStackList::default()).expect("eval standalone");
+  let Calcit::Fn { info: standalone_info, .. } = standalone_fn else {
+    panic!("expected Fn for standalone-generics");
+  };
+  assert_eq!(
+    runner::run_fn(&[], &standalone_info, &CallStackList::default()).expect("run standalone-generics"),
+    Calcit::Number(42.0)
+  );
+
+  let outer_fn =
+    runner::evaluate_symbol_from_program("outer-with-acc", file_ns, None, &CallStackList::default()).expect("eval outer-with-acc");
+  let Calcit::Fn { info: outer_info, .. } = outer_fn else {
+    panic!("expected Fn for outer-with-acc");
+  };
+  assert_eq!(
+    runner::run_fn(&[Calcit::Number(99.0)], &outer_info, &CallStackList::default()).expect("run outer-with-acc"),
+    Calcit::Number(99.0)
+  );
+
+  // Mismatched return types (K vs Acc, Number vs Acc) and mismatched param usage must fail.
+  for bad_def in ["bad-return-type", "bad-body-return-concrete", "bad-mismatch-arg"] {
+    let warnings = RefCell::new(vec![]);
+    let res = ensure_ns_def_compiled(file_ns, bad_def, &warnings, &CallStackList::default());
+    assert!(
+      res.is_err() || !warnings.borrow().is_empty(),
+      "expected type rejection for {file_ns}/{bad_def}, got Ok with 0 warnings"
+    );
+  }
+}
+
+#[test]
+fn nested_match_enum_tuple_struct_literals_guards_and_exhaustiveness() {
+  let _guard = lock_preprocess_test_state();
+  let file_ns = "tests.nested_match";
+  let app_code = r#"
+ns tests.nested_match
+
+defstruct User (:name String) (:age Number)
+
+defn match-nested-enum (r)
+  fn-type $ Fn (Result (Option Number) String) (-> Number)
+  match r
+    (:ok (:some x)) (&+ x 1)
+    (:ok (:none)) 0
+    (:err e) (count e)
+
+defn match-tuple-top (p)
+  fn-type $ Fn (Tuple Number Number) (-> Number)
+  match p
+    (&tuple a b) (&+ a b)
+
+defn match-tuple-nested (r)
+  fn-type $ Fn (Result (Tuple Number Number) String) (-> Number)
+  match r
+    (:ok (&tuple a b)) (&+ a b)
+    (:err _) 0
+
+defn match-struct-top (u)
+  fn-type $ Fn User (-> Number)
+  match u
+    (User :name n :age a) (&+ (count n) a)
+
+defn match-struct-nested (r)
+  fn-type $ Fn (Result User String) (-> Number)
+  match r
+    (:ok (User :name |Ada :age a)) a
+    (:ok (User :name _ :age _)) 0
+    (:err _) -1
+
+defn match-literal-subpatterns (r)
+  fn-type $ Fn (Result Number String) (-> String)
+  match r
+    (:ok 200) |ok
+    (:ok 404) |not-found
+    (:ok _) |other
+    (:err _) |err
+
+defn match-bool-exhaustive (r)
+  fn-type $ Fn (Result Bool String) (-> Number)
+  match r
+    (:ok true) 1
+    (:ok false) 0
+    (:err _) -1
+
+defn match-tag-subpattern (r)
+  fn-type $ Fn (Result Tag String) (-> Number)
+  match r
+    (:ok :admin) 10
+    (:ok _) 1
+    (:err _) 0
+
+defn match-when-guards (r)
+  fn-type $ Fn (Result Number String) (-> String)
+  match r
+    (:ok x) (:when (> x 10)) |big
+    (:ok x) (:when (> x 0)) |pos
+    (:ok _) |non-pos
+    (:err _) |err
+
+defn match-nested-when-fallthrough (r)
+  fn-type $ Fn (Result (Option Number) String) (-> Number)
+  match r
+    (:ok (:some x)) (:when (> x 0)) x
+    (:ok _) -1
+    (:err _) -2
+
+defn eval-once-test ()
+  fn-type $ Fn (-> Number) (:features :state)
+  let
+      counter $ ref 0
+      make-val $ fn ()
+        fn-type $ Fn (-> (Result Number String)) (:features :state)
+        swap! counter $ fn (n) (&+ n 1)
+        Result :ok -5
+      matched $ match (make-val)
+        (:ok x) (:when (> x 10)) 100
+        (:ok x) (:when (> x 0)) 50
+        (:ok _) 1
+        (:err _) 0
+    &+ (&* (deref counter) 10) matched
+
+defn run-all-ok ()
+  fn-type $ Fn (-> (List Number))
+  []
+    match-nested-enum (Result :ok (Option :some 41))
+    match-nested-enum (Result :ok (Option :none))
+    match-nested-enum (Result :err |hi)
+    match-tuple-top ([] 3 4)
+    match-tuple-nested (Result :ok ([] 10 20))
+    match-struct-top (User :name |Ada :age 30)
+    match-struct-nested (Result :ok (User :name |Ada :age 36))
+    match-struct-nested (Result :ok (User :name |Bob :age 20))
+    match-bool-exhaustive (Result :ok true)
+    match-bool-exhaustive (Result :ok false)
+    match-tag-subpattern (Result :ok :admin)
+    match-tag-subpattern (Result :ok :guest)
+    match-nested-when-fallthrough (Result :ok (Option :some 7))
+    match-nested-when-fallthrough (Result :ok (Option :some -5))
+    match-nested-when-fallthrough (Result :ok (Option :none))
+    match-nested-when-fallthrough (Result :err |boom)
+
+defn run-guard-strings ()
+  fn-type $ Fn (-> (List String))
+  []
+    match-literal-subpatterns (Result :ok 200)
+    match-literal-subpatterns (Result :ok 404)
+    match-literal-subpatterns (Result :ok 500)
+    match-when-guards (Result :ok 20)
+    match-when-guards (Result :ok 5)
+    match-when-guards (Result :ok -3)
+    match-when-guards (Result :err |x)
+
+defn bad-missing-nested-variant (r)
+  fn-type $ Fn (Result (Option Number) String) (-> Number)
+  match r
+    (:ok (:some x)) x
+    (:err _) 0
+
+defn bad-guarded-only (r)
+  fn-type $ Fn (Result Number String) (-> Number)
+  match r
+    (:ok x) (:when (> x 0)) x
+    (:err _) 0
+"#;
+
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  let app_file = crate::snapshot::create_file_from_snippet(app_code).expect("snippet parses");
+  snap.files.insert(file_ns.to_owned(), app_file);
+  set_project_namespaces(&HashSet::from([file_ns.to_owned()]));
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program");
+  }
+  program::clear_runtime_caches_for_reload(file_ns.into(), file_ns.into(), true).expect("clear caches");
+
+  for def in [
+    "User",
+    "match-nested-enum",
+    "match-tuple-top",
+    "match-tuple-nested",
+    "match-struct-top",
+    "match-struct-nested",
+    "match-literal-subpatterns",
+    "match-bool-exhaustive",
+    "match-tag-subpattern",
+    "match-when-guards",
+    "match-nested-when-fallthrough",
+    "eval-once-test",
+    "run-all-ok",
+    "run-guard-strings",
+  ] {
+    let warnings = RefCell::new(vec![]);
+    ensure_ns_def_compiled(file_ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("{file_ns}/{def} should compile cleanly: {e}"));
+    let project_warnings: Vec<_> = warnings
+      .borrow()
+      .iter()
+      .filter(|w| w.location().ns.as_ref() == file_ns)
+      .cloned()
+      .collect();
+    assert!(
+      project_warnings.is_empty(),
+      "expected 0 warnings for {file_ns}/{def}, got: {project_warnings:?}"
+    );
+  }
+
+  // Runtime verification of all positive cases.
+  let run_ok = runner::evaluate_symbol_from_program("run-all-ok", file_ns, None, &CallStackList::default()).expect("eval run-all-ok");
+  let Calcit::Fn { info: run_ok_info, .. } = run_ok else {
+    panic!("expected Fn for run-all-ok");
+  };
+  let nums = runner::run_fn(&[], &run_ok_info, &CallStackList::default()).expect("run run-all-ok");
+  let expected_nums = Calcit::from(CalcitList::from(&[
+    Calcit::Number(42.0),
+    Calcit::Number(0.0),
+    Calcit::Number(2.0),
+    Calcit::Number(7.0),
+    Calcit::Number(30.0),
+    Calcit::Number(33.0),
+    Calcit::Number(36.0),
+    Calcit::Number(0.0),
+    Calcit::Number(1.0),
+    Calcit::Number(0.0),
+    Calcit::Number(10.0),
+    Calcit::Number(1.0),
+    Calcit::Number(7.0),
+    Calcit::Number(-1.0),
+    Calcit::Number(-1.0),
+    Calcit::Number(-2.0),
+  ] as &[Calcit]));
+  assert_eq!(nums, expected_nums);
+
+  let run_strs = runner::evaluate_symbol_from_program("run-guard-strings", file_ns, None, &CallStackList::default())
+    .expect("eval run-guard-strings");
+  let Calcit::Fn { info: run_strs_info, .. } = run_strs else {
+    panic!("expected Fn for run-guard-strings");
+  };
+  let strs = runner::run_fn(&[], &run_strs_info, &CallStackList::default()).expect("run run-guard-strings");
+  let expected_strs = Calcit::from(CalcitList::from(&[
+    Calcit::Str(Arc::from("ok")),
+    Calcit::Str(Arc::from("not-found")),
+    Calcit::Str(Arc::from("other")),
+    Calcit::Str(Arc::from("big")),
+    Calcit::Str(Arc::from("pos")),
+    Calcit::Str(Arc::from("non-pos")),
+    Calcit::Str(Arc::from("err")),
+  ] as &[Calcit]));
+  assert_eq!(strs, expected_strs);
+
+  // Single scrutinee evaluation: counter == 1, matched == 1 -> 1*10 + 1 == 11.
+  let eval_once =
+    runner::evaluate_symbol_from_program("eval-once-test", file_ns, None, &CallStackList::default()).expect("eval eval-once-test");
+  let Calcit::Fn { info: eval_once_info, .. } = eval_once else {
+    panic!("expected Fn for eval-once-test");
+  };
+  assert_eq!(
+    runner::run_fn(&[], &eval_once_info, &CallStackList::default()).expect("run eval-once-test"),
+    Calcit::Number(11.0)
+  );
+
+  // Non-exhaustive rejection: missing nested variant and guarded-only arms.
+  for bad_def in ["bad-missing-nested-variant", "bad-guarded-only"] {
+    let warnings = RefCell::new(vec![]);
+    let _ = ensure_ns_def_compiled(file_ns, bad_def, &warnings, &CallStackList::default());
+    assert!(
+      warnings.borrow().iter().any(|w| w.code() == Some("E_MATCH_NOT_EXHAUSTIVE")),
+      "expected E_MATCH_NOT_EXHAUSTIVE for {file_ns}/{bad_def}, got: {:?}",
+      warnings.borrow()
+    );
+  }
+}
