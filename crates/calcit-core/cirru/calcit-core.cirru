@@ -11856,9 +11856,48 @@
             if
               not $ list? args
               raise $ str-spaced "|fn expects args in list, got:" args
-            if (&list:empty? body)
-              quasiquote $ defn f% ~args &unit
-              quasiquote $ defn f% ~args ~@body
+            if
+              internal/&iter-list-every? args $ defn fn-plain-arg? (x)
+                not $ list? x
+              if (&list:empty? body)
+                quasiquote $ defn f% ~args &unit
+                quasiquote $ defn f% ~args ~@body
+              &let
+                built $
+                  defn build-fn-args (xs acc-args acc-pairs)
+                    if (&list:empty? xs) ([] acc-args acc-pairs)
+                      &let
+                        arg $ &list:nth xs 0
+                        if (list? arg)
+                          &let
+                            p $ gensym |p
+                            recur (&list:rest xs) (append acc-args p)
+                              append acc-pairs $ [] arg p
+                          recur (&list:rest xs) (append acc-args arg) acc-pairs
+                  , args ([]) ([])
+                &let
+                  new-args $ &list:nth built 0
+                  &let
+                    destruct-pairs $ &list:nth built 1
+                    &let
+                      has-fn-type? $ if (&list:empty? body) false $ &let
+                        body0 $ &list:nth body 0
+                        if (list? body0)
+                          and
+                            not $ &list:empty? body0
+                            &= (&list:nth body0 0) (turn-symbol |fn-type)
+                          , false
+                      if has-fn-type?
+                        &let
+                          type-decl $ &list:nth body 0
+                          &let
+                            rest-body $ &list:rest body
+                            if (&list:empty? rest-body)
+                              quasiquote $ defn f% ~new-args ~type-decl $ let ~destruct-pairs &unit
+                              quasiquote $ defn f% ~new-args ~type-decl $ let ~destruct-pairs ~@rest-body
+                        if (&list:empty? body)
+                          quasiquote $ defn f% ~new-args $ let ~destruct-pairs &unit
+                          quasiquote $ defn f% ~new-args $ let ~destruct-pairs ~@body
           :examples $ []
             quote $ map ([] 1 2 3)
               fn (x) (* x 2)
@@ -11868,37 +11907,59 @@
             -> $ Expr T
             :generics T
           :tags $ #{} :macro
-          :tests $ [] $ %{} 'TestEntry (:name |async-scope-keeps-local-callbacks-sync)
-            :code $ quote $ let
-                accept-sync $ fn (callback)
-                  fn-type $ Fn
-                    Fn Number Number $ -> Unit
-                    -> Unit
-                  assert= true $ fn? callback
-                  , &unit
-                explicit-sync $ fn ()
-                  fn-type $ Fn (-> Unit) (:async)
-                  accept-sync $ fn (current previous)
-                    fn-type $ {}
-                      :args $ [] 'Number 'Number
-                      :return 'Unit
-                      :async false
+          :tests $ []
+            %{} 'TestEntry (:name |async-scope-keeps-local-callbacks-sync)
+              :code $ quote $ let
+                  accept-sync $ fn (callback)
+                    fn-type $ Fn
+                      Fn Number Number $ -> Unit
+                      -> Unit
+                    assert= true $ fn? callback
                     , &unit
-                implicit-sync $ fn ()
-                  fn-type $ Fn (-> Unit) (:async)
-                  accept-sync $ fn (current previous) &unit
-                accept-async $ fn (callback)
-                  fn-type $ Fn
-                    Fn Number Number (-> Unit) (:async)
-                    -> Unit
-                  assert= true $ fn? callback
+                  explicit-sync $ fn ()
+                    fn-type $ Fn (-> Unit) (:async)
+                    accept-sync $ fn (current previous)
+                      fn-type $ {}
+                        :args $ [] 'Number 'Number
+                        :return 'Unit
+                        :async false
+                      , &unit
+                  implicit-sync $ fn ()
+                    fn-type $ Fn (-> Unit) (:async)
+                    accept-sync $ fn (current previous) &unit
+                  accept-async $ fn (callback)
+                    fn-type $ Fn
+                      Fn Number Number (-> Unit) (:async)
+                      -> Unit
+                    assert= true $ fn? callback
+                    , &unit
+                assert= true $ fn? explicit-sync
+                assert= true $ fn? implicit-sync
+                assert= &unit $ accept-async $ fn (current previous)
+                  fn-type $ Fn Number Number (-> Unit) (:async)
                   , &unit
-              assert= true $ fn? explicit-sync
-              assert= true $ fn? implicit-sync
-              assert= &unit $ accept-async $ fn (current previous)
-                fn-type $ Fn Number Number (-> Unit) (:async)
-                , &unit
-            :tags $ #{} :core :unit
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |destructuring-params)
+              :code $ quote $ do
+                let
+                    add-pair $ fn
+                        [] a b
+                      fn-type $ Fn (List Number) (-> Number)
+                      + a b
+                    head-and-len $ fn
+                        [] h & rest-xs
+                      fn-type $ Fn (List Number) (-> Number)
+                      + h $ .len rest-xs
+                    Task $ defstruct Task (:id Number) (:text String)
+                    fmt-task $ fn
+                        {} id text
+                        , suffix
+                      fn-type $ Fn Task String $ -> String
+                      &str:concat text suffix
+                  assert= 7 $ add-pair $ [] 3 4
+                  assert= 13 $ head-and-len $ [] 10 1 2 3
+                  assert= |abc! $ fmt-task (Task :id 1 :text |abc) |!
+              :tags $ #{} :core :unit
         'fn-type $ %{} 'CodeEntry
           :doc "|优先在拥有源码的 fn/defn 函数体内使用 (fn-type schema)，由编译器检查函数实现的参数和返回合同。类型直接写在 fn-type 后面，不需要 quote：`fn-type $ Fn 参数… (-> 返回)`，可带 :generics、:where、:async、:features 子句；只标记异步时写 `fn-type Async`。旧名 `hint-fn` 已于 0.69.0 退役（报 `E_REMOVED_SYNTAX`），可用 `calcit edit format` 自动改写为 `fn-type`。\n表达式本身返回 &unit（Unit），不创建、包装或返回函数；需要传递回调时直接传递函数值，并将 fn-type 写在该函数体中。\n限制：错误 wrapper、参数数量或旧子句写法会在预处理时拒绝；声明合同不替代动态值的可调用性证明。"
           :code $ quote &runtime-implementation
@@ -12482,6 +12543,337 @@
                 assert-type result String
                 assert= |n21 result
               :tags $ #{} :core :unit
+        'for-fold $ %{} 'CodeEntry
+          :doc "|纯函数式声明式归约宏，展开为不可变 loop/recur。支持单累加器 (acc init) 与多累加器 ((acc1 init1) (acc2 init2))，支持 (:range n)、(:range start end)、(:range start end step)、(x xs) 序列迭代（含解构模式）、(:let ((a expr) ...))、(:when pred)、(:while pred) 以及多层嵌套迭代。"
+          :code $ quote $ defmacro for-fold (acc-spec clauses & body)
+            if
+              or
+                not $ list? acc-spec
+                &list:empty? acc-spec
+              raise $ str-spaced "|for-fold expects (acc init) or ((acc1 init1) ...), got:" acc-spec
+            if
+              not $ list? clauses
+              raise $ str-spaced "|for-fold expects a list of clauses, got:" clauses
+            if (&list:empty? body) (raise "|for-fold expects at least one body expression")
+            let
+                acc-pairs $ if
+                  symbol? $ &list:nth acc-spec 0
+                  &let ()
+                    if
+                      not $ &= 2 $ &list:count acc-spec
+                      raise $ str-spaced "|for-fold single accumulator expects (acc init), got:" acc-spec
+                    [] acc-spec
+                  &let ()
+                    if
+                      not $ internal/&iter-list-every? acc-spec $ fn (p)
+                        and (list? p)
+                          &= 2 $ &list:count p
+                          symbol? $ &list:nth p 0
+                      raise $ str-spaced "|for-fold multi-accumulator expects ((acc1 init1) ...), got:" acc-spec
+                    , acc-spec
+                acc-vars $ &list:map acc-pairs $ fn (p)
+                  if (list? p) (&list:nth p 0) (raise "|for-fold expects (acc init) pair")
+                is-multi? $ > (&list:count acc-pairs) 1
+                body-expr $ if
+                  &= 1 $ &list:count body
+                  &list:nth body 0
+                  quasiquote $ &let () ~@body
+                done-expr $ if is-multi?
+                  quasiquote $ [] ~@acc-vars
+                  &list:nth acc-vars 0
+                acc-loop-pairs $ &list:map acc-vars $ fn (v) ([] v v)
+                make-recur $ fn (next-acc-expr next-iter-arg)
+                  if is-multi?
+                    let
+                        res-v $ gensym |res
+                        extractions $ loop
+                            idx 0
+                            acc $ []
+                          if
+                            >= idx $ &list:count acc-vars
+                            , acc $ recur (&+ idx 1)
+                              append acc $ quasiquote $ &list:nth ~res-v ~idx
+                      quasiquote $ &let (~res-v ~next-acc-expr) (recur ~@extractions ~next-iter-arg)
+                    quasiquote $ recur ~next-acc-expr ~next-iter-arg
+                make-skip-recur $ fn (next-iter-arg)
+                  quasiquote $ recur ~@acc-vars ~next-iter-arg
+                expand-clauses $ defn expand-for-clauses (self cs in-loop? next-iter-arg)
+                  if (&list:empty? cs)
+                    if (&= true in-loop?) (make-recur body-expr next-iter-arg) body-expr
+                    let
+                        c0 $ &list:nth cs 0
+                        rest-cs $ &list:rest cs
+                      if
+                        or
+                          not $ list? c0
+                          &list:empty? c0
+                        raise $ str-spaced "|for-fold clause must be a non-empty list, got:" c0
+                      let
+                          head $ &list:nth c0 0
+                          wrap-range $ fn (var-sym range-args)
+                            let
+                                rc $ &list:count range-args
+                                loop-var $ if (&= var-sym '_) (gensym |i) var-sym
+                              if (&= rc 1)
+                                let
+                                    end-v $ gensym |end
+                                    end-expr $ &list:nth range-args 0
+                                    loop-pairs $ append acc-loop-pairs $ [] loop-var 0
+                                    next-var $ quasiquote $ &+ ~loop-var 1
+                                    inner $ self self rest-cs true next-var
+                                  quasiquote $ &let (~end-v ~end-expr)
+                                    loop ~loop-pairs $ if (>= ~loop-var ~end-v) ~done-expr ~inner
+                                if (&= rc 2)
+                                  let
+                                      end-v $ gensym |end
+                                      end-expr $ &list:nth range-args 1
+                                      loop-pairs $ append acc-loop-pairs $ [] loop-var (&list:nth range-args 0)
+                                      next-var $ quasiquote $ &+ ~loop-var 1
+                                      inner $ self self rest-cs true next-var
+                                    quasiquote $ &let (~end-v ~end-expr)
+                                      loop ~loop-pairs $ if (>= ~loop-var ~end-v) ~done-expr ~inner
+                                  if (&= rc 3)
+                                    let
+                                        end-v $ gensym |end
+                                        step-v $ gensym |step
+                                        end-expr $ &list:nth range-args 1
+                                        step-expr $ &list:nth range-args 2
+                                        loop-pairs $ append acc-loop-pairs $ [] loop-var (&list:nth range-args 0)
+                                        next-var $ quasiquote $ &+ ~loop-var ~step-v
+                                        inner $ self self rest-cs true next-var
+                                      quasiquote $ &let (~end-v ~end-expr)
+                                        &let (~step-v ~step-expr)
+                                          if (&= ~step-v 0) (raise "|for-fold :range step cannot be 0")
+                                            loop ~loop-pairs $ if
+                                              if (> ~step-v 0) (>= ~loop-var ~end-v) (<= ~loop-var ~end-v)
+                                              , ~done-expr ~inner
+                                    raise $ str-spaced "|for-fold :range expects 1 to 3 arguments, got:" range-args
+                          wrap-seq $ fn (target seq-expr)
+                            let
+                                seq-v $ gensym |seq
+                                len-v $ gensym |len
+                                idx-v $ gensym |idx
+                                loop-pairs $ append acc-loop-pairs $ [] idx-v 0
+                                next-var $ quasiquote $ &+ ~idx-v 1
+                                inner $ self self rest-cs true next-var
+                              quasiquote $ &let (~seq-v ~seq-expr)
+                                &let
+                                  ~len-v $ &list:count ~seq-v
+                                  loop ~loop-pairs $ if (>= ~idx-v ~len-v) ~done-expr $ let
+                                      ~target $ &list:nth ~seq-v ~idx-v
+                                    ~ inner
+                        if (&= head :let)
+                          let
+                              let-pairs $ if
+                                &= 2 $ &list:count c0
+                                &let ()
+                                  if
+                                    not $ list? $ &list:nth c0 1
+                                    raise $ str-spaced "|for-fold :let expects binding pairs list, got:" c0
+                                  &list:nth c0 1
+                                if
+                                  &= 3 $ &list:count c0
+                                  [] $ [] (&list:nth c0 1) (&list:nth c0 2)
+                                  raise $ str-spaced "|for-fold :let expects (:let ((a expr) ...)) or (:let a expr), got:" c0
+                              inner $ self self rest-cs in-loop? next-iter-arg
+                            quasiquote $ let ~let-pairs ~inner
+                          if (&= head :when)
+                            &let ()
+                              if
+                                not $ &= 2 $ &list:count c0
+                                raise $ str-spaced "|for-fold :when expects (:when pred), got:" c0
+                              let
+                                  pred $ &list:nth c0 1
+                                  inner $ self self rest-cs in-loop? next-iter-arg
+                                  skip-expr $ make-skip-recur next-iter-arg
+                                if (&= true in-loop?)
+                                  quasiquote $ if ~pred ~inner ~skip-expr
+                                  quasiquote $ if ~pred ~inner ~done-expr
+                            if (&= head :while)
+                              &let ()
+                                if
+                                  not $ &= 2 $ &list:count c0
+                                  raise $ str-spaced "|for-fold :while expects (:while pred), got:" c0
+                                let
+                                    pred $ &list:nth c0 1
+                                    inner $ self self rest-cs in-loop? next-iter-arg
+                                  quasiquote $ if ~pred ~inner ~done-expr
+                              if (&= head :range)
+                                let
+                                    loop-expr $ wrap-range '_ $ &list:rest c0
+                                  if (&= true in-loop?) (make-recur loop-expr next-iter-arg) loop-expr
+                                if (tag? head)
+                                  raise $ str-spaced "|for-fold unknown clause:" c0
+                                  &let ()
+                                    if
+                                      not $ and
+                                        &= 2 $ &list:count c0
+                                        or (symbol? head) (list? head)
+                                      raise $ str-spaced "|for-fold binding clause expects (var source), got:" c0
+                                    let
+                                        src $ &list:nth c0 1
+                                        loop-expr $ if
+                                          and (list? src)
+                                            not $ &list:empty? src
+                                            &= :range $ &list:nth src 0
+                                          &let ()
+                                            if
+                                              not $ symbol? head
+                                              raise $ str-spaced "|for-fold :range binding expects symbol variable, got:" head
+                                            wrap-range head $ &list:rest src
+                                          wrap-seq head src
+                                      if (&= true in-loop?) (make-recur loop-expr next-iter-arg) loop-expr
+                expanded $ expand-clauses expand-clauses clauses false '_
+              quasiquote $ let ~acc-pairs ~expanded
+          :examples $ []
+            quote $ for-fold (sum 0)
+              (i (:range 5))
+              + sum i
+            quote $ for-fold
+                sum 0
+                cnt 0
+              (x ([] 1 2 3 4))
+                :when $ > x 1
+              [] (+ sum x) (+ cnt 1)
+          :schema $ quote $ Macro SyntaxList SyntaxList (& Syntax)
+            -> $ Expr T
+            :generics T
+          :tags $ #{} :macro
+          :tests $ [] $ %{} 'TestEntry (:name |pure-reduction-clauses)
+            :code $ quote $ do
+              assert= 10 $ for-fold (sum 0)
+                (i (:range 5))
+                + sum i
+              assert= 14 $ for-fold (sum 0)
+                (i (:range 2 6))
+                + sum i
+              assert= 20 $ for-fold (sum 0)
+                (i (:range 0 10 2))
+                + sum i
+              assert= 30 $ for-fold (sum 0)
+                (i (:range 10 0 -2))
+                + sum i
+              assert= 32 $ for-fold (v 1)
+                (:range 5)
+                * v 2
+              assert= ([] 9 3)
+                for-fold
+                    sum 0
+                    cnt 0
+                  (x ([] 1 2 3 4))
+                    :when $ > x 1
+                  [] (+ sum x) (+ cnt 1)
+              assert= 6 $ for-fold (sum 0)
+                (i (:range 10))
+                  :while $ < i 4
+                + sum i
+              assert= 26 $ for-fold (sum 0)
+                (i (:range 1 4))
+                  :let sq $ * i i
+                  :when $ > sq 1
+                  :let $
+                    doubled $ * sq 2
+                + sum doubled
+              assert= 63 $ for-fold (sum 0)
+                (i (:range 3))
+                  j $ :range 2
+                + sum (* i 10) j
+              assert= 17 $ for-fold (sum 0)
+                (([] a b) ([] ([] 1 2) ([] 3 4) ([] 2 5)))
+                + sum a b
+            :tags $ #{} :core :unit
+        'for-list $ %{} 'CodeEntry
+          :doc "|纯函数式列表推导宏，基于 for-fold 展开为不可变 loop/recur 并返回 List。支持 (:range n)、(:range start end)、(:range start end step)、(x xs) 序列迭代（含解构模式）、(:let ((a expr) ...))、(:when pred)、(:while pred) 以及多层嵌套迭代。"
+          :code $ quote $ defmacro for-list (clauses & body)
+            if
+              not $ list? clauses
+              raise $ str-spaced "|for-list expects a list of clauses, got:" clauses
+            if (&list:empty? body) (raise "|for-list expects at least one body expression")
+            let
+                parts $ loop
+                    xs clauses
+                    seen-iter? false
+                    outer $ []
+                  if (&list:empty? xs)
+                    [] outer $ []
+                    let
+                        c0 $ &list:nth xs 0
+                        is-iter? $ and (list? c0)
+                          not $ &list:empty? c0
+                          not $ or
+                            &= :let $ &list:nth c0 0
+                            &= :when $ &list:nth c0 0
+                            &= :while $ &list:nth c0 0
+                      if (and seen-iter? is-iter?) ([] outer xs)
+                        recur (&list:rest xs) (or seen-iter? is-iter?) (append outer c0)
+                outer-clauses $ &list:nth parts 0
+                inner-clauses $ &list:nth parts 1
+                acc $ gensym |acc
+              if
+                or
+                  not $ list? inner-clauses
+                  &list:empty? inner-clauses
+                let
+                    body-expr $ if
+                      &= 1 $ &list:count body
+                      &list:nth body 0
+                      quasiquote $ &let () ~@body
+                  quasiquote $ for-fold
+                    ~acc $ []
+                    , ~clauses $ append ~acc ~body-expr
+                let
+                    rows $ gensym |rows
+                    a $ gensym |a
+                    b $ gensym |b
+                  quasiquote $ let
+                      ~rows $ for-fold
+                        ~acc $ []
+                        , ~outer-clauses $ append ~acc (for-list ~inner-clauses ~@body)
+                    foldl ~rows ([])
+                      fn (~a ~b) (&list:concat ~a ~b)
+          :examples $ []
+            quote $ for-list
+                i $ :range 5
+                :when $ = 0 $ &number:rem i 2
+              * i i
+            quote $ for-list
+                i $ :range 2
+                j $ :range 3
+              [] i j
+          :schema $ quote $ Macro SyntaxList (& Syntax)
+            -> $ Expr $ List T
+            :generics T
+          :tags $ #{} :macro
+          :tests $ [] $ %{} 'TestEntry (:name |pure-list-comprehension)
+            :code $ quote $ do
+              assert= ([] 0 1 2 3 4)
+                for-list
+                    i $ :range 5
+                  , i
+              assert= ([] 0 4 16)
+                for-list
+                    i $ :range 5
+                    :when $ = 0 $ &number:rem i 2
+                  * i i
+              assert= ([] 10 8 6 4 2)
+                for-list
+                    i $ :range 10 0 -2
+                  , i
+              assert=
+                [] ([] 1 0) ([] 2 0) ([] 2 1)
+                for-list
+                    i $ :range 3
+                    j $ :range 5
+                    :while $ < j i
+                  [] i j
+              assert= ([] 3 7 11)
+                for-list
+                      [] a b
+                      [] ([] 1 2) ([] 3 4) ([] 5 6)
+                    :let $
+                      s $ + a b
+                  , s
+            :tags $ #{} :core :unit
         'format-cirru $ %{} 'CodeEntry
           :doc "|将由字符串与嵌套 List 组成的 Cirru 程序树格式化为文本。语法：format-cirru data [inline?]，返回 String；可选 Bool 默认 false，true 使用 inline 布局。省略与 false 保持相同输出，和 format-cirru-edn 的默认 true 不同。无效树或非 Bool 参数被拒绝；native 与 JS 支持，WASM/WASI 明确 unsupported。"
           :code $ quote &runtime-implementation
@@ -14263,18 +14655,99 @@
             if
               not $ and (list? pairs) (internal/&iter-list-every? pairs list?)
               raise $ str-spaced "|expects pairs in list for let, got:" pairs
-            if
-              &= 1 $ &list:count pairs
-              quasiquote $ &let
-                ~ $ &list:nth pairs 0
-                ~@ body
-              if (&list:empty? pairs)
-                quasiquote $ &let () ~@body
-                quasiquote $ &let
-                  ~ $ &list:nth pairs 0
-                  let
-                    ~ $ &list:rest pairs
-                    ~@ body
+            if (&list:empty? pairs)
+              quasiquote $ &let () ~@body
+              &let
+                pair0 $ &list:nth pairs 0
+                if
+                  and (list? pair0)
+                    &= 2 $ &list:count pair0
+                  &let
+                    pat $ &list:nth pair0 0
+                    if (list? pat)
+                      &let
+                        rhs $ &list:nth pair0 1
+                        &let
+                          rest-pairs $ &list:rest pairs
+                          if (&list:empty? pat)
+                            raise $ str-spaced "|let destructuring pattern cannot be empty, got:" pair0
+                            &let
+                              head $ &list:nth pat 0
+                              &let
+                                items $ &list:rest pat
+                                if
+                                  or
+                                    &= head $ turn-symbol |[]
+                                    &= head $ quote []
+                                  &let
+                                    v $ gensym |v
+                                    &let
+                                      sub-pairs $
+                                        defn build-seq-pairs (xs idx acc)
+                                          if (&list:empty? xs) acc $ &let
+                                            it $ &list:nth xs 0
+                                            if (is-spreading-mark? it)
+                                              &let ()
+                                                if
+                                                  not $ &= 2 $ &list:count xs
+                                                  raise $ str-spaced "|let [] destructuring expects single target after &, got:" pat
+                                                &let
+                                                  rest-target $ &list:nth xs 1
+                                                  if
+                                                    not $ or (symbol? rest-target) (list? rest-target)
+                                                    raise $ str-spaced "|let [] destructuring expects symbol or nested pattern after &, got:" rest-target
+                                                  append acc $ [] rest-target $ quasiquote (&list:slice ~v ~idx)
+                                              &let ()
+                                                if
+                                                  not $ or (symbol? it) (list? it)
+                                                  raise $ str-spaced "|let [] destructuring expects symbol or nested pattern, got:" it
+                                                recur (&list:rest xs) (&+ idx 1)
+                                                  append acc $ [] it $ quasiquote (&list:nth ~v ~idx)
+                                        , items 0 $ []
+                                      &let
+                                        all-pairs $ &list:concat sub-pairs rest-pairs
+                                        quasiquote $ &let (~v ~rhs) (let ~all-pairs ~@body)
+                                  if
+                                    or
+                                      &= head $ turn-symbol |{}
+                                      &= head $ quote {}
+                                    &let ()
+                                      if (&list:empty? items) (raise "|let {} destructuring expects at least one field")
+                                      &let
+                                        v $ gensym |v
+                                        &let
+                                          sub-pairs $ &list:map items $ defn build-field-pair (item)
+                                            if (symbol? item)
+                                              [] item $ [] (&turn-tag item) v
+                                              if
+                                                and (list? item)
+                                                  &= 2 $ &list:count item
+                                                  tag? $ &list:nth item 1
+                                                [] (&list:nth item 0)
+                                                  [] (&list:nth item 1) v
+                                                if
+                                                  and (list? item)
+                                                    &= 2 $ &list:count item
+                                                    tag? $ &list:nth item 0
+                                                  [] (&list:nth item 1)
+                                                    [] (&list:nth item 0) v
+                                                  raise $ str-spaced "|let {} destructuring expects field symbol or (target :field) pair, got:" item
+                                          &let
+                                            all-pairs $ &list:concat sub-pairs rest-pairs
+                                            quasiquote $ &let (~v ~rhs) (let ~all-pairs ~@body)
+                                    raise $ str-spaced "|let destructuring expects ([] ...) or ({} ...) pattern, got:" pat
+                      if
+                        &= 1 $ &list:count pairs
+                        quasiquote $ &let ~pair0 ~@body
+                        quasiquote $ &let ~pair0 $ let
+                          ~ $ &list:rest pairs
+                          ~@ body
+                  if
+                    &= 1 $ &list:count pairs
+                    quasiquote $ &let ~pair0 ~@body
+                    quasiquote $ &let ~pair0 $ let
+                      ~ $ &list:rest pairs
+                      ~@ body
           :examples $ []
             quote $ let
                 x 1
@@ -14334,6 +14807,37 @@
                   transform 10
                 assert= 13 $ transform 10
               :tags $ #{} :unit
+            %{} 'TestEntry (:name |destructuring-sugar)
+              :code $ quote $ do
+                let
+                      [] a b
+                      [] 10 20
+                  assert= 30 $ + a b
+                let
+                      [] head & tail
+                      [] 1 2 3 4
+                  assert= 1 head
+                  assert= ([] 2 3 4) tail
+                let
+                      [] x $ [] y z
+                      [] 1 $ [] 2 3
+                  assert= 6 $ + x y z
+                let
+                    Task $ defstruct Task (:id Number) (:text String) (:done? Bool)
+                    task $ Task :id 7 :text |hello :done? true
+                    ({} id text done?) task
+                  assert= 7 id
+                  assert= |hello text
+                  assert= true done?
+                  assert= 5 $ .len text
+                let
+                    Task $ defstruct Task (:id Number) (:text String)
+                    task $ Task :id 9 :text |ok
+                    ({} (task-id :id) (:text label))
+                      , task
+                  assert= 9 task-id
+                  assert= |ok label
+              :tags $ #{} :core :unit
         'let-ok? $ %{} 'CodeEntry
           :doc "|Zero-overhead early-return binding macro over Result<T, E>. Evaluates each binding RHS once sequentially; (name expr) binds (:ok x) into subsequent steps and body or short-circuits with (Result :err e) on (:err e); (:let name expr) binds a plain value directly without unwrapping. Supports wildcard `_` bindings as well as multiple body expressions."
           :code $ quote $ defmacro let-ok? (pairs & body)
