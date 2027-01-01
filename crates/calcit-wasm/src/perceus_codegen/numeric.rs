@@ -1588,6 +1588,9 @@ impl<'a> FnCodegen<'a> {
         safe_int_bound_from_type(eff.as_ref())
       }
       PerceusExprKind::CallProc { proc, args } => self.proc_proven_safe_int_bound(*proc, args, eff.as_ref()),
+      PerceusExprKind::Dup { body, .. } | PerceusExprKind::Drop { body, .. } | PerceusExprKind::DropReuse { body, .. } => {
+        self.expr_proven_safe_int_bound(body)
+      }
       PerceusExprKind::CallDirect {
         callee_ns,
         callee_def,
@@ -1608,8 +1611,66 @@ impl<'a> FnCodegen<'a> {
             let (ba, _) = self.expr_proven_safe_int_bound(&args[0])?;
             Some((ba, true))
           }
-          _ => safe_int_bound_from_type(eff.as_ref()),
+          _ => self
+            .fn_return_safe_int_bounds
+            .get(&(callee_ns.to_string(), callee_def.to_string()))
+            .copied()
+            .or_else(|| safe_int_bound_from_type(eff.as_ref())),
         }
+      }
+      PerceusExprKind::CallDirect { callee_ns, callee_def, .. } => self
+        .fn_return_safe_int_bounds
+        .get(&(callee_ns.to_string(), callee_def.to_string()))
+        .copied()
+        .or_else(|| safe_int_bound_from_type(eff.as_ref())),
+      PerceusExprKind::Match { scrutinee, enum_def, arms } => {
+        let scrut_ty = self.effective_type(scrutinee);
+        let mut combined: Option<(u128, bool)> = None;
+        for arm in arms {
+          let mut bound_keys = Vec::new();
+          if let PerceusMatchPattern::Variant {
+            tag,
+            variant_index,
+            bindings,
+          } = &arm.pattern
+          {
+            for (j, b) in bindings.iter().enumerate() {
+              let b_eff = resolve_enum_variant_payload_type(enum_def.as_ref(), scrut_ty.as_ref(), tag, *variant_index, j)
+                .map(|inst| merge_type_evidence(&b.ty, &inst))
+                .unwrap_or_else(|| b.ty.clone());
+              let b_bound = safe_int_bound_from_type(b_eff.as_ref());
+              let key = b.local();
+              self.local_eff_types.entry(key.clone()).or_default().push(b_eff);
+              self.local_safe_int_bounds.entry(key.clone()).or_default().push(b_bound);
+              bound_keys.push(key);
+            }
+          }
+          let arm_never = matches!(self.effective_type(&arm.body).as_ref(), CalcitTypeAnnotation::Never);
+          let arm_bound = if arm_never {
+            Some(None)
+          } else {
+            self.expr_proven_safe_int_bound(&arm.body).map(Some)
+          };
+          for key in bound_keys {
+            if let Some(s) = self.local_eff_types.get_mut(&key) {
+              s.pop();
+            }
+            if let Some(s) = self.local_safe_int_bounds.get_mut(&key) {
+              s.pop();
+            }
+          }
+          match arm_bound {
+            None => return None,
+            Some(None) => {}
+            Some(Some((b, nz))) => {
+              combined = Some(match combined {
+                None => (b, nz),
+                Some((cb, cnz)) => (cb.max(b), cnz && nz),
+              });
+            }
+          }
+        }
+        combined
       }
       PerceusExprKind::If {
         then_branch, else_branch, ..
@@ -3947,4 +4008,2047 @@ pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Bou
   }
 
   None
+}
+
+// ---------------------------------------------------------------------------
+// Module-Wide Function Return Safe-Integer Bound Summary
+// ---------------------------------------------------------------------------
+
+fn static_proc_safe_int_bound(
+  proc: CalcitProc,
+  args: &[PerceusExpr],
+  eff: &CalcitTypeAnnotation,
+  local_bounds: &mut HashMap<PerceusLocal, Vec<Option<(u128, bool)>>>,
+  known_fns: &HashMap<(String, String), (u128, bool)>,
+) -> Option<(u128, bool)> {
+  match proc {
+    CalcitProc::NativeNumberRem if args.len() == 2 => {
+      let bound = if let Some(m) = exact_non_neg_zero_int_lit(&args[1])
+        && m != 0
+      {
+        (m.unsigned_abs() as u128).saturating_sub(1).min(SAFE_INT_MAX_U128)
+      } else if let Some((mb, _)) = static_expr_safe_int_bound(&args[1], local_bounds, known_fns) {
+        mb.saturating_sub(1)
+      } else {
+        SAFE_INT_MAX_U128 - 1
+      };
+      Some((bound, true))
+    }
+    CalcitProc::NativeAdd if args.len() == 2 => {
+      let (ba, nza) = static_expr_safe_int_bound(&args[0], local_bounds, known_fns)?;
+      let (bb, nzb) = static_expr_safe_int_bound(&args[1], local_bounds, known_fns)?;
+      let sum = ba.checked_add(bb)?;
+      (sum <= SAFE_INT_MAX_U128).then_some((sum, nza || nzb))
+    }
+    CalcitProc::NativeMinus if args.len() == 1 => {
+      let (ba, _) = static_expr_safe_int_bound(&args[0], local_bounds, known_fns)?;
+      Some((ba, false))
+    }
+    CalcitProc::NativeMinus if args.len() == 2 => {
+      let (ba, nza) = static_expr_safe_int_bound(&args[0], local_bounds, known_fns)?;
+      let (bb, _) = static_expr_safe_int_bound(&args[1], local_bounds, known_fns)?;
+      let sum = ba.checked_add(bb)?;
+      (sum <= SAFE_INT_MAX_U128).then_some((sum, nza))
+    }
+    CalcitProc::NativeMultiply if args.len() == 2 => {
+      let (ba, nza) = static_expr_safe_int_bound(&args[0], local_bounds, known_fns)?;
+      let (bb, nzb) = static_expr_safe_int_bound(&args[1], local_bounds, known_fns)?;
+      let prod = ba.checked_mul(bb)?;
+      let pos_a = exact_non_neg_zero_int_lit(&args[0]).is_some_and(|v| v > 0);
+      let pos_b = exact_non_neg_zero_int_lit(&args[1]).is_some_and(|v| v > 0);
+      (prod <= SAFE_INT_MAX_U128).then_some((prod, (nza && pos_b) || (nzb && pos_a)))
+    }
+    CalcitProc::BitAnd
+    | CalcitProc::BitOr
+    | CalcitProc::BitXor
+    | CalcitProc::BitShl
+    | CalcitProc::BitShr
+    | CalcitProc::BitImul
+    | CalcitProc::BitNot => Some((2_147_483_648, true)),
+    CalcitProc::BitUshr => Some((u32::MAX as u128, true)),
+    CalcitProc::NativeListCount
+    | CalcitProc::NativeMapCount
+    | CalcitProc::NativeSetCount
+    | CalcitProc::NativeStrCount
+    | CalcitProc::NativeStrUtf8ByteCount => Some((i32::MAX as u128, true)),
+    _ => safe_int_bound_from_type(eff),
+  }
+}
+
+fn static_expr_safe_int_bound(
+  expr: &PerceusExpr,
+  local_bounds: &mut HashMap<PerceusLocal, Vec<Option<(u128, bool)>>>,
+  known_fns: &HashMap<(String, String), (u128, bool)>,
+) -> Option<(u128, bool)> {
+  let eff = unwrap_schema_alias(expr.ty.as_ref()).unwrap_or_else(|| expr.ty.clone());
+  match &expr.kind {
+    PerceusExprKind::Dup { body, .. } | PerceusExprKind::Drop { body, .. } | PerceusExprKind::DropReuse { body, .. } => {
+      static_expr_safe_int_bound(body, local_bounds, known_fns)
+    }
+    PerceusExprKind::Literal(TypedLiteral::Number(n)) => {
+      if !n.is_finite() || n.fract() != 0.0 || n.abs() > (SAFE_INT_MAX_U128 as f64) {
+        return None;
+      }
+      let nz = !(*n == 0.0 && n.is_sign_negative());
+      Some(((n.abs() as i64) as u128, nz))
+    }
+    PerceusExprKind::Local { sym, idx } => {
+      let local = PerceusLocal::new(sym.clone(), *idx);
+      local_bounds
+        .get(&local)
+        .and_then(|s| s.last().copied())
+        .flatten()
+        .or_else(|| safe_int_bound_from_type(eff.as_ref()))
+    }
+    PerceusExprKind::CallMethod { receiver, method, args } => {
+      let clean = method.trim_start_matches('.').trim_start_matches(':');
+      let recv_eff = unwrap_schema_alias(receiver.ty.as_ref()).unwrap_or_else(|| receiver.ty.clone());
+      if matches!(recv_eff.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)) {
+        match clean {
+          "rem" if args.len() == 1 => {
+            let bound = if let Some(m) = exact_non_neg_zero_int_lit(&args[0])
+              && m != 0
+            {
+              (m.unsigned_abs() as u128).saturating_sub(1).min(SAFE_INT_MAX_U128)
+            } else if let Some((mb, _)) = static_expr_safe_int_bound(&args[0], local_bounds, known_fns) {
+              mb.saturating_sub(1)
+            } else {
+              SAFE_INT_MAX_U128 - 1
+            };
+            return Some((bound, true));
+          }
+          "abs" if args.is_empty() => {
+            let (ba, _) = static_expr_safe_int_bound(receiver, local_bounds, known_fns)?;
+            return Some((ba, true));
+          }
+          "empty" if args.is_empty() => return Some((0, true)),
+          _ => {}
+        }
+      } else if args.is_empty() && matches!(clean, "len" | "count" | "utf8-byte-count" | "byte-length") {
+        return Some((i32::MAX as u128, true));
+      }
+      safe_int_bound_from_type(eff.as_ref())
+    }
+    PerceusExprKind::CallProc { proc, args } => static_proc_safe_int_bound(*proc, args, eff.as_ref(), local_bounds, known_fns),
+    PerceusExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == "calcit.core" => {
+      if callee_def.as_ref() == "&assert-numeric" && args.len() == 1 {
+        return safe_int_bound_from_type(eff.as_ref());
+      }
+      if let Ok(proc) = callee_def.parse::<CalcitProc>() {
+        return static_proc_safe_int_bound(proc, args, eff.as_ref(), local_bounds, known_fns);
+      }
+      match CoreCallIntrinsic::from_name(callee_def.as_ref()) {
+        Some(CoreCallIntrinsic::Sub) if args.len() == 1 => {
+          let (ba, _) = static_expr_safe_int_bound(&args[0], local_bounds, known_fns)?;
+          Some((ba, false))
+        }
+        Some(CoreCallIntrinsic::Abs) if args.len() == 1 => {
+          let (ba, _) = static_expr_safe_int_bound(&args[0], local_bounds, known_fns)?;
+          Some((ba, true))
+        }
+        _ => known_fns
+          .get(&(callee_ns.to_string(), callee_def.to_string()))
+          .copied()
+          .or_else(|| safe_int_bound_from_type(eff.as_ref())),
+      }
+    }
+    PerceusExprKind::CallDirect { callee_ns, callee_def, .. } => known_fns
+      .get(&(callee_ns.to_string(), callee_def.to_string()))
+      .copied()
+      .or_else(|| safe_int_bound_from_type(eff.as_ref())),
+    PerceusExprKind::If {
+      then_branch, else_branch, ..
+    } => {
+      let then_never = matches!(then_branch.ty.as_ref(), CalcitTypeAnnotation::Never);
+      let else_never = matches!(else_branch.ty.as_ref(), CalcitTypeAnnotation::Never);
+      match (then_never, else_never) {
+        (true, true) => None,
+        (true, false) => static_expr_safe_int_bound(else_branch, local_bounds, known_fns),
+        (false, true) => static_expr_safe_int_bound(then_branch, local_bounds, known_fns),
+        (false, false) => {
+          let (b1, nz1) = static_expr_safe_int_bound(then_branch, local_bounds, known_fns)?;
+          let (b2, nz2) = static_expr_safe_int_bound(else_branch, local_bounds, known_fns)?;
+          Some((b1.max(b2), nz1 && nz2))
+        }
+      }
+    }
+    PerceusExprKind::Match { arms, .. } => {
+      let mut combined: Option<(u128, bool)> = None;
+      for arm in arms {
+        let mut bound_keys = Vec::new();
+        if let PerceusMatchPattern::Variant { bindings, .. } = &arm.pattern {
+          for b in bindings {
+            let key = b.local();
+            local_bounds
+              .entry(key.clone())
+              .or_default()
+              .push(safe_int_bound_from_type(b.ty.as_ref()));
+            bound_keys.push(key);
+          }
+        }
+        let arm_never = matches!(arm.body.ty.as_ref(), CalcitTypeAnnotation::Never);
+        let arm_bound = if arm_never {
+          Some(None)
+        } else {
+          static_expr_safe_int_bound(&arm.body, local_bounds, known_fns).map(Some)
+        };
+        for key in bound_keys {
+          if let Some(s) = local_bounds.get_mut(&key) {
+            s.pop();
+          }
+        }
+        match arm_bound {
+          None => return None,
+          Some(None) => {}
+          Some(Some((b, nz))) => {
+            combined = Some(match combined {
+              None => (b, nz),
+              Some((cb, cnz)) => (cb.max(b), cnz && nz),
+            });
+          }
+        }
+      }
+      combined
+    }
+    PerceusExprKind::Do(items) => items
+      .last()
+      .and_then(|last| static_expr_safe_int_bound(last, local_bounds, known_fns)),
+    PerceusExprKind::Let { binding, init, body } => {
+      let last = body.last()?;
+      let init_bound = static_expr_safe_int_bound(init, local_bounds, known_fns);
+      let local = binding.local();
+      local_bounds.entry(local.clone()).or_default().push(init_bound);
+      let res = static_expr_safe_int_bound(last, local_bounds, known_fns);
+      if let Some(s) = local_bounds.get_mut(&local) {
+        s.pop();
+      }
+      res
+    }
+    _ => safe_int_bound_from_type(eff.as_ref()),
+  }
+}
+
+/// Computes a conservative bottom-up fixed-point summary of functions whose return
+/// value is statically proven to be an exact safe integer `|v| <= bound <= 2^53 - 1`.
+pub(super) fn compute_fn_return_safe_int_bounds(
+  fn_entries: &[(String, String, &PerceusFn)],
+) -> HashMap<(String, String), (u128, bool)> {
+  let mut known: HashMap<(String, String), (u128, bool)> = HashMap::new();
+  for _ in 0..4 {
+    let mut next = known.clone();
+    let mut changed = false;
+    for (ns, def_name, perceus_fn) in fn_entries {
+      if matches!(perceus_fn.export_kind, TypedExportKind::WasmImport { .. }) || perceus_fn.body.is_empty() {
+        continue;
+      }
+      if wasm_val_type(perceus_fn.return_ty.as_ref()) != ValType::F64 {
+        continue;
+      }
+      let mut local_bounds: HashMap<PerceusLocal, Vec<Option<(u128, bool)>>> = HashMap::new();
+      for p in &perceus_fn.params {
+        local_bounds
+          .entry(p.local())
+          .or_default()
+          .push(safe_int_bound_from_type(p.ty.as_ref()));
+      }
+      if let Some(bound) = static_expr_safe_int_bound(perceus_fn.body.last().unwrap(), &mut local_bounds, &known) {
+        let key = (ns.clone(), def_name.clone());
+        let improved = match next.get(&key) {
+          None => true,
+          Some(&(old_b, old_nz)) => bound.0 < old_b || (bound.0 == old_b && bound.1 && !old_nz),
+        };
+        if improved {
+          next.insert(key, bound);
+          changed = true;
+        }
+      }
+    }
+    known = next;
+    if !changed {
+      break;
+    }
+  }
+  known
+}
+
+// ---------------------------------------------------------------------------
+// Companion `$f$i64` Unboxed `i64` Worker for Pure Self-Recursive Scalar Fns
+// ---------------------------------------------------------------------------
+
+const I64_REC_ENTRY_BOUND: i64 = 1_000_000;
+const I64_REC_MAX_DEC_STEP: i64 = 16;
+const I64_REC_MAX_BASE_LO: i64 = 64;
+const I64_REC_MAX_DEPTH: u32 = 48;
+const I64_REC_MOD_MAX: u128 = 2_147_483_648; // 2^31
+
+#[derive(Clone, Debug)]
+pub(super) struct I64RecursiveWorkerPlan {
+  /// Inclusive `[min, max]` entry range for each `Number` parameter.
+  pub(super) param_ranges: Vec<(i64, i64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum I64WorkerEqOp {
+  Eq,
+  Ne,
+}
+
+fn classify_i64_worker_eq_binop(expr: &PerceusExpr) -> Option<(I64WorkerEqOp, &PerceusExpr, &PerceusExpr)> {
+  if let Some((CalcitProc::Not, args)) = classify_numeric_binop(expr)
+    && args.len() == 1
+  {
+    let (op, a, b) = classify_i64_worker_eq_binop(&args[0])?;
+    let flipped = match op {
+      I64WorkerEqOp::Eq => I64WorkerEqOp::Ne,
+      I64WorkerEqOp::Ne => I64WorkerEqOp::Eq,
+    };
+    return Some((flipped, a, b));
+  }
+  match &expr.kind {
+    PerceusExprKind::CallProc {
+      proc: CalcitProc::NativeEquals,
+      args,
+    } if args.len() == 2 => Some((I64WorkerEqOp::Eq, &args[0], &args[1])),
+    PerceusExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == "calcit.core" && args.len() == 2 => match callee_def.as_ref() {
+      "=" | "&=" => Some((I64WorkerEqOp::Eq, &args[0], &args[1])),
+      "not=" | "!=" => Some((I64WorkerEqOp::Ne, &args[0], &args[1])),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
+fn is_bool_ty(ty: &CalcitTypeAnnotation) -> bool {
+  match unwrap_schema_alias(ty) {
+    Some(exp) => matches!(exp.as_ref(), CalcitTypeAnnotation::Bool),
+    None => matches!(ty, CalcitTypeAnnotation::Bool),
+  }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RecBranchGuard {
+  /// `param[idx] > k` (i.e. `param[idx] >= k + 1`).
+  Gt(usize, i64),
+  /// `param[idx] != k`.
+  Ne(usize, i64),
+}
+
+struct SelfCallSite<'a> {
+  args: &'a [PerceusExpr],
+  guards: Vec<RecBranchGuard>,
+}
+
+fn extract_rec_branch_guards(
+  cond: &PerceusExpr,
+  truthy: bool,
+  param_indices: &HashMap<PerceusLocal, usize>,
+  out: &mut Vec<RecBranchGuard>,
+) {
+  if let Some((CalcitProc::Not, args)) = classify_numeric_binop(cond)
+    && args.len() == 1
+  {
+    extract_rec_branch_guards(&args[0], !truthy, param_indices, out);
+    return;
+  }
+  if let Some((op, lhs, rhs)) = classify_cmp_binop(cond) {
+    let eff_op = if truthy {
+      op
+    } else {
+      match op {
+        NativeCmpOp::Lt => NativeCmpOp::Ge,
+        NativeCmpOp::Le => NativeCmpOp::Gt,
+        NativeCmpOp::Gt => NativeCmpOp::Le,
+        NativeCmpOp::Ge => NativeCmpOp::Lt,
+      }
+    };
+    if let PerceusExprKind::Local { sym, idx } = &lhs.kind
+      && let Some(&p_idx) = param_indices.get(&PerceusLocal::new(sym.clone(), *idx))
+      && let Some(c) = exact_non_neg_zero_int_lit(rhs)
+    {
+      match eff_op {
+        NativeCmpOp::Gt => out.push(RecBranchGuard::Gt(p_idx, c)),
+        NativeCmpOp::Ge => out.push(RecBranchGuard::Gt(p_idx, c.saturating_sub(1))),
+        _ => {}
+      }
+    } else if let PerceusExprKind::Local { sym, idx } = &rhs.kind
+      && let Some(&p_idx) = param_indices.get(&PerceusLocal::new(sym.clone(), *idx))
+      && let Some(c) = exact_non_neg_zero_int_lit(lhs)
+    {
+      match eff_op {
+        NativeCmpOp::Lt => out.push(RecBranchGuard::Gt(p_idx, c)),
+        NativeCmpOp::Le => out.push(RecBranchGuard::Gt(p_idx, c.saturating_sub(1))),
+        _ => {}
+      }
+    }
+    return;
+  }
+  if let Some((op, lhs, rhs)) = classify_i64_worker_eq_binop(cond) {
+    let is_ne = match (op, truthy) {
+      (I64WorkerEqOp::Eq, false) | (I64WorkerEqOp::Ne, true) => true,
+      (I64WorkerEqOp::Eq, true) | (I64WorkerEqOp::Ne, false) => false,
+    };
+    if is_ne {
+      if let PerceusExprKind::Local { sym, idx } = &lhs.kind
+        && let Some(&p_idx) = param_indices.get(&PerceusLocal::new(sym.clone(), *idx))
+        && let Some(c) = exact_non_neg_zero_int_lit(rhs)
+      {
+        out.push(RecBranchGuard::Ne(p_idx, c));
+      } else if let PerceusExprKind::Local { sym, idx } = &rhs.kind
+        && let Some(&p_idx) = param_indices.get(&PerceusLocal::new(sym.clone(), *idx))
+        && let Some(c) = exact_non_neg_zero_int_lit(lhs)
+      {
+        out.push(RecBranchGuard::Ne(p_idx, c));
+      }
+    }
+  }
+}
+
+/// Verifies that `expr` uses only pure `i64`/`bool` operations supported by the
+/// companion `$f$i64` worker, collecting all direct self-recursive call sites.
+#[allow(clippy::too_many_arguments)]
+fn validate_i64_worker_expr<'a>(
+  expr: &'a PerceusExpr,
+  expect_bool: bool,
+  ns: &str,
+  def_name: &str,
+  param_count: usize,
+  param_indices: &HashMap<PerceusLocal, usize>,
+  locals: &mut HashMap<PerceusLocal, Vec<bool>>, // true = i64, false = bool
+  guards: &mut Vec<RecBranchGuard>,
+  sites: &mut Vec<SelfCallSite<'a>>,
+) -> bool {
+  if expect_bool {
+    match &expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Bool(_)) => true,
+      PerceusExprKind::Local { sym, idx } => locals
+        .get(&PerceusLocal::new(sym.clone(), *idx))
+        .and_then(|s| s.last().copied())
+        .is_some_and(|is_num| !is_num),
+      PerceusExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        if !validate_i64_worker_expr(cond, true, ns, def_name, param_count, param_indices, locals, guards, sites) {
+          return false;
+        }
+        let saved = guards.len();
+        extract_rec_branch_guards(cond, true, param_indices, guards);
+        let ok_then = validate_i64_worker_expr(then_branch, true, ns, def_name, param_count, param_indices, locals, guards, sites);
+        guards.truncate(saved);
+        if !ok_then {
+          return false;
+        }
+        extract_rec_branch_guards(cond, false, param_indices, guards);
+        let ok_else = validate_i64_worker_expr(else_branch, true, ns, def_name, param_count, param_indices, locals, guards, sites);
+        guards.truncate(saved);
+        ok_else
+      }
+      PerceusExprKind::Do(items) if !items.is_empty() => {
+        for item in &items[..items.len() - 1] {
+          let item_bool = is_bool_ty(item.ty.as_ref());
+          if !validate_i64_worker_expr(item, item_bool, ns, def_name, param_count, param_indices, locals, guards, sites) {
+            return false;
+          }
+        }
+        validate_i64_worker_expr(
+          items.last().unwrap(),
+          true,
+          ns,
+          def_name,
+          param_count,
+          param_indices,
+          locals,
+          guards,
+          sites,
+        )
+      }
+      PerceusExprKind::Let { binding, init, body } if !body.is_empty() => {
+        let init_bool = is_bool_ty(binding.ty.as_ref()) || is_bool_ty(init.ty.as_ref());
+        if !init_bool && !is_number_ty(binding.ty.as_ref()) && !is_number_ty(init.ty.as_ref()) {
+          return false;
+        }
+        if !validate_i64_worker_expr(init, init_bool, ns, def_name, param_count, param_indices, locals, guards, sites) {
+          return false;
+        }
+        let local = binding.local();
+        locals.entry(local.clone()).or_default().push(!init_bool);
+        let mut ok = true;
+        for item in &body[..body.len() - 1] {
+          let item_bool = is_bool_ty(item.ty.as_ref());
+          if !validate_i64_worker_expr(item, item_bool, ns, def_name, param_count, param_indices, locals, guards, sites) {
+            ok = false;
+            break;
+          }
+        }
+        if ok {
+          ok = validate_i64_worker_expr(
+            body.last().unwrap(),
+            true,
+            ns,
+            def_name,
+            param_count,
+            param_indices,
+            locals,
+            guards,
+            sites,
+          );
+        }
+        if let Some(s) = locals.get_mut(&local) {
+          s.pop();
+        }
+        ok
+      }
+      _ => {
+        if let Some((CalcitProc::Not, args)) = classify_numeric_binop(expr)
+          && args.len() == 1
+        {
+          return validate_i64_worker_expr(&args[0], true, ns, def_name, param_count, param_indices, locals, guards, sites);
+        }
+        if let Some((_, lhs, rhs)) = classify_cmp_binop(expr) {
+          return validate_i64_worker_expr(lhs, false, ns, def_name, param_count, param_indices, locals, guards, sites)
+            && validate_i64_worker_expr(rhs, false, ns, def_name, param_count, param_indices, locals, guards, sites);
+        }
+        if let Some((_, lhs, rhs)) = classify_i64_worker_eq_binop(expr) {
+          return validate_i64_worker_expr(lhs, false, ns, def_name, param_count, param_indices, locals, guards, sites)
+            && validate_i64_worker_expr(rhs, false, ns, def_name, param_count, param_indices, locals, guards, sites);
+        }
+        false
+      }
+    }
+  } else {
+    match &expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Number(_)) => exact_non_neg_zero_int_lit(expr).is_some(),
+      PerceusExprKind::Local { sym, idx } => locals
+        .get(&PerceusLocal::new(sym.clone(), *idx))
+        .and_then(|s| s.last().copied())
+        .is_some_and(|is_num| is_num),
+      PerceusExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        if !validate_i64_worker_expr(cond, true, ns, def_name, param_count, param_indices, locals, guards, sites) {
+          return false;
+        }
+        let saved = guards.len();
+        extract_rec_branch_guards(cond, true, param_indices, guards);
+        let ok_then = validate_i64_worker_expr(then_branch, false, ns, def_name, param_count, param_indices, locals, guards, sites);
+        guards.truncate(saved);
+        if !ok_then {
+          return false;
+        }
+        extract_rec_branch_guards(cond, false, param_indices, guards);
+        let ok_else = validate_i64_worker_expr(else_branch, false, ns, def_name, param_count, param_indices, locals, guards, sites);
+        guards.truncate(saved);
+        ok_else
+      }
+      PerceusExprKind::Do(items) if !items.is_empty() => {
+        for item in &items[..items.len() - 1] {
+          let item_bool = is_bool_ty(item.ty.as_ref());
+          if !validate_i64_worker_expr(item, item_bool, ns, def_name, param_count, param_indices, locals, guards, sites) {
+            return false;
+          }
+        }
+        validate_i64_worker_expr(
+          items.last().unwrap(),
+          false,
+          ns,
+          def_name,
+          param_count,
+          param_indices,
+          locals,
+          guards,
+          sites,
+        )
+      }
+      PerceusExprKind::Let { binding, init, body } if !body.is_empty() => {
+        let init_bool = is_bool_ty(binding.ty.as_ref()) || is_bool_ty(init.ty.as_ref());
+        if !init_bool && !is_number_ty(binding.ty.as_ref()) && !is_number_ty(init.ty.as_ref()) {
+          return false;
+        }
+        if !validate_i64_worker_expr(init, init_bool, ns, def_name, param_count, param_indices, locals, guards, sites) {
+          return false;
+        }
+        let local = binding.local();
+        locals.entry(local.clone()).or_default().push(!init_bool);
+        let mut ok = true;
+        for item in &body[..body.len() - 1] {
+          let item_bool = is_bool_ty(item.ty.as_ref());
+          if !validate_i64_worker_expr(item, item_bool, ns, def_name, param_count, param_indices, locals, guards, sites) {
+            ok = false;
+            break;
+          }
+        }
+        if ok {
+          ok = validate_i64_worker_expr(
+            body.last().unwrap(),
+            false,
+            ns,
+            def_name,
+            param_count,
+            param_indices,
+            locals,
+            guards,
+            sites,
+          );
+        }
+        if let Some(s) = locals.get_mut(&local) {
+          s.pop();
+        }
+        ok
+      }
+      PerceusExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if callee_ns.as_ref() == ns && callee_def.as_ref() == def_name && args.len() == param_count => {
+        for arg in args {
+          if !validate_i64_worker_expr(arg, false, ns, def_name, param_count, param_indices, locals, guards, sites) {
+            return false;
+          }
+        }
+        sites.push(SelfCallSite {
+          args: args.as_slice(),
+          guards: guards.clone(),
+        });
+        true
+      }
+      PerceusExprKind::CallMethod { receiver, method, args } => {
+        let clean = method.trim_start_matches('.').trim_start_matches(':');
+        match clean {
+          "rem" if args.len() == 1 && exact_non_neg_zero_int_lit(&args[0]).is_some_and(|m| m != 0) => {
+            validate_i64_worker_expr(receiver, false, ns, def_name, param_count, param_indices, locals, guards, sites)
+          }
+          "abs" if args.is_empty() => {
+            validate_i64_worker_expr(receiver, false, ns, def_name, param_count, param_indices, locals, guards, sites)
+          }
+          _ => false,
+        }
+      }
+      _ => {
+        if let Some((a, _)) = extract_rem_const_modulus(expr) {
+          return validate_i64_worker_expr(a, false, ns, def_name, param_count, param_indices, locals, guards, sites);
+        }
+        if let Some((_, lhs, rhs)) = classify_add_or_sub_binop(expr) {
+          return validate_i64_worker_expr(lhs, false, ns, def_name, param_count, param_indices, locals, guards, sites)
+            && validate_i64_worker_expr(rhs, false, ns, def_name, param_count, param_indices, locals, guards, sites);
+        }
+        if let Some((proc, args)) = classify_numeric_binop(expr) {
+          match proc {
+            CalcitProc::NativeMultiply if args.len() == 2 => {
+              return validate_i64_worker_expr(&args[0], false, ns, def_name, param_count, param_indices, locals, guards, sites)
+                && validate_i64_worker_expr(&args[1], false, ns, def_name, param_count, param_indices, locals, guards, sites);
+            }
+            CalcitProc::NativeMinus if args.len() == 1 => {
+              return validate_i64_worker_expr(&args[0], false, ns, def_name, param_count, param_indices, locals, guards, sites);
+            }
+            _ => {}
+          }
+        }
+        if let PerceusExprKind::CallDirect {
+          callee_ns,
+          callee_def,
+          args,
+        } = &expr.kind
+          && callee_ns.as_ref() == "calcit.core"
+        {
+          match callee_def.as_ref() {
+            "*" if args.len() == 2 => {
+              return validate_i64_worker_expr(&args[0], false, ns, def_name, param_count, param_indices, locals, guards, sites)
+                && validate_i64_worker_expr(&args[1], false, ns, def_name, param_count, param_indices, locals, guards, sites);
+            }
+            "-" if args.len() == 1 => {
+              return validate_i64_worker_expr(&args[0], false, ns, def_name, param_count, param_indices, locals, guards, sites);
+            }
+            _ if matches!(CoreCallIntrinsic::from_name(callee_def.as_ref()), Some(CoreCallIntrinsic::Abs)) && args.len() == 1 => {
+              return validate_i64_worker_expr(&args[0], false, ns, def_name, param_count, param_indices, locals, guards, sites);
+            }
+            _ => {}
+          }
+        }
+        false
+      }
+    }
+  }
+}
+
+/// Checks if `expr` is `param - d` with `1 <= d <= I64_REC_MAX_DEC_STEP`, returning `Some(d)`.
+fn match_param_dec_step(expr: &PerceusExpr, param: &PerceusLocal) -> Option<i64> {
+  let (is_add, lhs, rhs) = classify_add_or_sub_binop(expr)?;
+  if is_add {
+    if is_unchanged_param(lhs, param)
+      && let Some(c) = exact_non_neg_zero_int_lit(rhs)
+      && (-I64_REC_MAX_DEC_STEP..=-1).contains(&c)
+    {
+      return Some(-c);
+    }
+    if is_unchanged_param(rhs, param)
+      && let Some(c) = exact_non_neg_zero_int_lit(lhs)
+      && (-I64_REC_MAX_DEC_STEP..=-1).contains(&c)
+    {
+      return Some(-c);
+    }
+    None
+  } else if is_unchanged_param(lhs, param)
+    && let Some(c) = exact_non_neg_zero_int_lit(rhs)
+    && (1..=I64_REC_MAX_DEC_STEP).contains(&c)
+  {
+    Some(c)
+  } else {
+    None
+  }
+}
+
+/// Checks if `expr` is `param` or `param ± c` with `|c| <= I64_REC_MAX_DEC_STEP`, returning `Some(|c|)`.
+fn match_param_bounded_step(expr: &PerceusExpr, param: &PerceusLocal) -> Option<i64> {
+  if is_unchanged_param(expr, param) {
+    return Some(0);
+  }
+  let (is_add, lhs, rhs) = classify_add_or_sub_binop(expr)?;
+  if is_add {
+    if is_unchanged_param(lhs, param)
+      && let Some(c) = exact_non_neg_zero_int_lit(rhs)
+      && c.abs() <= I64_REC_MAX_DEC_STEP
+    {
+      return Some(c.abs());
+    }
+    if is_unchanged_param(rhs, param)
+      && let Some(c) = exact_non_neg_zero_int_lit(lhs)
+      && c.abs() <= I64_REC_MAX_DEC_STEP
+    {
+      return Some(c.abs());
+    }
+    None
+  } else if is_unchanged_param(lhs, param)
+    && let Some(c) = exact_non_neg_zero_int_lit(rhs)
+    && c.abs() <= I64_REC_MAX_DEC_STEP
+  {
+    Some(c.abs())
+  } else {
+    None
+  }
+}
+
+/// Mode (a): checks if every return path is bounded by `rem(..., M)` (with `M <= 2^31`)
+/// or small literals/params, returning `Some((ret_bound, has_rem))` if so.
+fn mod_bounded_return_bound(
+  expr: &PerceusExpr,
+  ns: &str,
+  def_name: &str,
+  param_count: usize,
+  local_bounds: &mut HashMap<PerceusLocal, Vec<Option<u128>>>,
+) -> Option<(u128, bool)> {
+  if let Some((_, m)) = extract_rem_const_modulus(expr) {
+    return (m <= I64_REC_MOD_MAX).then_some((m.saturating_sub(1), true));
+  }
+  match &expr.kind {
+    PerceusExprKind::Literal(TypedLiteral::Number(_)) => {
+      let c = exact_non_neg_zero_int_lit(expr)?;
+      let b = c.unsigned_abs() as u128;
+      (b <= I64_REC_MOD_MAX).then_some((b, false))
+    }
+    PerceusExprKind::Local { sym, idx } => {
+      let local = PerceusLocal::new(sym.clone(), *idx);
+      let b = local_bounds.get(&local).and_then(|s| s.last().copied()).flatten()?;
+      (b <= I64_REC_MOD_MAX).then_some((b, false))
+    }
+    PerceusExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == ns && callee_def.as_ref() == def_name && args.len() == param_count => Some((0, false)),
+    PerceusExprKind::If {
+      then_branch, else_branch, ..
+    } => {
+      let (b1, r1) = mod_bounded_return_bound(then_branch, ns, def_name, param_count, local_bounds)?;
+      let (b2, r2) = mod_bounded_return_bound(else_branch, ns, def_name, param_count, local_bounds)?;
+      Some((b1.max(b2), r1 || r2))
+    }
+    PerceusExprKind::Do(items) => mod_bounded_return_bound(items.last()?, ns, def_name, param_count, local_bounds),
+    PerceusExprKind::Let { binding, init, body } => {
+      let init_b = mod_bounded_return_bound(init, ns, def_name, param_count, local_bounds).map(|(b, _)| b);
+      let local = binding.local();
+      local_bounds.entry(local.clone()).or_default().push(init_b);
+      let res = mod_bounded_return_bound(body.last()?, ns, def_name, param_count, local_bounds);
+      if let Some(s) = local_bounds.get_mut(&local) {
+        s.pop();
+      }
+      res
+    }
+    _ => None,
+  }
+}
+
+/// Verifies that every intermediate integer expression in `expr` stays within `SAFE_INT_MAX_U128`
+/// given parameter bounds and a proven self-call return bound `ret_bound`.
+#[allow(clippy::too_many_arguments)]
+fn verify_mod_mode_expr_bounds(
+  expr: &PerceusExpr,
+  expect_bool: bool,
+  ns: &str,
+  def_name: &str,
+  param_count: usize,
+  ret_bound: u128,
+  local_bounds: &mut HashMap<PerceusLocal, Vec<u128>>,
+) -> Option<u128> {
+  if expect_bool {
+    match &expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Bool(_)) | PerceusExprKind::Local { .. } => return Some(0),
+      PerceusExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        verify_mod_mode_expr_bounds(cond, true, ns, def_name, param_count, ret_bound, local_bounds)?;
+        verify_mod_mode_expr_bounds(then_branch, true, ns, def_name, param_count, ret_bound, local_bounds)?;
+        verify_mod_mode_expr_bounds(else_branch, true, ns, def_name, param_count, ret_bound, local_bounds)?;
+        return Some(0);
+      }
+      PerceusExprKind::Do(items) => {
+        for item in items {
+          let b = is_bool_ty(item.ty.as_ref());
+          verify_mod_mode_expr_bounds(item, b, ns, def_name, param_count, ret_bound, local_bounds)?;
+        }
+        return Some(0);
+      }
+      PerceusExprKind::Let { binding, init, body } => {
+        let init_bool = is_bool_ty(binding.ty.as_ref()) || is_bool_ty(init.ty.as_ref());
+        let ib = verify_mod_mode_expr_bounds(init, init_bool, ns, def_name, param_count, ret_bound, local_bounds)?;
+        let local = binding.local();
+        local_bounds.entry(local.clone()).or_default().push(ib);
+        let mut ok = Some(0);
+        for item in body {
+          let b = is_bool_ty(item.ty.as_ref());
+          if verify_mod_mode_expr_bounds(item, b, ns, def_name, param_count, ret_bound, local_bounds).is_none() {
+            ok = None;
+            break;
+          }
+        }
+        if let Some(s) = local_bounds.get_mut(&local) {
+          s.pop();
+        }
+        return ok;
+      }
+      _ => {
+        if let Some((CalcitProc::Not, args)) = classify_numeric_binop(expr)
+          && args.len() == 1
+        {
+          return verify_mod_mode_expr_bounds(&args[0], true, ns, def_name, param_count, ret_bound, local_bounds);
+        }
+        if let Some((_, lhs, rhs)) = classify_cmp_binop(expr) {
+          verify_mod_mode_expr_bounds(lhs, false, ns, def_name, param_count, ret_bound, local_bounds)?;
+          verify_mod_mode_expr_bounds(rhs, false, ns, def_name, param_count, ret_bound, local_bounds)?;
+          return Some(0);
+        }
+        if let Some((_, lhs, rhs)) = classify_i64_worker_eq_binop(expr) {
+          verify_mod_mode_expr_bounds(lhs, false, ns, def_name, param_count, ret_bound, local_bounds)?;
+          verify_mod_mode_expr_bounds(rhs, false, ns, def_name, param_count, ret_bound, local_bounds)?;
+          return Some(0);
+        }
+        return None;
+      }
+    }
+  }
+
+  if let Some((a, m)) = extract_rem_const_modulus(expr) {
+    verify_mod_mode_expr_bounds(a, false, ns, def_name, param_count, ret_bound, local_bounds)?;
+    return Some(m.saturating_sub(1));
+  }
+  match &expr.kind {
+    PerceusExprKind::Literal(TypedLiteral::Number(_)) => Some(exact_non_neg_zero_int_lit(expr)?.unsigned_abs() as u128),
+    PerceusExprKind::Local { sym, idx } => local_bounds
+      .get(&PerceusLocal::new(sym.clone(), *idx))
+      .and_then(|s| s.last().copied()),
+    PerceusExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == ns && callee_def.as_ref() == def_name && args.len() == param_count => {
+      for arg in args {
+        verify_mod_mode_expr_bounds(arg, false, ns, def_name, param_count, ret_bound, local_bounds)?;
+      }
+      Some(ret_bound)
+    }
+    PerceusExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      verify_mod_mode_expr_bounds(cond, true, ns, def_name, param_count, ret_bound, local_bounds)?;
+      let b1 = verify_mod_mode_expr_bounds(then_branch, false, ns, def_name, param_count, ret_bound, local_bounds)?;
+      let b2 = verify_mod_mode_expr_bounds(else_branch, false, ns, def_name, param_count, ret_bound, local_bounds)?;
+      Some(b1.max(b2))
+    }
+    PerceusExprKind::Do(items) => {
+      for item in &items[..items.len() - 1] {
+        let b = is_bool_ty(item.ty.as_ref());
+        verify_mod_mode_expr_bounds(item, b, ns, def_name, param_count, ret_bound, local_bounds)?;
+      }
+      verify_mod_mode_expr_bounds(items.last()?, false, ns, def_name, param_count, ret_bound, local_bounds)
+    }
+    PerceusExprKind::Let { binding, init, body } => {
+      let init_bool = is_bool_ty(binding.ty.as_ref()) || is_bool_ty(init.ty.as_ref());
+      let ib = verify_mod_mode_expr_bounds(init, init_bool, ns, def_name, param_count, ret_bound, local_bounds)?;
+      let local = binding.local();
+      local_bounds.entry(local.clone()).or_default().push(ib);
+      let mut res = None;
+      let mut ok = true;
+      for item in &body[..body.len() - 1] {
+        let b = is_bool_ty(item.ty.as_ref());
+        if verify_mod_mode_expr_bounds(item, b, ns, def_name, param_count, ret_bound, local_bounds).is_none() {
+          ok = false;
+          break;
+        }
+      }
+      if ok {
+        res = verify_mod_mode_expr_bounds(body.last()?, false, ns, def_name, param_count, ret_bound, local_bounds);
+      }
+      if let Some(s) = local_bounds.get_mut(&local) {
+        s.pop();
+      }
+      res
+    }
+    PerceusExprKind::CallMethod { receiver, method, args } => {
+      let clean = method.trim_start_matches('.').trim_start_matches(':');
+      if clean == "abs" && args.is_empty() {
+        return verify_mod_mode_expr_bounds(receiver, false, ns, def_name, param_count, ret_bound, local_bounds);
+      }
+      None
+    }
+    _ => {
+      if let Some((_, lhs, rhs)) = classify_add_or_sub_binop(expr) {
+        let b1 = verify_mod_mode_expr_bounds(lhs, false, ns, def_name, param_count, ret_bound, local_bounds)?;
+        let b2 = verify_mod_mode_expr_bounds(rhs, false, ns, def_name, param_count, ret_bound, local_bounds)?;
+        let sum = b1.checked_add(b2)?;
+        return (sum <= SAFE_INT_MAX_U128).then_some(sum);
+      }
+      if let Some((proc, args)) = classify_numeric_binop(expr) {
+        match proc {
+          CalcitProc::NativeMultiply if args.len() == 2 => {
+            let b1 = verify_mod_mode_expr_bounds(&args[0], false, ns, def_name, param_count, ret_bound, local_bounds)?;
+            let b2 = verify_mod_mode_expr_bounds(&args[1], false, ns, def_name, param_count, ret_bound, local_bounds)?;
+            let prod = b1.checked_mul(b2)?;
+            return (prod <= SAFE_INT_MAX_U128).then_some(prod);
+          }
+          CalcitProc::NativeMinus if args.len() == 1 => {
+            return verify_mod_mode_expr_bounds(&args[0], false, ns, def_name, param_count, ret_bound, local_bounds);
+          }
+          _ => {}
+        }
+      }
+      if let PerceusExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } = &expr.kind
+        && callee_ns.as_ref() == "calcit.core"
+      {
+        match callee_def.as_ref() {
+          "*" if args.len() == 2 => {
+            let b1 = verify_mod_mode_expr_bounds(&args[0], false, ns, def_name, param_count, ret_bound, local_bounds)?;
+            let b2 = verify_mod_mode_expr_bounds(&args[1], false, ns, def_name, param_count, ret_bound, local_bounds)?;
+            let prod = b1.checked_mul(b2)?;
+            return (prod <= SAFE_INT_MAX_U128).then_some(prod);
+          }
+          "-" if args.len() == 1 => {
+            return verify_mod_mode_expr_bounds(&args[0], false, ns, def_name, param_count, ret_bound, local_bounds);
+          }
+          _ if matches!(CoreCallIntrinsic::from_name(callee_def.as_ref()), Some(CoreCallIntrinsic::Abs)) && args.len() == 1 => {
+            return verify_mod_mode_expr_bounds(&args[0], false, ns, def_name, param_count, ret_bound, local_bounds);
+          }
+          _ => {}
+        }
+      }
+      None
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AdditiveSummary {
+  /// Maximum number of self-recursive calls summed along any execution path.
+  rec_calls: u32,
+  /// Maximum leaf/base value magnitude when recursion reaches a leaf (`p[dec_idx] <= base_lo`).
+  leaf_bound: u128,
+  /// Maximum additive constant / param term added per recursive invocation.
+  add_const: u128,
+}
+
+/// Mode (b): analyzes a pure additive recurrence (no `*`, no unary `-`), computing
+/// `(rec_calls, leaf_bound, add_const)` so we can bound `R^D * (leaf_bound + add_const) <= SAFE_INT_MAX_U128 / 2`.
+#[allow(clippy::too_many_arguments)]
+fn analyze_additive_recurrence(
+  expr: &PerceusExpr,
+  expect_bool: bool,
+  ns: &str,
+  def_name: &str,
+  param_count: usize,
+  dec_local: &PerceusLocal,
+  dec_leaf_bound: u128,
+  dec_rec_bound: u128,
+  other_param_bound: u128,
+  locals: &mut HashMap<PerceusLocal, Vec<AdditiveSummary>>,
+) -> Option<AdditiveSummary> {
+  if expect_bool {
+    match &expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Bool(_)) | PerceusExprKind::Local { .. } => {
+        return Some(AdditiveSummary {
+          rec_calls: 0,
+          leaf_bound: 0,
+          add_const: 0,
+        });
+      }
+      PerceusExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        analyze_additive_recurrence(
+          cond,
+          true,
+          ns,
+          def_name,
+          param_count,
+          dec_local,
+          dec_leaf_bound,
+          dec_rec_bound,
+          other_param_bound,
+          locals,
+        )?;
+        analyze_additive_recurrence(
+          then_branch,
+          true,
+          ns,
+          def_name,
+          param_count,
+          dec_local,
+          dec_leaf_bound,
+          dec_rec_bound,
+          other_param_bound,
+          locals,
+        )?;
+        analyze_additive_recurrence(
+          else_branch,
+          true,
+          ns,
+          def_name,
+          param_count,
+          dec_local,
+          dec_leaf_bound,
+          dec_rec_bound,
+          other_param_bound,
+          locals,
+        )?;
+        return Some(AdditiveSummary {
+          rec_calls: 0,
+          leaf_bound: 0,
+          add_const: 0,
+        });
+      }
+      PerceusExprKind::Do(items) => {
+        for item in items {
+          let b = is_bool_ty(item.ty.as_ref());
+          analyze_additive_recurrence(
+            item,
+            b,
+            ns,
+            def_name,
+            param_count,
+            dec_local,
+            dec_leaf_bound,
+            dec_rec_bound,
+            other_param_bound,
+            locals,
+          )?;
+        }
+        return Some(AdditiveSummary {
+          rec_calls: 0,
+          leaf_bound: 0,
+          add_const: 0,
+        });
+      }
+      PerceusExprKind::Let { binding, init, body } => {
+        let init_bool = is_bool_ty(binding.ty.as_ref()) || is_bool_ty(init.ty.as_ref());
+        let init_s = analyze_additive_recurrence(
+          init,
+          init_bool,
+          ns,
+          def_name,
+          param_count,
+          dec_local,
+          dec_leaf_bound,
+          dec_rec_bound,
+          other_param_bound,
+          locals,
+        )?;
+        let local = binding.local();
+        locals.entry(local.clone()).or_default().push(init_s);
+        let mut ok = Some(AdditiveSummary {
+          rec_calls: 0,
+          leaf_bound: 0,
+          add_const: 0,
+        });
+        for item in body {
+          let b = is_bool_ty(item.ty.as_ref());
+          if analyze_additive_recurrence(
+            item,
+            b,
+            ns,
+            def_name,
+            param_count,
+            dec_local,
+            dec_leaf_bound,
+            dec_rec_bound,
+            other_param_bound,
+            locals,
+          )
+          .is_none()
+          {
+            ok = None;
+            break;
+          }
+        }
+        if let Some(s) = locals.get_mut(&local) {
+          s.pop();
+        }
+        return ok;
+      }
+      _ => {
+        if let Some((CalcitProc::Not, args)) = classify_numeric_binop(expr)
+          && args.len() == 1
+        {
+          return analyze_additive_recurrence(
+            &args[0],
+            true,
+            ns,
+            def_name,
+            param_count,
+            dec_local,
+            dec_leaf_bound,
+            dec_rec_bound,
+            other_param_bound,
+            locals,
+          );
+        }
+        if let Some((_, lhs, rhs)) = classify_cmp_binop(expr) {
+          let l = analyze_additive_recurrence(
+            lhs,
+            false,
+            ns,
+            def_name,
+            param_count,
+            dec_local,
+            dec_leaf_bound,
+            dec_rec_bound,
+            other_param_bound,
+            locals,
+          )?;
+          let r = analyze_additive_recurrence(
+            rhs,
+            false,
+            ns,
+            def_name,
+            param_count,
+            dec_local,
+            dec_leaf_bound,
+            dec_rec_bound,
+            other_param_bound,
+            locals,
+          )?;
+          if l.rec_calls > 0 || r.rec_calls > 0 {
+            return None;
+          }
+          return Some(AdditiveSummary {
+            rec_calls: 0,
+            leaf_bound: 0,
+            add_const: 0,
+          });
+        }
+        if let Some((_, lhs, rhs)) = classify_i64_worker_eq_binop(expr) {
+          let l = analyze_additive_recurrence(
+            lhs,
+            false,
+            ns,
+            def_name,
+            param_count,
+            dec_local,
+            dec_leaf_bound,
+            dec_rec_bound,
+            other_param_bound,
+            locals,
+          )?;
+          let r = analyze_additive_recurrence(
+            rhs,
+            false,
+            ns,
+            def_name,
+            param_count,
+            dec_local,
+            dec_leaf_bound,
+            dec_rec_bound,
+            other_param_bound,
+            locals,
+          )?;
+          if l.rec_calls > 0 || r.rec_calls > 0 {
+            return None;
+          }
+          return Some(AdditiveSummary {
+            rec_calls: 0,
+            leaf_bound: 0,
+            add_const: 0,
+          });
+        }
+        return None;
+      }
+    }
+  }
+
+  match &expr.kind {
+    PerceusExprKind::Literal(TypedLiteral::Number(_)) => {
+      let c = exact_non_neg_zero_int_lit(expr)?;
+      let mag = c.unsigned_abs() as u128;
+      if mag > 1_000_000_000 {
+        return None;
+      }
+      Some(AdditiveSummary {
+        rec_calls: 0,
+        leaf_bound: mag,
+        add_const: mag,
+      })
+    }
+    PerceusExprKind::Local { sym, idx } => {
+      let local = PerceusLocal::new(sym.clone(), *idx);
+      if &local == dec_local {
+        Some(AdditiveSummary {
+          rec_calls: 0,
+          leaf_bound: dec_leaf_bound,
+          add_const: dec_rec_bound,
+        })
+      } else if let Some(s) = locals.get(&local).and_then(|st| st.last().copied()) {
+        Some(s)
+      } else {
+        Some(AdditiveSummary {
+          rec_calls: 0,
+          leaf_bound: other_param_bound,
+          add_const: other_param_bound,
+        })
+      }
+    }
+    PerceusExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == ns && callee_def.as_ref() == def_name && args.len() == param_count => {
+      for arg in args {
+        let a = analyze_additive_recurrence(
+          arg,
+          false,
+          ns,
+          def_name,
+          param_count,
+          dec_local,
+          dec_leaf_bound,
+          dec_rec_bound,
+          other_param_bound,
+          locals,
+        )?;
+        if a.rec_calls > 0 {
+          return None;
+        }
+      }
+      Some(AdditiveSummary {
+        rec_calls: 1,
+        leaf_bound: 0,
+        add_const: 0,
+      })
+    }
+    PerceusExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      analyze_additive_recurrence(
+        cond,
+        true,
+        ns,
+        def_name,
+        param_count,
+        dec_local,
+        dec_leaf_bound,
+        dec_rec_bound,
+        other_param_bound,
+        locals,
+      )?;
+      let t = analyze_additive_recurrence(
+        then_branch,
+        false,
+        ns,
+        def_name,
+        param_count,
+        dec_local,
+        dec_leaf_bound,
+        dec_rec_bound,
+        other_param_bound,
+        locals,
+      )?;
+      let e = analyze_additive_recurrence(
+        else_branch,
+        false,
+        ns,
+        def_name,
+        param_count,
+        dec_local,
+        dec_leaf_bound,
+        dec_rec_bound,
+        other_param_bound,
+        locals,
+      )?;
+      let t_add = if t.rec_calls > 0 { t.add_const } else { 0 };
+      let e_add = if e.rec_calls > 0 { e.add_const } else { 0 };
+      Some(AdditiveSummary {
+        rec_calls: t.rec_calls.max(e.rec_calls),
+        leaf_bound: t.leaf_bound.max(e.leaf_bound),
+        add_const: t_add.max(e_add),
+      })
+    }
+    PerceusExprKind::Do(items) => {
+      for item in &items[..items.len() - 1] {
+        let b = is_bool_ty(item.ty.as_ref());
+        analyze_additive_recurrence(
+          item,
+          b,
+          ns,
+          def_name,
+          param_count,
+          dec_local,
+          dec_leaf_bound,
+          dec_rec_bound,
+          other_param_bound,
+          locals,
+        )?;
+      }
+      analyze_additive_recurrence(
+        items.last()?,
+        false,
+        ns,
+        def_name,
+        param_count,
+        dec_local,
+        dec_leaf_bound,
+        dec_rec_bound,
+        other_param_bound,
+        locals,
+      )
+    }
+    PerceusExprKind::Let { binding, init, body } => {
+      let init_bool = is_bool_ty(binding.ty.as_ref()) || is_bool_ty(init.ty.as_ref());
+      let init_s = analyze_additive_recurrence(
+        init,
+        init_bool,
+        ns,
+        def_name,
+        param_count,
+        dec_local,
+        dec_leaf_bound,
+        dec_rec_bound,
+        other_param_bound,
+        locals,
+      )?;
+      let local = binding.local();
+      locals.entry(local.clone()).or_default().push(init_s);
+      let mut res = None;
+      let mut ok = true;
+      for item in &body[..body.len() - 1] {
+        let b = is_bool_ty(item.ty.as_ref());
+        if analyze_additive_recurrence(
+          item,
+          b,
+          ns,
+          def_name,
+          param_count,
+          dec_local,
+          dec_leaf_bound,
+          dec_rec_bound,
+          other_param_bound,
+          locals,
+        )
+        .is_none()
+        {
+          ok = false;
+          break;
+        }
+      }
+      if ok {
+        res = analyze_additive_recurrence(
+          body.last()?,
+          false,
+          ns,
+          def_name,
+          param_count,
+          dec_local,
+          dec_leaf_bound,
+          dec_rec_bound,
+          other_param_bound,
+          locals,
+        );
+      }
+      if let Some(s) = locals.get_mut(&local) {
+        s.pop();
+      }
+      res
+    }
+    PerceusExprKind::CallMethod { receiver, method, args } => {
+      let clean = method.trim_start_matches('.').trim_start_matches(':');
+      if clean == "abs" && args.is_empty() {
+        return analyze_additive_recurrence(
+          receiver,
+          false,
+          ns,
+          def_name,
+          param_count,
+          dec_local,
+          dec_leaf_bound,
+          dec_rec_bound,
+          other_param_bound,
+          locals,
+        );
+      }
+      None
+    }
+    _ => {
+      if let Some((_, lhs, rhs)) = classify_add_or_sub_binop(expr) {
+        let l = analyze_additive_recurrence(
+          lhs,
+          false,
+          ns,
+          def_name,
+          param_count,
+          dec_local,
+          dec_leaf_bound,
+          dec_rec_bound,
+          other_param_bound,
+          locals,
+        )?;
+        let r = analyze_additive_recurrence(
+          rhs,
+          false,
+          ns,
+          def_name,
+          param_count,
+          dec_local,
+          dec_leaf_bound,
+          dec_rec_bound,
+          other_param_bound,
+          locals,
+        )?;
+        return Some(AdditiveSummary {
+          rec_calls: l.rec_calls.checked_add(r.rec_calls)?,
+          leaf_bound: l.leaf_bound.checked_add(r.leaf_bound)?,
+          add_const: l.add_const.checked_add(r.add_const)?,
+        });
+      }
+      if let PerceusExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } = &expr.kind
+        && callee_ns.as_ref() == "calcit.core"
+        && matches!(CoreCallIntrinsic::from_name(callee_def.as_ref()), Some(CoreCallIntrinsic::Abs))
+        && args.len() == 1
+      {
+        return analyze_additive_recurrence(
+          &args[0],
+          false,
+          ns,
+          def_name,
+          param_count,
+          dec_local,
+          dec_leaf_bound,
+          dec_rec_bound,
+          other_param_bound,
+          locals,
+        );
+      }
+      None
+    }
+  }
+}
+
+/// Detects pure self-recursive scalar functions `f(p0: Number, ...): Number` (1..=4 params)
+/// that can safely dispatch to a companion unboxed `$f$i64 (param i64 ...) (result i64)` worker
+/// with exact IEEE-754 `f64` parity.
+pub(super) fn analyze_i64_recursive_worker(ns: &str, def_name: &str, perceus_fn: &PerceusFn) -> Option<I64RecursiveWorkerPlan> {
+  if perceus_fn.rest_param.is_some()
+    || perceus_fn.body.is_empty()
+    || matches!(perceus_fn.export_kind, TypedExportKind::WasmImport { .. })
+    || perceus_fn.params.is_empty()
+    || perceus_fn.params.len() > 4
+  {
+    return None;
+  }
+  if !is_number_ty(perceus_fn.return_ty.as_ref()) || !perceus_fn.params.iter().all(|p| is_number_ty(p.ty.as_ref())) {
+    return None;
+  }
+  if perceus_fn.body.iter().any(expr_contains_recur) {
+    return None;
+  }
+  let mut param_set = HashSet::with_capacity(perceus_fn.params.len());
+  let mut param_indices = HashMap::with_capacity(perceus_fn.params.len());
+  let mut locals: HashMap<PerceusLocal, Vec<bool>> = HashMap::with_capacity(perceus_fn.params.len());
+  for (i, p) in perceus_fn.params.iter().enumerate() {
+    let local = p.local();
+    param_set.insert(local.clone());
+    param_indices.insert(local.clone(), i);
+    locals.insert(local, vec![true]);
+  }
+  if perceus_fn.body.iter().any(|e| expr_shadows_any_param(e, &param_set)) {
+    return None;
+  }
+
+  let mut guards = Vec::new();
+  let mut sites = Vec::new();
+  for item in &perceus_fn.body[..perceus_fn.body.len() - 1] {
+    let item_bool = is_bool_ty(item.ty.as_ref());
+    if !validate_i64_worker_expr(
+      item,
+      item_bool,
+      ns,
+      def_name,
+      perceus_fn.params.len(),
+      &param_indices,
+      &mut locals,
+      &mut guards,
+      &mut sites,
+    ) {
+      return None;
+    }
+  }
+  let last_expr = perceus_fn.body.last().unwrap();
+  if !validate_i64_worker_expr(
+    last_expr,
+    false,
+    ns,
+    def_name,
+    perceus_fn.params.len(),
+    &param_indices,
+    &mut locals,
+    &mut guards,
+    &mut sites,
+  ) {
+    return None;
+  }
+  if sites.is_empty() {
+    return None;
+  }
+
+  // Find a decreasing induction parameter `dec_idx` with bounded decrements `p - d` (`1 <= d <= 16`)
+  // and either an inequality base-case guard (`p > base_lo`) or equality base-case guards (`p != 0..max_d`).
+  let mut dec_info: Option<(usize, i64, i64, bool)> = None; // (dec_idx, base_lo, max_d, eq_guarded)
+  'param_loop: for idx in 0..perceus_fn.params.len() {
+    let dec_local = perceus_fn.params[idx].local();
+    let mut max_d: i64 = 0;
+    for site in &sites {
+      let Some(d) = match_param_dec_step(&site.args[idx], &dec_local) else {
+        continue 'param_loop;
+      };
+      max_d = max_d.max(d);
+    }
+    // Check other parameters have bounded steps (`±c` with `|c| <= 16`).
+    for j in 0..perceus_fn.params.len() {
+      if j == idx {
+        continue;
+      }
+      let pj = perceus_fn.params[j].local();
+      if !sites.iter().all(|s| match_param_bounded_step(&s.args[j], &pj).is_some()) {
+        continue 'param_loop;
+      }
+    }
+    // Check inequality guard `p[idx] > k` on every self-call site.
+    let mut min_k: Option<i64> = None;
+    let mut all_gt = true;
+    for site in &sites {
+      let site_k = site
+        .guards
+        .iter()
+        .filter_map(|g| match *g {
+          RecBranchGuard::Gt(p, k) if p == idx && k.abs() <= I64_REC_MAX_BASE_LO => Some(k),
+          _ => None,
+        })
+        .max();
+      if let Some(k) = site_k {
+        min_k = Some(min_k.map_or(k, |prev| prev.min(k)));
+      } else {
+        all_gt = false;
+        break;
+      }
+    }
+    if all_gt && let Some(base_lo) = min_k {
+      dec_info = Some((idx, base_lo, max_d, false));
+      break;
+    }
+    // Check equality guards `p[idx] != 0, 1, ..., max_d - 1` on every self-call site.
+    let all_eq = sites.iter().all(|site| {
+      (0..max_d).all(|req| {
+        site
+          .guards
+          .iter()
+          .any(|g| matches!(*g, RecBranchGuard::Ne(p, k) if p == idx && k == req))
+      })
+    });
+    if all_eq {
+      dec_info = Some((idx, max_d - 1, max_d, true));
+      break;
+    }
+  }
+
+  let (dec_idx, base_lo, max_d, eq_guarded) = dec_info?;
+  let dec_local = perceus_fn.params[dec_idx].local();
+
+  // Mode (a): return expression bounded by `rem(..., M)` with `M <= 2^31`, and all intermediate
+  // expressions proven `<= SAFE_INT_MAX_U128`.
+  {
+    let param_bound = (I64_REC_ENTRY_BOUND as u128) + (I64_REC_ENTRY_BOUND as u128) * (I64_REC_MAX_DEC_STEP as u128);
+    let mut mod_locals: HashMap<PerceusLocal, Vec<Option<u128>>> = perceus_fn
+      .params
+      .iter()
+      .map(|p| (p.local(), vec![Some(I64_REC_ENTRY_BOUND as u128)]))
+      .collect();
+    if let Some((ret_bound, has_rem)) = mod_bounded_return_bound(last_expr, ns, def_name, perceus_fn.params.len(), &mut mod_locals)
+      && has_rem
+      && ret_bound <= I64_REC_MOD_MAX
+    {
+      let mut check_locals: HashMap<PerceusLocal, Vec<u128>> = perceus_fn
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+          let b = if i == dec_idx { I64_REC_ENTRY_BOUND as u128 } else { param_bound };
+          (p.local(), vec![b])
+        })
+        .collect();
+      let all_ok = perceus_fn.body.iter().enumerate().all(|(pos, item)| {
+        let expect_bool = pos + 1 < perceus_fn.body.len() && is_bool_ty(item.ty.as_ref());
+        verify_mod_mode_expr_bounds(
+          item,
+          expect_bool,
+          ns,
+          def_name,
+          perceus_fn.params.len(),
+          ret_bound,
+          &mut check_locals,
+        )
+        .is_some()
+      });
+      if all_ok {
+        let param_ranges = (0..perceus_fn.params.len())
+          .map(|i| {
+            if i == dec_idx && eq_guarded {
+              (0, I64_REC_ENTRY_BOUND)
+            } else {
+              (-I64_REC_ENTRY_BOUND, I64_REC_ENTRY_BOUND)
+            }
+          })
+          .collect();
+        return Some(I64RecursiveWorkerPlan { param_ranges });
+      }
+    }
+  }
+
+  // Mode (b): bounded-depth additive recurrence (e.g. `fib`, `tribonacci`, `lucas`).
+  {
+    let dec_leaf_bound = (base_lo.unsigned_abs() as u128).max((base_lo + 1 - max_d).unsigned_abs() as u128);
+    let dec_rec_bound = (base_lo.unsigned_abs() as u128) + u128::from(I64_REC_MAX_DEPTH);
+    let other_param_bound = (I64_REC_ENTRY_BOUND as u128) + u128::from(I64_REC_MAX_DEPTH) * (I64_REC_MAX_DEC_STEP as u128);
+    let mut add_locals: HashMap<PerceusLocal, Vec<AdditiveSummary>> = HashMap::new();
+    for item in &perceus_fn.body[..perceus_fn.body.len() - 1] {
+      let b = is_bool_ty(item.ty.as_ref());
+      analyze_additive_recurrence(
+        item,
+        b,
+        ns,
+        def_name,
+        perceus_fn.params.len(),
+        &dec_local,
+        dec_leaf_bound,
+        dec_rec_bound,
+        other_param_bound,
+        &mut add_locals,
+      )?;
+    }
+    let summary = analyze_additive_recurrence(
+      last_expr,
+      false,
+      ns,
+      def_name,
+      perceus_fn.params.len(),
+      &dec_local,
+      dec_leaf_bound,
+      dec_rec_bound,
+      other_param_bound,
+      &mut add_locals,
+    )?;
+    if summary.rec_calls == 0 || summary.rec_calls > 8 {
+      return None;
+    }
+    let limit = SAFE_INT_MAX_U128 / 2;
+    let base_mag = summary.leaf_bound.max(1);
+    let max_depth = if summary.rec_calls == 1 {
+      let bound = base_mag.checked_add(u128::from(I64_REC_MAX_DEPTH).checked_mul(summary.add_const)?)?;
+      if bound <= limit { I64_REC_MAX_DEPTH } else { return None }
+    } else {
+      let scale = base_mag.checked_add(summary.add_const)?.max(1);
+      let mut best_d: u32 = 0;
+      for d in 1..=I64_REC_MAX_DEPTH {
+        let Some(r_pow) = (u128::from(summary.rec_calls)).checked_pow(d) else {
+          break;
+        };
+        let Some(total) = r_pow.checked_mul(scale) else {
+          break;
+        };
+        if total <= limit {
+          best_d = d;
+        } else {
+          break;
+        }
+      }
+      if best_d == 0 {
+        return None;
+      }
+      best_d
+    };
+    let param_ranges = (0..perceus_fn.params.len())
+      .map(|i| {
+        if i == dec_idx {
+          let lo = if eq_guarded { 0 } else { -I64_REC_ENTRY_BOUND };
+          (lo, base_lo + i64::from(max_depth))
+        } else {
+          (-I64_REC_ENTRY_BOUND, I64_REC_ENTRY_BOUND)
+        }
+      })
+      .collect();
+    Some(I64RecursiveWorkerPlan { param_ranges })
+  }
+}
+
+struct I64WorkerCodegen<'a> {
+  ns: &'a str,
+  def_name: &'a str,
+  worker_func_idx: u32,
+  param_count: u32,
+  extra_locals: Vec<ValType>,
+  local_scopes: HashMap<PerceusLocal, Vec<(u32, ValType)>>,
+  instrs: Vec<Instruction<'static>>,
+}
+
+impl<'a> I64WorkerCodegen<'a> {
+  fn alloc_local(&mut self, ty: ValType) -> u32 {
+    let idx = self.param_count + self.extra_locals.len() as u32;
+    self.extra_locals.push(ty);
+    idx
+  }
+
+  fn emit_i64_abs(&mut self) {
+    let x = self.alloc_local(ValType::I64);
+    self.instrs.push(Instruction::LocalTee(x));
+    self.instrs.push(Instruction::I64Const(0));
+    self.instrs.push(Instruction::I64LtS);
+    self.instrs.push(Instruction::If(BlockType::Result(ValType::I64)));
+    self.instrs.push(Instruction::I64Const(0));
+    self.instrs.push(Instruction::LocalGet(x));
+    self.instrs.push(Instruction::I64Sub);
+    self.instrs.push(Instruction::Else);
+    self.instrs.push(Instruction::LocalGet(x));
+    self.instrs.push(Instruction::End);
+  }
+
+  fn emit_bool(&mut self, expr: &PerceusExpr) {
+    match &expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Bool(b)) => {
+        self.instrs.push(Instruction::I32Const(i32::from(*b)));
+      }
+      PerceusExprKind::Local { sym, idx } => {
+        let (l, _) = *self
+          .local_scopes
+          .get(&PerceusLocal::new(sym.clone(), *idx))
+          .and_then(|s| s.last())
+          .expect("validated bool local");
+        self.instrs.push(Instruction::LocalGet(l));
+      }
+      PerceusExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        self.emit_bool(cond);
+        self.instrs.push(Instruction::If(BlockType::Result(ValType::I32)));
+        self.emit_bool(then_branch);
+        self.instrs.push(Instruction::Else);
+        self.emit_bool(else_branch);
+        self.instrs.push(Instruction::End);
+      }
+      PerceusExprKind::Do(items) => {
+        for item in &items[..items.len() - 1] {
+          if is_bool_ty(item.ty.as_ref()) {
+            self.emit_bool(item);
+          } else {
+            self.emit_i64(item);
+          }
+          self.instrs.push(Instruction::Drop);
+        }
+        self.emit_bool(items.last().unwrap());
+      }
+      PerceusExprKind::Let { binding, init, body } => {
+        let init_bool = is_bool_ty(binding.ty.as_ref()) || is_bool_ty(init.ty.as_ref());
+        let ty = if init_bool { ValType::I32 } else { ValType::I64 };
+        if init_bool {
+          self.emit_bool(init);
+        } else {
+          self.emit_i64(init);
+        }
+        let l = self.alloc_local(ty);
+        self.instrs.push(Instruction::LocalSet(l));
+        let key = binding.local();
+        self.local_scopes.entry(key.clone()).or_default().push((l, ty));
+        for item in &body[..body.len() - 1] {
+          if is_bool_ty(item.ty.as_ref()) {
+            self.emit_bool(item);
+          } else {
+            self.emit_i64(item);
+          }
+          self.instrs.push(Instruction::Drop);
+        }
+        self.emit_bool(body.last().unwrap());
+        if let Some(s) = self.local_scopes.get_mut(&key) {
+          s.pop();
+        }
+      }
+      _ => {
+        if let Some((CalcitProc::Not, args)) = classify_numeric_binop(expr)
+          && args.len() == 1
+        {
+          self.emit_bool(&args[0]);
+          self.instrs.push(Instruction::I32Eqz);
+          return;
+        }
+        if let Some((op, lhs, rhs)) = classify_cmp_binop(expr) {
+          self.emit_i64(lhs);
+          self.emit_i64(rhs);
+          self.instrs.push(NativeNumericKind::I64S.cmp_instr(op));
+          return;
+        }
+        if let Some((op, lhs, rhs)) = classify_i64_worker_eq_binop(expr) {
+          self.emit_i64(lhs);
+          self.emit_i64(rhs);
+          self.instrs.push(match op {
+            I64WorkerEqOp::Eq => Instruction::I64Eq,
+            I64WorkerEqOp::Ne => Instruction::I64Ne,
+          });
+          return;
+        }
+        unreachable!("validated i64 worker bool expr: {:?}", expr.kind);
+      }
+    }
+  }
+
+  fn emit_i64(&mut self, expr: &PerceusExpr) {
+    if let Some((a, m)) = extract_rem_const_modulus(expr) {
+      self.emit_i64(a);
+      let m_i64 = m as i64;
+      if m_i64 == 1 {
+        self.instrs.push(Instruction::Drop);
+        self.instrs.push(Instruction::I64Const(0));
+      } else {
+        self.instrs.push(Instruction::I64Const(m_i64));
+        self.instrs.push(Instruction::I64RemS);
+      }
+      return;
+    }
+    match &expr.kind {
+      PerceusExprKind::Literal(TypedLiteral::Number(n)) => {
+        self.instrs.push(Instruction::I64Const(*n as i64));
+      }
+      PerceusExprKind::Local { sym, idx } => {
+        let (l, _) = *self
+          .local_scopes
+          .get(&PerceusLocal::new(sym.clone(), *idx))
+          .and_then(|s| s.last())
+          .expect("validated i64 local");
+        self.instrs.push(Instruction::LocalGet(l));
+      }
+      PerceusExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if callee_ns.as_ref() == self.ns && callee_def.as_ref() == self.def_name => {
+        for arg in args {
+          self.emit_i64(arg);
+        }
+        self.instrs.push(Instruction::Call(self.worker_func_idx));
+      }
+      PerceusExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        self.emit_bool(cond);
+        self.instrs.push(Instruction::If(BlockType::Result(ValType::I64)));
+        self.emit_i64(then_branch);
+        self.instrs.push(Instruction::Else);
+        self.emit_i64(else_branch);
+        self.instrs.push(Instruction::End);
+      }
+      PerceusExprKind::Do(items) => {
+        for item in &items[..items.len() - 1] {
+          if is_bool_ty(item.ty.as_ref()) {
+            self.emit_bool(item);
+          } else {
+            self.emit_i64(item);
+          }
+          self.instrs.push(Instruction::Drop);
+        }
+        self.emit_i64(items.last().unwrap());
+      }
+      PerceusExprKind::Let { binding, init, body } => {
+        let init_bool = is_bool_ty(binding.ty.as_ref()) || is_bool_ty(init.ty.as_ref());
+        let ty = if init_bool { ValType::I32 } else { ValType::I64 };
+        if init_bool {
+          self.emit_bool(init);
+        } else {
+          self.emit_i64(init);
+        }
+        let l = self.alloc_local(ty);
+        self.instrs.push(Instruction::LocalSet(l));
+        let key = binding.local();
+        self.local_scopes.entry(key.clone()).or_default().push((l, ty));
+        for item in &body[..body.len() - 1] {
+          if is_bool_ty(item.ty.as_ref()) {
+            self.emit_bool(item);
+          } else {
+            self.emit_i64(item);
+          }
+          self.instrs.push(Instruction::Drop);
+        }
+        self.emit_i64(body.last().unwrap());
+        if let Some(s) = self.local_scopes.get_mut(&key) {
+          s.pop();
+        }
+      }
+      PerceusExprKind::CallMethod { receiver, method, args } => {
+        let clean = method.trim_start_matches('.').trim_start_matches(':');
+        if clean == "abs" && args.is_empty() {
+          self.emit_i64(receiver);
+          self.emit_i64_abs();
+          return;
+        }
+        unreachable!("validated i64 worker method: {clean}");
+      }
+      _ => {
+        if let Some((is_add, lhs, rhs)) = classify_add_or_sub_binop(expr) {
+          self.emit_i64(lhs);
+          self.emit_i64(rhs);
+          self.instrs.push(if is_add { Instruction::I64Add } else { Instruction::I64Sub });
+          return;
+        }
+        if let Some((proc, args)) = classify_numeric_binop(expr) {
+          match proc {
+            CalcitProc::NativeMultiply if args.len() == 2 => {
+              self.emit_i64(&args[0]);
+              self.emit_i64(&args[1]);
+              self.instrs.push(Instruction::I64Mul);
+              return;
+            }
+            CalcitProc::NativeMinus if args.len() == 1 => {
+              self.instrs.push(Instruction::I64Const(0));
+              self.emit_i64(&args[0]);
+              self.instrs.push(Instruction::I64Sub);
+              return;
+            }
+            _ => {}
+          }
+        }
+        if let PerceusExprKind::CallDirect {
+          callee_ns,
+          callee_def,
+          args,
+        } = &expr.kind
+          && callee_ns.as_ref() == "calcit.core"
+        {
+          match callee_def.as_ref() {
+            "*" if args.len() == 2 => {
+              self.emit_i64(&args[0]);
+              self.emit_i64(&args[1]);
+              self.instrs.push(Instruction::I64Mul);
+              return;
+            }
+            "-" if args.len() == 1 => {
+              self.instrs.push(Instruction::I64Const(0));
+              self.emit_i64(&args[0]);
+              self.instrs.push(Instruction::I64Sub);
+              return;
+            }
+            _ if matches!(CoreCallIntrinsic::from_name(callee_def.as_ref()), Some(CoreCallIntrinsic::Abs)) && args.len() == 1 => {
+              self.emit_i64(&args[0]);
+              self.emit_i64_abs();
+              return;
+            }
+            _ => {}
+          }
+        }
+        unreachable!("validated i64 worker expr: {:?}", expr.kind);
+      }
+    }
+  }
+}
+
+/// Compiles a validated pure self-recursive scalar function into its companion
+/// unboxed `$f$i64 (param i64 ...) (result i64)` WebAssembly function.
+pub(super) fn compile_i64_recursive_worker(ns: &str, def_name: &str, perceus_fn: &PerceusFn, worker_func_idx: u32) -> Function {
+  let mut local_scopes: HashMap<PerceusLocal, Vec<(u32, ValType)>> = HashMap::with_capacity(perceus_fn.params.len());
+  for (i, p) in perceus_fn.params.iter().enumerate() {
+    local_scopes.insert(p.local(), vec![(i as u32, ValType::I64)]);
+  }
+  let mut cg = I64WorkerCodegen {
+    ns,
+    def_name,
+    worker_func_idx,
+    param_count: perceus_fn.params.len() as u32,
+    extra_locals: Vec::new(),
+    local_scopes,
+    instrs: Vec::new(),
+  };
+  for item in &perceus_fn.body[..perceus_fn.body.len() - 1] {
+    if is_bool_ty(item.ty.as_ref()) {
+      cg.emit_bool(item);
+    } else {
+      cg.emit_i64(item);
+    }
+    cg.instrs.push(Instruction::Drop);
+  }
+  cg.emit_i64(perceus_fn.body.last().unwrap());
+
+  let mut locals_rle: Vec<(u32, ValType)> = Vec::new();
+  for ty in cg.extra_locals {
+    if let Some((count, last_ty)) = locals_rle.last_mut()
+      && *last_ty == ty
+    {
+      *count += 1;
+    } else {
+      locals_rle.push((1, ty));
+    }
+  }
+  let mut func = Function::new(locals_rle);
+  for instr in cg.instrs {
+    func.instruction(&instr);
+  }
+  func.instruction(&Instruction::End);
+  func
 }

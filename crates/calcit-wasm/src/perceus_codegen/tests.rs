@@ -4885,3 +4885,328 @@ fn perceus_eq_guarded_matrix_dot_mixed_i64_counter_f64_accum_loop() {
     .expect("empty-dot!");
   assert_eq!(empty_dot.call(&mut store, ()).unwrap(), 12.5);
 }
+
+#[test]
+fn perceus_rem_safe_int_bound_propagation_elides_trap_guard() {
+  let snapshot_cirru = r#"
+{} (:about "|Safe-integer bound propagation for .rem across Match and user fn return summaries") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.rem_bound/main!) (:mode :native) (:reload-fn 'demo.rem_bound/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.rem_bound
+    %{} 'FileEntry
+      :defs $ {}
+        'Expr $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Expr (:lit Number) (:add Expr Expr) (:sub Expr Expr)
+          :examples $ []
+          :schema nil
+        'eval-expr $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn eval-expr (e)
+            match e
+              (:lit n) (.rem n 1000000007)
+              (:add a b) (.rem (+ (eval-expr a) (eval-expr b)) 1000000007)
+              (:sub a b) (.rem (- (eval-expr a) (eval-expr b)) 1000000007)
+          :examples $ []
+          :schema $ quote $ Fn Expr (-> Number)
+        'add-rem-bounded $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn add-rem-bounded (a b)
+            .rem (+ (eval-expr a) (eval-expr b)) 1000000007
+          :examples $ []
+          :schema $ quote $ Fn Expr Expr (-> Number)
+        'small-rem-mul $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn small-rem-mul (x y)
+            let
+                a $ .rem x 10000
+                b $ .rem y 10000
+              .rem (* a b) 10000
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'unchecked-rem $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn unchecked-rem (x)
+            .rem x 1000000007
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                e1 $ Expr :add (Expr :lit 900000000) (Expr :lit 900000000)
+                e2 $ Expr :sub (Expr :lit -900000000) (Expr :lit 900000000)
+              add-rem-bounded e1 e2
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.rem_bound
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(
+    snapshot_cirru,
+    "demo.rem_bound",
+    &["eval-expr", "add-rem-bounded", "small-rem-mul", "unchecked-rem", "main!"],
+  );
+
+  // Locate `add-rem-bounded` in the NameSection and verify it has zero `Unreachable`
+  // trap guards and uses direct `I64Add` + `I64RemS` + `F64ConvertI64S`.
+  let mut add_rem_func_idx: Option<u32> = None;
+  let mut fn_bodies: Vec<(u32, Vec<wasmparser::Operator<'_>>)> = Vec::new();
+  let mut next_defined_idx: u32 = 0;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    match payload.expect("wasm payload") {
+      wasmparser::Payload::ImportSection(reader) => {
+        for imp in reader.into_imports() {
+          if matches!(imp.expect("imp").ty, wasmparser::TypeRef::Func(_)) {
+            next_defined_idx += 1;
+          }
+        }
+      }
+      wasmparser::Payload::CodeSectionEntry(body) => {
+        let mut ops = Vec::new();
+        let mut reader = body.get_operators_reader().expect("ops");
+        while !reader.eof() {
+          ops.push(reader.read().expect("op"));
+        }
+        fn_bodies.push((next_defined_idx, ops));
+        next_defined_idx += 1;
+      }
+      wasmparser::Payload::CustomSection(sec) if sec.name() == "name" => {
+        let reader = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(sec.data(), sec.data_offset()));
+        for name in reader {
+          if let Ok(wasmparser::Name::Function(map)) = name {
+            for naming in map {
+              let naming = naming.expect("naming");
+              if naming.name == "demo.rem_bound/add-rem-bounded" {
+                add_rem_func_idx = Some(naming.index);
+              }
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  let target_idx = add_rem_func_idx.expect("add-rem-bounded in NameSection");
+  let (_, ops) = fn_bodies.iter().find(|(idx, _)| *idx == target_idx).expect("add-rem-bounded body");
+  assert!(
+    !ops.iter().any(|op| matches!(op, wasmparser::Operator::Unreachable)),
+    "add-rem-bounded should elide safe-int trap guard via fn return bound summary"
+  );
+  assert!(
+    ops.iter().any(|op| matches!(op, wasmparser::Operator::I64Add)),
+    "add-rem-bounded should emit direct i64.add"
+  );
+  assert!(
+    ops.iter().any(|op| matches!(op, wasmparser::Operator::I64RemS)),
+    "add-rem-bounded should emit direct i64.rem_s"
+  );
+
+  // Run and verify exact results + zero leaks.
+  // e1 = (900_000_000 + 900_000_000) % 1_000_000_007 = 799_999_993
+  // e2 = (-900_000_000 - 900_000_000) % 1_000_000_007 = -799_999_993
+  // add-rem-bounded(e1, e2) = (799_999_993 + -799_999_993) % 1_000_000_007 = 0
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 0.0);
+  assert_eq!(metrics.live_allocs, 0);
+
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, &wasm).expect("compile wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate");
+
+  let small_rem_mul = instance
+    .get_typed_func::<(f64, f64), f64>(&mut store, "demo.rem_bound/small-rem-mul")
+    .expect("small-rem-mul");
+  assert_eq!(small_rem_mul.call(&mut store, (9999.0, 9999.0)).unwrap(), 1.0);
+  assert_eq!(small_rem_mul.call(&mut store, (-7.0, 13.0)).unwrap(), -91.0);
+  let zero_res = small_rem_mul.call(&mut store, (-0.0, 5.0)).unwrap();
+  assert!(zero_res == 0.0 && !zero_res.is_sign_negative());
+
+  // Unchecked rem must still trap on fractional inputs.
+  let unchecked_rem = instance
+    .get_typed_func::<f64, f64>(&mut store, "demo.rem_bound/unchecked-rem")
+    .expect("unchecked-rem");
+  assert_eq!(unchecked_rem.call(&mut store, -7.0).unwrap(), -7.0);
+  assert!(unchecked_rem.call(&mut store, 5.5).is_err(), "fractional rem must trap");
+}
+
+#[test]
+fn perceus_i64_recursive_worker_fib_and_mod_parity() {
+  let snapshot_cirru = r#"
+{} (:about "|Companion $f$i64 unboxed i64 worker for pure self-recursive scalar functions") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.rec_i64/main!) (:mode :native) (:reload-fn 'demo.rec_i64/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.rec_i64
+    %{} 'FileEntry
+      :defs $ {}
+        'fib $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fib (n)
+            if (< n 2) n
+              + (fib (- n 1)) (fib (- n 2))
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'fib-eq $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fib-eq (n)
+            if (= n 0) 0
+              if (= n 1) 1
+                + (fib-eq (- n 1)) (fib-eq (- n 2))
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'fib-mod $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fib-mod (n)
+            if (<= n 1) n
+              .rem (+ (fib-mod (- n 1)) (fib-mod (- n 2))) 1000000007
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'fib-let $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fib-let (n)
+            if (< n 2) n
+              let
+                  a $ fib-let (- n 1)
+                  b $ fib-let (- n 2)
+                + a b
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            fib 20
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.rec_i64
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(snapshot_cirru, "demo.rec_i64", &["fib", "fib-eq", "fib-mod", "fib-let", "main!"]);
+
+  let mut worker_indices: Vec<(String, u32)> = Vec::new();
+  let mut fn_bodies: Vec<(u32, Vec<wasmparser::Operator<'_>>)> = Vec::new();
+  let mut next_defined_idx: u32 = 0;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    match payload.expect("wasm payload") {
+      wasmparser::Payload::ImportSection(reader) => {
+        for imp in reader.into_imports() {
+          if matches!(imp.expect("imp").ty, wasmparser::TypeRef::Func(_)) {
+            next_defined_idx += 1;
+          }
+        }
+      }
+      wasmparser::Payload::CodeSectionEntry(body) => {
+        let mut ops = Vec::new();
+        let mut reader = body.get_operators_reader().expect("ops");
+        while !reader.eof() {
+          ops.push(reader.read().expect("op"));
+        }
+        fn_bodies.push((next_defined_idx, ops));
+        next_defined_idx += 1;
+      }
+      wasmparser::Payload::CustomSection(sec) if sec.name() == "name" => {
+        let reader = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(sec.data(), sec.data_offset()));
+        for name in reader {
+          if let Ok(wasmparser::Name::Function(map)) = name {
+            for naming in map {
+              let naming = naming.expect("naming");
+              if naming.name.ends_with("$i64") {
+                worker_indices.push((naming.name.to_owned(), naming.index));
+              }
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  for expected_name in [
+    "demo.rec_i64/fib$i64",
+    "demo.rec_i64/fib-eq$i64",
+    "demo.rec_i64/fib-mod$i64",
+    "demo.rec_i64/fib-let$i64",
+  ] {
+    assert!(
+      worker_indices.iter().any(|(n, _)| n == expected_name),
+      "expected NameSection to contain companion worker `{expected_name}`, found {worker_indices:?}"
+    );
+  }
+  assert_eq!(worker_indices.len(), 4, "expected 4 companion $i64 workers");
+  for (name, idx) in &worker_indices {
+    let (_, ops) = fn_bodies.iter().find(|(i, _)| i == idx).expect("worker body");
+    assert!(
+      !ops.iter().any(|op| matches!(
+        op,
+        wasmparser::Operator::F64Add
+          | wasmparser::Operator::F64Sub
+          | wasmparser::Operator::F64Lt
+          | wasmparser::Operator::F64Le
+          | wasmparser::Operator::F64Eq
+      )),
+      "companion worker `{name}` must not contain f64 arithmetic/comparisons"
+    );
+    assert!(
+      ops.iter().any(|op| matches!(op, wasmparser::Operator::I64Add)),
+      "companion worker `{name}` must use i64.add"
+    );
+  }
+
+  fn ref_fib_f64(n: f64) -> f64 {
+    if n < 2.0 { n } else { ref_fib_f64(n - 1.0) + ref_fib_f64(n - 2.0) }
+  }
+
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, &wasm).expect("compile wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate");
+
+  let fib = instance.get_typed_func::<f64, f64>(&mut store, "demo.rec_i64/fib").expect("fib");
+  let fib_eq = instance
+    .get_typed_func::<f64, f64>(&mut store, "demo.rec_i64/fib-eq")
+    .expect("fib-eq");
+  let fib_mod = instance
+    .get_typed_func::<f64, f64>(&mut store, "demo.rec_i64/fib-mod")
+    .expect("fib-mod");
+  let fib_let = instance
+    .get_typed_func::<f64, f64>(&mut store, "demo.rec_i64/fib-let")
+    .expect("fib-let");
+
+  let mut a: i64 = 0;
+  let mut b: i64 = 1;
+  for n in 0..=32 {
+    let expected = a as f64;
+    assert_eq!(fib.call(&mut store, f64::from(n)).unwrap(), expected, "fib({n})");
+    assert_eq!(
+      fib_mod.call(&mut store, f64::from(n)).unwrap(),
+      (a % 1_000_000_007) as f64,
+      "fib-mod({n})"
+    );
+    if n <= 25 {
+      assert_eq!(fib_eq.call(&mut store, f64::from(n)).unwrap(), expected, "fib-eq({n})");
+      assert_eq!(fib_let.call(&mut store, f64::from(n)).unwrap(), expected, "fib-let({n})");
+    }
+    let next = a + b;
+    a = b;
+    b = next;
+  }
+
+  // Negative inputs (both inside fast range and outside fast range).
+  for &neg in &[-1.0, -5.0, -42.0, -1_000_000.0, -2_000_000.0] {
+    assert_eq!(fib.call(&mut store, neg).unwrap(), neg, "fib({neg})");
+    assert_eq!(fib_mod.call(&mut store, neg).unwrap(), neg, "fib-mod({neg})");
+  }
+
+  // Fractional inputs must fall back to the f64 body for exact parity.
+  for &frac in &[0.5, 1.5, 2.5, 5.5, 8.25] {
+    assert_eq!(fib.call(&mut store, frac).unwrap(), ref_fib_f64(frac), "fib({frac})");
+  }
+
+  // `-0.0` must fall back to the f64 body and preserve negative zero sign.
+  let neg_zero_fib = fib.call(&mut store, -0.0).unwrap();
+  assert!(
+    neg_zero_fib == 0.0 && neg_zero_fib.is_sign_negative(),
+    "fib(-0.0) must preserve -0.0"
+  );
+  let neg_zero_mod = fib_mod.call(&mut store, -0.0).unwrap();
+  assert!(
+    neg_zero_mod == 0.0 && neg_zero_mod.is_sign_negative(),
+    "fib-mod(-0.0) must preserve -0.0"
+  );
+}

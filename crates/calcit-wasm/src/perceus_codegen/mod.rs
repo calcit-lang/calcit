@@ -409,7 +409,26 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     );
   }
 
-  let impl_fn_base = user_fn_base + (fn_entries.len() as u32);
+  let i64_worker_base = user_fn_base + (fn_entries.len() as u32);
+  let mut i64_workers: Vec<(String, String, &PerceusFn, numeric::I64RecursiveWorkerPlan, u32)> = Vec::new();
+  let mut i64_worker_map: HashMap<(String, String), (u32, numeric::I64RecursiveWorkerPlan)> = HashMap::new();
+  for (ns, def_name, perceus_fn) in &fn_entries {
+    if let Some(plan) = numeric::analyze_i64_recursive_worker(ns, def_name, perceus_fn) {
+      let worker_func_idx = i64_worker_base + (i64_workers.len() as u32);
+      let sig_idx = intern_wasm_sig(
+        &mut type_sec,
+        &mut sig_cache,
+        vec![ValType::I64; perceus_fn.params.len()],
+        vec![ValType::I64],
+      );
+      func_sec.function(sig_idx);
+      i64_worker_map.insert((ns.clone(), def_name.clone()), (worker_func_idx, plan.clone()));
+      i64_workers.push((ns.clone(), def_name.clone(), *perceus_fn, plan, worker_func_idx));
+    }
+  }
+  let fn_return_safe_int_bounds = numeric::compute_fn_return_safe_int_bounds(&fn_entries);
+
+  let impl_fn_base = i64_worker_base + (i64_workers.len() as u32);
   let mut impl_fn_infos: Vec<UserFnInfo> = Vec::with_capacity(registry.impl_method_fns.len());
   for (offset, impl_entry) in registry.impl_method_fns.iter().enumerate() {
     if impl_entry.func.rest_param.is_some() {
@@ -565,6 +584,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     registry: &registry,
     user_fns: &user_fn_map,
     impl_fns: &impl_fn_infos,
+    fn_return_safe_int_bounds: &fn_return_safe_int_bounds,
     import_offset,
     wasi: options.wasi,
     boundary: options.boundary,
@@ -644,14 +664,28 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
       code_sec.function(&wf);
     } else {
       let owner = format!("{ns}/{def_name}");
-      let wasm_fn = compile_perceus_fn(&owner, perceus_fn, &compile_env, &mut type_sec, &mut sig_cache)?;
+      let i64_worker = i64_worker_map.get(&(ns.clone(), def_name.clone())).map(|(idx, plan)| (*idx, plan));
+      let wasm_fn = compile_perceus_fn(&owner, perceus_fn, i64_worker, &compile_env, &mut type_sec, &mut sig_cache)?;
       code_sec.function(&wasm_fn);
     }
   }
 
+  // Emit companion `$f$i64` unboxed `i64` workers for pure self-recursive scalar functions.
+  for (ns, def_name, perceus_fn, _, worker_func_idx) in &i64_workers {
+    let worker_fn = numeric::compile_i64_recursive_worker(ns, def_name, perceus_fn, *worker_func_idx);
+    code_sec.function(&worker_fn);
+  }
+
   // Emit trait impl method bodies.
   for impl_entry in &registry.impl_method_fns {
-    let wasm_fn = compile_perceus_fn(&impl_entry.owner, &impl_entry.func, &compile_env, &mut type_sec, &mut sig_cache)?;
+    let wasm_fn = compile_perceus_fn(
+      &impl_entry.owner,
+      &impl_entry.func,
+      None,
+      &compile_env,
+      &mut type_sec,
+      &mut sig_cache,
+    )?;
     code_sec.function(&wasm_fn);
   }
 
@@ -921,6 +955,9 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     for (offset, (ns, def_name, _)) in fn_entries.iter().enumerate() {
       all_fn_names.insert(user_fn_base + (offset as u32), format!("{ns}/{def_name}"));
     }
+    for (ns, def_name, _, _, worker_func_idx) in &i64_workers {
+      all_fn_names.insert(*worker_func_idx, format!("{ns}/{def_name}$i64"));
+    }
     for (offset, impl_entry) in registry.impl_method_fns.iter().enumerate() {
       all_fn_names.insert(impl_fn_base + (offset as u32), impl_entry.owner.clone());
     }
@@ -986,6 +1023,7 @@ pub(crate) struct CompileEnv<'a> {
   pub(crate) registry: &'a TypeRegistry,
   pub(crate) user_fns: &'a HashMap<(String, String), UserFnInfo>,
   impl_fns: &'a [UserFnInfo],
+  pub(crate) fn_return_safe_int_bounds: &'a HashMap<(String, String), (u128, bool)>,
   pub(crate) import_offset: u32,
   pub(crate) wasi: bool,
   pub(crate) boundary: crate::WasmBoundary,
@@ -1020,6 +1058,7 @@ pub(crate) struct FnCodegen<'a> {
   pub(crate) registry: &'a TypeRegistry,
   user_fns: &'a HashMap<(String, String), UserFnInfo>,
   impl_fns: &'a [UserFnInfo],
+  pub(super) fn_return_safe_int_bounds: &'a HashMap<(String, String), (u128, bool)>,
   pub(crate) import_offset: u32,
   pub(crate) wasi: bool,
   pub(crate) boundary: crate::WasmBoundary,
@@ -1082,6 +1121,7 @@ impl<'a> FnCodegen<'a> {
       registry: env.registry,
       user_fns: env.user_fns,
       impl_fns: env.impl_fns,
+      fn_return_safe_int_bounds: env.fn_return_safe_int_bounds,
       import_offset: env.import_offset,
       wasi: env.wasi,
       boundary: env.boundary,
@@ -1332,6 +1372,7 @@ impl<'a> FnCodegen<'a> {
 fn compile_perceus_fn(
   owner: &str,
   perceus_fn: &PerceusFn,
+  i64_worker: Option<(u32, &numeric::I64RecursiveWorkerPlan)>,
   env: &CompileEnv<'_>,
   type_sec: &mut TypeSection,
   sig_cache: &mut HashMap<(Vec<ValType>, Vec<ValType>), u32>,
@@ -1485,6 +1526,54 @@ fn compile_perceus_fn(
       cg.emit(Instruction::End);
       cg.block_depth -= 1;
     }
+  } else if let Some((worker_idx, plan)) = i64_worker {
+    let ret_ty = wasm_val_type(perceus_fn.return_ty.as_ref());
+    let mut fast_i64_locals = Vec::with_capacity(plan.param_ranges.len());
+    for (pos, &(min_v, max_v)) in plan.param_ranges.iter().enumerate() {
+      let f64_idx = cg.param_base + (pos as u32);
+      let fast_local = cg.alloc_local(ValType::I64);
+      fast_i64_locals.push(fast_local);
+      // Exact integer check: `f64.convert_i64_s(i64.trunc_sat_f64_s(x)) == x`
+      cg.emit(Instruction::LocalGet(f64_idx));
+      cg.emit(Instruction::I64TruncSatF64S);
+      cg.emit(Instruction::LocalTee(fast_local));
+      cg.emit(Instruction::F64ConvertI64S);
+      cg.emit(Instruction::LocalGet(f64_idx));
+      cg.emit(Instruction::F64Eq);
+
+      // Inclusive range check: `(x_i64 - min_v) <=u (max_v - min_v)`
+      let span = (i128::from(max_v) - i128::from(min_v)) as u64;
+      cg.emit(Instruction::LocalGet(fast_local));
+      if min_v != 0 {
+        cg.emit(Instruction::I64Const(min_v));
+        cg.emit(Instruction::I64Sub);
+      }
+      cg.emit(Instruction::I64Const(span as i64));
+      cg.emit(Instruction::I64LeU);
+      cg.emit(Instruction::I32And);
+
+      // Reject `-0.0` (`0x8000_0000_0000_0000 == i64::MIN`)
+      cg.emit(Instruction::LocalGet(f64_idx));
+      cg.emit(Instruction::I64ReinterpretF64);
+      cg.emit(Instruction::I64Const(i64::MIN));
+      cg.emit(Instruction::I64Ne);
+      cg.emit(Instruction::I32And);
+
+      if pos > 0 {
+        cg.emit(Instruction::I32And);
+      }
+    }
+    cg.emit(Instruction::If(BlockType::Result(ret_ty)));
+    cg.block_depth += 1;
+    for &fast_local in &fast_i64_locals {
+      cg.emit(Instruction::LocalGet(fast_local));
+    }
+    cg.emit_raw(Instruction::Call(worker_idx));
+    cg.emit(Instruction::F64ConvertI64S);
+    cg.emit(Instruction::Else);
+    cg.emit_sequence(&perceus_fn.body)?;
+    cg.emit(Instruction::End);
+    cg.block_depth -= 1;
   } else {
     cg.emit_sequence(&perceus_fn.body)?;
   }
