@@ -1328,3 +1328,461 @@ fn fast_paths_for_each_get_or_foldl_ensure_option_result_and_fused_pipeline() {
     Calcit::Number(64.0)
   );
 }
+
+#[test]
+fn eval_struct_construct_positional_hint_in_order_out_of_order_and_wide() {
+  let make_struct_def = |name: &str, field_names: &[&str]| {
+    let fields: Vec<EdnTag> = field_names.iter().map(|s| EdnTag::new(*s)).collect();
+    let field_types: Vec<Arc<CalcitTypeAnnotation>> = field_names.iter().map(|_| num_ty()).collect();
+    Arc::new(CalcitStructDef {
+      name: EdnTag::new(name),
+      definition_ref: None,
+      fields: Arc::new(fields),
+      declaration_fields: None,
+      field_types: Arc::new(field_types),
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      field_defaults: Arc::new(vec![]),
+      impls: vec![],
+    })
+  };
+
+  let program = TypedProgram::default();
+  let mut evaluator = TypedIrEvaluator::new(&program);
+  let ns: Arc<str> = Arc::from("demo.struct");
+  let stack = CallStackList::default();
+
+  // Small struct (<= 8 fields): in-order and out-of-order produce identical values
+  let small_def = make_struct_def("Point3", &["x", "y", "z"]);
+  let small_in_order = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::StructConstruct {
+      struct_def: Some(small_def.clone()),
+      fields: vec![
+        (EdnTag::new("x"), num_lit(1.0)),
+        (EdnTag::new("y"), num_lit(2.0)),
+        (EdnTag::new("z"), num_lit(3.0)),
+      ],
+    },
+  );
+  let small_out_of_order = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::StructConstruct {
+      struct_def: Some(small_def),
+      fields: vec![
+        (EdnTag::new("z"), num_lit(3.0)),
+        (EdnTag::new("x"), num_lit(1.0)),
+        (EdnTag::new("y"), num_lit(2.0)),
+      ],
+    },
+  );
+  let v1 = evaluator.eval_expr(&small_in_order, &CalcitScope::default(), &ns, &stack).unwrap();
+  let v2 = evaluator
+    .eval_expr(&small_out_of_order, &CalcitScope::default(), &ns, &stack)
+    .unwrap();
+  assert_eq!(v1, v2);
+
+  // Medium struct (9..=16 fields): 10 fields in-order and reversed
+  let wide_names = ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"];
+  let wide_def = make_struct_def("Wide10", &wide_names);
+  let wide_in_order = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::StructConstruct {
+      struct_def: Some(wide_def.clone()),
+      fields: wide_names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (EdnTag::new(*n), num_lit(i as f64)))
+        .collect(),
+    },
+  );
+  let wide_reversed = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::StructConstruct {
+      struct_def: Some(wide_def.clone()),
+      fields: wide_names
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(i, n)| (EdnTag::new(*n), num_lit(i as f64)))
+        .collect(),
+    },
+  );
+  let w1 = evaluator.eval_expr(&wide_in_order, &CalcitScope::default(), &ns, &stack).unwrap();
+  let w2 = evaluator.eval_expr(&wide_reversed, &CalcitScope::default(), &ns, &stack).unwrap();
+  assert_eq!(w1, w2);
+
+  // Missing field on 10-field struct still returns a Type error naming the missing field
+  let wide_missing = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::StructConstruct {
+      struct_def: Some(wide_def),
+      fields: wide_names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+          let tag = if i == 9 { EdnTag::new("f0") } else { EdnTag::new(*n) };
+          (tag, num_lit(i as f64))
+        })
+        .collect(),
+    },
+  );
+  let err = evaluator
+    .eval_expr(&wide_missing, &CalcitScope::default(), &ns, &stack)
+    .expect_err("duplicate field leaving f9 missing should error");
+  assert_eq!(err.kind, CalcitErrKind::Type);
+  assert!(err.msg.contains(":f9"), "unexpected error msg: {}", err.msg);
+}
+
+#[test]
+fn eval_operand_nested_scalar_arithmetic_rem_and_equals_edge_cases() {
+  let idx_a = CalcitLocal::track_sym(&Arc::from("a"));
+  let idx_b = CalcitLocal::track_sym(&Arc::from("b"));
+
+  let local = |name: &str, idx: u16| TypedExpr::new(num_ty(), TypedExprKind::Local { sym: Arc::from(name), idx });
+  let bin_proc = |proc: CalcitProc, ty: Arc<CalcitTypeAnnotation>, lhs: TypedExpr, rhs: TypedExpr| {
+    TypedExpr::new(
+      ty,
+      TypedExprKind::CallProc {
+        proc,
+        args: vec![lhs, rhs],
+      },
+    )
+  };
+
+  let program = TypedProgram::default();
+  let mut evaluator = TypedIrEvaluator::new(&program);
+  let ns: Arc<str> = Arc::from("demo.scalar");
+  let stack = CallStackList::default();
+
+  // Nested: (if (&= (&number:rem (&+ (* a 3) b) 4) 0) 100 200)
+  // Using `If` forces `cond` through `eval_operand_in_frame`.
+  let cond_expr = bin_proc(
+    CalcitProc::NativeEquals,
+    bool_ty(),
+    bin_proc(
+      CalcitProc::NativeNumberRem,
+      num_ty(),
+      bin_proc(
+        CalcitProc::NativeAdd,
+        num_ty(),
+        bin_proc(CalcitProc::NativeMultiply, num_ty(), local("a", idx_a), num_lit(3.0)),
+        local("b", idx_b),
+      ),
+      num_lit(4.0),
+    ),
+    num_lit(0.0),
+  );
+  let if_expr = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::If {
+      cond: Box::new(cond_expr),
+      then_branch: Box::new(num_lit(100.0)),
+      else_branch: Box::new(num_lit(200.0)),
+    },
+  );
+
+  // a = 2, b = 2 => (2*3 + 2) % 4 = 8 % 4 = 0 => 100
+  let mut scope = CalcitScope::default();
+  scope.insert_mut(idx_a, Calcit::Number(2.0));
+  scope.insert_mut(idx_b, Calcit::Number(2.0));
+  assert_eq!(evaluator.eval_expr(&if_expr, &scope, &ns, &stack).unwrap(), Calcit::Number(100.0));
+
+  // a = 2, b = 3 => (2*3 + 3) % 4 = 9 % 4 = 1 => 200
+  scope.insert_mut(idx_b, Calcit::Number(3.0));
+  assert_eq!(evaluator.eval_expr(&if_expr, &scope, &ns, &stack).unwrap(), Calcit::Number(200.0));
+
+  // NaN == NaN must be true in Calcit (`number_value_eq`)
+  let nan_eq_if = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::If {
+      cond: Box::new(bin_proc(
+        CalcitProc::NativeEquals,
+        bool_ty(),
+        bin_proc(CalcitProc::NativeDivide, num_ty(), num_lit(0.0), num_lit(0.0)),
+        bin_proc(CalcitProc::NativeDivide, num_ty(), num_lit(0.0), num_lit(0.0)),
+      )),
+      then_branch: Box::new(num_lit(1.0)),
+      else_branch: Box::new(num_lit(0.0)),
+    },
+  );
+  assert_eq!(
+    evaluator.eval_expr(&nan_eq_if, &CalcitScope::default(), &ns, &stack).unwrap(),
+    Calcit::Number(1.0)
+  );
+
+  // rem by zero inside `eval_operand_in_frame` must fall back and return a Type error
+  let rem_zero_if = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::If {
+      cond: Box::new(bin_proc(
+        CalcitProc::NativeEquals,
+        bool_ty(),
+        bin_proc(CalcitProc::NativeNumberRem, num_ty(), num_lit(10.0), num_lit(0.0)),
+        num_lit(0.0),
+      )),
+      then_branch: Box::new(num_lit(1.0)),
+      else_branch: Box::new(num_lit(0.0)),
+    },
+  );
+  let err = evaluator
+    .eval_expr(&rem_zero_if, &CalcitScope::default(), &ns, &stack)
+    .expect_err("rem by zero must fail");
+  assert_eq!(err.kind, CalcitErrKind::Type);
+
+  // non-integer rem inside `eval_operand_in_frame` must fall back and return a Type error
+  let rem_frac_if = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::If {
+      cond: Box::new(bin_proc(
+        CalcitProc::NativeEquals,
+        bool_ty(),
+        bin_proc(CalcitProc::NativeNumberRem, num_ty(), num_lit(8.5), num_lit(3.0)),
+        num_lit(0.0),
+      )),
+      then_branch: Box::new(num_lit(1.0)),
+      else_branch: Box::new(num_lit(0.0)),
+    },
+  );
+  let err = evaluator
+    .eval_expr(&rem_frac_if, &CalcitScope::default(), &ns, &stack)
+    .expect_err("fractional rem must fail");
+  assert_eq!(err.kind, CalcitErrKind::Type);
+
+  // Non-Number NativeEquals in `eval_operand_in_frame` falls back cleanly
+  let str_eq_if = TypedExpr::new(
+    num_ty(),
+    TypedExprKind::If {
+      cond: Box::new(bin_proc(
+        CalcitProc::NativeEquals,
+        bool_ty(),
+        TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from("ok")))),
+        TypedExpr::new(str_ty(), TypedExprKind::Literal(TypedLiteral::Str(Arc::from("ok")))),
+      )),
+      then_branch: Box::new(num_lit(42.0)),
+      else_branch: Box::new(num_lit(0.0)),
+    },
+  );
+  assert_eq!(
+    evaluator.eval_expr(&str_eq_if, &CalcitScope::default(), &ns, &stack).unwrap(),
+    Calcit::Number(42.0)
+  );
+}
+
+#[test]
+fn eval_direct_fixed_arity_fast_path_without_stack_and_with_stack() {
+  struct UsingStackGuard(bool);
+  impl Drop for UsingStackGuard {
+    fn drop(&mut self) {
+      crate::call_stack::set_using_stack(self.0);
+    }
+  }
+
+  let _program_guard = program::lock_program_test_state();
+  let _stack_guard = UsingStackGuard(crate::call_stack::using_stack());
+
+  let ns: Arc<str> = Arc::from("demo.direct");
+  let idx_a = CalcitLocal::track_sym(&Arc::from("a"));
+  let idx_b = CalcitLocal::track_sym(&Arc::from("b"));
+  let idx_c = CalcitLocal::track_sym(&Arc::from("c"));
+  let idx_d = CalcitLocal::track_sym(&Arc::from("d"));
+  let idx_n = CalcitLocal::track_sym(&Arc::from("n"));
+
+  let local = |name: &str, idx: u16| TypedExpr::new(num_ty(), TypedExprKind::Local { sym: Arc::from(name), idx });
+  let add = |lhs: TypedExpr, rhs: TypedExpr| {
+    TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeAdd,
+        args: vec![lhs, rhs],
+      },
+    )
+  };
+
+  // f0() -> 7
+  let f0 = TypedFn {
+    params: vec![],
+    rest_param: None,
+    return_ty: num_ty(),
+    body: vec![num_lit(7.0)],
+    export_kind: TypedExportKind::Normal,
+    is_async: false,
+  };
+  // f4(a, b, c, d) -> a + b + c + d
+  let f4 = TypedFn {
+    params: vec![
+      test_param("a", idx_a, num_ty()),
+      test_param("b", idx_b, num_ty()),
+      test_param("c", idx_c, num_ty()),
+      test_param("d", idx_d, num_ty()),
+    ],
+    rest_param: None,
+    return_ty: num_ty(),
+    body: vec![add(
+      add(local("a", idx_a), local("b", idx_b)),
+      add(local("c", idx_c), local("d", idx_d)),
+    )],
+    export_kind: TypedExportKind::Normal,
+    is_async: false,
+  };
+  // sum_down(n) -> if n <= 0 { f0() } else { n + sum_down(n - 1) }
+  let sum_down = TypedFn {
+    params: vec![test_param("n", idx_n, num_ty())],
+    rest_param: None,
+    return_ty: num_ty(),
+    body: vec![TypedExpr::new(
+      num_ty(),
+      TypedExprKind::If {
+        cond: Box::new(TypedExpr::new(
+          bool_ty(),
+          TypedExprKind::CallDirect {
+            callee_ns: Arc::from(CORE_NS),
+            callee_def: Arc::from("<="),
+            args: vec![local("n", idx_n), num_lit(0.0)],
+          },
+        )),
+        then_branch: Box::new(TypedExpr::new(
+          num_ty(),
+          TypedExprKind::CallDirect {
+            callee_ns: ns.clone(),
+            callee_def: Arc::from("f0"),
+            args: vec![],
+          },
+        )),
+        else_branch: Box::new(add(
+          local("n", idx_n),
+          TypedExpr::new(
+            num_ty(),
+            TypedExprKind::CallDirect {
+              callee_ns: ns.clone(),
+              callee_def: Arc::from("sum-down"),
+              args: vec![TypedExpr::new(
+                num_ty(),
+                TypedExprKind::CallProc {
+                  proc: CalcitProc::NativeMinus,
+                  args: vec![local("n", idx_n), num_lit(1.0)],
+                },
+              )],
+            },
+          ),
+        )),
+      },
+    )],
+    export_kind: TypedExportKind::Normal,
+    is_async: false,
+  };
+  // main() -> f4(sum-down(10), 1, 2, 3) = (55 + 7) + 1 + 2 + 3 = 68
+  let main_fn = TypedFn {
+    params: vec![],
+    rest_param: None,
+    return_ty: num_ty(),
+    body: vec![TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallDirect {
+        callee_ns: ns.clone(),
+        callee_def: Arc::from("f4"),
+        args: vec![
+          TypedExpr::new(
+            num_ty(),
+            TypedExprKind::CallDirect {
+              callee_ns: ns.clone(),
+              callee_def: Arc::from("sum-down"),
+              args: vec![num_lit(10.0)],
+            },
+          ),
+          num_lit(1.0),
+          num_lit(2.0),
+          num_lit(3.0),
+        ],
+      },
+    )],
+    export_kind: TypedExportKind::Normal,
+    is_async: false,
+  };
+  // boom(n) -> rem(n, 0) to verify stack capture when `using_stack()` is true
+  let boom = TypedFn {
+    params: vec![test_param("n", idx_n, num_ty())],
+    rest_param: None,
+    return_ty: num_ty(),
+    body: vec![TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeNumberRem,
+        args: vec![local("n", idx_n), num_lit(0.0)],
+      },
+    )],
+    export_kind: TypedExportKind::Normal,
+    is_async: false,
+  };
+  let call_boom = TypedFn {
+    params: vec![],
+    rest_param: None,
+    return_ty: num_ty(),
+    body: vec![TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallDirect {
+        callee_ns: ns.clone(),
+        callee_def: Arc::from("boom"),
+        args: vec![num_lit(5.0)],
+      },
+    )],
+    export_kind: TypedExportKind::Normal,
+    is_async: false,
+  };
+
+  let mut defs = BTreeMap::new();
+  for (name, func) in [
+    ("f0", f0),
+    ("f4", f4),
+    ("sum-down", sum_down),
+    ("main", main_fn),
+    ("boom", boom),
+    ("call-boom", call_boom),
+  ] {
+    defs.insert(
+      Arc::from(name),
+      TypedDef {
+        ns: ns.clone(),
+        name: Arc::from(name),
+        schema: num_ty(),
+        effects: TypedEffects::default(),
+        kind: TypedDefKind::Function(func),
+      },
+    );
+  }
+  let mut modules = BTreeMap::new();
+  modules.insert(ns.clone(), TypedModule { namespace: ns, defs });
+  let program = TypedProgram {
+    modules,
+    ..TypedProgram::default()
+  };
+  let stack = CallStackList::default();
+  let mut evaluator = TypedIrEvaluator::new(&program);
+
+  // Fast path with `using_stack() == false`
+  crate::call_stack::set_using_stack(false);
+  assert_eq!(
+    evaluator.eval_entry("demo.direct", "main", &[], &stack).unwrap(),
+    Calcit::Number(68.0)
+  );
+  let err_no_stack = evaluator
+    .eval_entry("demo.direct", "call-boom", &[], &stack)
+    .expect_err("boom should fail without stack");
+  assert_eq!(err_no_stack.kind, CalcitErrKind::Type);
+  assert!(err_no_stack.stack.is_empty());
+
+  // Full stack-trace path with `using_stack() == true`
+  crate::call_stack::set_using_stack(true);
+  assert_eq!(
+    evaluator.eval_entry("demo.direct", "main", &[], &stack).unwrap(),
+    Calcit::Number(68.0)
+  );
+  let err_with_stack = evaluator
+    .eval_entry("demo.direct", "call-boom", &[], &stack)
+    .expect_err("boom should fail with stack");
+  assert_eq!(err_with_stack.kind, CalcitErrKind::Type);
+  assert!(
+    !err_with_stack.stack.is_empty(),
+    "expected captured stack frames when using_stack() is true"
+  );
+}

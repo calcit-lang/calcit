@@ -44,6 +44,7 @@ struct IndexedTypedFn<'a> {
   name: &'a Arc<str>,
   func: &'a TypedFn,
   trailing_option_count: usize,
+  is_fixed_normal: bool,
 }
 
 #[inline]
@@ -110,13 +111,18 @@ impl<'a> TypedIrEvaluator<'a> {
       let mut mod_fns: HashMap<&'a str, IndexedTypedFn<'a>, FixedState> = HashMap::with_hasher(FixedState::default());
       for (def_key, def) in &module.defs {
         if let TypedDefKind::Function(func) = &def.kind {
+          let trailing_option_count = count_trailing_option_params(func);
+          let is_fixed_normal = func.rest_param.is_none()
+            && trailing_option_count == 0
+            && matches!(func.export_kind, TypedExportKind::Normal | TypedExportKind::WasmExport { .. });
           mod_fns.insert(
             def_key.as_ref(),
             IndexedTypedFn {
               ns: ns_key,
               name: def_key,
               func,
-              trailing_option_count: count_trailing_option_params(func),
+              trailing_option_count,
+              is_fixed_normal,
             },
           );
         }
@@ -386,11 +392,20 @@ impl<'a> TypedIrEvaluator<'a> {
   }
 
   #[inline(always)]
-  fn try_read_number_leaf(&self, expr: &TypedExpr, frame_base: usize) -> Option<f64> {
+  fn try_eval_number_expr(&self, expr: &TypedExpr, frame_base: usize, no_macro: bool) -> Option<f64> {
     match &expr.kind {
       TypedExprKind::Literal(TypedLiteral::Number(n)) => Some(*n),
       TypedExprKind::Local { idx, .. } => {
-        for pair in self.scope_stack[frame_base..].iter().rev() {
+        let slice = &self.scope_stack[frame_base..];
+        if let Some(top) = slice.last()
+          && top.key == *idx
+        {
+          return match top.value {
+            Calcit::Number(n) => Some(n),
+            _ => None,
+          };
+        }
+        for pair in slice.iter().rev().skip(1) {
           if pair.key == *idx {
             return match pair.value {
               Calcit::Number(n) => Some(n),
@@ -399,6 +414,36 @@ impl<'a> TypedIrEvaluator<'a> {
           }
         }
         None
+      }
+      TypedExprKind::CallProc { proc, args } if no_macro && args.len() == 2 => {
+        use CalcitProc::*;
+        match proc {
+          NativeAdd => {
+            Some(self.try_eval_number_expr(&args[0], frame_base, true)? + self.try_eval_number_expr(&args[1], frame_base, true)?)
+          }
+          NativeMinus => {
+            Some(self.try_eval_number_expr(&args[0], frame_base, true)? - self.try_eval_number_expr(&args[1], frame_base, true)?)
+          }
+          NativeMultiply => {
+            Some(self.try_eval_number_expr(&args[0], frame_base, true)? * self.try_eval_number_expr(&args[1], frame_base, true)?)
+          }
+          NativeDivide => {
+            Some(self.try_eval_number_expr(&args[0], frame_base, true)? / self.try_eval_number_expr(&args[1], frame_base, true)?)
+          }
+          NativeNumberRem => {
+            let x = self.try_eval_number_expr(&args[0], frame_base, true)?;
+            let y = self.try_eval_number_expr(&args[1], frame_base, true)?;
+            try_rem_safe_integers(x, y)
+          }
+          _ => None,
+        }
+      }
+      TypedExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if args.len() == 1 && callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "-" => {
+        Some(-self.try_eval_number_expr(&args[0], frame_base, no_macro)?)
       }
       _ => None,
     }
@@ -415,31 +460,58 @@ impl<'a> TypedIrEvaluator<'a> {
     match &expr.kind {
       TypedExprKind::Literal(lit) => Ok(eval_literal(lit)),
       TypedExprKind::Local { sym, idx } => {
-        for pair in self.scope_stack[frame_base..].iter().rev() {
+        let slice = &self.scope_stack[frame_base..];
+        if let Some(top) = slice.last()
+          && top.key == *idx
+        {
+          return Ok(top.value.clone());
+        }
+        for pair in slice.iter().rev().skip(1) {
           if pair.key == *idx {
             return Ok(pair.value.clone());
           }
         }
         self.eval_local_fallback(frame_base, *idx, sym, expr, call_stack)
       }
-      TypedExprKind::CallProc { proc, args } if args.len() == 2 && !runner::macro_capability::has_active_macro_context() => {
+      TypedExprKind::CallProc { proc, args } if !runner::macro_capability::has_active_macro_context() => {
         use CalcitProc::*;
-        if matches!(
-          proc,
-          NativeAdd | NativeMinus | NativeMultiply | NativeDivide | NativeLessThan | NativeGreaterThan
-        ) && let (Some(x), Some(y)) = (
-          self.try_read_number_leaf(&args[0], frame_base),
-          self.try_read_number_leaf(&args[1], frame_base),
-        ) {
-          return Ok(match proc {
-            NativeAdd => Calcit::Number(x + y),
-            NativeMinus => Calcit::Number(x - y),
-            NativeMultiply => Calcit::Number(x * y),
-            NativeDivide => Calcit::Number(x / y),
-            NativeLessThan => Calcit::Bool(x < y),
-            NativeGreaterThan => Calcit::Bool(x > y),
-            _ => unreachable!(),
-          });
+        if args.len() == 2 {
+          if matches!(
+            proc,
+            NativeAdd
+              | NativeMinus
+              | NativeMultiply
+              | NativeDivide
+              | NativeNumberRem
+              | NativeLessThan
+              | NativeGreaterThan
+              | NativeEquals
+          ) && let (Some(x), Some(y)) = (
+            self.try_eval_number_expr(&args[0], frame_base, true),
+            self.try_eval_number_expr(&args[1], frame_base, true),
+          ) {
+            match proc {
+              NativeAdd => return Ok(Calcit::Number(x + y)),
+              NativeMinus => return Ok(Calcit::Number(x - y)),
+              NativeMultiply => return Ok(Calcit::Number(x * y)),
+              NativeDivide => return Ok(Calcit::Number(x / y)),
+              NativeNumberRem => {
+                if let Some(r) = try_rem_safe_integers(x, y) {
+                  return Ok(Calcit::Number(r));
+                }
+              }
+              NativeLessThan => return Ok(Calcit::Bool(x < y)),
+              NativeGreaterThan => return Ok(Calcit::Bool(x > y)),
+              NativeEquals => return Ok(Calcit::Bool(number_value_eq(x, y))),
+              _ => unreachable!(),
+            }
+          }
+        } else if args.len() == 1 && matches!(proc, Not) {
+          let inner = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+          if let Calcit::Bool(b) = inner {
+            return Ok(Calcit::Bool(!b));
+          }
+          return builtins::handle_proc(*proc, &[inner], call_stack);
         }
         self.eval_expr_in_frame(expr, frame_base, current_ns, call_stack)
       }
@@ -447,16 +519,24 @@ impl<'a> TypedIrEvaluator<'a> {
         callee_ns,
         callee_def,
         args,
-      } if args.len() == 2 && callee_ns.as_ref() == CORE_NS && matches!(callee_def.as_ref(), ">=" | "&>=" | "<=" | "&<=") => {
-        if let (Some(x), Some(y)) = (
-          self.try_read_number_leaf(&args[0], frame_base),
-          self.try_read_number_leaf(&args[1], frame_base),
-        ) {
-          return Ok(Calcit::Bool(if matches!(callee_def.as_ref(), ">=" | "&>=") {
-            x > y || number_value_eq(x, y)
-          } else {
-            x < y || number_value_eq(x, y)
-          }));
+      } if callee_ns.as_ref() == CORE_NS => {
+        if args.len() == 2 && matches!(callee_def.as_ref(), ">=" | "&>=" | "<=" | "&<=") {
+          let no_macro = !runner::macro_capability::has_active_macro_context();
+          if let (Some(x), Some(y)) = (
+            self.try_eval_number_expr(&args[0], frame_base, no_macro),
+            self.try_eval_number_expr(&args[1], frame_base, no_macro),
+          ) {
+            return Ok(Calcit::Bool(if matches!(callee_def.as_ref(), ">=" | "&>=") {
+              x > y || number_value_eq(x, y)
+            } else {
+              x < y || number_value_eq(x, y)
+            }));
+          }
+        } else if args.len() == 1 && callee_def.as_ref() == "-" {
+          let no_macro = !runner::macro_capability::has_active_macro_context();
+          if let Some(x) = self.try_eval_number_expr(&args[0], frame_base, no_macro) {
+            return Ok(Calcit::Number(-x));
+          }
         }
         self.eval_expr_in_frame(expr, frame_base, current_ns, call_stack)
       }
@@ -663,18 +743,112 @@ impl<'a> TypedIrEvaluator<'a> {
           };
         }
 
+        if let Some(indexed) = self.lookup_direct_fn(callee_ns, callee_def) {
+          if !using_stack() && indexed.is_fixed_normal && args.len() == indexed.func.params.len() {
+            let val = self.eval_direct_fixed_fn_no_stack(indexed, args, frame_base, current_ns, call_stack)?;
+            return Ok(EvalOutcome::Value(val));
+          }
+          let val = match args.len() {
+            0 => self.eval_typed_fn_with_meta(
+              indexed.ns,
+              indexed.name,
+              indexed.func,
+              indexed.trailing_option_count,
+              &[],
+              &[],
+              call_stack,
+            )?,
+            1 => {
+              let a0 = [self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?];
+              self.eval_typed_fn_with_meta(
+                indexed.ns,
+                indexed.name,
+                indexed.func,
+                indexed.trailing_option_count,
+                &[],
+                &a0,
+                call_stack,
+              )?
+            }
+            2 => {
+              let a01 = [
+                self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+                self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+              ];
+              self.eval_typed_fn_with_meta(
+                indexed.ns,
+                indexed.name,
+                indexed.func,
+                indexed.trailing_option_count,
+                &[],
+                &a01,
+                call_stack,
+              )?
+            }
+            3 => {
+              let a012 = [
+                self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+                self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+                self.eval_operand_in_frame(&args[2], frame_base, current_ns, call_stack)?,
+              ];
+              self.eval_typed_fn_with_meta(
+                indexed.ns,
+                indexed.name,
+                indexed.func,
+                indexed.trailing_option_count,
+                &[],
+                &a012,
+                call_stack,
+              )?
+            }
+            4 => {
+              let a0123 = [
+                self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?,
+                self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?,
+                self.eval_operand_in_frame(&args[2], frame_base, current_ns, call_stack)?,
+                self.eval_operand_in_frame(&args[3], frame_base, current_ns, call_stack)?,
+              ];
+              self.eval_typed_fn_with_meta(
+                indexed.ns,
+                indexed.name,
+                indexed.func,
+                indexed.trailing_option_count,
+                &[],
+                &a0123,
+                call_stack,
+              )?
+            }
+            n => {
+              let mut arg_vals = Vec::with_capacity(n);
+              for arg in args {
+                arg_vals.push(self.eval_operand_in_frame(arg, frame_base, current_ns, call_stack)?);
+              }
+              self.eval_typed_fn_with_meta(
+                indexed.ns,
+                indexed.name,
+                indexed.func,
+                indexed.trailing_option_count,
+                &[],
+                &arg_vals,
+                call_stack,
+              )?
+            }
+          };
+          return Ok(EvalOutcome::Value(val));
+        }
+
         let val = match args.len() {
-          0 => self.invoke_direct(callee_ns, callee_def, &[], call_stack)?,
+          0 => self.invoke_direct_non_fn(callee_ns, callee_def, &[], call_stack)?,
           1 => {
             let a0 = [self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?];
-            self.invoke_direct(callee_ns, callee_def, &a0, call_stack)?
+            self.invoke_direct_non_fn(callee_ns, callee_def, &a0, call_stack)?
           }
           2 => {
             let a01 = [
               self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?,
               self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?,
             ];
-            self.invoke_direct(callee_ns, callee_def, &a01, call_stack)?
+            self.invoke_direct_non_fn(callee_ns, callee_def, &a01, call_stack)?
           }
           3 => {
             let a012 = [
@@ -682,7 +856,7 @@ impl<'a> TypedIrEvaluator<'a> {
               self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?,
               self.eval_operand_in_frame(&args[2], frame_base, current_ns, call_stack)?,
             ];
-            self.invoke_direct(callee_ns, callee_def, &a012, call_stack)?
+            self.invoke_direct_non_fn(callee_ns, callee_def, &a012, call_stack)?
           }
           4 => {
             let a0123 = [
@@ -691,14 +865,14 @@ impl<'a> TypedIrEvaluator<'a> {
               self.eval_operand_in_frame(&args[2], frame_base, current_ns, call_stack)?,
               self.eval_operand_in_frame(&args[3], frame_base, current_ns, call_stack)?,
             ];
-            self.invoke_direct(callee_ns, callee_def, &a0123, call_stack)?
+            self.invoke_direct_non_fn(callee_ns, callee_def, &a0123, call_stack)?
           }
           n => {
             let mut arg_vals = Vec::with_capacity(n);
             for arg in args {
               arg_vals.push(self.eval_operand_in_frame(arg, frame_base, current_ns, call_stack)?);
             }
-            self.invoke_direct(callee_ns, callee_def, &arg_vals, call_stack)?
+            self.invoke_direct_non_fn(callee_ns, callee_def, &arg_vals, call_stack)?
           }
         };
         Ok(EvalOutcome::Value(val))
@@ -1686,13 +1860,19 @@ impl<'a> TypedIrEvaluator<'a> {
       let resolved_def = self.resolve_struct_def_cached(def, call_stack);
       let field_count = resolved_def.fields.len();
 
-      // Stack-allocated fast path for structs with <= 8 fields (0 intermediate Vecs, 0 EdnTag clones).
+      // Stack-allocated fast paths for structs with <= 16 fields (0 intermediate Vecs, 0 EdnTag clones),
+      // using an O(1) positional field hint before falling back to `resolved_def.index_of`.
       if field_count <= 8 && fields.len() == field_count {
         let mut slots: [Calcit; 8] = std::array::from_fn(|_| Calcit::Nil);
         let mut seen_mask: u8 = 0;
-        for (tag, field_expr) in fields {
-          let val = self.eval_expr_in_frame(field_expr, frame_base, current_ns, call_stack)?;
-          if let Some(pos) = resolved_def.index_of(tag.ref_str()) {
+        for (i, (tag, field_expr)) in fields.iter().enumerate() {
+          let val = self.eval_operand_in_frame(field_expr, frame_base, current_ns, call_stack)?;
+          let pos = if resolved_def.fields.get(i) == Some(tag) {
+            Some(i)
+          } else {
+            resolved_def.index_of(tag.ref_str())
+          };
+          if let Some(pos) = pos {
             slots[pos] = val;
             seen_mask |= 1u8 << pos;
           }
@@ -1719,6 +1899,148 @@ impl<'a> TypedIrEvaluator<'a> {
         }
         for (idx, declared_field) in resolved_def.fields.iter().enumerate() {
           if (seen_mask & (1u8 << idx)) == 0 {
+            return Err(native_typed_ir_err_at(
+              CalcitErrKind::Type,
+              format!("struct `{}` construction missing field `:{declared_field}`", resolved_def.name),
+              call_stack,
+              loc(),
+            ));
+          }
+        }
+      } else if field_count <= 16 && fields.len() == field_count {
+        let mut slots: [Calcit; 16] = std::array::from_fn(|_| Calcit::Nil);
+        let mut seen_mask: u16 = 0;
+        for (i, (tag, field_expr)) in fields.iter().enumerate() {
+          let val = self.eval_operand_in_frame(field_expr, frame_base, current_ns, call_stack)?;
+          let pos = if resolved_def.fields.get(i) == Some(tag) {
+            Some(i)
+          } else {
+            resolved_def.index_of(tag.ref_str())
+          };
+          if let Some(pos) = pos {
+            slots[pos] = val;
+            seen_mask |= 1u16 << pos;
+          }
+        }
+        let expected_mask = if field_count == 16 { u16::MAX } else { (1u16 << field_count) - 1 };
+        if seen_mask == expected_mask {
+          let mut take = |i: usize| std::mem::replace(&mut slots[i], Calcit::Nil);
+          let values: Arc<[Calcit]> = match field_count {
+            9 => Arc::from([take(0), take(1), take(2), take(3), take(4), take(5), take(6), take(7), take(8)]),
+            10 => Arc::from([
+              take(0),
+              take(1),
+              take(2),
+              take(3),
+              take(4),
+              take(5),
+              take(6),
+              take(7),
+              take(8),
+              take(9),
+            ]),
+            11 => Arc::from([
+              take(0),
+              take(1),
+              take(2),
+              take(3),
+              take(4),
+              take(5),
+              take(6),
+              take(7),
+              take(8),
+              take(9),
+              take(10),
+            ]),
+            12 => Arc::from([
+              take(0),
+              take(1),
+              take(2),
+              take(3),
+              take(4),
+              take(5),
+              take(6),
+              take(7),
+              take(8),
+              take(9),
+              take(10),
+              take(11),
+            ]),
+            13 => Arc::from([
+              take(0),
+              take(1),
+              take(2),
+              take(3),
+              take(4),
+              take(5),
+              take(6),
+              take(7),
+              take(8),
+              take(9),
+              take(10),
+              take(11),
+              take(12),
+            ]),
+            14 => Arc::from([
+              take(0),
+              take(1),
+              take(2),
+              take(3),
+              take(4),
+              take(5),
+              take(6),
+              take(7),
+              take(8),
+              take(9),
+              take(10),
+              take(11),
+              take(12),
+              take(13),
+            ]),
+            15 => Arc::from([
+              take(0),
+              take(1),
+              take(2),
+              take(3),
+              take(4),
+              take(5),
+              take(6),
+              take(7),
+              take(8),
+              take(9),
+              take(10),
+              take(11),
+              take(12),
+              take(13),
+              take(14),
+            ]),
+            16 => Arc::from([
+              take(0),
+              take(1),
+              take(2),
+              take(3),
+              take(4),
+              take(5),
+              take(6),
+              take(7),
+              take(8),
+              take(9),
+              take(10),
+              take(11),
+              take(12),
+              take(13),
+              take(14),
+              take(15),
+            ]),
+            _ => unreachable!(),
+          };
+          return Ok(Calcit::Struct(CalcitStructValue {
+            struct_ref: resolved_def,
+            values,
+          }));
+        }
+        for (idx, declared_field) in resolved_def.fields.iter().enumerate() {
+          if (seen_mask & (1u16 << idx)) == 0 {
             return Err(native_typed_ir_err_at(
               CalcitErrKind::Type,
               format!("struct `{}` construction missing field `:{declared_field}`", resolved_def.name),
@@ -1897,41 +2219,155 @@ impl<'a> TypedIrEvaluator<'a> {
     Ok(ext)
   }
 
-  fn invoke_direct(
+  #[inline]
+  fn lookup_direct_fn(&mut self, callee_ns: &Arc<str>, callee_def: &Arc<str>) -> Option<IndexedTypedFn<'a>> {
+    let ptr_key = (callee_ns.as_ptr() as usize, callee_def.as_ptr() as usize);
+    if let Some((cached_key, indexed)) = self.last_direct_fn
+      && cached_key == ptr_key
+    {
+      return Some(indexed);
+    }
+    if let Some(&indexed) = self.fn_table.get(callee_ns.as_ref()).and_then(|m| m.get(callee_def.as_ref())) {
+      self.last_direct_fn = Some((ptr_key, indexed));
+      return Some(indexed);
+    }
+    None
+  }
+
+  /// Low-overhead direct fixed-arity call path used when stack trace capture is disabled (`!using_stack()`).
+  /// Evaluates 0..=4 arguments on the Rust stack and moves them directly into `scope_stack` without
+  /// `with_frame` or `Calcit::clone()`, while preserving `check_recursion_step` and frame truncation.
+  #[inline]
+  fn eval_direct_fixed_fn_no_stack(
+    &mut self,
+    indexed: IndexedTypedFn<'a>,
+    args: &[TypedExpr],
+    frame_base: usize,
+    current_ns: &Arc<str>,
+    call_stack: &CallStackList,
+  ) -> Result<Calcit, CalcitErr> {
+    let func = indexed.func;
+    let arity = args.len();
+    debug_assert_eq!(arity, func.params.len());
+    debug_assert!(indexed.is_fixed_normal);
+
+    match arity {
+      0 => {
+        runner::check_recursion_step(call_stack)?;
+        let saved_len = self.scope_stack.len();
+        let res = self.run_typed_fn_loop(indexed.ns, indexed.name, func, 0, saved_len, saved_len, saved_len, call_stack);
+        self.scope_stack.truncate(saved_len);
+        res
+      }
+      1 => {
+        let a0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+        runner::check_recursion_step(call_stack)?;
+        let saved_len = self.scope_stack.len();
+        self.scope_stack.push(ScopePair {
+          key: func.params[0].idx,
+          value: a0,
+        });
+        let res = self.run_typed_fn_loop(indexed.ns, indexed.name, func, 0, saved_len, saved_len, saved_len + 1, call_stack);
+        self.scope_stack.truncate(saved_len);
+        res
+      }
+      2 => {
+        let a0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+        let a1 = self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?;
+        runner::check_recursion_step(call_stack)?;
+        let saved_len = self.scope_stack.len();
+        self.scope_stack.reserve(2);
+        self.scope_stack.push(ScopePair {
+          key: func.params[0].idx,
+          value: a0,
+        });
+        self.scope_stack.push(ScopePair {
+          key: func.params[1].idx,
+          value: a1,
+        });
+        let res = self.run_typed_fn_loop(indexed.ns, indexed.name, func, 0, saved_len, saved_len, saved_len + 2, call_stack);
+        self.scope_stack.truncate(saved_len);
+        res
+      }
+      3 => {
+        let a0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+        let a1 = self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?;
+        let a2 = self.eval_operand_in_frame(&args[2], frame_base, current_ns, call_stack)?;
+        runner::check_recursion_step(call_stack)?;
+        let saved_len = self.scope_stack.len();
+        self.scope_stack.reserve(3);
+        self.scope_stack.push(ScopePair {
+          key: func.params[0].idx,
+          value: a0,
+        });
+        self.scope_stack.push(ScopePair {
+          key: func.params[1].idx,
+          value: a1,
+        });
+        self.scope_stack.push(ScopePair {
+          key: func.params[2].idx,
+          value: a2,
+        });
+        let res = self.run_typed_fn_loop(indexed.ns, indexed.name, func, 0, saved_len, saved_len, saved_len + 3, call_stack);
+        self.scope_stack.truncate(saved_len);
+        res
+      }
+      4 => {
+        let a0 = self.eval_operand_in_frame(&args[0], frame_base, current_ns, call_stack)?;
+        let a1 = self.eval_operand_in_frame(&args[1], frame_base, current_ns, call_stack)?;
+        let a2 = self.eval_operand_in_frame(&args[2], frame_base, current_ns, call_stack)?;
+        let a3 = self.eval_operand_in_frame(&args[3], frame_base, current_ns, call_stack)?;
+        runner::check_recursion_step(call_stack)?;
+        let saved_len = self.scope_stack.len();
+        self.scope_stack.reserve(4);
+        self.scope_stack.push(ScopePair {
+          key: func.params[0].idx,
+          value: a0,
+        });
+        self.scope_stack.push(ScopePair {
+          key: func.params[1].idx,
+          value: a1,
+        });
+        self.scope_stack.push(ScopePair {
+          key: func.params[2].idx,
+          value: a2,
+        });
+        self.scope_stack.push(ScopePair {
+          key: func.params[3].idx,
+          value: a3,
+        });
+        let res = self.run_typed_fn_loop(indexed.ns, indexed.name, func, 0, saved_len, saved_len, saved_len + 4, call_stack);
+        self.scope_stack.truncate(saved_len);
+        res
+      }
+      n => {
+        let mut arg_vals = Vec::with_capacity(n);
+        for arg in args {
+          arg_vals.push(self.eval_operand_in_frame(arg, frame_base, current_ns, call_stack)?);
+        }
+        runner::check_recursion_step(call_stack)?;
+        let saved_len = self.scope_stack.len();
+        self.scope_stack.reserve(n);
+        for (param, val) in func.params.iter().zip(arg_vals) {
+          self.scope_stack.push(ScopePair {
+            key: param.idx,
+            value: val,
+          });
+        }
+        let res = self.run_typed_fn_loop(indexed.ns, indexed.name, func, 0, saved_len, saved_len, saved_len + n, call_stack);
+        self.scope_stack.truncate(saved_len);
+        res
+      }
+    }
+  }
+
+  fn invoke_direct_non_fn(
     &mut self,
     callee_ns: &Arc<str>,
     callee_def: &Arc<str>,
     args: &[Calcit],
     call_stack: &CallStackList,
   ) -> Result<Calcit, CalcitErr> {
-    let ptr_key = (callee_ns.as_ptr() as usize, callee_def.as_ptr() as usize);
-    if let Some((cached_key, indexed)) = self.last_direct_fn
-      && cached_key == ptr_key
-    {
-      return self.eval_typed_fn_with_meta(
-        indexed.ns,
-        indexed.name,
-        indexed.func,
-        indexed.trailing_option_count,
-        &[],
-        args,
-        call_stack,
-      );
-    }
-
-    if let Some(&indexed) = self.fn_table.get(callee_ns.as_ref()).and_then(|m| m.get(callee_def.as_ref())) {
-      self.last_direct_fn = Some((ptr_key, indexed));
-      return self.eval_typed_fn_with_meta(
-        indexed.ns,
-        indexed.name,
-        indexed.func,
-        indexed.trailing_option_count,
-        &[],
-        args,
-        call_stack,
-      );
-    }
-
     if self
       .program
       .modules
@@ -2310,6 +2746,18 @@ impl<'a> TypedIrEvaluator<'a> {
 
     Calcit::Fn { id, info }
   }
+}
+
+#[inline(always)]
+fn try_rem_safe_integers(base: f64, step: f64) -> Option<f64> {
+  const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+  if base.fract() == 0.0 && base.abs() <= MAX_SAFE_INTEGER && step.fract() == 0.0 && step.abs() <= MAX_SAFE_INTEGER {
+    let b = step as i64;
+    if b != 0 {
+      return Some(((base as i64) % b) as f64);
+    }
+  }
+  None
 }
 
 #[inline]
