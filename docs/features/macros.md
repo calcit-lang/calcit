@@ -21,7 +21,8 @@ Calcit 宏在预处理阶段将 Cirru 语法树转换为核心语言表达式，
 - **准引用模板**：`quasiquote`、`~expr`（单节点插值）、`~@xs`（列表展开插值）
 - **卫生临时变量**：`gensym |tmp`、`with-gensyms (a b) ...`
 - **早返回组合宏**：`let?`（`Result<T, E>`，支持 `:let`/`:some`/`:when`）、`let-some?`（`Option<T>`）
-- **短类型与闭包标注宏**：`(the Type expr)`（标量、空容器、`Option`/`Result`、闭包 `(Fn ...)` 与异步 `Async`）
+- **结构化解构与纯归约推导宏**：`let` / `fn` 支持 `([] ...)` 与 `({} ...)` 解构；`for-fold` / `for-list` 支持 `:range`、序列迭代、`:let`/`:when`/`:while` 与嵌套循环
+- **短类型与闭包标注宏**：`(the Type expr)`（标量、空容器、`Option`/`Result`、闭包 `(Fn ... (:generics ...))` 与异步 `Async`）
 - **编译期深路径更新宏**：`(assoc-path root (s1 s2 ...) v)`、`(update-path root (s1 s2 ...) f)`
 - **编译期资源内嵌**：`include-text |assets/hello.txt`（静态 `String`）、`include-bytes |assets/data.bin`（静态 `Buffer`）
 - **展开调试**：`macroexpand`（单步展开）、`macroexpand-all`（完全展开）
@@ -111,7 +112,7 @@ let
 
 `the` 统一表达值类型标注、闭包签名与异步标记：
 
-- 标量、空容器、`Option`/`Result` 与闭包签名 `(the (Fn ...) $ fn (x) ...)` 展开为 `(assert-type expr Type)`，由预处理器将预期类型双向传播至表达式与闭包参数；
+- 标量、空容器、`Option`/`Result` 与闭包签名 `(the (Fn ... (:generics ...)) $ fn (x) ...)` 展开为 `(assert-type expr Type)`，由预处理器将预期类型与 `:generics` 词法类型参数双向传播至表达式与闭包内部；
 - 当 `Type` 为 `Async` 且 `expr` 为未携带 `fn-type` 的 `(fn (args...) body...)` 时，直接展开为 `(fn args (fn-type Async) body...)`。
 
 ```cirru
@@ -122,10 +123,28 @@ let
     inc1 $ the
       Fn Number $ -> Number
       fn (x) (&+ x 1)
+    id-fn $ the
+      Fn T (-> T) (:generics T)
+      fn (x) x
   assert= 0 zero
   assert= 0 (names .len)
   assert= None maybe-n
   assert= 42 (inc1 41)
+  assert= |ok (id-fn |ok)
+```
+
+### `for-fold` 与 `for-list`
+
+`for-fold` 与 `for-list` 在编译期展开为不可变尾递归 `loop`/`recur` 与 `foldl`，支持单/多累加器、`(:range n)` / `(:range start end)` / `(:range start end step)`、序列 `(x xs)`、`(:let ...)`、`(:when pred)`、`(:while pred)` 与多层嵌套：
+
+```cirru
+let
+    total $ for-fold ((sum 0) (cnt 0)) ((i (:range 1 6)) (:when (> i 2)))
+      [] (&+ sum i) (&+ cnt 1)
+    evens $ for-list ((i (:range 0 8)) (:when (= 0 (&number:rem i 2))))
+      , i
+  assert= ([] 12 3) total
+  assert= ([] 0 2 4 6) evens
 ```
 
 ### `(assoc-path root (s1 s2 ...) v)` 与 `(update-path root (s1 s2 ...) f)`

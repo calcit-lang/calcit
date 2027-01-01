@@ -48,7 +48,7 @@ assert-type map-fn $ Fn C
   :where $ C Mappable
 ```
 
-可用位置：`the`（统一短类型标注宏，包括 `(the Type expr)`、独立闭包 `(the (Fn Number (-> String) (:async)) $ fn (x) ...)` 与异步 lambda `(the Async $ fn () ...)`）、`assert-type`、`unsafe-coerce`、`js-cast`、`parse-cirru-edn-as`、`format-cirru-edn-as`、`decode-map-as` 的类型参数，`defstruct`
+可用位置：`the`（统一短类型标注宏，包括 `(the Type expr)`、独立泛型或异步闭包 `(the (Fn Acc K V (-> Acc) (:generics K V)) $ fn (acc k v) ...)`、`(the (Fn Number (-> String) (:async)) $ fn (x) ...)` 与异步 lambda `(the Async $ fn () ...)`）、`assert-type`、`unsafe-coerce`、`js-cast`、`parse-cirru-edn-as`、`format-cirru-edn-as`、`decode-map-as` 的类型参数，`defstruct`
 字段类型、`defenum` 载荷类型、`defunion` 成员、`deftrait` 方法类型，以及 `calcit edit schema --code 'quote $ Fn String $ -> Number'`。Snapshot 的 `:schema` 也以这种写法保存，例如
 `:schema $ quote $ Fn String (-> Number)`，单个类型名保存为 `:schema $ quote Dynamic`。底层/遗留的局部内联 `fn-type`（如 `fn-type $ Fn Number (-> String) (:async)`、`fn-type Async`）仍保持兼容，但新代码应优先使用顶层 `:schema` + 双向推断 + `the`（旧名 `hint-fn` 已于 `0.69.0` 退役并报 `E_REMOVED_SYNTAX`）。检查器和各后端读到的类型相同。
 

@@ -120,7 +120,9 @@ let
   assert= ([] 1 10) (deref history)
 ```
 
-## 6. 尾递归循环（`loop` / `recur`）与数值截断（`clamp`）
+## 6. 尾递归循环（`loop` / `recur`）、纯归约推导（`for-fold` / `for-list`）与数值截断（`clamp`）
+
+需要显式控制多累加器状态机时使用 `loop` / `recur`；对区间或序列做声明式纯归约与列表推导时，直接使用 `for-fold`（支持单/多累加器、`:range`、序列迭代、`:let`、`:when`、`:while` 与嵌套循环）与 `for-list`：
 
 ```cirru
 let
@@ -134,8 +136,41 @@ let
     clamp $ the (Fn Number Number Number $ -> Number)
       fn (x lo hi)
         -> x (&max lo) (&min hi)
+    odd-sum $ for-fold (acc 0) ((i (:range 1 10)) (:when (= 1 (&number:rem i 2))))
+      &+ acc i
+    pairs $ for-list ((x ([] 1 2)) (y ([] 10 20)))
+      &+ x y
   assert= 55 $ fib 10
   assert= 100 $ clamp 240 0 100
+  assert= 25 odd-sum
+  assert= ([] 11 21 12 22) pairs
+```
+
+## 6.5 结构化解构（`let` / `fn`）与嵌套 `match` / `:when` 守卫
+
+`let` 绑定与 `fn` 形参支持列表位置解构 `([] a b & rest)` 与名义 `defstruct` 字段解构 `({} f1 f2)`；`match` 支持嵌套 Enum、Tuple、名义 Struct、字面量子模式与 `(pattern (:when guard) body)` 守卫（嵌套枚举变体覆盖完整时无需额外 `_`）：
+
+```cirru
+defstruct Point (:x Number) (:y Number)
+
+let
+    ([] a b) ([] 10 20)
+    ({} x y) (Point :x 3 :y 4)
+    add-pt $ the (Fn Point (-> Number))
+      fn (({} x y)) (&+ x y)
+    classify $ the (Fn (Result (Option Number) String) (-> String))
+      fn (r)
+        match r
+          (:ok (:some n)) (:when (> n 10)) |big
+          (:ok (:some _)) |small
+          (:ok (:none)) |empty
+          (:err msg) msg
+  assert= 30 (&+ a b)
+  assert= 7 (&+ x y)
+  assert= 7 (add-pt (Point :x 3 :y 4))
+  assert= |big (classify (Result :ok (Some 42)))
+  assert= |small (classify (Result :ok (Some 3)))
+  assert= |empty (classify (Result :ok None))
 ```
 
 ## 7. 受检文件读写（`FsPath`）
