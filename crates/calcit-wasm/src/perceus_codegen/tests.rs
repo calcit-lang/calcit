@@ -6267,3 +6267,188 @@ fn borrowed_let_elision_nbody_list_heap_read_and_oob_zero_leaks() {
     "borrowed Let nbody loop + OOB fallback must have zero RC leaks"
   );
 }
+
+#[test]
+fn inline_dynamic_freelist_pop_push_small_and_large_cow_assoc_zero_leaks() {
+  let snapshot_cirru = r#"
+{} (:about "|Inline dynamic small-block free-list pop & push for small and large COW List .assoc cycles") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.dyn_freelist/main!) (:mode :native) (:reload-fn 'demo.dyn_freelist/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.dyn_freelist $ %{} 'FileEntry
+      :defs $ {}
+        'make-bools $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-bools (i n acc)
+            if (>= i n) acc
+              recur (+ i 1) n (append acc true)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (List Bool) (-> (List Bool))
+        'make-nums $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-nums (i n acc)
+            if (>= i n) acc
+              recur (+ i 1) n (append acc i)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (List Number) (-> (List Number))
+        'churn-bool $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn churn-bool (base i n acc)
+            if (>= i n) acc
+              let
+                  idx $ &number:rem i 16
+                  next $ assoc base idx false
+                  v $ .unwrap-or (.get next idx) true
+                recur base (+ i 1) n (+ acc (if v 0 1))
+          :examples $ []
+          :schema $ quote $ Fn (List Bool) Number Number Number (-> Number)
+        'churn-small-num $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn churn-small-num (base i n acc)
+            if (>= i n) acc
+              let
+                  idx $ &number:rem i 10
+                  next $ assoc base idx (+ i 1)
+                  v $ .unwrap-or (.get next idx) 0
+                recur base (+ i 1) n (+ acc v)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number Number Number (-> Number)
+        'churn-large-num $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn churn-large-num (base i n acc)
+            if (>= i n) acc
+              let
+                  idx $ &number:rem i 200
+                  next $ assoc base idx (+ i 2)
+                  v $ .unwrap-or (.get next idx) 0
+                recur base (+ i 1) n (+ acc v)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                empty-b $ assert-type ([]) (List Bool)
+                empty-n $ assert-type ([]) (List Number)
+                b $ make-bools 0 16 empty-b
+                s $ make-nums 0 10 empty-n
+                l $ make-nums 0 200 empty-n
+                r1 $ churn-bool b 0 1000 0
+                r2 $ churn-small-num s 0 1000 0
+                r3 $ churn-large-num l 0 1000 0
+              + r1 (+ r2 r3)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.dyn_freelist
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(
+    snapshot_cirru,
+    "demo.dyn_freelist",
+    &[
+      "make-bools",
+      "make-nums",
+      "churn-bool",
+      "churn-small-num",
+      "churn-large-num",
+      "main!",
+    ],
+  );
+
+  let mut churn_bool_idx: Option<u32> = None;
+  let mut churn_small_idx: Option<u32> = None;
+  let mut churn_large_idx: Option<u32> = None;
+  let mut fn_bodies: Vec<(u32, Vec<wasmparser::Operator<'_>>)> = Vec::new();
+  let mut next_defined_idx: u32 = 0;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    match payload.expect("wasm payload") {
+      wasmparser::Payload::ImportSection(reader) => {
+        for imp in reader.into_imports() {
+          if matches!(imp.expect("imp").ty, wasmparser::TypeRef::Func(_)) {
+            next_defined_idx += 1;
+          }
+        }
+      }
+      wasmparser::Payload::CodeSectionEntry(body) => {
+        let mut ops = Vec::new();
+        let mut reader = body.get_operators_reader().expect("ops");
+        while !reader.eof() {
+          ops.push(reader.read().expect("op"));
+        }
+        fn_bodies.push((next_defined_idx, ops));
+        next_defined_idx += 1;
+      }
+      wasmparser::Payload::CustomSection(sec) if sec.name() == "name" => {
+        let reader = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(sec.data(), sec.data_offset()));
+        for name in reader {
+          if let Ok(wasmparser::Name::Function(map)) = name {
+            for naming in map {
+              let naming = naming.expect("naming");
+              if naming.name == "demo.dyn_freelist/churn-bool" {
+                churn_bool_idx = Some(naming.index);
+              } else if naming.name == "demo.dyn_freelist/churn-small-num" {
+                churn_small_idx = Some(naming.index);
+              } else if naming.name == "demo.dyn_freelist/churn-large-num" {
+                churn_large_idx = Some(naming.index);
+              }
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // Verify each churn function emits inline dynamic free-list bucket address computation
+  // (`FREE_LIST_TABLE_BASE + (bytes >> 1)`) for both pop (COW alloc) and push (childless drop),
+  // and emits zero `$rc_drop` calls.
+  for (label, idx_opt) in [
+    ("churn-bool", churn_bool_idx),
+    ("churn-small-num", churn_small_idx),
+    ("churn-large-num", churn_large_idx),
+  ] {
+    let idx = idx_opt.unwrap_or_else(|| panic!("{label} must exist in NameSection"));
+    let (_, ops) = fn_bodies.iter().find(|(i, _)| *i == idx).expect("fn body");
+    let dyn_freelist_sites = ops
+      .windows(5)
+      .filter(|w| {
+        matches!(
+          w,
+          [
+            wasmparser::Operator::I32Const { value: base },
+            wasmparser::Operator::LocalGet { .. },
+            wasmparser::Operator::I32Const { value: 1 },
+            wasmparser::Operator::I32ShrU,
+            wasmparser::Operator::I32Add
+          ] if *base == FREE_LIST_TABLE_BASE
+        )
+      })
+      .count();
+    assert!(
+      dyn_freelist_sites >= 2,
+      "{label} must emit inline dynamic free-list pop and push sites (found {dyn_freelist_sites})"
+    );
+    assert!(
+      !ops
+        .iter()
+        .any(|op| matches!(op, wasmparser::Operator::Call { function_index } if *function_index == FN_RC_DROP)),
+      "{label} must emit zero $rc_drop calls for childless scalar lists"
+    );
+  }
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // r1 = 1000
+  // r2 = sum_{i=0}^{999} (i + 1) = 500500
+  // r3 = sum_{i=0}^{999} (i + 2) = 501500
+  // total = 1003000
+  assert_eq!(metrics.result, 1003000.0);
+  assert_eq!(metrics.live_allocs, 0, "small and large COW .assoc churn must have zero RC leaks");
+  assert!(
+    metrics.total_allocs >= 3000,
+    "expected at least 3000 total allocs across 1000 small bool + 1000 small num + 1000 large num COW .assoc cycles, got {}",
+    metrics.total_allocs
+  );
+  let heap_growth = metrics.heap_ptr - metrics.initial_heap_ptr;
+  assert!(
+    heap_growth < 16384,
+    "expected O(1) heap growth via inline small-block & coalescing large-block free-list reuse across 1000 iterations, got {heap_growth} bytes"
+  );
+}

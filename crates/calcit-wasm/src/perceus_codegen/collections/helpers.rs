@@ -49,10 +49,111 @@ impl<'a> FnCodegen<'a> {
     len_tmp
   }
 
-  /// Calls `FN_ALLOC(total_bytes_local)`, tees the pointer into a new local `dst`,
-  /// and writes the `(size_tag << 16) | (desc_id & 0xFFFF)` header word at `dst + 4`.
+  /// Allocates a variable-size heap object of `total_bytes_local` bytes (must be 8-byte aligned),
+  /// tees the pointer into a new local `dst`, and writes the
+  /// `(size_tag << 16) | (desc_id & 0xFFFF)` header word at `dst + 4`.
+  ///
+  /// When under the per-function inline site cap, emits an inline segregated free-list pop
+  /// for small blocks (`MIN_ALLOC_BYTES <= total_bytes_local < FREE_LIST_MAX_BYTES`),
+  /// falling back to `call $alloc(total_bytes_local)` on an empty bucket or large size.
   pub(super) fn emit_alloc_with_header(&mut self, total_bytes_local: u32, desc_id: i32) -> u32 {
+    const MAX_INLINE_DYNAMIC_ALLOC_SITES: u32 = 32;
     let dst = self.alloc_local(ValType::I32);
+
+    if self.inline_drop_sites < MAX_INLINE_DYNAMIC_ALLOC_SITES {
+      self.inline_drop_sites += 1;
+      let head_addr = self.alloc_local(ValType::I32);
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(dst));
+
+      // Fast path: MIN_ALLOC_BYTES <=u total_bytes_local <u FREE_LIST_MAX_BYTES (8-byte aligned).
+      self.emit(Instruction::LocalGet(total_bytes_local));
+      self.emit(Instruction::I32Const(MIN_ALLOC_BYTES));
+      self.emit(Instruction::I32Sub);
+      self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES - MIN_ALLOC_BYTES));
+      self.emit(Instruction::I32LtU);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      {
+        // head_addr = FREE_LIST_TABLE_BASE + (total_bytes >> 1)
+        // since bucket = total_bytes >> 3 and (bucket << 2) == (total_bytes >> 1) for 8-byte aligned sizes.
+        self.emit(Instruction::I32Const(FREE_LIST_TABLE_BASE));
+        self.emit(Instruction::LocalGet(total_bytes_local));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32ShrU);
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalTee(head_addr));
+
+        // dst = i32.load(head_addr)
+        self.emit(Instruction::I32Load(mem_i32(0)));
+        self.emit(Instruction::LocalTee(dst));
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        {
+          // Pop free-list head: i32.store(head_addr, i32.load(dst))
+          self.emit(Instruction::LocalGet(head_addr));
+          self.emit(Instruction::LocalGet(dst));
+          self.emit(Instruction::I32Load(mem_i32(0)));
+          self.emit(Instruction::I32Store(mem_i32(0)));
+
+          // Init rc = 1: i32.store(dst, 1)
+          self.emit(Instruction::LocalGet(dst));
+          self.emit(Instruction::I32Const(1));
+          self.emit(Instruction::I32Store(mem_i32(0)));
+
+          // Init header word 1: i32.store(dst + 4, (total_bytes << 16) | (desc_id & 0xFFFF))
+          self.emit(Instruction::LocalGet(dst));
+          self.emit(Instruction::LocalGet(total_bytes_local));
+          self.emit(Instruction::I32Const(16));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::I32Const(desc_id & 0xFFFF));
+          self.emit(Instruction::I32Or);
+          self.emit(Instruction::I32Store(mem_i32(4)));
+
+          // Increment $live_allocs and $total_allocs identically to `$alloc`.
+          self.emit(Instruction::GlobalGet(GLOBAL_LIVE_ALLOCS));
+          self.emit(Instruction::I32Const(1));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::GlobalSet(GLOBAL_LIVE_ALLOCS));
+
+          self.emit(Instruction::GlobalGet(GLOBAL_TOTAL_ALLOCS));
+          self.emit(Instruction::I32Const(1));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::GlobalSet(GLOBAL_TOTAL_ALLOCS));
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+      }
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      // Fallback on empty bucket or large block.
+      self.emit(Instruction::LocalGet(dst));
+      self.emit(Instruction::I32Eqz);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      {
+        self.emit(Instruction::LocalGet(total_bytes_local));
+        self.emit(Instruction::Call(FN_ALLOC));
+        self.emit(Instruction::LocalTee(dst));
+
+        self.emit(Instruction::LocalGet(total_bytes_local));
+        self.emit(Instruction::I32Const(LARGE_BLOCK_SIZE_TAG));
+        self.emit(Instruction::LocalGet(total_bytes_local));
+        self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
+        self.emit(Instruction::I32LtU);
+        self.emit(Instruction::Select);
+        self.emit(Instruction::I32Const(16));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Const(desc_id & 0xFFFF));
+        self.emit(Instruction::I32Or);
+        self.emit(Instruction::I32Store(mem_i32(4)));
+      }
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+      return dst;
+    }
+
     self.emit(Instruction::LocalGet(total_bytes_local));
     self.emit(Instruction::Call(FN_ALLOC));
     self.emit(Instruction::LocalTee(dst));

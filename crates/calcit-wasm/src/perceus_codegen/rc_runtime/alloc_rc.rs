@@ -1357,10 +1357,13 @@ pub(in crate::perceus_codegen) fn emit_drop_flat_const_bytes(cg: &mut FnCodegen<
 
 /// Emits an inline Perceus drop for a variable-size guaranteed childless heap object
 /// (`List<Scalar>`, `Set<Scalar>`, `Map<Scalar, Scalar>`, `String`, `Buffer`).
-/// Decrements `rc` when `rc > 1`, or calls `$free(ptr_local)` directly (skipping
-/// `$rc_drop` and `$rc_drop_children`).
+/// Decrements `rc` when `rc > 1`, pushes small blocks (`MIN_ALLOC_BYTES <= size_tag < FREE_LIST_MAX_BYTES`)
+/// directly onto their segregated free-list bucket and decrements `$live_allocs`,
+/// or falls back to `$free(ptr_local)` for large blocks (`>= FREE_LIST_MAX_BYTES`).
 pub(in crate::perceus_codegen) fn emit_drop_childless_dynamic_bytes(cg: &mut FnCodegen<'_>, ptr_local: u32) {
   let rc_tmp = cg.alloc_local(ValType::I32);
+  let size_tag = cg.alloc_local(ValType::I32);
+  let head_addr = cg.alloc_local(ValType::I32);
 
   cg.emit(Instruction::LocalGet(ptr_local));
   cg.emit(Instruction::If(BlockType::Empty));
@@ -1382,8 +1385,52 @@ pub(in crate::perceus_codegen) fn emit_drop_childless_dynamic_bytes(cg: &mut FnC
     }
     cg.emit(Instruction::Else);
     {
+      // size_tag = i32.load(ptr + 4) >>> 16
       cg.emit(Instruction::LocalGet(ptr_local));
-      cg.emit(Instruction::Call(FN_FREE));
+      cg.emit(Instruction::I32Load(mem_i32(4)));
+      cg.emit(Instruction::I32Const(16));
+      cg.emit(Instruction::I32ShrU);
+      cg.emit(Instruction::LocalTee(size_tag));
+
+      // Small block fast path: MIN_ALLOC_BYTES <=u size_tag <u FREE_LIST_MAX_BYTES.
+      cg.emit(Instruction::I32Const(MIN_ALLOC_BYTES));
+      cg.emit(Instruction::I32Sub);
+      cg.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES - MIN_ALLOC_BYTES));
+      cg.emit(Instruction::I32LtU);
+      cg.emit(Instruction::If(BlockType::Empty));
+      cg.block_depth += 1;
+      {
+        // head_addr = FREE_LIST_TABLE_BASE + (size_tag >> 1)
+        cg.emit(Instruction::I32Const(FREE_LIST_TABLE_BASE));
+        cg.emit(Instruction::LocalGet(size_tag));
+        cg.emit(Instruction::I32Const(1));
+        cg.emit(Instruction::I32ShrU);
+        cg.emit(Instruction::I32Add);
+        cg.emit(Instruction::LocalSet(head_addr));
+
+        // Push onto segregated free-list head: store_i32(ptr, load_i32(head_addr)); store_i32(head_addr, ptr)
+        cg.emit(Instruction::LocalGet(ptr_local));
+        cg.emit(Instruction::LocalGet(head_addr));
+        cg.emit(Instruction::I32Load(mem_i32(0)));
+        cg.emit(Instruction::I32Store(mem_i32(0)));
+
+        cg.emit(Instruction::LocalGet(head_addr));
+        cg.emit(Instruction::LocalGet(ptr_local));
+        cg.emit(Instruction::I32Store(mem_i32(0)));
+
+        // live_allocs -= 1
+        cg.emit(Instruction::GlobalGet(GLOBAL_LIVE_ALLOCS));
+        cg.emit(Instruction::I32Const(1));
+        cg.emit(Instruction::I32Sub);
+        cg.emit(Instruction::GlobalSet(GLOBAL_LIVE_ALLOCS));
+      }
+      cg.emit(Instruction::Else);
+      {
+        cg.emit(Instruction::LocalGet(ptr_local));
+        cg.emit(Instruction::Call(FN_FREE));
+      }
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
     }
     cg.emit(Instruction::End);
     cg.block_depth -= 1;

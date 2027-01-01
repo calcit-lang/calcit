@@ -174,12 +174,7 @@ impl<'a> FnCodegen<'a> {
     let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
 
-    let ptr = self.alloc_local(ValType::I32);
-    self.emit(Instruction::I32Const(total_bytes));
-    self.emit(Instruction::Call(FN_ALLOC));
-    self.emit(Instruction::LocalTee(ptr));
-    self.emit(Instruction::I32Const(kind_and_size));
-    self.emit(Instruction::I32Store(mem_i32(4)));
+    let ptr = emit_alloc_const_header(self, total_bytes, kind_and_size);
 
     self.emit(Instruction::LocalGet(ptr));
     self.emit(Instruction::I32Const(len));
@@ -1026,24 +1021,9 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::I32Shl);
       self.emit(Instruction::I32Const(16));
       self.emit(Instruction::I32Add);
-      self.emit(Instruction::LocalTee(total_bytes));
+      self.emit(Instruction::LocalSet(total_bytes));
 
-      let dst_tmp = self.alloc_local(ValType::I32);
-      self.emit(Instruction::Call(FN_ALLOC));
-      self.emit(Instruction::LocalTee(dst_tmp));
-
-      // (select(total_bytes, LARGE_BLOCK_SIZE_TAG, total_bytes <u FREE_LIST_MAX_BYTES) << 16) | desc_id
-      self.emit(Instruction::LocalGet(total_bytes));
-      self.emit(Instruction::I32Const(LARGE_BLOCK_SIZE_TAG));
-      self.emit(Instruction::LocalGet(total_bytes));
-      self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
-      self.emit(Instruction::I32LtU);
-      self.emit(Instruction::Select);
-      self.emit(Instruction::I32Const(16));
-      self.emit(Instruction::I32Shl);
-      self.emit(Instruction::I32Const(desc_id & 0xFFFF));
-      self.emit(Instruction::I32Or);
-      self.emit(Instruction::I32Store(mem_i32(4)));
+      let dst_tmp = self.emit_alloc_with_header(total_bytes, desc_id);
 
       self.emit(Instruction::LocalGet(dst_tmp));
       self.emit(Instruction::LocalGet(new_len));
@@ -1259,7 +1239,7 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::LocalGet(val_tmp));
       self.emit_store_slot(16, elem_val_ty);
 
-      self.emit_rc_drop(xs_tmp);
+      self.emit_drop_ptr_typed(xs_tmp, xs_eff.as_ref());
       self.emit(Instruction::LocalGet(dst));
     }
     self.emit(Instruction::End);
@@ -1707,7 +1687,7 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::End);
       self.block_depth -= 2;
 
-      self.emit_rc_drop(xs_tmp);
+      self.emit_drop_ptr_typed(xs_tmp, xs_eff.as_ref());
       self.emit(Instruction::LocalGet(dst));
     }
     self.emit(Instruction::End);
@@ -1839,7 +1819,7 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::End);
       self.block_depth -= 2;
 
-      self.emit_rc_drop(xs_tmp);
+      self.emit_drop_ptr_typed(xs_tmp, xs_eff.as_ref());
       self.emit(Instruction::LocalGet(dst));
     }
     self.emit(Instruction::End);
