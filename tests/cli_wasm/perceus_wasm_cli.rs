@@ -1187,13 +1187,13 @@ fn cli_wasm_perceus_struct_enum_closure_and_list_inplace_reuse_hits() {
                 strs1 $ map nums4 $ fn (x)
                   fn-type $ Fn Number (-> String)
                   str |v x
-                strs2 $ map strs1 $ fn (s)
+                strs2 $ filter strs1 $ fn (s)
+                  fn-type $ Fn String (-> Bool)
+                  not (&= s |v30)
+                strs3 $ reverse strs2
+                strs4 $ map strs3 $ fn (s)
                   fn-type $ Fn String (-> String)
                   &str:concat s |!
-                strs3 $ filter strs2 $ fn (s)
-                  fn-type $ Fn String (-> Bool)
-                  not (&= s |v30!)
-                strs4 $ reverse strs3
                 strs5 $ assoc strs4 0 (&str:concat |head |!)
                 lens $ map strs5 $ fn (s)
                   fn-type $ Fn String (-> Number)
@@ -1280,8 +1280,8 @@ fn cli_wasm_perceus_struct_enum_closure_and_list_inplace_reuse_hits() {
   // 2. Verify rc == 1 List map (S->S, S->H, H->H, H->S), filter (S & H), reverse (S & H), assoc (S & H), plus shared rc > 1 safety:
   // nums0=[1,2,3,4] -> nums1=[10,20,30,40] (map S->S #1) -> nums2=[20,30,40] (filter S #2)
   // -> nums3=[40,30,20] (reverse S #3) -> nums4=[99,30,20] (assoc S #4)
-  // -> strs1=["v99","v30","v20"] (map S->H #5) -> strs2=["v99!","v30!","v20!"] (map H->H #6)
-  // -> strs3=["v99!","v20!"] (filter H #7) -> strs4=["v20!","v99!"] (reverse H #8)
+  // -> strs1=["v99","v30","v20"] (map S->H #5) -> strs2=["v99","v20"] (filter H #6)
+  // -> strs3=["v20","v99"] (reverse H #7) -> strs4=["v20!","v99!"] (map H->H #8, separated by reverse so not stream-fused)
   // -> strs5=["head!","v99!"] (assoc H #9) -> lens=[5,4] (map H->S #10)
   // shared-intact = 3, sum-lens = 9, sum-shared = 5 + 5 = 10, nth(shared-rev, 0) = "keep2" (len 5) => 27
   let r2 = list_ops_fn.call(&mut store, ()).expect("run test-list-ops");

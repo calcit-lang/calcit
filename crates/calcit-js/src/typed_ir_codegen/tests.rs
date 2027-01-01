@@ -5348,6 +5348,19 @@ fn statement_level_list_filter_map_fold_inline_to_for_loops_with_hygiene_and_nes
                   + acc x
           :examples $ []
           :schema $ quote $ Fn (List Number) (-> Number)
+        'multi-use-pipeline $ %{} 'CodeEntry (:doc |)
+          :code $ quote
+            defn multi-use-pipeline (xs)
+              let
+                  evens $ .filter xs $ fn (x)
+                    = (.rem x 2) 0
+                  mapped $ .map evens $ fn (x)
+                    + (* x 3) 1
+                  folded $ .fold mapped 0 $ fn (acc x)
+                    + acc x
+                + (count evens) (count mapped) folded
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> Number)
         'chained-pipeline $ %{} 'CodeEntry (:doc |)
           :code $ quote
             defn chained-pipeline (xs)
@@ -5424,6 +5437,7 @@ fn statement_level_list_filter_map_fold_inline_to_for_loops_with_hygiene_and_nes
       "make-list!",
       "make-init!",
       "pipeline",
+      "multi-use-pipeline",
       "chained-pipeline",
       "nested-matrix-and-match",
       "eval-order-and-empty",
@@ -5434,7 +5448,7 @@ fn statement_level_list_filter_map_fold_inline_to_for_loops_with_hygiene_and_nes
   );
   let js = emit_typed_program_to_js(&ir).expect("emit listhof typed JS");
 
-  for fn_sig in ["export function pipeline(", "export function nested_matrix_and_match("] {
+  for fn_sig in ["export function multi_use_pipeline(", "export function nested_matrix_and_match("] {
     let block = extract_js_function_block(&js, fn_sig);
     assert!(
       block.contains("for (let $i_")
@@ -5446,16 +5460,18 @@ fn statement_level_list_filter_map_fold_inline_to_for_loops_with_hygiene_and_nes
       "expected inline `for` loops without closures or `$list*` runtime helpers in `{fn_sig}`:\n{block}"
     );
   }
-  let chained_block = extract_js_function_block(&js, "export function chained_pipeline(");
-  assert!(
-    chained_block.matches("for (let $i_").count() == 1
-      && !chained_block.contains("new Array(")
-      && !chained_block.contains("$listFilter(")
-      && !chained_block.contains("$listMap(")
-      && !chained_block.contains("$listFoldl(")
-      && !chained_block.contains("=>"),
-    "expected stream-fused `chained_pipeline` to lower to a single zero-allocation `for` loop:\n{chained_block}"
-  );
+  for fn_sig in ["export function pipeline(", "export function chained_pipeline("] {
+    let fused_block = extract_js_function_block(&js, fn_sig);
+    assert!(
+      fused_block.matches("for (let $i_").count() == 1
+        && !fused_block.contains("new Array(")
+        && !fused_block.contains("$listFilter(")
+        && !fused_block.contains("$listMap(")
+        && !fused_block.contains("$listFoldl(")
+        && !fused_block.contains("=>"),
+      "expected stream-fused `{fn_sig}` to lower to a single zero-allocation `for` loop:\n{fused_block}"
+    );
+  }
 
   let driver = r#"
 $resetRef(_$starevents, []);
@@ -5476,6 +5492,7 @@ const items = [
 console.log(JSON.stringify({
   pipeEmpty: pipeline([]),
   pipe6: pipeline([0, 1, 2, 3, 4, 5]),
+  multiUse6: multi_use_pipeline([0, 1, 2, 3, 4, 5]),
   chained: chained_pipeline([-2, 0, 1, 3]),
   matrixAndMatch: nested_matrix_and_match([[1, 2], [], [3, 4, 5]], items),
   emptyFold,
@@ -5492,7 +5509,7 @@ console.log(JSON.stringify({
     // capture_closures([1,2,3]): (1+10)+(2+10)+(3+10) = 36
     assert_eq!(
       stdout,
-      r#"{"pipeEmpty":0,"pipe6":21,"chained":18,"matrixAndMatch":132,"emptyFold":5,"emptyTrace":["list","init"],"nonEmptyFold":10,"nonEmptyTrace":["list","init","item:2","item:3"],"captured":36}"#
+      r#"{"pipeEmpty":0,"pipe6":21,"multiUse6":27,"chained":18,"matrixAndMatch":132,"emptyFold":5,"emptyTrace":["list","init"],"nonEmptyFold":10,"nonEmptyTrace":["list","init","item:2","item:3"],"captured":36}"#
     );
   }
 }
