@@ -744,23 +744,79 @@ pub(super) fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Ar
       },
       None => DYNAMIC_TYPE.clone(),
     },
-    NativeListRest
-    | NativeListButlast
-    | Butlast
-    | NativeListReverse
-    | NativeListSlice
-    | NativeListAppend
-    | Append
-    | NativeListPrepend
-    | Prepend
-    | NativeListConcat
-    | NativeListAssoc
-    | NativeListAssocBefore
-    | NativeListAssocAfter
-    | NativeListDissoc
-    | NativeListDistinct
-    | NativeListSort
-    | Sort => match args.first().map(|a| (&a.ty, CalcitTypeAnnotation::expand_schema_alias(&a.ty))) {
+    NativeListAppend | Append | NativeListPrepend | Prepend => {
+      match args.first().map(|a| (&a.ty, CalcitTypeAnnotation::expand_schema_alias(&a.ty))) {
+        Some((raw_ty, expanded)) => match expanded.as_ref() {
+          CalcitTypeAnnotation::List(elem) if elem.contains_never() => {
+            if let Some(item) = args.get(1) {
+              Arc::new(CalcitTypeAnnotation::List(refine_never_type_slot(elem, &item.ty)))
+            } else {
+              raw_ty.clone()
+            }
+          }
+          CalcitTypeAnnotation::Tuple(slots) => match CalcitTypeAnnotation::homogeneous_tuple_item(slots) {
+            Some(elem) => {
+              let elem = if elem.contains_never()
+                && let Some(item) = args.get(1)
+              {
+                refine_never_type_slot(elem, &item.ty)
+              } else {
+                elem.clone()
+              };
+              Arc::new(CalcitTypeAnnotation::List(elem))
+            }
+            None => DYNAMIC_TYPE.clone(),
+          },
+          _ => raw_ty.clone(),
+        },
+        None => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never))),
+      }
+    }
+    NativeListAssoc | NativeListAssocBefore | NativeListAssocAfter => {
+      match args.first().map(|a| (&a.ty, CalcitTypeAnnotation::expand_schema_alias(&a.ty))) {
+        Some((raw_ty, expanded)) => match expanded.as_ref() {
+          CalcitTypeAnnotation::List(elem) if elem.contains_never() => {
+            if let Some(item) = args.get(2) {
+              Arc::new(CalcitTypeAnnotation::List(refine_never_type_slot(elem, &item.ty)))
+            } else {
+              raw_ty.clone()
+            }
+          }
+          CalcitTypeAnnotation::Tuple(slots) => match CalcitTypeAnnotation::homogeneous_tuple_item(slots) {
+            Some(elem) => Arc::new(CalcitTypeAnnotation::List(elem.clone())),
+            None => DYNAMIC_TYPE.clone(),
+          },
+          _ => raw_ty.clone(),
+        },
+        None => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never))),
+      }
+    }
+    NativeListConcat => match args.first().map(|a| (&a.ty, CalcitTypeAnnotation::expand_schema_alias(&a.ty))) {
+      Some((raw_ty, expanded)) => match expanded.as_ref() {
+        CalcitTypeAnnotation::List(elem) if elem.contains_never() => {
+          let mut elem_acc = elem.clone();
+          for other in &args[1..] {
+            let other_exp = CalcitTypeAnnotation::expand_schema_alias(&other.ty);
+            if let CalcitTypeAnnotation::List(other_elem) = other_exp.as_ref() {
+              elem_acc = refine_never_type_slot(&elem_acc, other_elem);
+            } else if let CalcitTypeAnnotation::Tuple(slots) = other_exp.as_ref()
+              && let Some(other_elem) = CalcitTypeAnnotation::homogeneous_tuple_item(slots)
+            {
+              elem_acc = refine_never_type_slot(&elem_acc, other_elem);
+            }
+          }
+          Arc::new(CalcitTypeAnnotation::List(elem_acc))
+        }
+        CalcitTypeAnnotation::Tuple(slots) => match CalcitTypeAnnotation::homogeneous_tuple_item(slots) {
+          Some(elem) => Arc::new(CalcitTypeAnnotation::List(elem.clone())),
+          None => DYNAMIC_TYPE.clone(),
+        },
+        _ => raw_ty.clone(),
+      },
+      None => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never))),
+    },
+    NativeListRest | NativeListButlast | Butlast | NativeListReverse | NativeListSlice | NativeListDissoc | NativeListDistinct
+    | NativeListSort | Sort => match args.first().map(|a| (&a.ty, CalcitTypeAnnotation::expand_schema_alias(&a.ty))) {
       Some((raw_ty, expanded)) => match expanded.as_ref() {
         CalcitTypeAnnotation::Tuple(slots) => match CalcitTypeAnnotation::homogeneous_tuple_item(slots) {
           Some(elem) => Arc::new(CalcitTypeAnnotation::List(elem.clone())),
@@ -839,9 +895,22 @@ pub(super) fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Ar
       },
       None => DYNAMIC_TYPE.clone(),
     },
-    NativeUnion | NativeDifference | NativeSetIntersection => {
-      args.first().map(|a| a.ty.clone()).unwrap_or_else(|| DYNAMIC_TYPE.clone())
-    }
+    NativeUnion => match args.first().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {
+      Some(ty) => match ty.as_ref() {
+        CalcitTypeAnnotation::Set(elem) if elem.contains_never() => {
+          let mut elem_acc = elem.clone();
+          for item in &args[1..] {
+            if let CalcitTypeAnnotation::Set(other_elem) = CalcitTypeAnnotation::expand_schema_alias(&item.ty).as_ref() {
+              elem_acc = refine_never_type_slot(&elem_acc, other_elem);
+            }
+          }
+          Arc::new(CalcitTypeAnnotation::Set(elem_acc))
+        }
+        _ => args[0].ty.clone(),
+      },
+      None => DYNAMIC_TYPE.clone(),
+    },
+    NativeDifference | NativeSetIntersection => args.first().map(|a| a.ty.clone()).unwrap_or_else(|| DYNAMIC_TYPE.clone()),
     NativeEnum => CalcitTypeAnnotation::anonymous_enum_type(),
     NativeEnumNth => infer_enum_nth_return_type(args),
     NativeEnumParams => infer_enum_params_return_type(args),

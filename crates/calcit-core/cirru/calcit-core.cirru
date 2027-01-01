@@ -11950,15 +11950,14 @@
                         [] h & rest-xs
                       fn-type $ Fn (List Number) (-> Number)
                       + h $ .len rest-xs
-                    Task $ defstruct Task (:id Number) (:text String)
-                    fmt-task $ fn
-                        {} id text
+                    fmt-header $ fn
+                        {} name value
                         , suffix
-                      fn-type $ Fn Task String $ -> String
-                      &str:concat text suffix
+                      fn-type $ Fn HttpHeader String $ -> String
+                      &str:concat value suffix
                   assert= 7 $ add-pair $ [] 3 4
                   assert= 13 $ head-and-len $ [] 10 1 2 3
-                  assert= |abc! $ fmt-task (Task :id 1 :text |abc) |!
+                  assert= |abc! $ fmt-header (HttpHeader :name |x-id :value |abc) |!
               :tags $ #{} :core :unit
         'fn-type $ %{} 'CodeEntry
           :doc "|优先在拥有源码的 fn/defn 函数体内使用 (fn-type schema)，由编译器检查函数实现的参数和返回合同。类型直接写在 fn-type 后面，不需要 quote：`fn-type $ Fn 参数… (-> 返回)`，可带 :generics、:where、:async、:features 子句；只标记异步时写 `fn-type Async`。旧名 `hint-fn` 已于 0.69.0 退役（报 `E_REMOVED_SYNTAX`），可用 `calcit edit format` 自动改写为 `fn-type`。\n表达式本身返回 &unit（Unit），不创建、包装或返回函数；需要传递回调时直接传递函数值，并将 fn-type 写在该函数体中。\n限制：错误 wrapper、参数数量或旧子句写法会在预处理时拒绝；声明合同不替代动态值的可调用性证明。"
@@ -14704,9 +14703,10 @@
                                                 recur (&list:rest xs) (&+ idx 1)
                                                   append acc $ [] it $ quasiquote (&list:nth ~v ~idx)
                                         , items 0 $ []
-                                      &let
-                                        all-pairs $ &list:concat sub-pairs rest-pairs
-                                        quasiquote $ &let (~v ~rhs) (let ~all-pairs ~@body)
+                                      if (&list:empty? rest-pairs)
+                                        quasiquote $ &let (~v ~rhs) (let ~sub-pairs ~@body)
+                                        quasiquote $ &let (~v ~rhs)
+                                          let ~sub-pairs $ let ~rest-pairs ~@body
                                   if
                                     or
                                       &= head $ turn-symbol |{}
@@ -14732,9 +14732,10 @@
                                                   [] (&list:nth item 1)
                                                     [] (&list:nth item 0) v
                                                   raise $ str-spaced "|let {} destructuring expects field symbol or (target :field) pair, got:" item
-                                          &let
-                                            all-pairs $ &list:concat sub-pairs rest-pairs
-                                            quasiquote $ &let (~v ~rhs) (let ~all-pairs ~@body)
+                                          if (&list:empty? rest-pairs)
+                                            quasiquote $ &let (~v ~rhs) (let ~sub-pairs ~@body)
+                                            quasiquote $ &let (~v ~rhs)
+                                              let ~sub-pairs $ let ~rest-pairs ~@body
                                     raise $ str-spaced "|let destructuring expects ([] ...) or ({} ...) pattern, got:" pat
                       if
                         &= 1 $ &list:count pairs
@@ -14823,19 +14824,16 @@
                       [] 1 $ [] 2 3
                   assert= 6 $ + x y z
                 let
-                    Task $ defstruct Task (:id Number) (:text String) (:done? Bool)
-                    task $ Task :id 7 :text |hello :done? true
-                    ({} id text done?) task
-                  assert= 7 id
-                  assert= |hello text
-                  assert= true done?
-                  assert= 5 $ .len text
+                    entry $ MapEntry :key 7 :value |hello
+                    ({} key value) entry
+                  assert= 7 key
+                  assert= |hello value
+                  assert= 5 $ .len value
                 let
-                    Task $ defstruct Task (:id Number) (:text String)
-                    task $ Task :id 9 :text |ok
-                    ({} (task-id :id) (:text label))
-                      , task
-                  assert= 9 task-id
+                    hdr $ HttpHeader :name |accept :value |ok
+                    ({} (hdr-name :name) (:value label))
+                      , hdr
+                  assert= |accept hdr-name
                   assert= |ok label
               :tags $ #{} :core :unit
         'let-ok? $ %{} 'CodeEntry

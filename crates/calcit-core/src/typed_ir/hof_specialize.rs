@@ -16,6 +16,7 @@ use super::ast::{TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedLitera
 use super::audit::is_dynamic_expr_type;
 use super::call_inference::{
   extract_literal_tag_expr, homogeneous_enum_payload_slot_type, infer_proc_return_type, instantiate_fn_signature_return,
+  refine_never_type_slot,
 };
 use super::lower_call::find_assert_type_for_local;
 use super::lower_expr::lower_expr;
@@ -64,11 +65,25 @@ pub(super) fn type_has_empty_never_slot(ty: &CalcitTypeAnnotation) -> bool {
 /// coerce the seed expression so downstream codegen sees the closed container.
 fn converge_fold_empty_seed(
   seed: &mut TypedExpr,
-  callback_expr: &TypedExpr,
+  raw_cb: &Calcit,
+  callback_expr: &mut TypedExpr,
   elem_tys: &[Arc<CalcitTypeAnnotation>],
+  scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  compiled: &program::CompiledProgram,
 ) -> Arc<CalcitTypeAnnotation> {
   if !is_empty_container_expr(seed) && !type_has_empty_never_slot(&seed.ty) {
     return seed.ty.clone();
+  }
+  if matches!(callback_expr.kind, TypedExprKind::Lambda(_))
+    && callback_expr
+      .ty
+      .resolve_to_fn()
+      .is_some_and(|sig| is_dynamic_expr_type(&sig.return_type) || type_has_empty_never_slot(&sig.return_type))
+  {
+    let mut trial_params = Vec::with_capacity(1 + elem_tys.len());
+    trial_params.push(seed.ty.clone());
+    trial_params.extend_from_slice(elem_tys);
+    specialize_callback_expr_arg(raw_cb, callback_expr, &trial_params, None, scope, compiled);
   }
   let Some(callback) = callback_expr.ty.resolve_to_fn() else {
     return seed.ty.clone();
@@ -129,7 +144,7 @@ fn specialize_fold_callback(
       inner
     }
   };
-  let acc = converge_fold_empty_seed(seed, cb, std::slice::from_ref(&elem));
+  let acc = converge_fold_empty_seed(seed, raw_cb, cb, std::slice::from_ref(&elem), scope, compiled);
   specialize_callback_expr_arg(raw_cb, cb, &[acc.clone(), elem], Some(&acc), scope, compiled);
 }
 
@@ -175,7 +190,14 @@ pub(super) fn specialize_proc_hof_callbacks(
       if let CalcitTypeAnnotation::Map(k, v) = CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref() {
         let (k, v) = (k.clone(), v.clone());
         let (seed_slice, cb_slice) = args.split_at_mut(2);
-        let acc = converge_fold_empty_seed(&mut seed_slice[1], &cb_slice[0], &[k.clone(), v.clone()]);
+        let acc = converge_fold_empty_seed(
+          &mut seed_slice[1],
+          raw_args[2],
+          &mut cb_slice[0],
+          &[k.clone(), v.clone()],
+          scope,
+          compiled,
+        );
         specialize_callback_expr_arg(raw_args[2], &mut args[2], &[acc.clone(), k, v], Some(&acc), scope, compiled);
       }
     }
@@ -1427,6 +1449,43 @@ pub(super) fn specialize_callback_expr_arg(
   specialize_callback_expr_arg_inner(raw_arg, arg, expected_params, expected_return, false, scope, compiled);
 }
 
+fn collect_tail_recur_fixed<'a>(expr: &'a TypedExpr, arity: usize, out: &mut Vec<&'a [TypedExpr]>) {
+  match &expr.kind {
+    TypedExprKind::Recur(args) if args.len() >= arity => out.push(&args[..arity]),
+    TypedExprKind::Do(body) | TypedExprKind::Let { body, .. } => {
+      if let Some(tail) = body.last() {
+        collect_tail_recur_fixed(tail, arity, out);
+      }
+    }
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => {
+      collect_tail_recur_fixed(then_branch, arity, out);
+      collect_tail_recur_fixed(else_branch, arity, out);
+    }
+    TypedExprKind::Match { arms, .. } => {
+      for arm in arms {
+        collect_tail_recur_fixed(&arm.body, arity, out);
+      }
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&try-catch" => {
+      if let Some(TypedExpr {
+        kind: TypedExprKind::Lambda(thunk),
+        ..
+      }) = args.first()
+        && let Some(tail) = thunk.body.last()
+      {
+        collect_tail_recur_fixed(tail, arity, out);
+      }
+    }
+    _ => {}
+  }
+}
+
 fn collect_tail_recur_rest<'a>(expr: &'a TypedExpr, fixed: usize, out: &mut Vec<&'a Arc<CalcitTypeAnnotation>>) {
   match &expr.kind {
     TypedExprKind::Recur(args) => out.extend(args.iter().skip(fixed).map(|arg| &arg.ty)),
@@ -1662,10 +1721,15 @@ pub(super) fn specialize_callback_expr_arg_inner(
   }
   let has_explicit_user_hint = match raw_arg {
     Calcit::List(fn_items) if matches!(fn_items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) => {
-      fn_items.get(3).is_some_and(|first_body| match first_body {
+      let is_generated_loop = matches!(fn_items.get(1), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "generated-loop");
+      fn_items.iter().skip(3).any(|item| match item {
         Calcit::List(xs) => {
           matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::HintFn, _)))
-            && !matches!(xs.call_kind(), crate::calcit::CalcitCallKind::GeneratedFnHint)
+            && !matches!(
+              xs.call_kind(),
+              crate::calcit::CalcitCallKind::GeneratedFnHint | crate::calcit::CalcitCallKind::TypedFnHint(_, true)
+            )
+            && !(is_generated_loop && fn_items.len() == 4)
         }
         _ => false,
       })
@@ -1680,15 +1744,27 @@ pub(super) fn specialize_callback_expr_arg_inner(
           || (lambda.params.len() == expected_params.len()
             && (lambda.params.iter().any(|p| p.ty.contains_type_var()) || lambda.return_ty.contains_type_var()))
       } else {
+        let can_refine_empty_never_param = !has_explicit_user_hint
+          && lambda
+            .params
+            .iter()
+            .zip(expected_params.iter())
+            .any(|(p, exp)| type_has_empty_never_slot(&p.ty) && !type_has_empty_never_slot(exp) && !is_dynamic_expr_type(exp));
         (lambda.params.len() == expected_params.len() || (lambda.rest_param.is_some() && lambda.params.len() <= expected_params.len()))
           && (!has_explicit_user_hint
             || (is_direct_iife
-              && (lambda.params.iter().any(|p| is_dynamic_expr_type(&p.ty))
+              && (lambda
+                .params
+                .iter()
+                .any(|p| is_dynamic_expr_type(&p.ty) || type_has_empty_never_slot(&p.ty))
                 || lambda.rest_param.as_ref().is_some_and(|rp| is_dynamic_expr_type(&rp.ty)))))
-          && (lambda
-            .params
-            .iter()
-            .any(|p| is_dynamic_expr_type(&p.ty) || p.ty.contains_type_var() || matches!(p.ty.as_ref(), CalcitTypeAnnotation::Unit))
+          && (can_refine_empty_never_param
+            || lambda.params.iter().any(|p| {
+              is_dynamic_expr_type(&p.ty)
+                || p.ty.contains_type_var()
+                || matches!(p.ty.as_ref(), CalcitTypeAnnotation::Unit)
+                || (is_direct_iife && type_has_empty_never_slot(&p.ty))
+            })
             || lambda.rest_param.as_ref().is_some_and(|rp| is_dynamic_expr_type(&rp.ty))
             || (!has_explicit_user_hint && is_dynamic_expr_type(&lambda.return_ty)))
       }
@@ -1764,7 +1840,16 @@ pub(super) fn specialize_callback_expr_arg_inner(
               let ty = if !is_dynamic_expr_type(&local_ty)
                 && (!local_ty.contains_type_var() || expected_ty.is_some_and(|exp| type_has_empty_never_slot(exp)))
               {
-                local_ty
+                if !has_explicit_user_hint
+                  && !next_is_rest
+                  && type_has_empty_never_slot(&local_ty)
+                  && let Some(exp) = expected_ty
+                  && !is_dynamic_expr_type(exp)
+                {
+                  refine_never_type_slot(&local_ty, exp)
+                } else {
+                  local_ty
+                }
               } else if !next_is_rest {
                 expected_ty.cloned().unwrap_or_else(|| DYNAMIC_TYPE.clone())
               } else {
@@ -1800,6 +1885,47 @@ pub(super) fn specialize_callback_expr_arg_inner(
         .filter(|item| !is_hint_fn_form(item))
         .map(|item| lower_expr(item, &mut cb_scope, compiled))
         .collect();
+      if is_direct_iife && !has_explicit_user_hint {
+        for _ in 0..params.len() {
+          if !params.iter().any(|p| type_has_empty_never_slot(&p.ty)) {
+            break;
+          }
+          let Some(tail) = body.last() else {
+            break;
+          };
+          let mut transfers = Vec::new();
+          collect_tail_recur_fixed(tail, params.len(), &mut transfers);
+          if transfers.is_empty() {
+            break;
+          }
+          let mut widened_any = false;
+          for (p_idx, param) in params.iter_mut().enumerate() {
+            if !type_has_empty_never_slot(&param.ty) {
+              continue;
+            }
+            let inferred = infer_homogeneous_type(std::iter::once(&param.ty).chain(transfers.iter().map(|tr| &tr[p_idx].ty)));
+            if !is_dynamic_expr_type(&inferred)
+              && !inferred.contains_type_var()
+              && inferred != param.ty
+              && param.ty.as_ref().is_proven_for(inferred.as_ref())
+            {
+              param.ty = inferred;
+              cb_scope.insert((param.sym.clone(), param.idx), param.ty.clone());
+              cb_scope.insert((Arc::from(format!("#override:{}", param.sym)), param.idx), param.ty.clone());
+              widened_any = true;
+            }
+          }
+          if !widened_any {
+            break;
+          }
+          body = fn_items
+            .iter()
+            .skip(3)
+            .filter(|item| !is_hint_fn_form(item))
+            .map(|item| lower_expr(item, &mut cb_scope, compiled))
+            .collect();
+        }
+      }
       if is_direct_iife
         && !has_explicit_user_hint
         && let Some(rest) = rest_param.as_mut()
@@ -1831,7 +1957,7 @@ pub(super) fn specialize_callback_expr_arg_inner(
             && if has_explicit_user_hint {
               !matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic)
             } else {
-              !is_dynamic_expr_type(t)
+              !is_dynamic_expr_type(t) && !type_has_empty_never_slot(t)
             }
         });
       let inferred_ret = body
