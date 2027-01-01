@@ -3178,24 +3178,65 @@ fn is_unchanged_param(arg: &PerceusExpr, param: &PerceusLocal) -> bool {
   matches!(&arg.kind, PerceusExprKind::Local { sym, idx } if &PerceusLocal::new(sym.clone(), *idx) == param)
 }
 
-fn match_param_linear_step(arg: &PerceusExpr, param: &PerceusLocal) -> Option<(bool, u128)> {
+struct ParamLinearStep {
+  /// Step direction: `None` means unchanged (step 0), `Some(true)` incrementing, `Some(false)` decrementing.
+  dir: Option<bool>,
+  /// Minimum step magnitude across branches (`0` if unchanged on some branch, `>= 1` otherwise).
+  min_step: u128,
+  /// Maximum step magnitude across branches (`I64_FAST_LOOP_ENTRY_BOUND` when stepped by an invariant param).
+  max_step: u128,
+  /// Invariant parameter indices used as positive linear steps (require entry guard `inv_param >= 1`).
+  pos_inv_indices: Vec<usize>,
+}
+
+fn match_param_linear_step(
+  arg: &PerceusExpr,
+  param: &PerceusLocal,
+  invariant_params: &HashMap<PerceusLocal, usize>,
+) -> Option<ParamLinearStep> {
   if is_unchanged_param(arg, param) {
-    return Some((true, 0));
+    return Some(ParamLinearStep {
+      dir: None,
+      min_step: 0,
+      max_step: 0,
+      pos_inv_indices: Vec::new(),
+    });
   }
   if let PerceusExprKind::If {
     then_branch, else_branch, ..
   } = &arg.kind
   {
-    let (inc1, s1) = match_param_linear_step(then_branch, param)?;
-    let (inc2, s2) = match_param_linear_step(else_branch, param)?;
-    if s1 == 0 {
-      return Some((inc2, s2));
+    let s1 = match_param_linear_step(then_branch, param, invariant_params)?;
+    let s2 = match_param_linear_step(else_branch, param, invariant_params)?;
+    if s1.dir.is_none() {
+      return Some(ParamLinearStep {
+        dir: s2.dir,
+        min_step: 0,
+        max_step: s2.max_step,
+        pos_inv_indices: s2.pos_inv_indices,
+      });
     }
-    if s2 == 0 {
-      return Some((inc1, s1));
+    if s2.dir.is_none() {
+      return Some(ParamLinearStep {
+        dir: s1.dir,
+        min_step: 0,
+        max_step: s1.max_step,
+        pos_inv_indices: s1.pos_inv_indices,
+      });
     }
-    if inc1 == inc2 {
-      return Some((inc1, s1.max(s2)));
+    if s1.dir == s2.dir {
+      let mut pos_inv_indices = s1.pos_inv_indices;
+      for idx in s2.pos_inv_indices {
+        if !pos_inv_indices.contains(&idx) {
+          pos_inv_indices.push(idx);
+        }
+      }
+      return Some(ParamLinearStep {
+        dir: s1.dir,
+        min_step: s1.min_step.min(s2.min_step),
+        max_step: s1.max_step.max(s2.max_step),
+        pos_inv_indices,
+      });
     }
     return None;
   }
@@ -3205,19 +3246,41 @@ fn match_param_linear_step(arg: &PerceusExpr, param: &PerceusLocal) -> Option<(b
   }
   match proc {
     CalcitProc::NativeAdd => {
-      let step = if is_unchanged_param(&args[0], param) {
-        exact_non_neg_zero_int_lit(&args[1])?
+      let other = if is_unchanged_param(&args[0], param) {
+        &args[1]
       } else if is_unchanged_param(&args[1], param) {
-        exact_non_neg_zero_int_lit(&args[0])?
+        &args[0]
       } else {
         return None;
       };
-      let mag = step.unsigned_abs() as u128;
-      if mag <= I64_FAST_LOOP_MAX_STEP {
-        Some((step >= 0, mag))
-      } else {
-        None
+      if let Some(step) = exact_non_neg_zero_int_lit(other) {
+        let mag = step.unsigned_abs() as u128;
+        if mag == 0 {
+          return Some(ParamLinearStep {
+            dir: None,
+            min_step: 0,
+            max_step: 0,
+            pos_inv_indices: Vec::new(),
+          });
+        }
+        return (mag <= I64_FAST_LOOP_MAX_STEP).then_some(ParamLinearStep {
+          dir: Some(step >= 0),
+          min_step: mag,
+          max_step: mag,
+          pos_inv_indices: Vec::new(),
+        });
       }
+      if let PerceusExprKind::Local { sym, idx } = &other.kind
+        && let Some(&inv_idx) = invariant_params.get(&PerceusLocal::new(sym.clone(), *idx))
+      {
+        return Some(ParamLinearStep {
+          dir: Some(true),
+          min_step: 1,
+          max_step: I64_FAST_LOOP_ENTRY_BOUND,
+          pos_inv_indices: vec![inv_idx],
+        });
+      }
+      None
     }
     CalcitProc::NativeMinus => {
       if !is_unchanged_param(&args[0], param) {
@@ -3225,11 +3288,20 @@ fn match_param_linear_step(arg: &PerceusExpr, param: &PerceusLocal) -> Option<(b
       }
       let step = exact_non_neg_zero_int_lit(&args[1])?;
       let mag = step.unsigned_abs() as u128;
-      if mag <= I64_FAST_LOOP_MAX_STEP {
-        Some((step < 0, mag))
-      } else {
-        None
+      if mag == 0 {
+        return Some(ParamLinearStep {
+          dir: None,
+          min_step: 0,
+          max_step: 0,
+          pos_inv_indices: Vec::new(),
+        });
       }
+      (mag <= I64_FAST_LOOP_MAX_STEP).then_some(ParamLinearStep {
+        dir: Some(step < 0),
+        min_step: mag,
+        max_step: mag,
+        pos_inv_indices: Vec::new(),
+      })
     }
     _ => None,
   }
@@ -3569,7 +3641,7 @@ pub(super) struct BoundedI64LoopPlan {
   pub(super) entry_order_checks: Vec<(usize, bool, EqualityGuardLimit)>,
 }
 
-const MIXED_I64_LOOP_MAX_NODES: usize = 120;
+const MIXED_I64_LOOP_MAX_NODES: usize = 400;
 
 fn is_bitwise_result_expr(expr: &PerceusExpr, param: &PerceusLocal, enclosing_lets: &[(PerceusLocal, &PerceusExpr)]) -> bool {
   let expr = resolve_site_let_expr(expr, enclosing_lets);
@@ -3798,23 +3870,25 @@ pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Bou
       continue;
     }
 
-    // Guard-stepped induction parameter: monotonic `p ± step` (`1 <= step <= MAX_STEP`) across all
+    // Guard-stepped induction parameter: monotonic `p ± step` (`1 <= step <= MAX_STEP`) or positive
+    // invariant-parameter step `p + inv_param` (`inv_param >= 1` checked at loop entry) across all
     // recur sites, guarded in the step direction by `<` / `<=` (or `>` / `>=`) against an invariant
     // parameter or bounded constant (`<= B_ENTRY`), OR unit-stepped (`step == 1`) with an equality-stop
     // guard `p != limit` paired with a loop-entry ordering check (`p <= limit` or `p >= limit`).
     let mut dir: Option<bool> = None;
     let mut min_nonzero_step: Option<u128> = None;
     let mut max_step: u128 = 0;
+    let mut pos_inv_indices: Vec<usize> = Vec::new();
     let mut all_step_ok = true;
     let mut all_ineq_guarded = true;
     let mut common_eq_limits: Option<Vec<EqualityGuardLimit>> = None;
     for site in &sites {
       let resolved = resolve_site_let_expr(&site.args[k], &site.enclosing_lets);
-      let Some((is_inc, step)) = match_param_linear_step(resolved, &p_local) else {
+      let Some(step_info) = match_param_linear_step(resolved, &p_local, &invariant_params) else {
         all_step_ok = false;
         break;
       };
-      if step > 0 {
+      if let Some(is_inc) = step_info.dir {
         if let Some(prev_dir) = dir
           && prev_dir != is_inc
         {
@@ -3822,8 +3896,13 @@ pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Bou
           break;
         }
         dir = Some(is_inc);
-        max_step = max_step.max(step);
-        min_nonzero_step = Some(min_nonzero_step.map_or(step, |s| s.min(step)));
+        max_step = max_step.max(step_info.max_step);
+        min_nonzero_step = Some(min_nonzero_step.map_or(step_info.min_step, |s| s.min(step_info.min_step)));
+        for inv_idx in step_info.pos_inv_indices {
+          if !pos_inv_indices.contains(&inv_idx) {
+            pos_inv_indices.push(inv_idx);
+          }
+        }
         let ineq_guarded = site.guards.iter().any(|g| g.limit_ok && g.param == p_local && g.is_inc == is_inc);
         if !ineq_guarded {
           all_ineq_guarded = false;
@@ -3845,6 +3924,12 @@ pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Bou
         param_bounds.insert(p_local, I64_FAST_LOOP_ENTRY_BOUND + max_step);
         self_contained_indices.push(k);
         has_active_self_contained = true;
+        for inv_idx in pos_inv_indices {
+          let check = (inv_idx, false, EqualityGuardLimit::Const(1));
+          if !entry_order_checks.contains(&check) {
+            entry_order_checks.push(check);
+          }
+        }
         if let Some(min_s) = min_nonzero_step
           && min_s >= 1
         {
@@ -3853,7 +3938,8 @@ pub(super) fn analyze_bounded_i64_recur_fn(perceus_fn: &PerceusFn) -> Option<Bou
           min_max_iters = Some(min_max_iters.map_or(max_iters, |cur| cur.min(max_iters)));
         }
         continue;
-      } else if max_step == 1
+      } else if pos_inv_indices.is_empty()
+        && max_step == 1
         && let Some(eq_limit) = common_eq_limits.and_then(|ls| ls.into_iter().next())
       {
         param_bounds.insert(p_local, I64_FAST_LOOP_ENTRY_BOUND);

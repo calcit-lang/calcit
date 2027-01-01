@@ -5210,3 +5210,398 @@ fn perceus_i64_recursive_worker_fib_and_mod_parity() {
     "fib-mod(-0.0) must preserve -0.0"
   );
 }
+
+#[test]
+fn list_get_or_lazy_heap_default_zero_rc_on_inbounds() {
+  let snapshot_cirru = r#"
+{} (:about "|Lazy heap default in list get-or / nth unwrap-or") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.list_get_or/main!) (:mode :native) (:reload-fn 'demo.list_get_or/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.list_get_or $ %{} 'FileEntry
+      :defs $ {}
+        'Body $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Body (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'sum-bodies $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-bodies (xs zero-body i n acc)
+            if (>= i n) acc
+              let
+                  b1 $ .unwrap-or (.get xs i) zero-body
+                  b2 $ .unwrap-or (.get xs (- (- n 1) i)) zero-body
+                recur xs zero-body (+ i 1) n (+ acc (+ (:x b1) (:y b2)))
+          :examples $ []
+          :schema $ quote $ Fn (List Body) Body Number Number Number (-> Number)
+        'oob-read $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn oob-read (xs zero-body idx)
+            let
+                b $ .unwrap-or (.get xs idx) zero-body
+              + (:x b) (:y zero-body)
+          :examples $ []
+          :schema $ quote $ Fn (List Body) Body Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                xs $ []
+                  Body :x 1 :y 10
+                  Body :x 2 :y 20
+                  Body :x 3 :y 30
+                zero-body $ Body :x 100 :y 200
+                in-sum $ sum-bodies xs zero-body 0 3 0
+                oob-sum $ oob-read xs zero-body 99
+              + in-sum oob-sum
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.list_get_or
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(snapshot_cirru, "demo.list_get_or", &["Body", "sum-bodies", "oob-read", "main!"]);
+
+  // Inspect `sum-bodies` WASM instructions: must have zero `FN_ALLOC` calls,
+  // and must NOT call `FN_RC_DUP` or `FN_RC_DROP` for `zero-body` on the in-bounds path.
+  let mut sum_bodies_idx: Option<u32> = None;
+  let mut fn_bodies: Vec<(u32, Vec<wasmparser::Operator<'_>>)> = Vec::new();
+  let mut next_defined_idx: u32 = 0;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    match payload.expect("wasm payload") {
+      wasmparser::Payload::ImportSection(reader) => {
+        for imp in reader.into_imports() {
+          if matches!(imp.expect("imp").ty, wasmparser::TypeRef::Func(_)) {
+            next_defined_idx += 1;
+          }
+        }
+      }
+      wasmparser::Payload::CodeSectionEntry(body) => {
+        let mut ops = Vec::new();
+        let mut reader = body.get_operators_reader().expect("ops");
+        while !reader.eof() {
+          ops.push(reader.read().expect("op"));
+        }
+        fn_bodies.push((next_defined_idx, ops));
+        next_defined_idx += 1;
+      }
+      wasmparser::Payload::CustomSection(sec) if sec.name() == "name" => {
+        let reader = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(sec.data(), sec.data_offset()));
+        for name in reader {
+          if let Ok(wasmparser::Name::Function(map)) = name {
+            for naming in map {
+              let naming = naming.expect("naming");
+              if naming.name == "demo.list_get_or/sum-bodies" {
+                sum_bodies_idx = Some(naming.index);
+              }
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  let idx = sum_bodies_idx.expect("sum-bodies function in NameSection");
+  let (_, ops) = fn_bodies.iter().find(|(i, _)| *i == idx).expect("sum-bodies body");
+  assert!(
+    !ops
+      .iter()
+      .any(|op| matches!(op, wasmparser::Operator::Call { function_index } if *function_index == FN_ALLOC)),
+    "sum-bodies must emit zero $$alloc calls"
+  );
+  // In the i64 fast-loop branch, each `emit_list_get_or` has an `If` on `i64.lt_u`:
+  // in the `Then` branch (in-bounds), only the loaded element `b1`/`b2` is dup'd (1 dup, 0 drops before `Else`),
+  // never `zero-body`!
+  let mut i = 0;
+  let mut checked_inbounds_branches = 0;
+  while i + 1 < ops.len() {
+    if matches!(ops[i], wasmparser::Operator::I64LtU) && matches!(ops[i + 1], wasmparser::Operator::If { .. }) {
+      let mut depth = 1usize;
+      let mut dups_in_then = 0usize;
+      let mut drops_in_then = 0usize;
+      let mut j = i + 2;
+      while j < ops.len() && depth > 0 {
+        match ops[j] {
+          wasmparser::Operator::If { .. } | wasmparser::Operator::Block { .. } | wasmparser::Operator::Loop { .. } => {
+            depth += 1;
+          }
+          wasmparser::Operator::Else if depth == 1 => break,
+          wasmparser::Operator::End => depth -= 1,
+          wasmparser::Operator::Call { function_index } if function_index == FN_RC_DUP => dups_in_then += 1,
+          wasmparser::Operator::Call { function_index } if function_index == FN_RC_DROP => drops_in_then += 1,
+          _ => {}
+        }
+        j += 1;
+      }
+      assert_eq!(
+        dups_in_then, 1,
+        "in-bounds Then branch should only dup the loaded element, not zero-body"
+      );
+      assert_eq!(drops_in_then, 0, "in-bounds Then branch must not rc_drop zero-body");
+      checked_inbounds_branches += 1;
+    }
+    i += 1;
+  }
+  assert!(
+    checked_inbounds_branches >= 2,
+    "expected both `.get` and `nth` `.unwrap-or` fusions to use native i64 bounds checks, found {checked_inbounds_branches}"
+  );
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // in-sum = (1+10) + (2+20) + (3+30) = 66, oob-sum = 100 + 200 = 300
+  assert_eq!(metrics.result, 366.0);
+  assert_eq!(metrics.live_allocs, 0, "must have zero live allocations after main!");
+  // Only 1 list + 3 Body elements + 1 zero-body = 5 allocations total.
+  assert_eq!(metrics.total_allocs, 5, "zero allocations inside sum-bodies/oob-read");
+}
+
+#[test]
+fn list_assoc_native_i64_index_in_promoted_loop() {
+  let snapshot_cirru = r#"
+{} (:about "|Native i64 index in emit_list_assoc inside promoted loop") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.list_assoc_i64/main!) (:mode :native) (:reload-fn 'demo.list_assoc_i64/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.list_assoc_i64 $ %{} 'FileEntry
+      :defs $ {}
+        'fill-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fill-list (xs i n)
+            if (>= i n) xs
+              recur (assoc xs i (* i 3)) (+ i 1) n
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number Number (-> (List Number))
+        'sum-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-list (xs i n acc)
+            if (>= i n) acc
+              recur xs (+ i 1) n (+ acc (.unwrap-or (.get xs i) 0))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                xs0 $ [] 0 0 0 0 0
+                xs1 $ fill-list xs0 0 5
+              sum-list xs1 0 5 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.list_assoc_i64
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(snapshot_cirru, "demo.list_assoc_i64", &["fill-list", "sum-list", "main!"]);
+
+  let mut fill_list_idx: Option<u32> = None;
+  let mut fn_bodies: Vec<(u32, Vec<wasmparser::Operator<'_>>)> = Vec::new();
+  let mut next_defined_idx: u32 = 0;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    match payload.expect("wasm payload") {
+      wasmparser::Payload::ImportSection(reader) => {
+        for imp in reader.into_imports() {
+          if matches!(imp.expect("imp").ty, wasmparser::TypeRef::Func(_)) {
+            next_defined_idx += 1;
+          }
+        }
+      }
+      wasmparser::Payload::CodeSectionEntry(body) => {
+        let mut ops = Vec::new();
+        let mut reader = body.get_operators_reader().expect("ops");
+        while !reader.eof() {
+          ops.push(reader.read().expect("op"));
+        }
+        fn_bodies.push((next_defined_idx, ops));
+        next_defined_idx += 1;
+      }
+      wasmparser::Payload::CustomSection(sec) if sec.name() == "name" => {
+        let reader = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(sec.data(), sec.data_offset()));
+        for name in reader {
+          if let Ok(wasmparser::Name::Function(map)) = name {
+            for naming in map {
+              let naming = naming.expect("naming");
+              if naming.name == "demo.list_assoc_i64/fill-list" {
+                fill_list_idx = Some(naming.index);
+              }
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  let idx = fill_list_idx.expect("fill-list in NameSection");
+  let (_, ops) = fn_bodies.iter().find(|(i, _)| *i == idx).expect("fill-list body");
+  // Extract the first `If` (the i64-promoted fast loop) up to its matching `Else`.
+  let fast_if_pos = ops
+    .iter()
+    .position(|op| matches!(op, wasmparser::Operator::If { .. }))
+    .expect("fill-list must have guarded i64 fast loop");
+  let mut fast_ops = Vec::new();
+  let mut depth = 1usize;
+  for op in &ops[fast_if_pos + 1..] {
+    match op {
+      wasmparser::Operator::If { .. } | wasmparser::Operator::Block { .. } | wasmparser::Operator::Loop { .. } => {
+        depth += 1;
+      }
+      wasmparser::Operator::Else if depth == 1 => break,
+      wasmparser::Operator::End => {
+        depth -= 1;
+        if depth == 0 {
+          break;
+        }
+      }
+      _ => {}
+    }
+    fast_ops.push(op);
+  }
+  assert!(
+    fast_ops.iter().any(|op| matches!(op, wasmparser::Operator::I64LtU)),
+    "fill-list fast path must use i64.lt_u for native i64 list assoc bounds check"
+  );
+  assert!(
+    !fast_ops.iter().any(|op| matches!(op, wasmparser::Operator::F64Trunc)),
+    "fill-list fast path must not emit f64.trunc for assoc index"
+  );
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // 0*3 + 1*3 + 2*3 + 3*3 + 4*3 = 30
+  assert_eq!(metrics.result, 30.0);
+  assert_eq!(metrics.live_allocs, 0);
+}
+
+#[test]
+fn sieve_invariant_param_step_i64_promotion_and_fallback() {
+  let snapshot_cirru = r#"
+{} (:about "|Sieve-style invariant-parameter step i64 promotion and f64 fallback") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.sieve_step/main!) (:mode :native) (:reload-fn 'demo.sieve_step/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.sieve_step $ %{} 'FileEntry
+      :defs $ {}
+        'mark-multiples $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mark-multiples (flags j p limit)
+            if (> j limit) flags
+              recur (assoc flags j false) (+ j p) p limit
+          :examples $ []
+          :schema $ quote $ Fn (List Bool) Number Number Number (-> (List Bool))
+        'count-true $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn count-true (flags i limit acc)
+            if (> i limit) acc
+              recur flags (+ i 1) limit
+                if (.unwrap-or (.get flags i) false) (+ acc 1) acc
+          :examples $ []
+          :schema $ quote $ Fn (List Bool) Number Number Number (-> Number)
+        'sum-stepped $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-stepped (j p limit acc)
+            if (> j limit) acc
+              if (< j 1) acc
+                recur (+ j p) p limit (+ acc j)
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                f0 $ [] false false true true true true true true true true true
+                f1 $ mark-multiples f0 4 2 10
+                f2 $ mark-multiples f1 9 3 10
+              count-true f2 2 10 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.sieve_step
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(
+    snapshot_cirru,
+    "demo.sieve_step",
+    &["mark-multiples", "count-true", "sum-stepped", "main!"],
+  );
+
+  let mut mark_idx: Option<u32> = None;
+  let mut sum_idx: Option<u32> = None;
+  let mut fn_bodies: Vec<(u32, Vec<wasmparser::Operator<'_>>)> = Vec::new();
+  let mut next_defined_idx: u32 = 0;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    match payload.expect("wasm payload") {
+      wasmparser::Payload::ImportSection(reader) => {
+        for imp in reader.into_imports() {
+          if matches!(imp.expect("imp").ty, wasmparser::TypeRef::Func(_)) {
+            next_defined_idx += 1;
+          }
+        }
+      }
+      wasmparser::Payload::CodeSectionEntry(body) => {
+        let mut ops = Vec::new();
+        let mut reader = body.get_operators_reader().expect("ops");
+        while !reader.eof() {
+          ops.push(reader.read().expect("op"));
+        }
+        fn_bodies.push((next_defined_idx, ops));
+        next_defined_idx += 1;
+      }
+      wasmparser::Payload::CustomSection(sec) if sec.name() == "name" => {
+        let reader = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(sec.data(), sec.data_offset()));
+        for name in reader {
+          if let Ok(wasmparser::Name::Function(map)) = name {
+            for naming in map {
+              let naming = naming.expect("naming");
+              if naming.name == "demo.sieve_step/mark-multiples" {
+                mark_idx = Some(naming.index);
+              } else if naming.name == "demo.sieve_step/sum-stepped" {
+                sum_idx = Some(naming.index);
+              }
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  for (label, idx_opt) in [("mark-multiples", mark_idx), ("sum-stepped", sum_idx)] {
+    let idx = idx_opt.unwrap_or_else(|| panic!("{label} must exist in NameSection"));
+    let (_, ops) = fn_bodies.iter().find(|(i, _)| *i == idx).expect("fn body");
+    assert!(
+      ops.iter().any(|op| matches!(op, wasmparser::Operator::I64Add)),
+      "{label} must promote invariant-param step loop to i64.add"
+    );
+    assert!(
+      ops.iter().any(|op| matches!(op, wasmparser::Operator::I64GeS)),
+      "{label} must emit i64.ge_s entry guard for positive invariant step parameter"
+    );
+  }
+  let (_, mark_ops) = fn_bodies
+    .iter()
+    .find(|(i, _)| *i == mark_idx.unwrap())
+    .expect("mark-multiples body");
+  assert!(
+    mark_ops.iter().any(|op| matches!(op, wasmparser::Operator::I64LtU)),
+    "mark-multiples must use native i64.lt_u for list assoc"
+  );
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // Primes in 2..=10: 2, 3, 5, 7 -> 4 primes
+  assert_eq!(metrics.result, 4.0);
+  assert_eq!(metrics.live_allocs, 0);
+
+  // Verify exact parity for p = 2, 3 (fast i64 path) and p = 0, -1, 1.5 (f64 fallback).
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, &wasm).expect("compile wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate");
+  let sum_stepped = instance
+    .get_typed_func::<(f64, f64, f64, f64), f64>(&mut store, "demo.sieve_step/sum-stepped")
+    .expect("sum-stepped");
+
+  assert_eq!(sum_stepped.call(&mut store, (2.0, 2.0, 10.0, 0.0)).unwrap(), 30.0, "p=2");
+  assert_eq!(sum_stepped.call(&mut store, (3.0, 3.0, 10.0, 0.0)).unwrap(), 18.0, "p=3");
+  assert_eq!(sum_stepped.call(&mut store, (12.0, 0.0, 10.0, 7.0)).unwrap(), 7.0, "p=0 fallback");
+  assert_eq!(sum_stepped.call(&mut store, (3.0, -1.0, 10.0, 0.0)).unwrap(), 6.0, "p=-1 fallback");
+  assert_eq!(sum_stepped.call(&mut store, (1.0, 1.5, 5.0, 0.0)).unwrap(), 7.5, "p=1.5 fallback");
+}

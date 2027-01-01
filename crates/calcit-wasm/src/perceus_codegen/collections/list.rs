@@ -665,9 +665,23 @@ impl<'a> FnCodegen<'a> {
       None
     };
 
-    self.emit_expr_coerced(default_expr, expr_ty)?;
-    let def_tmp = self.alloc_local(val_ty);
-    self.emit(Instruction::LocalSet(def_tmp));
+    let lazy_default = match &default_expr.kind {
+      PerceusExprKind::Literal(_) => true,
+      PerceusExprKind::Local { .. } => !def_is_heap,
+      PerceusExprKind::Dup { local, body, .. } => {
+        def_is_heap && matches!(&body.kind, PerceusExprKind::Local { sym, idx } if *idx == local.idx && sym == &local.sym)
+      }
+      _ => false,
+    };
+
+    let eager_def_tmp = if lazy_default {
+      None
+    } else {
+      self.emit_expr_coerced(default_expr, expr_ty)?;
+      let tmp = self.alloc_local(val_ty);
+      self.emit(Instruction::LocalSet(tmp));
+      Some(tmp)
+    };
 
     let len_tmp = self.emit_load_collection_len(xs_tmp);
 
@@ -719,7 +733,9 @@ impl<'a> FnCodegen<'a> {
       if needs_coll_drop {
         self.emit_rc_drop(xs_tmp);
       }
-      if def_is_heap {
+      if let Some(def_tmp) = eager_def_tmp
+        && def_is_heap
+      {
         self.emit_rc_drop(def_tmp);
       }
       self.emit(Instruction::LocalGet(val_tmp));
@@ -729,7 +745,11 @@ impl<'a> FnCodegen<'a> {
       if needs_coll_drop {
         self.emit_rc_drop(xs_tmp);
       }
-      self.emit(Instruction::LocalGet(def_tmp));
+      if let Some(def_tmp) = eager_def_tmp {
+        self.emit(Instruction::LocalGet(def_tmp));
+      } else {
+        self.emit_expr_coerced(default_expr, expr_ty)?;
+      }
     }
     self.emit(Instruction::End);
     self.block_depth -= 1;
@@ -981,9 +1001,15 @@ impl<'a> FnCodegen<'a> {
     let xs_tmp = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(xs_tmp));
 
-    self.emit_expr(idx_expr)?;
-    let idx_f64 = self.alloc_local(ValType::F64);
-    self.emit(Instruction::LocalSet(idx_f64));
+    let native_idx = self.try_emit_native_int_index(idx_expr)?;
+    let idx_f64 = if native_idx.is_none() {
+      self.emit_expr(idx_expr)?;
+      let tmp = self.alloc_local(ValType::F64);
+      self.emit(Instruction::LocalSet(tmp));
+      Some(tmp)
+    } else {
+      None
+    };
 
     self.emit_expr(val_expr)?;
     let val_tmp = self.alloc_local(elem_val_ty);
@@ -991,7 +1017,27 @@ impl<'a> FnCodegen<'a> {
 
     let len_tmp = self.emit_load_collection_len(xs_tmp);
 
-    let idx_tmp = self.emit_checked_list_index(idx_f64, len_tmp);
+    let idx_tmp = if let Some(idx_i64) = native_idx {
+      self.emit(Instruction::LocalGet(idx_i64));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I64ExtendI32U);
+      self.emit(Instruction::I64LtU);
+      self.emit(Instruction::I32Eqz);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::Call(FN_LIST_BOUNDS_TRAP));
+      self.emit(Instruction::Unreachable);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      let tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalGet(idx_i64));
+      self.emit(Instruction::I32WrapI64);
+      self.emit(Instruction::LocalSet(tmp));
+      tmp
+    } else {
+      self.emit_checked_list_index(idx_f64.expect("f64 index local"), len_tmp)
+    };
 
     self.emit(Instruction::LocalGet(xs_tmp));
     self.emit(Instruction::I32Load(mem_i32(0)));

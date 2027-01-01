@@ -941,6 +941,22 @@ impl<'a> FnCodegen<'a> {
                     return self.emit_buffer_get_or(inner_recv, &inner_args[0], &args[0]);
                   }
                 }
+                PerceusExprKind::CallDirect {
+                  callee_ns,
+                  callee_def,
+                  args: inner_args,
+                } if inner_args.len() == 2
+                  && ((callee_ns.as_ref() == "calcit.internal" && callee_def.as_ref() == "&seq-list-nth")
+                    || (callee_ns.as_ref() == "calcit.core" && matches!(callee_def.as_ref(), "nth" | "get"))) =>
+                {
+                  let inner_recv_eff = self.effective_type(&inner_args[0]);
+                  if let Some(elem_ty) = extract_list_elem_type(inner_recv_eff.as_ref())
+                    && wasm_val_type(elem_ty.as_ref()) == val_ty
+                    && classify_ownership(elem_ty.as_ref()).is_heap_managed() == val_is_heap
+                  {
+                    return self.emit_list_get_or(expr_ty, &inner_args[0], &inner_args[1], &args[0]);
+                  }
+                }
                 PerceusExprKind::CallProc {
                   proc: CalcitProc::NativeBufferGet,
                   args: inner_args,
