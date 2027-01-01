@@ -147,6 +147,27 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
     return;
   }
 
+  // Desugar statically-typed `List<T>` `.fold` / `.foldl` method calls directly to `NativeListFoldl`.
+  if let TypedExprKind::CallMethod { receiver, method, args } = &expr.kind
+    && matches!(receiver.ty.as_ref(), CalcitTypeAnnotation::List(_))
+    && args.len() == 2
+    && matches!(method.trim_start_matches('.').trim_start_matches(':'), "fold" | "foldl")
+  {
+    let TypedExprKind::CallMethod { receiver, mut args, .. } =
+      std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit))
+    else {
+      unreachable!();
+    };
+    let mut proc_args = Vec::with_capacity(3);
+    proc_args.push(*receiver);
+    proc_args.append(&mut args);
+    expr.kind = TypedExprKind::CallProc {
+      proc: CalcitProc::NativeListFoldl,
+      args: proc_args,
+    };
+    return;
+  }
+
   // Canonicalize `calcit.internal` slice helpers into `CallMethod(..., "slice", ...)`.
   if let TypedExprKind::CallDirect {
     callee_ns,
@@ -192,6 +213,14 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
 
   // 1. Structural Core IR desugarings.
   match (def_name, argc) {
+    ("fold", 3) if matches!(args[0].ty.as_ref(), CalcitTypeAnnotation::List(_)) => {
+      let drained = std::mem::take(args);
+      expr.kind = TypedExprKind::CallProc {
+        proc: CalcitProc::NativeListFoldl,
+        args: drained,
+      };
+      return;
+    }
     ("identity", 1) => {
       let mut inner = args.pop().expect("arity checked");
       if inner.location.is_none() {
@@ -1296,6 +1325,98 @@ mod tests {
         proc: CalcitProc::NativeSecureRandomBytes,
         args
       } if args.len() == 3
+    ));
+  }
+
+  #[test]
+  fn desugars_list_fold_direct_and_method_to_native_list_foldl_with_non_list_fallback() {
+    let list_num_ty = CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number));
+    let xs_list = TypedExpr::new(
+      Arc::new(list_num_ty),
+      TypedExprKind::ListLiteral {
+        elem_ty: Arc::new(CalcitTypeAnnotation::Number),
+        elements: vec![num_lit(1.0), num_lit(2.0)],
+      },
+    );
+    let reducer = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Dynamic),
+      TypedExprKind::Local {
+        sym: Arc::from("f"),
+        idx: 0,
+      },
+    );
+
+    // CallDirect("calcit.core", "fold", [List<Number>, init, f]) -> CallProc(NativeListFoldl, [xs, init, f])
+    let mut direct_list_fold = core_call(
+      "fold",
+      vec![xs_list.clone(), num_lit(0.0), reducer.clone()],
+      CalcitTypeAnnotation::Number,
+    );
+    desugar_typed_expr(&mut direct_list_fold);
+    match &direct_list_fold.kind {
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeListFoldl,
+        args,
+      } => {
+        assert_eq!(args.len(), 3);
+        assert!(matches!(args[0].ty.as_ref(), CalcitTypeAnnotation::List(_)));
+        assert!(matches!(args[1].kind, TypedExprKind::Literal(TypedLiteral::Number(0.0))));
+        assert!(matches!(args[2].kind, TypedExprKind::Local { .. }));
+      }
+      other => panic!("expected NativeListFoldl for List fold, got {other:?}"),
+    }
+
+    // CallDirect("calcit.core", "fold", [Dynamic, init, f]) -> preserved for non-List fallback
+    let xs_dyn = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Dynamic),
+      TypedExprKind::Local {
+        sym: Arc::from("xs"),
+        idx: 1,
+      },
+    );
+    let mut direct_dyn_fold = core_call(
+      "fold",
+      vec![xs_dyn.clone(), num_lit(0.0), reducer.clone()],
+      CalcitTypeAnnotation::Dynamic,
+    );
+    desugar_typed_expr(&mut direct_dyn_fold);
+    assert!(matches!(
+      &direct_dyn_fold.kind,
+      TypedExprKind::CallDirect { callee_ns, callee_def, args }
+        if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "fold" && args.len() == 3
+    ));
+
+    // CallMethod(List<Number>, "fold", [init, f]) -> CallProc(NativeListFoldl, [xs, init, f])
+    let mut method_list_fold = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Number),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(xs_list),
+        method: Arc::from("fold"),
+        args: vec![num_lit(0.0), reducer.clone()],
+      },
+    );
+    desugar_typed_expr(&mut method_list_fold);
+    assert!(matches!(
+      &method_list_fold.kind,
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeListFoldl,
+        args
+      } if args.len() == 3 && matches!(args[0].ty.as_ref(), CalcitTypeAnnotation::List(_))
+    ));
+
+    // CallMethod(Dynamic, "fold", [init, f]) -> preserved for non-List fallback (e.g. Option/Result)
+    let mut method_dyn_fold = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Dynamic),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(xs_dyn),
+        method: Arc::from("fold"),
+        args: vec![num_lit(0.0), reducer],
+      },
+    );
+    desugar_typed_expr(&mut method_dyn_fold);
+    assert!(matches!(
+      &method_dyn_fold.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "fold" && args.len() == 2
     ));
   }
 }

@@ -2172,4 +2172,119 @@ mod tests {
     let (_report, errors) = crate::typed_ir_lint::lint_typed_program(&program);
     assert!(errors.is_empty(), "post-fusion CoreLint failed: {errors:?}");
   }
+
+  #[test]
+  fn stream_fusion_inlines_single_use_let_bound_pipelines_and_preserves_multi_use() {
+    let snapshot = r#"{} (:package |fusion-let-opt)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.letfuse/let-pipeline) (:mode :native) (:reload-fn 'demo.letfuse/let-pipeline)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.letfuse $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote $ ns demo.letfuse
+      :defs $ {}
+        |counter $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defref counter 0
+        |let-pipeline $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List Number) (-> Number)
+          :code $ quote $ defn let-pipeline (xs)
+            let
+                evens $ .filter xs $ fn (x) (= (&number:rem x 2) 0)
+                mapped $ .map evens $ fn (x) (+ (* x 3) 1)
+              .fold mapped 0 $ fn (acc x) (+ acc x)
+        |let-pipeline-direct-fold $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List Number) (-> Number)
+          :code $ quote $ defn let-pipeline-direct-fold (xs)
+            let
+                evens $ .filter xs $ fn (x) (= (&number:rem x 2) 0)
+                scale 3
+                mapped $ .map evens $ fn (x) (+ (* x scale) 1)
+                total $ fold mapped 0 $ fn (acc x) (+ acc x)
+              * total 2
+        |multi-use-not-fused $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List Number) (-> Number)
+          :code $ quote $ defn multi-use-not-fused (xs)
+            let
+                evens $ .filter xs $ fn (x) (= (&number:rem x 2) 0)
+                a $ .fold evens 0 $ fn (acc x) (+ acc x)
+                b $ .fold evens 1 $ fn (acc x) (* acc x)
+              + a b
+        |effect-barrier-not-crossed $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List Number) (-> Number) (:features :state)
+          :code $ quote $ defn effect-barrier-not-crossed (xs)
+            let
+                evens $ .filter xs $ fn (x) (> x 0)
+                _ $ reset! counter 1
+              .fold evens 0 $ fn (acc x) (+ acc x)
+        |closure-capture-not-inlined $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List Number) (-> (Fn (-> Number)))
+          :code $ quote $ defn closure-capture-not-inlined (xs)
+            let
+                evens $ .filter xs $ fn (x) (> x 0)
+              fn ()
+                .fold evens 0 $ fn (acc x) (+ acc x)
+"#;
+
+    let mut lowered = compile_and_lower_snapshot(
+      snapshot,
+      "demo.letfuse",
+      &[
+        "counter",
+        "let-pipeline",
+        "let-pipeline-direct-fold",
+        "multi-use-not-fused",
+        "effect-barrier-not-crossed",
+        "closure-capture-not-inlined",
+      ],
+    );
+    let stats = optimize_typed_program(&mut lowered);
+    assert!(stats.fused_pipelines >= 4, "expected >= 4 fusions, got {stats:?}");
+
+    // Single-use let-bound `filter -> map -> .fold` fuses to a single `NativeListFoldl`.
+    assert_eq!(count_list_hofs_in_def(&lowered, "demo.letfuse", "let-pipeline"), (0, 0, 1));
+    assert!(
+      matches!(
+        fn_body(&lowered, "demo.letfuse", "let-pipeline")[0].kind,
+        TypedExprKind::CallProc {
+          proc: CalcitProc::NativeListFoldl,
+          ..
+        }
+      ),
+      "expected single NativeListFoldl for let-pipeline, got {:?}",
+      fn_body(&lowered, "demo.letfuse", "let-pipeline")[0].kind
+    );
+
+    // Single-use let-bound `filter -> map -> fold` with intervening pure let and outer let binding.
+    assert_eq!(
+      count_list_hofs_in_def(&lowered, "demo.letfuse", "let-pipeline-direct-fold"),
+      (0, 0, 1)
+    );
+
+    // Multi-use let binding must NOT be duplicated/fused.
+    assert_eq!(
+      count_list_hofs_in_def(&lowered, "demo.letfuse", "multi-use-not-fused"),
+      (0, 1, 2),
+      "multi-use `evens` must remain a separate filter"
+    );
+
+    // Intervening side-effectful `reset!` blocks crossing fusion.
+    assert_eq!(
+      count_list_hofs_in_def(&lowered, "demo.letfuse", "effect-barrier-not-crossed"),
+      (0, 1, 1),
+      "must not move filter across reset! side effect"
+    );
+
+    // Closure-captured let binding must NOT be inlined into the closure body.
+    assert_eq!(
+      count_list_hofs_in_def(&lowered, "demo.letfuse", "closure-capture-not-inlined"),
+      (0, 1, 1),
+      "must not inline let-bound filter into closure that may run multiple times"
+    );
+
+    let (_report, errors) = crate::typed_ir_lint::lint_typed_program(&lowered);
+    assert!(errors.is_empty(), "post-fusion CoreLint failed: {errors:?}");
+  }
 }

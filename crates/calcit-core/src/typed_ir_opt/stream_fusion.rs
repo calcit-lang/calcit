@@ -313,11 +313,542 @@ fn fuse_pipelines_in_expr(expr: &mut TypedExpr, ctx: &OptPurityContext, next_idx
     | TypedExprKind::Opaque(_) => {}
   }
 
+  // Inline single-use pure `let`-bound `map`/`filter` producers directly into their
+  // list HOF consumer so `let`-chained pipelines fuse just like nested calls.
+  if matches!(expr.kind, TypedExprKind::Let { .. }) {
+    try_inline_let_producer(expr, ctx, next_idx, stats);
+  }
+
   // Repeatedly fuse at the current node so multi-stage pipelines like
   // `foldl(map(filter(xs, p), f), init, g)` collapse in one bottom-up pass.
   while try_fuse_once(expr, ctx, next_idx) {
     stats.fused_pipelines += 1;
   }
+}
+
+fn count_local_uses_in_exprs(exprs: &[TypedExpr], target: &LocalKey) -> usize {
+  exprs.iter().map(|e| count_local_uses_in_expr(e, target)).sum()
+}
+
+fn count_local_uses_in_expr(expr: &TypedExpr, target: &LocalKey) -> usize {
+  match &expr.kind {
+    TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => 0,
+    TypedExprKind::Local { sym, idx } => usize::from(*idx == target.0 && *sym == target.1),
+    TypedExprKind::Let { binding, init, body } => {
+      let in_init = count_local_uses_in_expr(init, target);
+      if binding.idx == target.0 && binding.sym == target.1 {
+        in_init
+      } else {
+        in_init + count_local_uses_in_exprs(body, target)
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      count_local_uses_in_expr(cond, target)
+        + count_local_uses_in_expr(then_branch, target)
+        + count_local_uses_in_expr(else_branch, target)
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => count_local_uses_in_exprs(xs, target),
+    TypedExprKind::CallDynamic { callee, args } => count_local_uses_in_expr(callee, target) + count_local_uses_in_exprs(args, target),
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      count_local_uses_in_expr(receiver, target) + count_local_uses_in_exprs(args, target)
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      count_local_uses_in_expr(trait_ref, target) + count_local_uses_in_expr(receiver, target) + count_local_uses_in_exprs(args, target)
+    }
+    TypedExprKind::StructConstruct { fields, .. } => fields.iter().map(|(_, v)| count_local_uses_in_expr(v, target)).sum(),
+    TypedExprKind::StructFieldGet { target: t, .. }
+    | TypedExprKind::TupleNth { tuple: t, .. }
+    | TypedExprKind::DynBox { value: t, .. }
+    | TypedExprKind::AnyBox { value: t, .. }
+    | TypedExprKind::AnyDowncast { boxed: t, .. } => count_local_uses_in_expr(t, target),
+    TypedExprKind::StructFieldUpdate { target: t, updates } => {
+      count_local_uses_in_expr(t, target) + updates.iter().map(|u| count_local_uses_in_expr(&u.value, target)).sum::<usize>()
+    }
+    TypedExprKind::MapLiteral { entries, .. } => entries
+      .iter()
+      .map(|(k, v)| count_local_uses_in_expr(k, target) + count_local_uses_in_expr(v, target))
+      .sum(),
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      let mut total = count_local_uses_in_expr(scrutinee, target);
+      for arm in arms {
+        let shadowed = match &arm.pattern {
+          TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| b.idx == target.0 && b.sym == target.1),
+          TypedMatchPattern::Wildcard => false,
+        };
+        if !shadowed {
+          total += count_local_uses_in_expr(&arm.body, target);
+        }
+      }
+      total
+    }
+    TypedExprKind::Lambda(func) => {
+      let shadowed = func
+        .params
+        .iter()
+        .chain(func.rest_param.iter())
+        .any(|p| p.idx == target.0 && p.sym == target.1);
+      if shadowed {
+        0
+      } else {
+        count_local_uses_in_exprs(&func.body, target)
+      }
+    }
+    TypedExprKind::ResetRef { target: t, value } => count_local_uses_in_expr(t, target) + count_local_uses_in_expr(value, target),
+    TypedExprKind::JsHostBoundary(op) => {
+      let mut total = 0;
+      op.for_each_child(|c| {
+        total += count_local_uses_in_expr(c, target);
+      });
+      total
+    }
+  }
+}
+
+fn collect_free_locals_in_expr(expr: &TypedExpr, bound: &mut HashSet<LocalKey>, free: &mut HashSet<LocalKey>) {
+  match &expr.kind {
+    TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+    TypedExprKind::Local { sym, idx } => {
+      let key = (*idx, sym.clone());
+      if !bound.contains(&key) {
+        free.insert(key);
+      }
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      collect_free_locals_in_expr(init, bound, free);
+      let key = (binding.idx, binding.sym.clone());
+      let inserted = bound.insert(key.clone());
+      for e in body {
+        collect_free_locals_in_expr(e, bound, free);
+      }
+      if inserted {
+        bound.remove(&key);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_free_locals_in_expr(cond, bound, free);
+      collect_free_locals_in_expr(then_branch, bound, free);
+      collect_free_locals_in_expr(else_branch, bound, free);
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
+      for x in xs {
+        collect_free_locals_in_expr(x, bound, free);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      collect_free_locals_in_expr(callee, bound, free);
+      for a in args {
+        collect_free_locals_in_expr(a, bound, free);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      collect_free_locals_in_expr(receiver, bound, free);
+      for a in args {
+        collect_free_locals_in_expr(a, bound, free);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      collect_free_locals_in_expr(trait_ref, bound, free);
+      collect_free_locals_in_expr(receiver, bound, free);
+      for a in args {
+        collect_free_locals_in_expr(a, bound, free);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        collect_free_locals_in_expr(v, bound, free);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
+      collect_free_locals_in_expr(target, bound, free);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      collect_free_locals_in_expr(target, bound, free);
+      for u in updates {
+        collect_free_locals_in_expr(&u.value, bound, free);
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        collect_free_locals_in_expr(k, bound, free);
+        collect_free_locals_in_expr(v, bound, free);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      collect_free_locals_in_expr(scrutinee, bound, free);
+      for arm in arms {
+        let mut inserted = Vec::new();
+        if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+          for b in bindings {
+            let key = (b.idx, b.sym.clone());
+            if bound.insert(key.clone()) {
+              inserted.push(key);
+            }
+          }
+        }
+        collect_free_locals_in_expr(&arm.body, bound, free);
+        for key in inserted {
+          bound.remove(&key);
+        }
+      }
+    }
+    TypedExprKind::Lambda(func) => {
+      let mut inserted = Vec::new();
+      for p in func.params.iter().chain(func.rest_param.iter()) {
+        let key = (p.idx, p.sym.clone());
+        if bound.insert(key.clone()) {
+          inserted.push(key);
+        }
+      }
+      for e in &func.body {
+        collect_free_locals_in_expr(e, bound, free);
+      }
+      for key in inserted {
+        bound.remove(&key);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      collect_free_locals_in_expr(target, bound, free);
+      collect_free_locals_in_expr(value, bound, free);
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child(|c| collect_free_locals_in_expr(c, bound, free));
+    }
+  }
+}
+
+/// Checks whether an expression directly performs an observable effect (`ResetRef`,
+/// `JsHostBoundary`, `Opaque`, or an effectful lambda/core I/O call).
+fn expr_has_direct_side_effect(expr: &TypedExpr) -> bool {
+  match &expr.kind {
+    TypedExprKind::ResetRef { .. } | TypedExprKind::JsHostBoundary(_) | TypedExprKind::Opaque(_) => true,
+    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) => false,
+    TypedExprKind::Lambda(func) => {
+      !extract_fn_features(expr.ty.as_ref()).is_empty() || func.body.iter().any(expr_has_direct_side_effect)
+    }
+    TypedExprKind::Let { init, body, .. } => expr_has_direct_side_effect(init) || body.iter().any(expr_has_direct_side_effect),
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => expr_has_direct_side_effect(cond) || expr_has_direct_side_effect(then_branch) || expr_has_direct_side_effect(else_branch),
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => xs.iter().any(expr_has_direct_side_effect),
+    TypedExprKind::CallProc { proc, args } => {
+      matches!(
+        proc,
+        CalcitProc::Quit
+          | CalcitProc::AtomDeref
+          | CalcitProc::WriteFile
+          | CalcitProc::ReadFile
+          | CalcitProc::ReadDir
+          | CalcitProc::NativeReadStdinText
+          | CalcitProc::NativeReadStdinLine
+          | CalcitProc::NativeWaitMs
+          | CalcitProc::NativeSecureRandomBytes
+          | CalcitProc::NativeFsReadDir
+      ) || args.iter().any(expr_has_direct_side_effect)
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      (callee_ns.as_ref() == CORE_NS
+        && matches!(
+          callee_def.as_ref(),
+          "println" | "eprintln" | "echo" | "quit!" | "raise" | "reset!" | "swap!"
+        ))
+        || args.iter().any(expr_has_direct_side_effect)
+    }
+    TypedExprKind::CallDynamic { callee, args } => expr_has_direct_side_effect(callee) || args.iter().any(expr_has_direct_side_effect),
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      expr_has_direct_side_effect(receiver) || args.iter().any(expr_has_direct_side_effect)
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      expr_has_direct_side_effect(trait_ref) || expr_has_direct_side_effect(receiver) || args.iter().any(expr_has_direct_side_effect)
+    }
+    TypedExprKind::StructConstruct { fields, .. } => fields.iter().any(|(_, v)| expr_has_direct_side_effect(v)),
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => expr_has_direct_side_effect(target),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      expr_has_direct_side_effect(target) || updates.iter().any(|u| expr_has_direct_side_effect(&u.value))
+    }
+    TypedExprKind::MapLiteral { entries, .. } => entries
+      .iter()
+      .any(|(k, v)| expr_has_direct_side_effect(k) || expr_has_direct_side_effect(v)),
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      expr_has_direct_side_effect(scrutinee) || arms.iter().any(|a| expr_has_direct_side_effect(&a.body))
+    }
+  }
+}
+
+fn is_pure_list_src(expr: &TypedExpr, ctx: &OptPurityContext) -> bool {
+  if is_pure_expr_with_impure_consts(expr, &ctx.pure_fns, &ctx.impure_consts) {
+    return true;
+  }
+  if let Some((ListHofKind::Map | ListHofKind::Filter, src, cb)) = classify_list_hof(expr, ctx) {
+    return extract_fn_features(cb.ty.as_ref()).is_empty() && !expr_has_direct_side_effect(cb) && is_pure_list_src(src, ctx);
+  }
+  false
+}
+
+/// Checks whether the single reference to `target` in `exprs` is in an unconditional,
+/// single-execution position directly feeding a fusable `List<T>` HOF consumer, with
+/// only provably pure total expressions evaluated beforehand and no shadowing of
+/// `init_free_locals`. Returns `Some(crossed_any_expr)` when safe to inline.
+fn find_single_use_hof_consumer_in_exprs(
+  exprs: &[TypedExpr],
+  target: &LocalKey,
+  init_free_locals: &HashSet<LocalKey>,
+  ctx: &OptPurityContext,
+  crossed_any_expr: bool,
+) -> Option<bool> {
+  let pos = exprs.iter().position(|e| count_local_uses_in_expr(e, target) > 0)?;
+  if !exprs[..pos]
+    .iter()
+    .all(|e| is_pure_expr_with_impure_consts(e, &ctx.pure_fns, &ctx.impure_consts))
+  {
+    return None;
+  }
+  let crossed = crossed_any_expr || pos > 0;
+  find_single_use_hof_consumer_in_expr(&exprs[pos], target, init_free_locals, ctx, crossed)
+}
+
+fn find_single_use_hof_consumer_in_expr(
+  expr: &TypedExpr,
+  target: &LocalKey,
+  init_free_locals: &HashSet<LocalKey>,
+  ctx: &OptPurityContext,
+  crossed_any_expr: bool,
+) -> Option<bool> {
+  if let Some((_, input_expr, _)) = classify_list_hof(expr, ctx)
+    && matches!(&input_expr.kind, TypedExprKind::Local { sym, idx } if *idx == target.0 && *sym == target.1)
+  {
+    return Some(crossed_any_expr);
+  }
+
+  match &expr.kind {
+    TypedExprKind::Do(xs)
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
+      find_single_use_hof_consumer_in_exprs(xs, target, init_free_locals, ctx, crossed_any_expr)
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      if count_local_uses_in_expr(init, target) == 1 {
+        find_single_use_hof_consumer_in_expr(init, target, init_free_locals, ctx, crossed_any_expr)
+      } else {
+        if binding.idx == target.0 && binding.sym == target.1 {
+          return None;
+        }
+        if !is_pure_expr_with_impure_consts(init, &ctx.pure_fns, &ctx.impure_consts) {
+          return None;
+        }
+        if init_free_locals.iter().any(|(fi, fs)| *fi == binding.idx || fs == &binding.sym) {
+          return None;
+        }
+        find_single_use_hof_consumer_in_exprs(body, target, init_free_locals, ctx, true)
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      if count_local_uses_in_expr(receiver, target) == 1 {
+        find_single_use_hof_consumer_in_expr(receiver, target, init_free_locals, ctx, crossed_any_expr)
+      } else {
+        if !is_pure_expr_with_impure_consts(receiver, &ctx.pure_fns, &ctx.impure_consts) {
+          return None;
+        }
+        find_single_use_hof_consumer_in_exprs(args, target, init_free_locals, ctx, true)
+      }
+    }
+    TypedExprKind::If { cond, .. } => {
+      if count_local_uses_in_expr(cond, target) == 1 {
+        find_single_use_hof_consumer_in_expr(cond, target, init_free_locals, ctx, crossed_any_expr)
+      } else {
+        None
+      }
+    }
+    TypedExprKind::Match { scrutinee, .. } => {
+      if count_local_uses_in_expr(scrutinee, target) == 1 {
+        find_single_use_hof_consumer_in_expr(scrutinee, target, init_free_locals, ctx, crossed_any_expr)
+      } else {
+        None
+      }
+    }
+    TypedExprKind::StructFieldGet { target: inner, .. }
+    | TypedExprKind::TupleNth { tuple: inner, .. }
+    | TypedExprKind::DynBox { value: inner, .. }
+    | TypedExprKind::AnyBox { value: inner, .. }
+    | TypedExprKind::AnyDowncast { boxed: inner, .. } => {
+      find_single_use_hof_consumer_in_expr(inner, target, init_free_locals, ctx, crossed_any_expr)
+    }
+    _ => None,
+  }
+}
+
+fn inline_and_fuse_at_hof_consumer_in_exprs(
+  exprs: &mut [TypedExpr],
+  target: &LocalKey,
+  producer: TypedExpr,
+  ctx: &OptPurityContext,
+  next_idx: &mut Option<u16>,
+  stats: &mut TypedIrOptStats,
+) -> bool {
+  let Some(pos) = exprs.iter().position(|e| count_local_uses_in_expr(e, target) > 0) else {
+    return false;
+  };
+  inline_and_fuse_at_hof_consumer_in_expr(&mut exprs[pos], target, producer, ctx, next_idx, stats)
+}
+
+fn inline_and_fuse_at_hof_consumer_in_expr(
+  expr: &mut TypedExpr,
+  target: &LocalKey,
+  producer: TypedExpr,
+  ctx: &OptPurityContext,
+  next_idx: &mut Option<u16>,
+  stats: &mut TypedIrOptStats,
+) -> bool {
+  if let Some((_, input_expr, _)) = classify_list_hof(expr, ctx)
+    && matches!(&input_expr.kind, TypedExprKind::Local { sym, idx } if *idx == target.0 && *sym == target.1)
+  {
+    match &mut expr.kind {
+      TypedExprKind::CallMethod { receiver, .. } => {
+        **receiver = producer;
+      }
+      TypedExprKind::CallProc { args, .. } | TypedExprKind::CallDirect { args, .. } => {
+        args[0] = producer;
+      }
+      _ => unreachable!("validated consumer HOF"),
+    }
+    while try_fuse_once(expr, ctx, next_idx) {
+      stats.fused_pipelines += 1;
+    }
+    return true;
+  }
+
+  match &mut expr.kind {
+    TypedExprKind::Do(xs)
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
+      inline_and_fuse_at_hof_consumer_in_exprs(xs, target, producer, ctx, next_idx, stats)
+    }
+    TypedExprKind::Let { init, body, .. } => {
+      if count_local_uses_in_expr(init, target) == 1 {
+        inline_and_fuse_at_hof_consumer_in_expr(init, target, producer, ctx, next_idx, stats)
+      } else {
+        inline_and_fuse_at_hof_consumer_in_exprs(body, target, producer, ctx, next_idx, stats)
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      if count_local_uses_in_expr(receiver, target) == 1 {
+        inline_and_fuse_at_hof_consumer_in_expr(receiver, target, producer, ctx, next_idx, stats)
+      } else {
+        inline_and_fuse_at_hof_consumer_in_exprs(args, target, producer, ctx, next_idx, stats)
+      }
+    }
+    TypedExprKind::If { cond, .. } => inline_and_fuse_at_hof_consumer_in_expr(cond, target, producer, ctx, next_idx, stats),
+    TypedExprKind::Match { scrutinee, .. } => {
+      inline_and_fuse_at_hof_consumer_in_expr(scrutinee, target, producer, ctx, next_idx, stats)
+    }
+    TypedExprKind::StructFieldGet { target: inner, .. }
+    | TypedExprKind::TupleNth { tuple: inner, .. }
+    | TypedExprKind::DynBox { value: inner, .. }
+    | TypedExprKind::AnyBox { value: inner, .. }
+    | TypedExprKind::AnyDowncast { boxed: inner, .. } => {
+      inline_and_fuse_at_hof_consumer_in_expr(inner, target, producer, ctx, next_idx, stats)
+    }
+    _ => false,
+  }
+}
+
+fn try_inline_let_producer(
+  expr: &mut TypedExpr,
+  ctx: &OptPurityContext,
+  next_idx: &mut Option<u16>,
+  stats: &mut TypedIrOptStats,
+) -> bool {
+  let TypedExprKind::Let { binding, init, body } = &expr.kind else {
+    return false;
+  };
+  let Some((ListHofKind::Map | ListHofKind::Filter, src, cb)) = classify_list_hof(init, ctx) else {
+    return false;
+  };
+  // Only inline pure `map` / `filter` producers (no `:io`, `:state`, `:js-ffi`, or direct side effects).
+  if !extract_fn_features(cb.ty.as_ref()).is_empty() || expr_has_direct_side_effect(cb) {
+    return false;
+  }
+
+  let target: LocalKey = (binding.idx, binding.sym.clone());
+  if count_local_uses_in_exprs(body, &target) != 1 {
+    return false;
+  }
+
+  let mut bound = HashSet::new();
+  let mut init_free_locals = HashSet::new();
+  collect_free_locals_in_expr(init, &mut bound, &mut init_free_locals);
+
+  let Some(crossed_any_expr) = find_single_use_hof_consumer_in_exprs(body, &target, &init_free_locals, ctx, false) else {
+    return false;
+  };
+  if crossed_any_expr && (!is_pure_list_src(src, ctx) || expr_has_direct_side_effect(src)) {
+    return false;
+  }
+
+  let expr_ty = expr.ty.clone();
+  let expr_loc = expr.location.clone();
+  let TypedExprKind::Let { init, mut body, .. } = std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit)) else {
+    unreachable!();
+  };
+
+  let inlined = inline_and_fuse_at_hof_consumer_in_exprs(&mut body, &target, *init, ctx, next_idx, stats);
+  debug_assert!(inlined, "validated single-use HOF consumer must inline");
+  *expr = stmts_to_expr(body, expr_ty, expr_loc);
+  true
 }
 
 fn ty_blocks_fusion(ty: &CalcitTypeAnnotation) -> bool {
