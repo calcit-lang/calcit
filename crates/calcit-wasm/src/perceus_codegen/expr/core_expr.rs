@@ -81,7 +81,7 @@ impl<'a> FnCodegen<'a> {
 
   pub(in crate::perceus_codegen) fn emit_option_none_alloc(&mut self, opt_layout: &EnumLayout) {
     let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(0) as i32;
-    let ptr = self.emit_alloc_header(opt_layout.total_bytes, opt_layout.kind_and_size);
+    let ptr = emit_alloc_const_header(self, opt_layout.total_bytes, opt_layout.kind_and_size);
     self.emit(Instruction::LocalGet(ptr));
     self.emit(Instruction::I32Const(none_idx));
     self.emit(Instruction::I32Store(mem_i32(8)));
@@ -90,7 +90,7 @@ impl<'a> FnCodegen<'a> {
 
   pub(in crate::perceus_codegen) fn emit_option_some_alloc(&mut self, opt_layout: &EnumLayout, val_local: u32, val_vt: ValType) {
     let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(1) as i32;
-    let ptr = self.emit_alloc_header(opt_layout.total_bytes, opt_layout.kind_and_size);
+    let ptr = emit_alloc_const_header(self, opt_layout.total_bytes, opt_layout.kind_and_size);
     self.emit(Instruction::LocalGet(ptr));
     self.emit(Instruction::I32Const(some_idx));
     self.emit(Instruction::I32Store(mem_i32(8)));
@@ -755,7 +755,7 @@ impl<'a> FnCodegen<'a> {
           evaluated.push((field_idx, tmp, f_ty));
         }
 
-        let ptr = self.emit_alloc_header(layout.total_bytes, layout.kind_and_size);
+        let ptr = emit_alloc_const_header(self, layout.total_bytes, layout.kind_and_size);
 
         for (field_idx, tmp, f_ty) in evaluated {
           self.emit(Instruction::LocalGet(ptr));
@@ -836,7 +836,7 @@ impl<'a> FnCodegen<'a> {
         }
 
         // Allocate fresh struct copy.
-        let dst_ptr = self.emit_alloc_header(layout.total_bytes, layout.kind_and_size);
+        let dst_ptr = emit_alloc_const_header(self, layout.total_bytes, layout.kind_and_size);
 
         for (i, field) in layout.fields.iter().enumerate() {
           let offset = layout.field_offset(i);
@@ -909,7 +909,7 @@ impl<'a> FnCodegen<'a> {
           payload_tmps.push((tmp, p_ty));
         }
 
-        let ptr = self.emit_alloc_header(layout.total_bytes, layout.kind_and_size);
+        let ptr = emit_alloc_const_header(self, layout.total_bytes, layout.kind_and_size);
 
         self.emit(Instruction::LocalGet(ptr));
         self.emit(Instruction::I32Const(v_idx as i32));
@@ -1283,7 +1283,7 @@ impl<'a> FnCodegen<'a> {
           // Shared fallback (rc was > 1, already decremented by DropReuse):
           // allocate fresh struct and copy unchanged fields from `slot.src_local`.
           if s_layout.total_bytes < FREE_LIST_MAX_BYTES {
-            let fresh_ptr = self.emit_alloc_header(s_layout.total_bytes, s_layout.kind_and_size);
+            let fresh_ptr = emit_alloc_const_header(self, s_layout.total_bytes, s_layout.kind_and_size);
             self.emit(Instruction::LocalGet(fresh_ptr));
             self.emit(Instruction::LocalSet(dst_ptr));
           } else {
@@ -1379,7 +1379,7 @@ impl<'a> FnCodegen<'a> {
           }
           self.emit(Instruction::Else);
           {
-            let fresh_ptr = self.emit_alloc_header(s_layout.total_bytes, s_layout.kind_and_size);
+            let fresh_ptr = emit_alloc_const_header(self, s_layout.total_bytes, s_layout.kind_and_size);
             self.emit(Instruction::LocalGet(fresh_ptr));
           }
           self.emit(Instruction::End);
@@ -1482,7 +1482,7 @@ impl<'a> FnCodegen<'a> {
           }
           self.emit(Instruction::Else);
           {
-            let fresh_ptr = self.emit_alloc_header(e_layout.total_bytes, e_layout.kind_and_size);
+            let fresh_ptr = emit_alloc_const_header(self, e_layout.total_bytes, e_layout.kind_and_size);
             self.emit(Instruction::LocalGet(fresh_ptr));
           }
           self.emit(Instruction::End);

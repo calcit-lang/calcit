@@ -1205,3 +1205,86 @@ pub(in crate::perceus_codegen) fn emit_header_word1_local_desc(f: &mut Function,
   f.instruction(&Instruction::I32And);
   f.instruction(&Instruction::I32Or);
 }
+
+/// Emits an inline segregated free-list pop for a compile-time constant allocation size
+/// (`aligned_bytes < FREE_LIST_MAX_BYTES`), falling back to `call $alloc(const_bytes)` on
+/// an empty bucket or large size. Leaves the allocated `i32` pointer on top of the stack
+/// with `rc = 1`, header word 1 initialized identically to `$alloc` (`aligned_bytes << 16`),
+/// and `$live_allocs` / `$total_allocs` incremented.
+pub(in crate::perceus_codegen) fn emit_alloc_const_bytes(cg: &mut FnCodegen<'_>, const_bytes: i32) {
+  if const_bytes < 0 {
+    cg.emit(Instruction::I32Const(const_bytes));
+    cg.emit(Instruction::Call(FN_ALLOC));
+    return;
+  }
+
+  let aligned_bytes = if const_bytes <= MIN_ALLOC_BYTES {
+    MIN_ALLOC_BYTES
+  } else {
+    (const_bytes + 7) & !7
+  };
+
+  if aligned_bytes >= FREE_LIST_MAX_BYTES {
+    cg.emit(Instruction::I32Const(const_bytes));
+    cg.emit(Instruction::Call(FN_ALLOC));
+    return;
+  }
+
+  let bucket = aligned_bytes >> 3;
+  let head_addr = FREE_LIST_TABLE_BASE + (bucket << 2);
+  let head = cg.alloc_local(ValType::I32);
+
+  // head = load_i32(head_addr)
+  cg.emit(Instruction::I32Const(head_addr));
+  cg.emit(Instruction::I32Load(mem_i32(0)));
+  cg.emit(Instruction::LocalTee(head));
+  cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
+  cg.block_depth += 1;
+  {
+    // Pop free list head: store_i32(head_addr, load_i32(head))
+    cg.emit(Instruction::I32Const(head_addr));
+    cg.emit(Instruction::LocalGet(head));
+    cg.emit(Instruction::I32Load(mem_i32(0)));
+    cg.emit(Instruction::I32Store(mem_i32(0)));
+
+    // Initialize rc = 1 and size_tag = aligned_bytes identically to `$alloc`
+    cg.emit(Instruction::LocalGet(head));
+    cg.emit(Instruction::I32Const(1));
+    cg.emit(Instruction::I32Store(mem_i32(0)));
+
+    cg.emit(Instruction::LocalGet(head));
+    cg.emit(Instruction::I32Const(aligned_bytes << 16));
+    cg.emit(Instruction::I32Store(mem_i32(4)));
+
+    // Increment `$live_allocs` and `$total_allocs` identically to `$alloc`
+    cg.emit(Instruction::GlobalGet(GLOBAL_LIVE_ALLOCS));
+    cg.emit(Instruction::I32Const(1));
+    cg.emit(Instruction::I32Add);
+    cg.emit(Instruction::GlobalSet(GLOBAL_LIVE_ALLOCS));
+
+    cg.emit(Instruction::GlobalGet(GLOBAL_TOTAL_ALLOCS));
+    cg.emit(Instruction::I32Const(1));
+    cg.emit(Instruction::I32Add);
+    cg.emit(Instruction::GlobalSet(GLOBAL_TOTAL_ALLOCS));
+
+    cg.emit(Instruction::LocalGet(head));
+  }
+  cg.emit(Instruction::Else);
+  {
+    cg.emit(Instruction::I32Const(aligned_bytes));
+    cg.emit(Instruction::Call(FN_ALLOC));
+  }
+  cg.emit(Instruction::End);
+  cg.block_depth -= 1;
+}
+
+/// Allocates a fixed-size heap object of `total_bytes` via [`emit_alloc_const_bytes`],
+/// writes `kind_and_size` at header offset 4, and returns the new `i32` local holding the pointer.
+pub(in crate::perceus_codegen) fn emit_alloc_const_header(cg: &mut FnCodegen<'_>, total_bytes: i32, kind_and_size: i32) -> u32 {
+  let ptr = cg.alloc_local(ValType::I32);
+  emit_alloc_const_bytes(cg, total_bytes);
+  cg.emit(Instruction::LocalTee(ptr));
+  cg.emit(Instruction::I32Const(kind_and_size));
+  cg.emit(Instruction::I32Store(mem_i32(4)));
+  ptr
+}

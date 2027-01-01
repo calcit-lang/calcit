@@ -5605,3 +5605,313 @@ fn sieve_invariant_param_step_i64_promotion_and_fallback() {
   assert_eq!(sum_stepped.call(&mut store, (3.0, -1.0, 10.0, 0.0)).unwrap(), 6.0, "p=-1 fallback");
   assert_eq!(sum_stepped.call(&mut store, (1.0, 1.5, 5.0, 0.0)).unwrap(), 7.5, "p=1.5 fallback");
 }
+
+#[test]
+fn list_update_unique_reuse_cow_oob_and_callbacks() {
+  let snapshot_cirru = r#"
+{} (:about "|List.update unique reuse, COW, OOB, inline struct-with, and indirect callback") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.list_update_opt/main!) (:mode :native) (:reload-fn 'demo.list_update_opt/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.list_update_opt $ %{} 'FileEntry
+      :defs $ {}
+        'Body $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Body (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'update-scalar-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn update-scalar-loop (xs i n)
+            if (>= i n) xs
+              let
+                  next-xs $ update xs i
+                    fn (v) (+ v 10)
+                recur next-xs (+ i 1) n
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number Number (-> (List Number))
+        'update-bodies-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn update-bodies-loop (xs i n)
+            if (>= i n) xs
+              let
+                  next-xs $ update xs i
+                    fn (b)
+                      struct-with b (:x (+ (:x b) 1))
+                recur next-xs (+ i 1) n
+          :examples $ []
+          :schema $ quote $ Fn (List Body) Number Number (-> (List Body))
+        'update-shared-bodies $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn update-shared-bodies (xs)
+            let
+                ys $ update xs 1
+                  fn (b)
+                    struct-with b (:x (+ (:x b) 100))
+                zero $ Body :x 0 :y 0
+                orig-x $ :x (.unwrap-or (.get xs 1) zero)
+                new-x $ :x (.unwrap-or (.get ys 1) zero)
+              + orig-x (* 1000 new-x)
+          :examples $ []
+          :schema $ quote $ Fn (List Body) (-> Number)
+        'update-oob-bodies $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn update-oob-bodies (xs)
+            let
+                a $ update xs -1
+                  fn (b) (struct-with b (:x 999))
+                b $ update a 99
+                  fn (b) (struct-with b (:x 999))
+                c $ update b 1.5
+                  fn (b) (struct-with b (:x 999))
+                zero $ Body :x 0 :y 0
+              :x (.unwrap-or (.get c 0) zero)
+          :examples $ []
+          :schema $ quote $ Fn (List Body) (-> Number)
+        'update-indirect $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn update-indirect (xs f)
+            let
+                ys $ update xs 1 f
+                zs $ update ys 99 f
+              .unwrap-or (.get zs 1) 0
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (Fn Number (-> Number)) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                s0 $ [] 1 2 3 4
+                s1 $ update-scalar-loop s0 0 4
+                s-val $ .unwrap-or (.get s1 2) 0
+                b0 $ []
+                  Body :x 10 :y 1
+                  Body :x 20 :y 2
+                  Body :x 30 :y 3
+                b1 $ update-bodies-loop b0 0 3
+                shared-val $ update-shared-bodies b1
+                oob-val $ update-oob-bodies b1
+                ind-val $ update-indirect ([] 5 6 7)
+                  fn (v) (* v 3)
+              + s-val (+ shared-val (+ oob-val ind-val))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.list_update_opt
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(
+    snapshot_cirru,
+    "demo.list_update_opt",
+    &[
+      "Body",
+      "update-scalar-loop",
+      "update-bodies-loop",
+      "update-shared-bodies",
+      "update-oob-bodies",
+      "update-indirect",
+      "main!",
+    ],
+  );
+
+  // Verify `update-bodies-loop` inlined the lambda (no CallIndirect) and used native i64 index check.
+  let mut bodies_loop_idx: Option<u32> = None;
+  let mut fn_bodies: Vec<(u32, Vec<wasmparser::Operator<'_>>)> = Vec::new();
+  let mut next_defined_idx: u32 = 0;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    match payload.expect("wasm payload") {
+      wasmparser::Payload::ImportSection(reader) => {
+        for imp in reader.into_imports() {
+          if matches!(imp.expect("imp").ty, wasmparser::TypeRef::Func(_)) {
+            next_defined_idx += 1;
+          }
+        }
+      }
+      wasmparser::Payload::CodeSectionEntry(body) => {
+        let mut ops = Vec::new();
+        let mut reader = body.get_operators_reader().expect("ops");
+        while !reader.eof() {
+          ops.push(reader.read().expect("op"));
+        }
+        fn_bodies.push((next_defined_idx, ops));
+        next_defined_idx += 1;
+      }
+      wasmparser::Payload::CustomSection(sec) if sec.name() == "name" => {
+        let reader = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(sec.data(), sec.data_offset()));
+        for name in reader {
+          if let Ok(wasmparser::Name::Function(map)) = name {
+            for naming in map {
+              let naming = naming.expect("naming");
+              if naming.name == "demo.list_update_opt/update-bodies-loop" {
+                bodies_loop_idx = Some(naming.index);
+              }
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  let idx = bodies_loop_idx.expect("update-bodies-loop must exist in NameSection");
+  let (_, ops) = fn_bodies.iter().find(|(i, _)| *i == idx).expect("fn body");
+  assert!(
+    !ops.iter().any(|op| matches!(op, wasmparser::Operator::CallIndirect { .. })),
+    "update-bodies-loop must inline the struct-with lambda without CallIndirect"
+  );
+  assert!(
+    ops.iter().any(|op| matches!(op, wasmparser::Operator::I64LtU)),
+    "update-bodies-loop must use native i64.lt_u bounds check"
+  );
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // s-val = 3 + 10 = 13
+  // b1 has x = [11, 21, 31]
+  // shared-val = orig-x (21) + 1000 * new-x (121) = 121021 (original b1 unchanged!)
+  // oob-val = b1[0].x = 11
+  // ind-val = 6 * 3 = 18
+  // total = 13 + 121021 + 11 + 18 = 121063
+  assert_eq!(metrics.result, 121063.0);
+  assert_eq!(metrics.live_allocs, 0, "List.update must have zero RC leaks");
+  // At least 4 scalar loop list reuses + 3 body loop list reuses + 3 in-place Body struct reuses + 1 indirect list reuse
+  assert!(
+    metrics.reuse_hits >= 10,
+    "expected at least 10 in-place reuse hits (list + nested struct), got {}",
+    metrics.reuse_hits
+  );
+}
+
+#[test]
+fn inline_const_bucket_freelist_struct_and_enum_construct() {
+  let snapshot_cirru = r#"
+{} (:about "|Inline constant-bucket free-list pop for EnumConstruct and StructConstruct") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.inline_freelist/main!) (:mode :native) (:reload-fn 'demo.inline_freelist/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.inline_freelist $ %{} 'FileEntry
+      :defs $ {}
+        'Pair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Pair (:a Number) (:b Number)
+          :examples $ []
+          :schema nil
+        'Token $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Token (:empty) (:val Number) (:pair Pair)
+          :examples $ []
+          :schema nil
+        'make-pair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-pair (x)
+            Pair :a x :b (+ x 1)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Pair)
+        'make-token $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-token (x)
+            if (= (&number:rem x 2) 0)
+              Token :val (* x 2)
+              Token :pair (make-pair x)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Token)
+        'churn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn churn (i n acc)
+            if (>= i n) acc
+              let
+                  t $ make-token i
+                  v $ match t
+                    (:empty) 0
+                    (:val x) x
+                    (:pair p) (+ (:a p) (:b p))
+                recur (+ i 1) n (+ acc v)
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            churn 0 1000 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.inline_freelist
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(
+    snapshot_cirru,
+    "demo.inline_freelist",
+    &["Pair", "Token", "make-pair", "make-token", "churn", "main!"],
+  );
+
+  // Verify `make-pair` and `make-token` emit inline free-list head loads at static addresses
+  // in `[FREE_LIST_TABLE_BASE, FREE_LIST_TABLE_BASE + FREE_LIST_BUCKETS * 4)`.
+  let mut make_pair_idx: Option<u32> = None;
+  let mut make_token_idx: Option<u32> = None;
+  let mut fn_bodies: Vec<(u32, Vec<wasmparser::Operator<'_>>)> = Vec::new();
+  let mut next_defined_idx: u32 = 0;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    match payload.expect("wasm payload") {
+      wasmparser::Payload::ImportSection(reader) => {
+        for imp in reader.into_imports() {
+          if matches!(imp.expect("imp").ty, wasmparser::TypeRef::Func(_)) {
+            next_defined_idx += 1;
+          }
+        }
+      }
+      wasmparser::Payload::CodeSectionEntry(body) => {
+        let mut ops = Vec::new();
+        let mut reader = body.get_operators_reader().expect("ops");
+        while !reader.eof() {
+          ops.push(reader.read().expect("op"));
+        }
+        fn_bodies.push((next_defined_idx, ops));
+        next_defined_idx += 1;
+      }
+      wasmparser::Payload::CustomSection(sec) if sec.name() == "name" => {
+        let reader = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(sec.data(), sec.data_offset()));
+        for name in reader {
+          if let Ok(wasmparser::Name::Function(map)) = name {
+            for naming in map {
+              let naming = naming.expect("naming");
+              if naming.name == "demo.inline_freelist/make-pair" {
+                make_pair_idx = Some(naming.index);
+              } else if naming.name == "demo.inline_freelist/make-token" {
+                make_token_idx = Some(naming.index);
+              }
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  let table_end = FREE_LIST_TABLE_BASE + FREE_LIST_BUCKETS * 4;
+  for (label, idx_opt) in [("make-pair", make_pair_idx), ("make-token", make_token_idx)] {
+    let idx = idx_opt.unwrap_or_else(|| panic!("{label} must exist in NameSection"));
+    let (_, ops) = fn_bodies.iter().find(|(i, _)| *i == idx).expect("fn body");
+    let has_inline_freelist_pop = ops.windows(2).any(|w| {
+      matches!(
+        w,
+        [
+          wasmparser::Operator::I32Const { value },
+          wasmparser::Operator::I32Load { .. }
+        ] if *value >= FREE_LIST_TABLE_BASE && *value < table_end
+      )
+    });
+    assert!(
+      has_inline_freelist_pop,
+      "{label} must emit inline constant-bucket free-list head load"
+    );
+  }
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // For i in 0..1000:
+  // even i -> 2*i; odd i -> i + (i + 1) = 2*i + 1
+  // sum_{i=0}^{999} 2*i + 500 = 999 * 1000 + 500 = 999500
+  assert_eq!(metrics.result, 999500.0);
+  assert_eq!(metrics.live_allocs, 0, "inline free-list alloc must not leak RC");
+  assert!(
+    metrics.total_allocs >= 1500,
+    "expected at least 1500 total allocs (1000 Token + 500 Pair), got {}",
+    metrics.total_allocs
+  );
+  let heap_growth = metrics.heap_ptr - metrics.initial_heap_ptr;
+  assert!(
+    heap_growth < 512,
+    "expected O(1) heap growth via inline free-list reuse across 1000 iterations, got {heap_growth} bytes"
+  );
+}
