@@ -1786,3 +1786,171 @@ fn eval_direct_fixed_arity_fast_path_without_stack_and_with_stack() {
     "expected captured stack frames when using_stack() is true"
   );
 }
+
+#[test]
+fn fast_paths_for_list_assoc_append_trait_call_and_number_expr_struct_list_get_or() {
+  let _guard = program::lock_program_test_state();
+  let core = crate::load_core_snapshot().expect("embedded core");
+  let app_cirru = r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |demo.hot/main!) (:reload-fn |demo.hot/main!)
+  :files $ {}
+    |demo.hot $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote $ ns demo.hot
+      :defs $ {}
+        |Point $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+        |test-list-assoc-append $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-list-assoc-append ()
+            let
+                base $ [] 10 20 30
+                updated $ .assoc base 1 99
+                appended $ .append (.append ([] ) 1) 2
+              .append updated (.get-or appended 1 0)
+        |test-list-assoc-oob-err $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-list-assoc-oob-err ()
+            .assoc ([] 10 20) 5 99
+        |test-list-assoc-frac-err $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-list-assoc-frac-err ()
+            .assoc ([] 10 20) 0.5 99
+        |test-trait-call-get-nth $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-trait-call-get-nth ()
+            let
+                m $ {} (:a 11) (:b 22)
+                xs $ [] 33 44 55
+                buf $ &buffer 7 88 250
+              []
+                .unwrap-or (&trait-call Lookup :get m :a) -1
+                .unwrap-or (&trait-call Lookup :get m :missing) -2
+                .unwrap-or (&trait-call Lookup :get xs 2) -3
+                .unwrap-or (&trait-call Lookup :get xs -1) -4
+                .unwrap-or (&trait-call Lookup :get xs 9) -5
+                .unwrap-or (&trait-call Sequence :nth xs 1) -6
+                .unwrap-or (&trait-call Sequence :nth xs 9) -7
+                .unwrap-or (&trait-call Lookup :get buf 1) -8
+                .unwrap-or (&trait-call Lookup :get buf 9) -9
+                .unwrap-or (&trait-call Lookup :get buf 0.5) -10
+        |test-trait-call-list-frac-err $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (Option Number))
+          :code $ quote $ defn test-trait-call-list-frac-err ()
+            &trait-call Lookup :get ([] 10 20) 0.5
+        |test-number-expr-struct-and-list-get-or $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-number-expr-struct-and-list-get-or ()
+            let
+                p $ Point :x 12 :y 30
+                xs $ [] 5 15 25
+                sum-struct $ + (:x p) (:y p)
+                diff-struct $ - (:y p) (:x p)
+                sum-get-or $ + (.get-or xs 1 0) (.get-or xs 99 7)
+                neg-oob $ + (.get-or xs -1 100) (.get-or xs 0 0)
+                cmp-flag $ if (< (:x p) (.get-or xs 2 0)) 1 0
+              [] sum-struct diff-struct sum-get-or neg-oob cmp-flag
+        |test-number-expr-list-get-or-frac-err $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote $ defn test-number-expr-list-get-or-frac-err ()
+            let
+                xs $ [] 10 20
+              + (.get-or xs 0.5 9) 1
+        |main! $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn main! () (test-number-expr-struct-and-list-get-or)
+"#;
+  let edn = cirru_edn::parse(app_cirru).expect("parse snapshot");
+  let snap = crate::snapshot::load_snapshot_data(&edn, "<hot-paths-test>").expect("load snapshot");
+  let mut data = program::extract_program_data(&core).expect("core program");
+  data.extend(program::extract_program_data(&snap).expect("app program"));
+  *program::PROGRAM_CODE_DATA.write().expect("program lock") = data;
+
+  let warnings = std::cell::RefCell::new(Vec::new());
+  let stack = CallStackList::default();
+  for def in [
+    "Point",
+    "test-list-assoc-append",
+    "test-list-assoc-oob-err",
+    "test-list-assoc-frac-err",
+    "test-trait-call-get-nth",
+    "test-trait-call-list-frac-err",
+    "test-number-expr-struct-and-list-get-or",
+    "test-number-expr-list-get-or-frac-err",
+    "main!",
+  ] {
+    crate::runner::preprocess::ensure_ns_def_compiled("demo.hot", def, &warnings, &stack)
+      .unwrap_or_else(|e| panic!("preprocess demo.hot/{def} failed: {e}"));
+  }
+
+  let compiled = program::clone_reachable_compiled_program_snapshot().expect("compiled program");
+  let target_ns = HashSet::from(["demo.hot".to_owned()]);
+  let typed = crate::typed_ir::lower_compiled_program(&compiled, Some(&target_ns)).expect("lower typed program");
+  let (_report, lint_errs) = crate::typed_ir_lint::lint_typed_program(&typed);
+  assert!(lint_errs.is_empty(), "CoreLint failed: {lint_errs:?}");
+
+  let mut evaluator = TypedIrEvaluator::new(&typed);
+
+  // 1. List `.assoc` and `.append` fast paths
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.hot", "test-list-assoc-append", &[], &stack)
+      .expect("test-list-assoc-append"),
+    Calcit::from(vec![
+      Calcit::Number(10.0),
+      Calcit::Number(99.0),
+      Calcit::Number(30.0),
+      Calcit::Number(2.0),
+    ])
+  );
+  let oob_err = evaluator
+    .eval_entry("demo.hot", "test-list-assoc-oob-err", &[], &stack)
+    .expect_err("out-of-bounds list .assoc must error");
+  assert_eq!(oob_err.kind, CalcitErrKind::Unexpected);
+  let frac_assoc_err = evaluator
+    .eval_entry("demo.hot", "test-list-assoc-frac-err", &[], &stack)
+    .expect_err("fractional list .assoc must error");
+  assert_eq!(frac_assoc_err.kind, CalcitErrKind::Type);
+
+  // 2. TraitCall `Lookup :get` and `Sequence :nth` fast paths
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.hot", "test-trait-call-get-nth", &[], &stack)
+      .expect("test-trait-call-get-nth"),
+    Calcit::from(vec![
+      Calcit::Number(11.0),
+      Calcit::Number(-2.0),
+      Calcit::Number(55.0),
+      Calcit::Number(-4.0),
+      Calcit::Number(-5.0),
+      Calcit::Number(44.0),
+      Calcit::Number(-7.0),
+      Calcit::Number(88.0),
+      Calcit::Number(-9.0),
+      Calcit::Number(-10.0),
+    ])
+  );
+  let frac_trait_err = evaluator
+    .eval_entry("demo.hot", "test-trait-call-list-frac-err", &[], &stack)
+    .expect_err("fractional in-range list Lookup :get must error");
+  assert_eq!(frac_trait_err.kind, CalcitErrKind::Type);
+
+  // 3. `try_eval_number_expr` for `StructFieldGet` and List `.get-or`
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.hot", "test-number-expr-struct-and-list-get-or", &[], &stack)
+      .expect("test-number-expr-struct-and-list-get-or"),
+    Calcit::from(vec![
+      Calcit::Number(42.0),
+      Calcit::Number(18.0),
+      Calcit::Number(22.0),
+      Calcit::Number(105.0),
+      Calcit::Number(1.0),
+    ])
+  );
+  let frac_num_err = evaluator
+    .eval_entry("demo.hot", "test-number-expr-list-get-or-frac-err", &[], &stack)
+    .expect_err("fractional in-range list .get-or inside arithmetic must error");
+  assert_eq!(frac_num_err.kind, CalcitErrKind::Type);
+}
