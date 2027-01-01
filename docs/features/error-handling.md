@@ -19,8 +19,8 @@ Calcit 将错误明确分为两层：**可恢复的业务/解析/IO 失败使用
 
 ## 速览
 
-- **返回可恢复失败**：`Result :ok value` / `Result :err error`
-- **早返回流水线宏**：`let?`（串联 `Result<T, E>`，零分配展开）、`let-some?`（串联 `Option<T>`）
+- **返回可恢复失败**：`Result :ok value` / `Result :err error`、`ensure ok? err`（布尔守卫转 `Result Unit E`）
+- **早返回流水线宏**：`let?`（串联 `Result<T, E>`，支持 `:let` / `:some` / `:when` 零分配守卫）、`let-some?`（串联 `Option<T>`）
 - **分支处理与链式组合**：`match`、`.map`、`.map-err`、`.and-then`、`.or-else`、`.unwrap-or`、`.unwrap-or-else`、`.unwrap`
 - **Option / Result 双向桥接**：`Option` 提供 `.ok-or` / `.ok-or-else` / `.unwrap-or-else`；`Result` 提供 `.ok` / `.err`
 - **自定义结构化错误**：定义领域错误 `defenum`，并作为 `Result T MyError` 的错误类型参数
@@ -66,17 +66,19 @@ let
   assert= 0 $ .unwrap-or (parse-positive-int |bad) 0
 ```
 
-配合 `let?` / `let-some?` 以及 `Option` ↔ `Result` 桥接与展平方法（`.ok-or`、`.ok-or-else`、`.unwrap-or-else`、`.ok`、`.err`、`.flatten`），可以无闭包、线性地组织多步校验流水线：
+配合 `ensure`、`let?`（含 `:some` / `:when` / `:let` 零分配守卫子句）与 `let-some?`，以及 `Option` ↔ `Result` 桥接与展平方法（`.ok-or`、`.ok-or-else`、`.unwrap-or-else`、`.ok`、`.err`、`.flatten`），可以无闭包、线性地组织多步校验流水线：
 
 ```cirru
 let
     lookup-port $ fn (cfg)
       fn-type $ Fn (Map Tag String) $ -> (Result Number String)
       let?
-          raw $ (cfg .get :port) .ok-or |missing-port
+          :some raw (cfg .get :port) |missing-port
           parsed $ parse-float raw
-          _ $ if (> parsed 0) (Result :ok true) (Result :err |non-positive-port)
-        Result :ok parsed
+          :when (> parsed 0) |non-positive-port
+          _ $ ensure (< parsed 65536) |port-out-of-range
+          :let port parsed
+        Result :ok port
     extract-port $ fn (cfg)
       fn-type $ Fn (Map Tag String) $ -> (Option Number)
       let-some?
@@ -87,14 +89,19 @@ let
     lookup-port $ {} (:port |8080)
   assert= (Result :err |missing-port)
     lookup-port $ {} (:host |localhost)
+  assert= (Result :err |non-positive-port)
+    lookup-port $ {} (:port |-1)
+  assert= (Result :err |port-out-of-range)
+    lookup-port $ {} (:port |70000)
   assert= (Some 8080)
     extract-port $ {} (:port |8080)
   assert= 42
-    (assert-type None $ Option Number) .unwrap-or-else $ fn () 42
+    (the (Option Number) None) .unwrap-or-else $ fn () 42
   assert= (Some 7)
     .flatten $ Some (Some 7)
   assert= (Result :ok 7)
-    .flatten $ assert-type (Result :ok (assert-type (Result :ok 7) (Result Number String))) (Result (Result Number String) String)
+    .flatten $ the (Result (Result Number String) String)
+      Result :ok $ the (Result Number String) (Result :ok 7)
 ```
 
 需要区分错误类别以便上层分流（如 HTTP 状态码映射或重试策略）时，应定义名义错误枚举而不是把一切错误编码成非结构化字符串：

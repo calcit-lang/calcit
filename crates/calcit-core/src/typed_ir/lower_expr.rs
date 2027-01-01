@@ -144,6 +144,16 @@ fn try_lower_tuple_nth(args: &mut Vec<TypedExpr>) -> Option<TypedExpr> {
   })
 }
 
+fn fn_has_unsealed_dynamic_slot(ty: &CalcitTypeAnnotation) -> bool {
+  let Some(sig) = ty.resolve_to_fn() else {
+    return false;
+  };
+  sig.open_reason.0.is_none()
+    && (sig.return_type.contains_dynamic()
+      || sig.arg_types.iter().any(|t| t.contains_dynamic())
+      || sig.rest_type.as_ref().is_some_and(|t| t.contains_dynamic()))
+}
+
 fn finalize_inferred_local_lambda(mut lambda: TypedFn, asserted_fn: Arc<CalcitTypeAnnotation>) -> TypedExpr {
   if is_dynamic_expr_type(&lambda.return_ty)
     && let Some(last) = lambda.body.last()
@@ -611,6 +621,11 @@ fn lower_list_expr(
             && !matches!(init.ty.as_ref(), CalcitTypeAnnotation::DynFn)
             && !is_dynamic_expr_type(&init.ty))
           || (is_dynamic_expr_type(&local_ty) && !is_dynamic_expr_type(&init.ty))
+          || (fn_has_unsealed_dynamic_slot(&local_ty) && !fn_has_unsealed_dynamic_slot(&init.ty) && !is_dynamic_expr_type(&init.ty))
+          || (matches!(
+            local_ty.as_ref(),
+            CalcitTypeAnnotation::TypeRef(name, _) if name.as_ref() == "calcit.core/$AsyncInvocation"
+          ) && !is_dynamic_expr_type(&init.ty))
           || (matches!(
             local_ty.as_ref(),
             CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::Struct)
@@ -718,12 +733,27 @@ fn lower_list_expr(
           coerce_expr_to_expected_type(&mut inner, &parsed);
           let parsed_expanded = CalcitTypeAnnotation::expand_schema_alias(&parsed);
           let inner_expanded = CalcitTypeAnnotation::expand_schema_alias(&inner.ty);
+          let is_explicit_32bit_arith_assert = matches!(
+            parsed_expanded.as_ref(),
+            CalcitTypeAnnotation::Numeric(
+              crate::calcit::CalcitNumericRefinement::Int32 | crate::calcit::CalcitNumericRefinement::UInt32
+            )
+          ) && match &inner.kind {
+            TypedExprKind::CallProc {
+              proc: CalcitProc::NativeAdd | CalcitProc::NativeMinus | CalcitProc::NativeMultiply,
+              ..
+            } => true,
+            TypedExprKind::CallDirect { callee_ns, callee_def, .. } => {
+              callee_ns.as_ref() == CORE_NS && matches!(callee_def.as_ref(), "+" | "-" | "*" | "inc" | "dec")
+            }
+            _ => false,
+          };
           if matches!(parsed_expanded.as_ref(), CalcitTypeAnnotation::Numeric(_))
             && matches!(
               inner_expanded.as_ref(),
               CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
             )
-            && inner_expanded != parsed_expanded
+            && (inner_expanded != parsed_expanded || is_explicit_32bit_arith_assert)
             && !matches!(
               (&inner.kind, parsed_expanded.as_ref()),
               (TypedExprKind::Literal(TypedLiteral::Number(n)), CalcitTypeAnnotation::Numeric(r)) if r.accepts(*n)
@@ -789,14 +819,17 @@ fn lower_list_expr(
     Calcit::Syntax(CalcitSyntax::Defn, _) => {
       let embedded = extract_embedded_hint_fn_schema(items);
       let is_generated_loop = matches!(items.get(1), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "generated-loop");
-      let has_explicit_user_hint = items.get(3).is_some_and(|first_body| match first_body {
+      let is_explicit_user_hint_item = |item: &Calcit| match item {
         Calcit::List(xs) => {
           matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::HintFn, _)))
-            && !matches!(xs.call_kind(), crate::calcit::CalcitCallKind::GeneratedFnHint)
+            && !matches!(
+              xs.call_kind(),
+              crate::calcit::CalcitCallKind::GeneratedFnHint | crate::calcit::CalcitCallKind::TypedFnHint(_, true)
+            )
             && !(is_generated_loop && items.len() == 4)
         }
         _ => false,
-      });
+      };
       let mut lambda = lower_fn_form_with_scope(
         items,
         embedded.as_deref().unwrap_or(&DYNAMIC_TYPE),
@@ -804,14 +837,25 @@ fn lower_list_expr(
         Some(scope),
         compiled,
       );
-      if !has_explicit_user_hint {
+      let hint_declares_args = items
+        .iter()
+        .skip(3)
+        .filter(|item| is_explicit_user_hint_item(item))
+        .any(|item| CalcitTypeAnnotation::surrounding_fn_hint_declares(item, "args"));
+      let hint_declares_return = items
+        .iter()
+        .skip(3)
+        .filter(|item| is_explicit_user_hint_item(item))
+        .any(|item| CalcitTypeAnnotation::surrounding_fn_hint_declares(item, "return"));
+      if !hint_declares_args {
         sanitize_unconstrained_lambda_params(&mut lambda);
-        if is_dynamic_expr_type(&lambda.return_ty)
-          && let Some(last) = lambda.body.last()
-          && !is_dynamic_expr_type(&last.ty)
-        {
-          lambda.return_ty = last.ty.clone();
-        }
+      }
+      if !hint_declares_return
+        && is_dynamic_expr_type(&lambda.return_ty)
+        && let Some(last) = lambda.body.last()
+        && !is_dynamic_expr_type(&last.ty)
+      {
+        lambda.return_ty = last.ty.clone();
       }
       TypedExpr {
         ty: fn_type_from_typed_fn_with_hint(&lambda, embedded.as_deref()),

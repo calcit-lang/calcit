@@ -1037,7 +1037,8 @@ fn part9_proof_audit_and_shortcut_fold_rejections() {
       diagnostics.contains("E_ASSERT_TYPE_UNPROVEN")
         || diagnostics.contains("E_ASSERT_TYPE_MISMATCH")
         || diagnostics.contains("E_ERASED_GENERIC_RELATION")
-        || diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN"),
+        || diagnostics.contains("E_CALL_ARGUMENT_UNPROVEN")
+        || diagnostics.contains("E_FN_RETURN_UNPROVEN"),
       "{name}: missing expected diagnostic:\n{diagnostics}"
     );
   }

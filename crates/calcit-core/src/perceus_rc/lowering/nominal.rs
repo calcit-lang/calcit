@@ -14,8 +14,9 @@ use super::super::ir::{
 };
 use super::super::ownership::{RcOwnershipClass, classify_ownership};
 use super::super::reuse::{
-  ReuseCandidate, expr_consumes_local, expr_mentions_local, for_each_non_binding_typed_expr_child, insert_match_arm_bindings,
-  same_nominal_enum, same_nominal_struct, tail_can_reuse_candidate, tail_constructs_same_struct,
+  ReuseCandidate, expr_consumes_local, expr_mentions_local, expr_mutates_direct_cow_projection, for_each_non_binding_typed_expr_child,
+  insert_match_arm_bindings, let_mutates_projected_cow_field, same_nominal_enum, same_nominal_struct, tail_can_reuse_candidate,
+  tail_constructs_same_struct,
 };
 use super::{FnLowerCtx, LiveSet, wrap_expr_with_drops};
 
@@ -107,7 +108,9 @@ impl<'a> FnLowerCtx<'a> {
       .filter(|cand| {
         !live_out.contains(&cand.local)
           && same_nominal_struct(cand.struct_def.as_ref(), &cand.ty, struct_def.as_ref(), &expr.ty)
-          && !fields.iter().any(|(_, v)| expr_consumes_local(v, &cand.local))
+          && !fields
+            .iter()
+            .any(|(_, v)| expr_consumes_local(v, &cand.local) || expr_mutates_direct_cow_projection(v, &cand.local))
       })
       .cloned()
       .or_else(|| self.find_fields_struct_reuse_candidate(fields, struct_def.as_ref(), &expr.ty, live_out));
@@ -543,6 +546,7 @@ impl<'a> FnLowerCtx<'a> {
 
       // Save shadowed outer types/borrowed flags/liveness for pattern bindings.
       let mut saved_types: Vec<(PerceusLocal, Option<Arc<CalcitTypeAnnotation>>)> = Vec::new();
+      let mut saved_cow_origins: Vec<(PerceusLocal, PerceusLocal)> = Vec::new();
       let mut shadowed_borrowed: Vec<PerceusLocal> = Vec::new();
       let mut shadowed_live: Vec<PerceusLocal> = Vec::new();
       let mut arm_live_out = live_out.clone();
@@ -550,6 +554,19 @@ impl<'a> FnLowerCtx<'a> {
         let local = b.local();
         let prev = self.local_types.insert(local.clone(), b.ty.clone());
         saved_types.push((local.clone(), prev));
+        if let Some(orig) = self.cow_field_origins.remove(&local) {
+          saved_cow_origins.push((local.clone(), orig));
+        }
+        let target_hits: Vec<(PerceusLocal, PerceusLocal)> = self
+          .cow_field_origins
+          .iter()
+          .filter(|(_, src)| **src == local)
+          .map(|(k, v)| (k.clone(), v.clone()))
+          .collect();
+        for (k, v) in target_hits {
+          self.cow_field_origins.remove(&k);
+          saved_cow_origins.push((k, v));
+        }
         if self.borrowed_params.remove(&local) {
           shadowed_borrowed.push(local.clone());
         }
@@ -601,6 +618,9 @@ impl<'a> FnLowerCtx<'a> {
         } else {
           self.local_types.remove(&local);
         }
+      }
+      for (k, v) in saved_cow_origins.into_iter().rev() {
+        self.cow_field_origins.insert(k, v);
       }
 
       // If `scrut_local` is at its last use and this arm neither consumed nor reused it,
@@ -737,7 +757,9 @@ impl<'a> FnLowerCtx<'a> {
     candidates.into_iter().find(|cand| {
       !live_out.contains(&cand.local)
         && same_nominal_struct(cand.struct_def.as_ref(), &cand.ty, struct_def, expr_ty)
-        && !fields.iter().any(|(_, v)| expr_consumes_local(v, &cand.local))
+        && !fields
+          .iter()
+          .any(|(_, v)| expr_consumes_local(v, &cand.local) || expr_mutates_direct_cow_projection(v, &cand.local))
     })
   }
 
@@ -796,6 +818,7 @@ impl<'a> FnLowerCtx<'a> {
     &self,
     init: &TypedExpr,
     body: &[TypedExpr],
+    binding: &TypedParam,
     binding_local: &PerceusLocal,
     live_out: &LiveSet,
   ) -> Option<ReuseCandidate> {
@@ -806,11 +829,21 @@ impl<'a> FnLowerCtx<'a> {
     let mut candidates = Vec::new();
     self.collect_borrowed_struct_candidates(init, &shadowed, &mut seen, &mut candidates);
     candidates.into_iter().find(|cand| {
-      cand.local != *binding_local
-        && !live_out.contains(&cand.local)
-        && !expr_consumes_local(init, &cand.local)
-        && !pre_tail.iter().any(|e| expr_consumes_local(e, &cand.local))
-        && !(!body.iter().any(|e| expr_mentions_local(e, &cand.local)) && self.expr_self_reuses_struct_candidate(init, cand))
+      if cand.local == *binding_local
+        || live_out.contains(&cand.local)
+        || expr_consumes_local(init, &cand.local)
+        || pre_tail.iter().any(|e| expr_consumes_local(e, &cand.local))
+        || (!body.iter().any(|e| expr_mentions_local(e, &cand.local)) && self.expr_self_reuses_struct_candidate(init, cand))
+      {
+        return false;
+      }
+      let outer_cow_locals: HashSet<PerceusLocal> = self
+        .cow_field_origins
+        .iter()
+        .filter(|(_, src)| **src == cand.local)
+        .map(|(k, _)| k.clone())
+        .collect();
+      !let_mutates_projected_cow_field(init, binding, body, &cand.local, &outer_cow_locals)
         && tail_constructs_same_struct(tail, &cand.local, cand.struct_def.as_ref(), &cand.ty)
     })
   }

@@ -5434,11 +5434,7 @@ fn statement_level_list_filter_map_fold_inline_to_for_loops_with_hygiene_and_nes
   );
   let js = emit_typed_program_to_js(&ir).expect("emit listhof typed JS");
 
-  for fn_sig in [
-    "export function pipeline(",
-    "export function chained_pipeline(",
-    "export function nested_matrix_and_match(",
-  ] {
+  for fn_sig in ["export function pipeline(", "export function nested_matrix_and_match("] {
     let block = extract_js_function_block(&js, fn_sig);
     assert!(
       block.contains("for (let $i_")
@@ -5450,6 +5446,16 @@ fn statement_level_list_filter_map_fold_inline_to_for_loops_with_hygiene_and_nes
       "expected inline `for` loops without closures or `$list*` runtime helpers in `{fn_sig}`:\n{block}"
     );
   }
+  let chained_block = extract_js_function_block(&js, "export function chained_pipeline(");
+  assert!(
+    chained_block.matches("for (let $i_").count() == 1
+      && !chained_block.contains("new Array(")
+      && !chained_block.contains("$listFilter(")
+      && !chained_block.contains("$listMap(")
+      && !chained_block.contains("$listFoldl(")
+      && !chained_block.contains("=>"),
+    "expected stream-fused `chained_pipeline` to lower to a single zero-allocation `for` loop:\n{chained_block}"
+  );
 
   let driver = r#"
 $resetRef(_$starevents, []);
@@ -5852,5 +5858,457 @@ fn statement_hoisting_eliminates_iifes_for_let_do_match_and_preserves_shadowing(
   // r4: a=15, c=18, d=0, e=9 => 42
   if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(run_all()));") {
     assert_eq!(stdout, "[70,55,51,42]");
+  }
+}
+
+#[test]
+fn dependency_aware_recur_elides_temps_and_preserves_swap_semantics() {
+  let _guard = program::lock_program_test_state();
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.recur_dep/run-all) (:mode :js) (:reload-fn 'demo.recur_dep/run-all)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.recur_dep $ %{} 'FileEntry
+      :defs $ {}
+        'swap-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn swap-loop (n a b)
+            loop ((k n) (x a) (y b))
+              if (<= k 0)
+                [] x y
+                recur (- k 1) y x
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number (-> (List Number))
+        'sum-with-const-step $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-with-const-step (n step)
+            loop ((i 0) (s step) (acc 0))
+              if (>= i n)
+                , acc
+                recur (+ i 1) s (+ acc s)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'sum-reading-prev-index $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-reading-prev-index (n)
+            loop ((i 0) (acc 0))
+              if (>= i n)
+                , acc
+                recur (+ i 1) (+ acc i)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'run-all $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-all ()
+            []
+              swap-loop 1 10 20
+              swap-loop 2 10 20
+              swap-loop 3 10 20
+              [] (sum-with-const-step 5 3) (sum-reading-prev-index 5)
+          :examples $ []
+          :schema $ quote $ Fn (-> (List (List Number)))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.recur_dep
+"#;
+  let prog = compile_and_lower_snapshot(
+    snap,
+    "demo.recur_dep",
+    &["swap-loop", "sum-with-const-step", "sum-reading-prev-index", "run-all"],
+  );
+  let js = emit_typed_program_to_js(&prog).expect("emit js");
+
+  let no_temp_js = extract_js_function_block(&js, "export function sum_with_const_step(");
+  assert!(
+    !no_temp_js.contains("$rn_"),
+    "expected zero `$rn_` temps when unchanged slot is dropped and no read-after-write hazard exists:\n{no_temp_js}"
+  );
+  assert!(
+    !no_temp_js.contains("s = s;"),
+    "expected unchanged identity slot `s` to be omitted from recur:\n{no_temp_js}"
+  );
+
+  let swap_js = extract_js_function_block(&js, "export function swap_loop(");
+  assert!(
+    swap_js.contains("$rn_"),
+    "expected `$rn_` temporary to preserve swap semantics in swap_loop:\n{swap_js}"
+  );
+
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(run_all()));") {
+    assert_eq!(stdout, "[[20,10],[10,20],[20,10],[15,10]]");
+  }
+}
+
+#[test]
+fn nominal_enum_switch_omits_fields_length_and_reuses_local_scrutinee() {
+  let _guard = program::lock_program_test_state();
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.enumsw/run-all) (:mode :js) (:reload-fn 'demo.enumsw/run-all)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.enumsw $ %{} 'FileEntry
+      :defs $ {}
+        'Shape $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Shape
+            :circle Number
+            :rect Number Number
+            :empty
+          :examples $ []
+          :schema nil
+        'area $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn area (s)
+            match s
+              (:circle r) (* r r)
+              (:rect w h) (* w h)
+              (:empty) 0
+          :examples $ []
+          :schema $ quote $ Fn Shape (-> Number)
+        'area-shadowed $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn area-shadowed (s)
+            match s
+              (:circle s) (+ s 1)
+              (:rect w h) (+ w h)
+              (:empty) 0
+          :examples $ []
+          :schema $ quote $ Fn Shape (-> Number)
+        'run-all $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-all ()
+            []
+              area (Shape :circle 4)
+              area (Shape :rect 3 5)
+              area (Shape :empty)
+              area-shadowed (Shape :circle 9)
+              area-shadowed (Shape :rect 2 6)
+          :examples $ []
+          :schema $ quote $ Fn (-> (List Number))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.enumsw
+"#;
+  let prog = compile_and_lower_snapshot(snap, "demo.enumsw", &["Shape", "area", "area-shadowed", "run-all"]);
+  let js = emit_typed_program_to_js(&prog).expect("emit js");
+
+  let area_js = extract_js_function_block(&js, "export function area(");
+  assert!(
+    area_js.contains("switch (s.tag)"),
+    "expected local scrutinee `s` reused directly in switch:\n{area_js}"
+  );
+  assert!(
+    !area_js.contains("$match_"),
+    "expected no `$match_` temporary when local scrutinee is not shadowed:\n{area_js}"
+  );
+  assert!(
+    !area_js.contains(".fields.length"),
+    "expected redundant `.fields.length` checks omitted for resolved nominal enum:\n{area_js}"
+  );
+
+  let shadowed_js = extract_js_function_block(&js, "export function area_shadowed(");
+  assert!(
+    shadowed_js.contains("$match_"),
+    "expected `$match_` temporary preserved when variant binding shadows scrutinee `s`:\n{shadowed_js}"
+  );
+  assert!(
+    !shadowed_js.contains(".fields.length"),
+    "expected `.fields.length` omitted even when scrutinee temp is needed:\n{shadowed_js}"
+  );
+
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(run_all()));") {
+    assert_eq!(stdout, "[16,15,0,10,8]");
+  }
+}
+
+#[test]
+fn list_each_effect_foldl_filter_zero_alias_and_option_foldl_inline() {
+  let _guard = program::lock_program_test_state();
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hof_inline/run-all) (:mode :js) (:reload-fn 'demo.hof_inline/run-all)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.hof_inline $ %{} 'FileEntry
+      :defs $ {}
+        '*log $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *log ([])
+          :examples $ []
+          :schema $ quote $ Ref (List Number)
+        'run-each-and-effect-foldl $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-each-and-effect-foldl (xs)
+            .each xs
+              fn (item)
+                reset! *log (.append @*log (* item 2))
+            .foldl xs 0
+              fn (acc n)
+                reset! *log (.append @*log (+ acc n))
+                + acc n
+            , @*log
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> (List Number))
+        'filter-evens $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn filter-evens (xs)
+            .filter xs
+              fn (pair)
+                = (.rem pair 2) 0
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> (List Number))
+        'opt-foldl-methods $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn opt-foldl-methods (opt base)
+            let
+                a $ .foldl opt base
+                  fn (acc x) (+ acc (* x 10))
+                b $ .foldl opt 100
+                  fn (base x) (+ base x)
+              [] a b
+          :examples $ []
+          :schema $ quote $ Fn (Option Number) Number (-> (List Number))
+        'map-get-or-check $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn map-get-or-check (m k)
+            .get-or m k 42
+          :examples $ []
+          :schema $ quote $ Fn (Map String Number) String (-> Number)
+        'run-all $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-all ()
+            reset! *log ([])
+            let
+                logged $ run-each-and-effect-foldl ([] 1 2 3)
+                evens $ filter-evens ([] 1 2 3 4 5 6)
+                some-res $ opt-foldl-methods (Some 7) 5
+                none-res $ opt-foldl-methods (Option :none) 5
+                got-hit $ map-get-or-check ({} (|a 9)) |a
+                got-miss $ map-get-or-check ({} (|a 9)) |b
+              [] logged evens some-res none-res ([] got-hit got-miss)
+          :examples $ []
+          :schema $ quote $ Fn (-> (List (List Number)))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hof_inline
+"#;
+  let prog = compile_and_lower_snapshot(
+    snap,
+    "demo.hof_inline",
+    &[
+      "*log",
+      "run-each-and-effect-foldl",
+      "filter-evens",
+      "opt-foldl-methods",
+      "map-get-or-check",
+      "run-all",
+    ],
+  );
+  let js = emit_typed_program_to_js(&prog).expect("emit js");
+
+  let each_js = extract_js_function_block(&js, "export function run_each_and_effect_foldl(");
+  assert!(
+    !each_js.contains("$each(") && !each_js.contains("$listFoldl(") && each_js.contains("for (let "),
+    "expected `.each` and effect-position `.foldl` inlined to flat `for` loops:\n{each_js}"
+  );
+
+  let filter_js = extract_js_function_block(&js, "export function filter_evens(");
+  assert!(
+    !filter_js.contains("$listFilter(") && !filter_js.contains("$el_") && filter_js.contains(".push(pair)"),
+    "expected `.filter` to bind `pair` directly without `$el_` alias:\n{filter_js}"
+  );
+
+  let opt_js = extract_js_function_block(&js, "export function opt_foldl_methods(");
+  assert!(
+    !opt_js.contains("$callMethod(") && !opt_js.contains("(() =>") && opt_js.contains(".tag === \"some\""),
+    "expected `Option` `.foldl` inlined to `if (opt.tag === \"some\")` without closure/IIFE:\n{opt_js}"
+  );
+
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(run_all()));") {
+    assert_eq!(stdout, "[[2,4,6,1,3,6],[2,4,6],[75,107],[5,100],[9,42]]");
+  }
+}
+
+#[test]
+fn typed_bitwise_numeric_eq_proven_convert_and_prim_map_get_or() {
+  let _guard = program::lock_program_test_state();
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.typed_fast/run-all) (:mode :js) (:reload-fn 'demo.typed_fast/run-all)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.typed_fast $ %{} 'FileEntry
+      :defs $ {}
+        'bit-ops-i32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bit-ops-i32 (a b u)
+            let
+                z $ bit-shl (bit-shr (bit-or (bit-and a b) (bit-xor a 15)) 1) 2
+                w $ + (bit-ushr u 1) (+ (bit-imul a b) (bit-not a))
+              + z w
+          :examples $ []
+          :schema $ quote $ Fn Int32 Int32 UInt32 (-> Number)
+        'bit-ops-plain $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bit-ops-plain (a b c)
+            + (bit-and a b) (+ (bit-or c 3) (bit-not a))
+          :examples $ []
+          :schema $ quote $ Fn Number Number Int64 (-> Number)
+        'eq-refined-i32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn eq-refined-i32 (a b)
+            and (= a b) (.eq? a b)
+          :examples $ []
+          :schema $ quote $ Fn Int32 Int32 (-> Bool)
+        'eq-float64 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn eq-float64 (a b)
+            and (= a b) (.eq? a b)
+          :examples $ []
+          :schema $ quote $ Fn Float64 Float64 (-> Bool)
+        'proven-to-i32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn proven-to-i32 (x y)
+            + (result:unwrap-or (number->int32 x) -1) (result:unwrap-or (number->int32 y) -1)
+          :examples $ []
+          :schema $ quote $ Fn Int16 Int32 (-> Number)
+        'checked-to-i32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn checked-to-i32 (x)
+            result:unwrap-or (number->int32 x) -1
+          :examples $ []
+          :schema $ quote $ Fn Int64 (-> Number)
+        'prim-map-get-or $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn prim-map-get-or (m k)
+            + (map:get-or m k 100) (.get-or m k 200)
+          :examples $ []
+          :schema $ quote $ Fn (Map String Number) String (-> Number)
+        'unit-map-get-or $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn unit-map-get-or (m k fallback)
+            = (.get-or m k fallback) (map:get-or m k fallback)
+          :examples $ []
+          :schema $ quote $ Fn (Map String Unit) String Unit (-> Bool)
+        'run-all $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-all ()
+            let
+                b1 $ bit-ops-i32 (result:unwrap (number->int32 12)) (result:unwrap (number->int32 7)) (result:unwrap (number->uint32 20))
+                b2 $ bit-ops-plain 12 7 (result:unwrap (number->int64 8))
+                e1 $ if (eq-refined-i32 (result:unwrap (number->int32 9)) (result:unwrap (number->int32 9))) 1 0
+                f64-val $ result:unwrap (number->float64 3.5)
+                e2 $ if (eq-float64 f64-val f64-val) 1 0
+                c1 $ proven-to-i32 (result:unwrap (number->int16 30)) (result:unwrap (number->int32 12))
+                c2 $ checked-to-i32 (result:unwrap (number->int64 55))
+                m1 $ prim-map-get-or ({} (|hit 5)) |hit
+                m2 $ prim-map-get-or ({} (|hit 5)) |miss
+                u1 $ if (unit-map-get-or ({} (|u &unit)) |u &unit) 1 0
+              [] b1 b2 e1 e2 c1 c2 m1 m2 u1
+          :examples $ []
+          :schema $ quote $ Fn (-> (List Number))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.typed_fast
+"#;
+  let prog = compile_and_lower_snapshot(
+    snap,
+    "demo.typed_fast",
+    &[
+      "bit-ops-i32",
+      "bit-ops-plain",
+      "eq-refined-i32",
+      "eq-float64",
+      "proven-to-i32",
+      "checked-to-i32",
+      "prim-map-get-or",
+      "unit-map-get-or",
+      "run-all",
+    ],
+  );
+  let js = emit_typed_program_to_js(&prog).expect("emit js");
+
+  let bit_i32_js = extract_js_function_block(&js, "export function bit_ops_i32(");
+  assert!(
+    !bit_i32_js.contains("$bitOp(")
+      && !bit_i32_js.contains("$bitNot(")
+      && bit_i32_js.contains("Math.imul(")
+      && bit_i32_js.contains(">>>"),
+    "expected 32-bit refined bitwise ops to emit unboxed JS operators without `$bitOp`/`$bitNot`:\n{bit_i32_js}"
+  );
+
+  let bit_plain_js = extract_js_function_block(&js, "export function bit_ops_plain(");
+  assert!(
+    bit_plain_js.contains("$bitOp(") && bit_plain_js.contains("$bitNot("),
+    "expected plain `Number` and `Int64` bitwise ops to retain `$bitOp`/`$bitNot` checks:\n{bit_plain_js}"
+  );
+
+  let eq_i32_js = extract_js_function_block(&js, "export function eq_refined_i32(");
+  assert!(
+    !eq_i32_js.contains("$eq(") && eq_i32_js.contains("==="),
+    "expected non-NaN refined numeric equality to emit `===` without `$eq`:\n{eq_i32_js}"
+  );
+
+  let eq_f64_js = extract_js_function_block(&js, "export function eq_float64(");
+  assert!(
+    eq_f64_js.contains("$eq("),
+    "expected `Float64` equality to keep `$eq` for `(= NaN NaN)` semantics:\n{eq_f64_js}"
+  );
+
+  let proven_i32_js = extract_js_function_block(&js, "export function proven_to_i32(");
+  assert!(
+    !proven_i32_js.contains("$numberConvert(") && proven_i32_js.contains("$ok("),
+    "expected proven `Int16`/`Int32` -> `number->int32` to emit `$ok(n)` without `$numberConvert`:\n{proven_i32_js}"
+  );
+
+  let checked_i32_js = extract_js_function_block(&js, "export function checked_to_i32(");
+  assert!(
+    checked_i32_js.contains("$numberConvert("),
+    "expected `Int64` -> `number->int32` to retain `$numberConvert` range check:\n{checked_i32_js}"
+  );
+
+  let map_get_or_js = extract_js_function_block(&js, "export function prim_map_get_or(");
+  assert!(
+    !map_get_or_js.contains("$mapGetOr(") && map_get_or_js.matches("$mapGetPrimOr(").count() == 2,
+    "expected primitive-key `map:get-or` and `.get-or` to emit `$mapGetPrimOr`:\n{map_get_or_js}"
+  );
+
+  let unit_map_get_or_js = extract_js_function_block(&js, "export function unit_map_get_or(");
+  assert!(
+    !unit_map_get_or_js.contains("$mapGetOr(") && unit_map_get_or_js.matches("$mapGetPrimOr(").count() == 2,
+    "expected `Map String Unit` `.get-or` and `map:get-or` to emit `$mapGetPrimOr`:\n{unit_map_get_or_js}"
+  );
+
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify([run_all(), eq_float64(NaN, NaN)]));") {
+    assert_eq!(stdout, "[[93,2,1,1,42,55,10,300,1],true]");
+  }
+}
+
+#[test]
+fn stream_fused_filter_map_foldl_lowers_to_single_flat_js_for_loop() {
+  let _guard = program::lock_program_test_state();
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.fused_pipe/run-all) (:mode :js) (:reload-fn 'demo.fused_pipe/run-all)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.fused_pipe $ %{} 'FileEntry
+      :defs $ {}
+        'pipeline-sum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pipeline-sum (xs init)
+            -> xs
+              .filter $ fn (x) (> x 2)
+              .map $ fn (x) (* x 10)
+              .foldl init $ fn (acc y) (+ acc y)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> Number)
+        'run-all $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-all ()
+            pipeline-sum ([] 1 2 3 4 5) 7
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.fused_pipe
+"#;
+  let prog = compile_and_lower_snapshot(snap, "demo.fused_pipe", &["pipeline-sum", "run-all"]);
+  let js = emit_typed_program_to_js(&prog).expect("emit js");
+
+  let pipe_js = extract_js_function_block(&js, "export function pipeline_sum(");
+  assert!(
+    !pipe_js.contains("$listFilter(")
+      && !pipe_js.contains("$listMap(")
+      && !pipe_js.contains("$listFoldl(")
+      && !pipe_js.contains("$foldableFoldl(")
+      && pipe_js.matches("for (let ").count() == 1,
+    "expected `(-> xs (.filter p) (.map f) (.foldl init g))` to lower to a single flat JS `for` loop:\n{pipe_js}"
+  );
+
+  if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(run_all()));") {
+    assert_eq!(stdout, "127");
   }
 }

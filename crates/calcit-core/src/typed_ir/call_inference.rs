@@ -32,6 +32,15 @@ pub(super) fn infer_import_call_return_type(
   args: &[TypedExpr],
 ) -> Arc<CalcitTypeAnnotation> {
   if import.ns.as_ref() == CORE_NS {
+    let closed_arith = match import.def.as_ref() {
+      "+" | "*" => infer_typed_expr_closed_numeric_arithmetic(args, false, false),
+      "-" => infer_typed_expr_closed_numeric_arithmetic(args, args.len() == 1, false),
+      "inc" | "dec" if args.len() == 1 => infer_typed_expr_closed_numeric_arithmetic(args, false, true),
+      _ => None,
+    };
+    if let Some(refined) = closed_arith {
+      return refined;
+    }
     let cb_ret = args
       .last()
       .and_then(|cb| cb.ty.resolve_to_fn())
@@ -856,11 +865,37 @@ pub(super) fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Ar
     NativeEnumNew | NativeEnumImplTraits => Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::EnumDef)),
     NativeTraitNew => Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::TraitDef)),
     NativeImplNew => Arc::new(CalcitTypeAnnotation::OpenFamily(crate::calcit::OpenTypeFamily::ImplDef)),
+    NativeAdd | NativeMultiply => {
+      infer_typed_expr_closed_numeric_arithmetic(args, false, false).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Number))
+    }
+    NativeMinus => {
+      infer_typed_expr_closed_numeric_arithmetic(args, args.len() == 1, false).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Number))
+    }
     _ => proc
       .get_type_signature()
       .map(|sig| instantiate_proc_return_type(&sig.arg_types, &sig.return_type, args))
       .unwrap_or_else(|| DYNAMIC_TYPE.clone()),
   }
+}
+
+fn infer_typed_expr_closed_numeric_arithmetic(
+  args: &[TypedExpr],
+  disallow_unsigned: bool,
+  extra_one: bool,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let expanded: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)).collect();
+  let ops = args
+    .iter()
+    .zip(&expanded)
+    .map(|(arg, ty)| match (&arg.kind, ty.as_ref()) {
+      (TypedExprKind::Literal(TypedLiteral::Number(n)), CalcitTypeAnnotation::Number) => {
+        crate::calcit::type_annotation::ClosedNumericOperand::Literal(*n)
+      }
+      _ => crate::calcit::type_annotation::ClosedNumericOperand::Typed(ty.as_ref()),
+    })
+    .chain(extra_one.then_some(crate::calcit::type_annotation::ClosedNumericOperand::Literal(1.0)));
+  crate::calcit::CalcitNumericRefinement::infer_closed_arithmetic(ops, disallow_unsigned)
+    .map(|refinement| Arc::new(CalcitTypeAnnotation::Numeric(refinement)))
 }
 
 fn infer_fs_read_dir_return_type(args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation> {

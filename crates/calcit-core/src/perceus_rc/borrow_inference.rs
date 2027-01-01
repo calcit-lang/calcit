@@ -9,8 +9,9 @@ use crate::typed_ir::{TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, T
 use super::ir::{ParamOwnership, PerceusLocal, proc_arg_supports_borrow};
 use super::ownership::classify_ownership;
 use super::reuse::{
-  ReuseCandidate, collect_free_locals_in_fn, expr_consumes_local, expr_mentions_local, for_each_non_binding_typed_expr_child,
-  insert_match_arm_bindings, match_arm_shadows_local, same_nominal_struct, tail_can_reuse_candidate, tail_constructs_same_struct,
+  ReuseCandidate, collect_free_locals_in_fn, expr_consumes_local, expr_mentions_local, fn_mutates_projected_cow_field,
+  for_each_non_binding_typed_expr_child, insert_match_arm_bindings, match_arm_shadows_local, same_nominal_struct,
+  tail_can_reuse_candidate, tail_constructs_same_struct,
 };
 
 pub(super) type FnKey = (Arc<str>, Arc<str>);
@@ -55,7 +56,8 @@ pub(super) fn infer_borrowed_params(program: &TypedProgram) -> BorrowSigMap {
         for p in &typed_fn.params {
           *local_counts.entry(PerceusLocal::from_param(p)).or_insert(0) += 1;
         }
-        let reuse_params = collect_reuse_candidate_params(typed_fn);
+        let key = (ns.clone(), name.clone());
+        let reuse_params = collect_reuse_candidate_params(typed_fn, &key, program);
         let ownerships: Vec<ParamOwnership> = typed_fn
           .params
           .iter()
@@ -72,7 +74,6 @@ pub(super) fn infer_borrowed_params(program: &TypedProgram) -> BorrowSigMap {
             }
           })
           .collect();
-        let key = (ns.clone(), name.clone());
         borrow_map.insert(key.clone(), ownerships);
         candidates.push((key, typed_fn));
       }
@@ -108,15 +109,20 @@ pub(super) fn infer_borrowed_params(program: &TypedProgram) -> BorrowSigMap {
 
 /// Invariant B: collect parameter indices of `typed_fn` that are eligible for
 /// in-place `DropReuse` (`StructFieldUpdate`, `Match`, `Let`, or `StructConstruct`),
-/// so they stay `Owned` and preserve zero-allocation `rc == 1` reuse.
-fn collect_reuse_candidate_params(typed_fn: &TypedFn) -> BTreeSet<usize> {
+/// or whose projected COW collection fields are mutated in-place, so they stay
+/// `Owned` and preserve zero-allocation `rc == 1` reuse.
+fn collect_reuse_candidate_params(typed_fn: &TypedFn, fn_key: &FnKey, program: &TypedProgram) -> BTreeSet<usize> {
   let mut param_map: HashMap<PerceusLocal, (usize, Arc<CalcitTypeAnnotation>)> = HashMap::new();
+  let mut reuse_indices = BTreeSet::new();
   for (i, p) in typed_fn.params.iter().enumerate() {
     if classify_ownership(p.ty.as_ref()).is_heap_managed() {
-      param_map.insert(PerceusLocal::from_param(p), (i, p.ty.clone()));
+      let local = PerceusLocal::from_param(p);
+      if p.ty.resolve_to_struct().is_some() && fn_mutates_projected_cow_field(typed_fn, fn_key, &local, program) {
+        reuse_indices.insert(i);
+      }
+      param_map.insert(local, (i, p.ty.clone()));
     }
   }
-  let mut reuse_indices = BTreeSet::new();
   if param_map.is_empty() {
     return reuse_indices;
   }

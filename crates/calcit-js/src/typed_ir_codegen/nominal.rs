@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use calcit_core::calcit::{CORE_NS, CalcitEnumDef, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation};
+use calcit_core::calcit::{CORE_NS, CalcitEnumDef, CalcitNumericRefinement, CalcitStructDef, CalcitTrait, CalcitTypeAnnotation};
 use calcit_core::typed_ir::{TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedLiteral, TypedProgram};
 
 use super::EmitContext;
@@ -35,6 +35,42 @@ pub(super) fn is_numeric_type(ty: &CalcitTypeAnnotation) -> bool {
   matches!(T::expand_schema_alias(&Arc::new(ty.clone())).as_ref(), T::Number | T::Numeric(_))
 }
 
+/// Returns `true` when `ty` is a refined numeric type whose domain rejects `NaN`
+/// (all `CalcitNumericRefinement` variants except `Float64`, which accepts `NaN`).
+pub(super) fn is_non_nan_numeric_type(ty: &CalcitTypeAnnotation) -> bool {
+  use CalcitTypeAnnotation as T;
+  matches!(
+    T::expand_schema_alias(&Arc::new(ty.clone())).as_ref(),
+    T::Numeric(r) if !r.accepts(f64::NAN)
+  )
+}
+
+/// Returns `true` when `expr` is statically proven to evaluate to an integer in
+/// `-2147483648..=4294967295` (matching `$assertI32`), so JS bitwise ops can be emitted
+/// directly without `$bitOp` / `$bitNot` runtime range checks.
+pub(super) fn is_proven_32bit_int_expr(expr: &TypedExpr) -> bool {
+  use CalcitNumericRefinement as R;
+  use CalcitTypeAnnotation as T;
+  use calcit_core::calcit::CalcitProc as P;
+  if matches!(
+    T::expand_schema_alias(&expr.ty).as_ref(),
+    T::Numeric(R::Int8 | R::Int16 | R::Int32 | R::UInt8 | R::UInt16 | R::UInt32 | R::Char)
+  ) {
+    return true;
+  }
+  match &expr.kind {
+    TypedExprKind::Literal(TypedLiteral::Number(n)) => {
+      n.is_finite() && n.fract() == 0.0 && (-2_147_483_648.0..=4_294_967_295.0).contains(n)
+    }
+    TypedExprKind::CallProc {
+      proc: P::BitAnd | P::BitOr | P::BitXor | P::BitShl | P::BitShr | P::BitUshr | P::BitImul,
+      args,
+    } => args.len() == 2,
+    TypedExprKind::CallProc { proc: P::BitNot, args } => args.len() == 1,
+    _ => false,
+  }
+}
+
 pub(super) fn is_string_type(ty: &CalcitTypeAnnotation) -> bool {
   use CalcitTypeAnnotation as T;
   matches!(T::expand_schema_alias(&Arc::new(ty.clone())).as_ref(), T::String)
@@ -50,7 +86,13 @@ pub(super) fn can_use_strict_js_eq(lhs: &TypedExpr, rhs: &TypedExpr) -> bool {
   if is_non_nan_primitive_eq_type(&lhs.ty) && is_non_nan_primitive_eq_type(&rhs.ty) {
     return true;
   }
-  if is_numeric_type(&lhs.ty) && is_numeric_type(&rhs.ty) && (is_non_nan_number_literal(lhs) || is_non_nan_number_literal(rhs)) {
+  if is_numeric_type(&lhs.ty)
+    && is_numeric_type(&rhs.ty)
+    && (is_non_nan_numeric_type(&lhs.ty)
+      || is_non_nan_numeric_type(&rhs.ty)
+      || is_non_nan_number_literal(lhs)
+      || is_non_nan_number_literal(rhs))
+  {
     return true;
   }
   false

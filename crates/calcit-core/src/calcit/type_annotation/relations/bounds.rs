@@ -176,6 +176,7 @@ pub(crate) fn type_implements_trait_with<C: TraitImplContext>(
       return has_attached(ed.impls())
         || ctx.program_has_impl_for_nominal(expected_trait, None, Some(&ed))
         || (ed.core_helper_prefix().is_some() && has_core(&["Mappable"]))
+        || (ed.core_helper_prefix() == Some("option") && has_core(&["Foldable"]))
         || has_core(Ty::BUILTIN_ENUM_TRAIT_NAMES);
     }
     has_core(ty.builtin_primitive_traits())

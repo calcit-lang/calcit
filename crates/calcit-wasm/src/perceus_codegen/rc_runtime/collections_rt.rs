@@ -223,6 +223,46 @@ pub(in crate::perceus_codegen) fn build_rt_str_char_count() -> Function {
   f.instruction(&Instruction::I32Load(mem_i32(8)));
   f.instruction(&Instruction::LocalSet(1));
 
+  // 8-byte SWAR ASCII fast path: advance 8 bytes/chars at a time while all 8 bytes are ASCII.
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  {
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(8));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::BrIf(1));
+
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I64Load(MemArg {
+      offset: 12,
+      align: 0,
+      memory_index: 0,
+    }));
+    f.instruction(&Instruction::I64Const(-9187201950435737472i64));
+    f.instruction(&Instruction::I64And);
+    f.instruction(&Instruction::I64Const(0));
+    f.instruction(&Instruction::I64Ne);
+    f.instruction(&Instruction::BrIf(1));
+
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(8));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(2));
+
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(8));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(3));
+
+    f.instruction(&Instruction::Br(0));
+  }
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
   f.instruction(&Instruction::Block(BlockType::Empty));
   f.instruction(&Instruction::Loop(BlockType::Empty));
   {
@@ -1359,6 +1399,53 @@ pub(in crate::perceus_codegen) fn build_rt_str_char_to_byte() -> Function {
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(mem_i32(8)));
   f.instruction(&Instruction::LocalSet(2));
+
+  // 8-byte SWAR ASCII fast path: advance 8 bytes/chars while all 8 bytes are ASCII.
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  {
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(8));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::BrIf(1));
+
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Const(8));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::BrIf(1));
+
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I64Load(MemArg {
+      offset: 12,
+      align: 0,
+      memory_index: 0,
+    }));
+    f.instruction(&Instruction::I64Const(-9187201950435737472i64));
+    f.instruction(&Instruction::I64And);
+    f.instruction(&Instruction::I64Const(0));
+    f.instruction(&Instruction::I64Ne);
+    f.instruction(&Instruction::BrIf(1));
+
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(8));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(3));
+
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Const(8));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(4));
+
+    f.instruction(&Instruction::Br(0));
+  }
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
 
   f.instruction(&Instruction::Block(BlockType::Empty));
   f.instruction(&Instruction::Loop(BlockType::Empty));

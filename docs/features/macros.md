@@ -20,7 +20,9 @@ Calcit 宏在预处理阶段将 Cirru 语法树转换为核心语言表达式，
 - **定义宏**：`defmacro my-macro (a & body) ...`
 - **准引用模板**：`quasiquote`、`~expr`（单节点插值）、`~@xs`（列表展开插值）
 - **卫生临时变量**：`gensym |tmp`、`with-gensyms (a b) ...`
-- **早返回组合宏**：`let?`（`Result<T, E>`）、`let-some?`（`Option<T>`）
+- **早返回组合宏**：`let?`（`Result<T, E>`，支持 `:let`/`:some`/`:when`）、`let-some?`（`Option<T>`）
+- **短类型与闭包标注宏**：`(the Type expr)`（标量、空容器、`Option`/`Result`、闭包 `(Fn ...)` 与异步 `Async`）
+- **编译期深路径更新宏**：`(assoc-path root (s1 s2 ...) v)`、`(update-path root (s1 s2 ...) f)`
 - **编译期资源内嵌**：`include-text |assets/hello.txt`（静态 `String`）、`include-bytes |assets/data.bin`（静态 `Buffer`）
 - **展开调试**：`macroexpand`（单步展开）、`macroexpand-all`（完全展开）
 
@@ -65,23 +67,25 @@ defmacro unless-zero (num-expr & body)
 
 `let?` 与 `let-some?` 在编译期展开为嵌套 `match` 与卫生 `&let`（错误变量通过 `gensym` 生成，不引入额外闭包或堆分配），并保持各绑定右侧单次求值、`_` 通配绑定及多表达式函数体顺序执行：
 
-- **`let?`（`Result<T, E>` 流水线）**：每个绑定表达式均须返回 `Result<T, E>`，最终主体也须返回同错误类型 `E` 的 `Result`。任一步遇到 `(:err e)` 立即短路返回 `(Result :err e)`，后续绑定与主体不会求值；若不同步骤的错误类型不一致，静态检查会直接报错。
+- **`let?`（`Result<T, E>` 流水线）**：顺序单次求值每个绑定子句，最终主体返回同错误类型 `E` 的 `Result`，支持四种形式：
+  - `(name res-expr)`：解包 `Result :ok`，遇到 `(:err e)` 立即短路返回 `(Result :err e)`；
+  - `(:let name plain-expr)`：直接绑定纯值，不解包；
+  - `(:some name opt-expr err-expr)`：解包 `Option :some`，遇到 `(:none)` 短路返回 `(Result :err err-expr)`（成功时不求值 `err-expr`）；
+  - `(:when cond-expr err-expr)`：布尔守卫，条件为 `false` 时短路返回 `(Result :err err-expr)`（为 `true` 时不求值 `err-expr`）。
 - **`let-some?`（`Option<T>` 流水线）**：每个绑定表达式均须返回 `Option<T>`，最终主体返回 `Option<R>`。任一步遇到 `(:none)` 立即短路返回 `None`。
-- **Static Core 与 WASI 兼容性**：两者展开后只包含 `Static Core` 的 `match`、字面构造器与 `&let`，可直接通过 `--static-core` 与 `calcit wasi` 编译，适合替代已退役的运行时 `try`。
+- **Static Core 与 WASI 兼容性**：两者展开后只包含 `Static Core` 的 `match`、`if`、字面构造器与 `&let`，可直接通过 `--static-core` 与 `calcit wasi` 编译，适合替代已退役的运行时 `try`。
 
 ```cirru
 let
-    validate-non-empty $ fn (s)
-      fn-type $ Fn String $ -> (Result String String)
-      if (.blank? s) (Result :err |empty) (Result :ok s)
-    build-greeting $ fn (raw-name raw-score)
-      fn-type $ Fn String String $ -> (Result String String)
+    build-greeting $ fn (cfg)
+      fn-type $ Fn (Map Tag String) $ -> (Result String String)
       let?
-          name $ validate-non-empty raw-name
-          _ $ if (> (.len name) 1) (Result :ok true) (Result :err |too-short)
+          :some name (cfg .get :name) |missing-name
+          :when (> (.len name) 1) |too-short
+          :some raw-score (cfg .get :score) |missing-score
           score $ parse-float raw-score
-        assert= false $ .blank? name
-        Result :ok $ str name |: score
+          :let label $ str name |: score
+        Result :ok label
     pick-pair $ fn (m)
       fn-type $ Fn (Map Tag Number) $ -> (Option Number)
       let-some?
@@ -89,15 +93,56 @@ let
           _ $ m .get :ok
           b $ m .get :b
         Some $ &+ a b
-  assert= (Result :ok |Ada:95) (build-greeting |Ada |95)
-  assert= (Result :err |too-short) (build-greeting |A "|invalid-not-run")
+  assert= (Result :ok |Ada:95)
+    build-greeting $ {} (:name |Ada) (:score |95)
+  assert= (Result :err |too-short)
+    build-greeting $ {} (:name |A) (:score |bad)
+  assert= (Result :err |missing-name)
+    build-greeting $ {} (:score |95)
   assert= (Some 7)
     pick-pair $ {} (:a 3) (:ok 1) (:b 4)
   assert= None
     pick-pair $ {} (:a 3) (:b 4)
 ```
 
-## 4. 宏纯净边界与展开来源诊断
+## 4. 统一短类型标注宏 `the` 与编译期路径宏 `assoc-path` / `update-path`
+
+### `(the Type expr)`
+
+`the` 统一表达值类型标注、闭包签名与异步标记：
+
+- 标量、空容器、`Option`/`Result` 与闭包签名 `(the (Fn ...) $ fn (x) ...)` 展开为 `(assert-type expr Type)`，由预处理器将预期类型双向传播至表达式与闭包参数；
+- 当 `Type` 为 `Async` 且 `expr` 为未携带 `fn-type` 的 `(fn (args...) body...)` 时，直接展开为 `(fn args (fn-type Async) body...)`。
+
+```cirru
+let
+    zero $ the Int64 0
+    names $ the (List String) $ []
+    maybe-n $ the (Option Number) None
+    inc1 $ the
+      Fn Number $ -> Number
+      fn (x) (&+ x 1)
+  assert= 0 zero
+  assert= 0 (names .len)
+  assert= None maybe-n
+  assert= 42 (inc1 41)
+```
+
+### `(assoc-path root (s1 s2 ...) v)` 与 `(update-path root (s1 s2 ...) f)`
+
+两者在编译期按非空路径列表 `(s1 s2 ...)` 递归展开为嵌套 `update` / `assoc` 调用，每一步都保留接收者的名义字段类型与容器元素类型，可无缝组合 `defstruct` 字段、`Map` 键与 `List` 索引：
+
+```cirru
+defstruct Metrics (:buckets (Map Tag (List Number)))
+
+let
+    state $ Metrics :buckets ({} (:fast ([] 10 20)))
+    bumped $ update-path state (:buckets :fast 1) $ fn (n) (&+ n 5)
+    replaced $ assoc-path bumped (:buckets :fast 0) 99
+  assert= (Some ([] 99 25)) ((:buckets replaced) .get :fast)
+```
+
+## 5. 宏纯净边界与展开来源诊断
 
 Calcit 将 `defmacro` 约束为确定性的编译期 AST 改写器，而非任意宿主脚本入口：
 
@@ -107,7 +152,7 @@ Calcit 将 `defmacro` 约束为确定性的编译期 AST 改写器，而非任�
 - **宏展开来源诊断**：当用户宏调用不满足 `MacroSignature` 实参数量或 `Syntax` 形状（`E_MACRO_CONTRACT` / `E_MACRO_CONTRACT` / `E_MACRO_CONTRACT`），或在宏展开求值、展开结果契约校验及静态检查阶段产生错误时，诊断会自动定位到调用点并附带来源信息 `expanded from macro \`<ns>/<macro>\` at <call-site>`。
 - **确定性调用点宏展开缓存**：`CalcitMacro` 在构造期一次性预算宏体结构摘要、签名摘要与纯度特征；对于未声明 `:capabilities` 且不含非纯调用的 `defmacro`，编译器在 watch 模式下按调用点与实参语法复用展开结果（含 `gensym` 序列位置校验与增量推进），程序定义重载或变更时自动清空缓存。可通过 `calcit --macro-metrics` 观测缓存命中统计。
 
-## 5. 编译期内容内嵌（`include-text` 与 `include-bytes`）
+## 6. 编译期内容内嵌（`include-text` 与 `include-bytes`）
 
 `include-text` 与 `include-bytes` 是编译期受控特殊形式（类似 Rust 的 `include_str!` / `include_bytes!`），在预处理阶段将项目根目录下的相对路径文件直接展开为静态字面量：
 
@@ -124,7 +169,7 @@ defn load-embedded-assets ()
     + (.len greeting) (&buffer:count magic)
 ```
 
-## 6. CLI 展开调试
+## 7. CLI 展开调试
 
 排查嵌套宏展开链时，用 `macroexpand` 或 `macroexpand-all` 配合 `format-to-cirru` 查看最终 AST：
 

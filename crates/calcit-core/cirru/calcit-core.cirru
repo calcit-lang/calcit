@@ -806,7 +806,7 @@
         '&core-buffer-methods $ %{} 'CodeEntry
           :doc "|Buffer 公开方法：.to-utf8、.to-bytes、.get、.slice、.concat 与 .empty?。"
           :code $ quote $ def &core-buffer-methods
-            &impl::new :&core-buffer-methods (:: :to-utf8 buffer:to-utf8) (:: :to-bytes buffer:to-bytes) (:: :get buffer:get) (:: :slice internal/&slice-buffer) (:: :concat buffer:concat) (:: :empty? internal/&buffer-empty?)
+            &impl::new :&core-buffer-methods (:: :to-utf8 buffer:to-utf8) (:: :to-bytes buffer:to-bytes) (:: :get buffer:get) (:: :get-or buffer:get-or) (:: :slice internal/&slice-buffer) (:: :concat buffer:concat) (:: :empty? internal/&buffer-empty?)
           :schema $ quote Impl
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |exposes-buffer-methods)
@@ -1232,11 +1232,14 @@
                 :: :&associated-types $ [] $ [] :Key 'Number
                 :: :contains? &list:contains?
               &impl::new EmptyCheck $ :: :empty? &list:empty?
+              &impl::new Foldable
+                :: :&associated-types $ [] $ [] :Item (quote T)
+                :: :foldl foldl
           :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-list-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-list-methods
-            &impl::new :&core-list-methods (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :drop drop) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten) (:: :chunks chunks) (:: :zip zip) (:: :enumerate enumerate) (:: :find-map find-map) (:: :partition partition) (:: :frequencies frequencies) (:: :distinct distinct) (:: :take-while take-while) (:: :drop-while drop-while) (:: :unzip unzip) (:: :min-by list:min-by) (:: :max-by list:max-by) (:: :split-at list:split-at) (:: :windows list:windows) (:: :dedup list:dedup) (:: :try-map try-map) (:: :try-fold try-fold)
+            &impl::new :&core-list-methods (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :drop drop) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :get-or list:get-or) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten) (:: :chunks chunks) (:: :zip zip) (:: :enumerate enumerate) (:: :find-map find-map) (:: :partition partition) (:: :frequencies frequencies) (:: :distinct distinct) (:: :take-while take-while) (:: :drop-while drop-while) (:: :unzip unzip) (:: :min-by list:min-by) (:: :max-by list:max-by) (:: :split-at list:split-at) (:: :windows list:windows) (:: :dedup list:dedup) (:: :try-map try-map) (:: :try-fold try-fold)
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-map-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for map")
@@ -1280,11 +1283,15 @@
                 :: :&associated-types $ [] $ [] :Key 'K
                 :: :contains? &map:contains?
               &impl::new EmptyCheck $ :: :empty? &map:empty?
+              &impl::new Foldable
+                :: :&associated-types $ [] $ [] :Item
+                  quote $ Tuple K V
+                :: :foldl foldl
           :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-map-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-map-methods
-            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values) (:: :map-values map-values) (:: :filter-values filter-values) (:: :merge-with merge-with) (:: :filter-keys filter-keys) (:: :map-keys map-keys) (:: :pick map:pick) (:: :omit map:omit) (:: :get-or map:get-or) (:: :invert map:invert) (:: :upsert map:upsert)
+            &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values) (:: :map-values map-values) (:: :filter-values filter-values) (:: :merge-with merge-with) (:: :filter-keys filter-keys) (:: :map-keys map-keys) (:: :pick map:pick) (:: :omit map:omit) (:: :get-or map:get-or) (:: :invert map:invert) (:: :upsert map:upsert) (:: :foldl foldl)
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-number-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for number")
@@ -1364,11 +1371,14 @@
                 :: :&associated-types $ [] $ [] :Key 'T
                 :: :contains? &set:includes?
               &impl::new EmptyCheck $ :: :empty? &set:empty?
+              &impl::new Foldable
+                :: :&associated-types $ [] $ [] :Item (quote T)
+                :: :foldl foldl
           :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-set-methods $ %{} 'CodeEntry
           :code $ quote $ def &core-set-methods
-            &impl::new :&core-set-methods (:: :destruct destruct-set) (:: :difference difference) (:: :empty &set:empty) (:: :empty? &set:empty?) (:: :exclude exclude) (:: :include include) (:: :intersection intersection) (:: :map &set:map) (:: :max &set:max) (:: :min &set:min) (:: :to-list &set:to-list) (:: :to-set identity) (:: :union union) (:: :subset? subset?) (:: :superset? superset?) (:: :disjoint? disjoint?) (:: :symmetric-difference symmetric-difference)
+            &impl::new :&core-set-methods (:: :destruct destruct-set) (:: :difference difference) (:: :empty &set:empty) (:: :empty? &set:empty?) (:: :exclude exclude) (:: :include include) (:: :intersection intersection) (:: :map &set:map) (:: :max &set:max) (:: :min &set:min) (:: :to-list &set:to-list) (:: :to-set identity) (:: :union union) (:: :subset? subset?) (:: :superset? superset?) (:: :disjoint? disjoint?) (:: :symmetric-difference symmetric-difference) (:: :foldl foldl)
           :schema $ quote Impl
           :tags $ #{} :internal
         '&core-string-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for string")
@@ -3841,7 +3851,15 @@
           :tags $ #{} :internal
         '&list:max $ %{} 'CodeEntry
           :code $ quote $ defn &list:max (xs)
-            if (&list:empty? xs) None $ Some $ &list:max-loop (&list:rest xs) (&list:nth xs 0)
+            let
+                n $ &list:count xs
+              if (&= n 0) None $ Some $ loop
+                  idx 1
+                  best $ &list:nth xs 0
+                if (&>= idx n) best $ let
+                    x $ &list:nth xs idx
+                  recur (&+ idx 1)
+                    if (&> x best) x best
           :schema $ quote $ Fn (List Number)
             -> $ Option Number
           :tags $ #{} :internal
@@ -3855,7 +3873,15 @@
           :tags $ #{} :internal
         '&list:min $ %{} 'CodeEntry
           :code $ quote $ defn &list:min (xs)
-            if (&list:empty? xs) None $ Some $ &list:min-loop (&list:rest xs) (&list:nth xs 0)
+            let
+                n $ &list:count xs
+              if (&= n 0) None $ Some $ loop
+                  idx 1
+                  best $ &list:nth xs 0
+                if (&>= idx n) best $ let
+                    x $ &list:nth xs idx
+                  recur (&+ idx 1)
+                    if (&< x best) x best
           :schema $ quote $ Fn (List Number)
             -> $ Option Number
           :tags $ #{} :internal
@@ -4261,10 +4287,51 @@
             -> $ Map K V
             :generics K V
           :tags $ #{} :builtin :internal
-          :tests $ [] $ %{} 'TestEntry (:name |removes-map-keys-directly)
-            :code $ quote $ assert= (&{} :a 1)
-              &map:dissoc (&{} :a 1 :b 2) :b
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |removes-map-keys-directly)
+              :code $ quote $ assert= (&{} :a 1)
+                &map:dissoc (&{} :a 1 :b 2) :b
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |handles-large-map-dissoc-assoc-churn)
+              :code $ quote $ let
+                  empty-m $ assert-type ({}) (Map Number Number)
+                  m0 $ loop
+                      i 0
+                      acc empty-m
+                    if (< i 260)
+                      recur (inc i)
+                        assoc acc i $ * i 3
+                      , acc
+                  m1 $ loop
+                      i 0
+                      acc m0
+                    if (< i 300)
+                      let
+                          next-k $ + i 260
+                        recur (inc i)
+                          assoc (&map:dissoc acc i) next-k $ * next-k 3
+                      , acc
+                  m2 $ loop
+                      k 300
+                      acc m1
+                    if (< k 550)
+                      recur (inc k) (&map:dissoc acc k)
+                      , acc
+                assert= 260 $ &map:count m0
+                assert= (Some 0) (.get m0 0)
+                assert= (Some 777) (.get m0 259)
+                assert= 260 $ &map:count m1
+                assert= None $ .get m1 0
+                assert= None $ .get m1 150
+                assert= None $ .get m1 299
+                assert= (Some 900) (.get m1 300)
+                assert= (Some 1260) (.get m1 420)
+                assert= (Some 1677) (.get m1 559)
+                assert= 10 $ &map:count m2
+                assert= None $ .get m2 549
+                assert= (Some 1650) (.get m2 550)
+                assert= (Some 1677) (.get m2 559)
+              :tags $ #{} :core :unit
         '&map:empty $ %{} 'CodeEntry
           :doc "|internal helper for producing an empty map value while preserving method signature shape"
           :code $ quote $ defn &map:empty (_xs) (&{})
@@ -6190,6 +6257,51 @@
                 keep-matching scores $ fn (entry)
                   let[] (k v) entry $ > v 80
             :tags $ #{} :core :unit
+        'Foldable $ %{} 'CodeEntry
+          :doc "|可左折叠容器能力（关联类型 Item）。\n提供统一方法 `.foldl (coll acc f)`，按初始累积值 acc 与二元归约函数 `(fn (acc item) ...)` 折叠元素；内建实现覆盖 `List<T>`（Item = T）、`Set<T>`（Item = T）、`Map<K, V>`（Item = Tuple K V）与 `Option<T>`（Item = T）。"
+          :code $ quote $ deftrait Foldable (:types Item)
+            .foldl $ Fn Self Acc
+              Fn Acc Self::Item (-> Acc) (:features :pass)
+              -> Acc
+              :generics Acc
+          :examples $ []
+            quote $
+              [] 1 2 3
+              , .foldl 0 $ fn (acc x) (&+ acc x)
+            quote $
+              Some 5
+              , .foldl 10 $ fn (acc x) (&+ acc x)
+          :schema $ quote Trait
+          :tags $ #{} :trait
+          :tests $ [] $ %{} 'TestEntry (:name |generic-foldable-list-set-map-option)
+            :code $ quote $ let
+                count-items $ fn (coll)
+                  fn-type $ Fn T (-> Number) (:generics T)
+                    :where $ T Foldable
+                  coll .foldl 0 $ fn (acc _item) (&+ acc 1)
+                sum-list $
+                  [] 1 2 3 4
+                  , .foldl 0 $ fn (acc x) (&+ acc x)
+                sum-set $
+                  #{} 2 4 6
+                  , .foldl 0 $ fn (acc x) (&+ acc x)
+                sum-map $
+                  {} (:a 10) (:b 20)
+                  , .foldl 0 $ fn (acc entry)
+                    let[] (_k v) entry $ &+ acc v
+                sum-opt $
+                  Some 7
+                  , .foldl 3 $ fn (acc x) (&+ acc x)
+              assert= 10 sum-list
+              assert= 12 sum-set
+              assert= 30 sum-map
+              assert= 10 sum-opt
+              assert= 4 $ count-items $ [] 1 2 3 4
+              assert= 3 $ count-items $ #{} :a :b :c
+              assert= 2 $ count-items $ {} (:x 1) (:y 2)
+              assert= 1 $ count-items $ Some 99
+              assert= 0 $ count-items $ assert-type None (Option Number)
+            :tags $ #{} :core :unit
         'FsPath $ %{} 'CodeEntry
           :doc "|Nominal UTF-8 host filesystem path. Construct with fs:path; file effects are exposed on FsPath rather than String."
           :code $ quote $ def FsPath
@@ -6722,7 +6834,7 @@
         'Option $ %{} 'CodeEntry
           :doc "|Calcit 泛型 Option<T> 的 nominal Enum 定义：用作公开 schema，也可直接调用 Option :some value 或 Option :none 构造值；已知接收者上优先使用 .method。"
           :code $ quote $ def Option
-            defenum Option (:generics T) (:some T) (:none) (:impls Mappable OptionOps)
+            defenum Option (:generics T) (:some T) (:none) (:impls Mappable OptionOps Foldable)
           :schema $ quote EnumDef
           :tags $ #{} :data
           :tests $ []
@@ -6761,6 +6873,13 @@
               :code $ quote $ .unwrap
                 assert-type None $ Option Number
               :tags $ #{} :core :unit
+        'OptionFoldableImpl $ %{} 'CodeEntry
+          :doc "|Option 的 Foldable trait 实现，通过 option:foldl 提供 .foldl 方法。"
+          :code $ quote $ defimpl Option Foldable
+            :types $ Item T
+            .foldl option:foldl
+          :schema $ quote Impl
+          :tags $ #{} :trait-impl
         'OptionMappableImpl $ %{} 'CodeEntry (:doc "|Trait impl for Mappable on Option")
           :code $ quote $ defimpl Option Mappable
             :types (Item T)
@@ -7564,6 +7683,45 @@
                   , result
                 assert= 3 @calls
               :tags $ #{} :core :empty-map :unit
+        'assoc-path $ %{} 'CodeEntry
+          :doc "|编译期递归深路径赋值宏，按给定非空路径列表 `(s1 s2 ...)` 将最内层替换为 `assoc`，外层逐级展开为嵌套 `update`。\n每一层均保留静态名义类型与容器元素类型，可无缝组合 `defstruct` 字段、`Map` 键与 `List` 索引。"
+          :code $ quote $ defmacro assoc-path (root path v)
+            if
+              or
+                not $ list? path
+                &list:empty? path
+              raise $ str-spaced "|assoc-path expects a non-empty path list, got:" path
+              let
+                  seg $ &list:nth path 0
+                  rest-path $ &list:rest path
+                if (&list:empty? rest-path)
+                  quasiquote $ assoc ~root ~seg ~v
+                  let
+                      child $ gensym |child
+                    quasiquote $ update ~root ~seg $ fn (~child) (assoc-path ~child ~rest-path ~v)
+          :examples $ [] $ quote
+            assoc-path
+              {} $ :a $ {} (:b 1)
+              :a :b
+              , 99
+          :schema $ quote $ Macro Syntax SyntaxList Syntax
+            -> $ Expr T
+            :generics T
+          :tags $ #{} :macro
+          :tests $ [] $ %{} 'TestEntry (:name |associates-nested-struct-map-and-list)
+            :code $ quote $ let
+                s $ MapEntry :key :scores :value $ {}
+                  :red $ [] 1 2 3
+                s2 $ assoc-path s (:value :red 0) 99
+                nested $ {} $ :a
+                  {} $ :b 1
+                nested2 $ assoc-path nested (:a :b) 42
+              assert=
+                Some $ [] 99 2 3
+                (:value s2) .get :red
+              assert= (Some 42)
+                (nested2 .get :a) .and-then $ fn (inner) (inner .get :b)
+            :tags $ #{} :core :unit
         'bit-and $ %{} 'CodeEntry
           :doc "|internal function for bitwise AND\nSyntax: (bit-and a b)\nParams: a (integer), b (integer)\nReturns: integer\nPerforms bitwise AND operation on two integers"
           :code $ quote &runtime-implementation
@@ -7788,6 +7946,26 @@
               assert= None $ buffer:get buf -1
               assert= None $ buffer:get buf 0.5
               assert= None $ buffer:get empty-buf 0
+            :tags $ #{} :core :unit
+        'buffer:get-or $ %{} 'CodeEntry
+          :doc "|Buffer 的内部方法实现；公开代码使用 .get-or。按索引 idx 读取 Buffer 单字节，越界、负数或非整数返回默认值 default。"
+          :code $ quote $ defn buffer:get-or (buf idx default)
+            match (&buffer:get buf idx)
+              (:some b) b
+              (:none) default
+          :schema $ quote $ Fn Buffer Number Number (-> Number)
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |returns-byte-or-default-for-invalid-indices)
+            :code $ quote $ let
+                buf $ &buffer 10 20 255
+                empty-buf $ &buffer
+              assert= 10 $ buffer:get-or buf 0 -1
+              assert= 20 $ .get-or buf 1 -1
+              assert= 255 $ .get-or buf 2 -1
+              assert= -1 $ buffer:get-or buf 3 -1
+              assert= -1 $ .get-or buf -1 -1
+              assert= -1 $ .get-or buf 0.5 -1
+              assert= 99 $ .get-or empty-buf 0 99
             :tags $ #{} :core :unit
         'buffer:slice $ %{} 'CodeEntry
           :doc "|返回不可变 Buffer 的左闭右开切片 [start..end)；省略 end 或传入 None 表示切到末尾，超出范围自动截断，start >= end 返回空 Buffer。"
@@ -10037,12 +10215,14 @@
                 xs-smaller $ <= (&set:count xs) (&set:count ys)
                 small $ if xs-smaller xs ys
                 large $ if xs-smaller ys xs
+                items $ &set:to-list small
+                n $ &list:count items
               loop
-                  items $ &set:to-list small
-                fn-type $ Fn (List T) (-> Bool)
-                if (&list:empty? items) true $ if
-                  &set:includes? large $ &list:nth items 0
-                  , false $ recur (&list:rest items)
+                  idx 0
+                fn-type $ Fn Number $ -> Bool
+                if (&>= idx n) true $ if
+                  &set:includes? large $ &list:nth items idx
+                  , false $ recur (&+ idx 1)
           :examples $ [] $ quote
             disjoint? (#{} 1 2) (#{} 3 4)
           :schema $ quote $ Fn (Set T) (Set T) (-> Bool) (:generics T)
@@ -10336,14 +10516,16 @@
         'drop-while $ %{} 'CodeEntry
           :doc "|从 List<T> 开头丢弃连续满足谓词 pred 的元素，遇到第一个不满足的元素即短路停止并返回剩余后缀 List<T>。"
           :code $ quote $ defn drop-while (xs0 pred)
-            loop
-                xs xs0
-              fn-type $ Fn (List T)
-                -> $ List T
-              if (&list:empty? xs) xs $ if
-                pred $ &list:nth xs 0
-                recur $ &list:rest xs
-                , xs
+            let
+                n $ &list:count xs0
+              loop
+                  idx 0
+                fn-type $ Fn Number $ -> (List T)
+                if (&>= idx n) ([])
+                  if
+                    pred $ &list:nth xs0 idx
+                    recur $ &+ idx 1
+                    &list:slice xs0 idx
           :examples $ [] $ quote
             assert= ([] 3 1)
               drop-while ([] 1 2 3 1)
@@ -10729,6 +10911,23 @@
             :code $ quote $ do
               assert= true $ ends-with? |01234 |34
               assert= false $ ends-with? |01234 |23
+            :tags $ #{} :core :unit
+        'ensure $ %{} 'CodeEntry
+          :doc "|布尔守卫转 Result 辅助函数：当条件 `ok?` 为 `true` 时返回 `(Result :ok &unit)`，否则返回 `(Result :err err)`。适合在 `let?` 或 `.and-then` 流水线中表达前置校验。"
+          :code $ quote $ defn ensure (ok? err)
+            if ok? (Result :ok &unit) (Result :err err)
+          :examples $ []
+            quote $ ensure (> 10 0) |must-be-positive
+            quote $ ensure false :invalid-state
+          :schema $ quote $ Fn Bool E
+            -> $ Result Unit E
+            :generics E
+          :tests $ [] $ %{} 'TestEntry (:name |returns-unit-ok-or-typed-err)
+            :code $ quote $ do
+              assert= (Result :ok &unit) (ensure true |failed)
+              assert= (Result :err |failed) (ensure false |failed)
+              assert= (Result :err :forbidden)
+                ensure (= 1 2) :forbidden
             :tags $ #{} :core :unit
         'enum-def? $ %{} 'CodeEntry
           :doc "|Predicate that checks whether a value is an enum definition."
@@ -11289,17 +11488,18 @@
         'filter-map $ %{} 'CodeEntry
           :doc "|按顺序对 List 每个元素调用返回 Option<U> 的函数 f，保留所有 :some 的内部值并按原顺序组成新 List<U>，丢弃 :none。"
           :code $ quote $ defn filter-map (xs0 f)
-            loop
-                acc $ []
-                xs xs0
-              fn-type $ Fn (List U) (List T)
-                -> $ List U
-              if (&list:empty? xs) acc $ match
-                f $ &list:nth xs 0
-                (:some value)
-                  recur (append acc value) (&list:rest xs)
-                (:none)
-                  recur acc $ &list:rest xs
+            let
+                n $ &list:count xs0
+              loop
+                  acc $ []
+                  idx 0
+                fn-type $ Fn (List U) Number $ -> (List U)
+                if (&>= idx n) acc $ match
+                  f $ &list:nth xs0 idx
+                  (:some value)
+                    recur (append acc value) (&+ idx 1)
+                  (:none)
+                    recur acc $ &+ idx 1
           :examples $ [] $ quote
             assert= ([] |2 |4)
               filter-map ([] 1 2 3 4)
@@ -11515,15 +11715,16 @@
         'find-map $ %{} 'CodeEntry
           :doc "|按顺序对 List 元素调用返回 Option<U> 的函数 f，返回第一个 :some 结果并短路停止；若全部返回 :none 或列表为空则返回 Option :none。"
           :code $ quote $ defn find-map (xs0 f)
-            loop
-                xs xs0
-              fn-type $ Fn (List T)
-                -> $ Option U
-              if (&list:empty? xs) None $ match
-                f $ &list:nth xs 0
-                (:some value) (Some value)
-                (:none)
-                  recur $ &list:rest xs
+            let
+                n $ &list:count xs0
+              loop
+                  idx 0
+                fn-type $ Fn Number $ -> (Option U)
+                if (&>= idx n) None $ match
+                  f $ &list:nth xs0 idx
+                  (:some value) (Some value)
+                  (:none)
+                    recur $ &+ idx 1
           :examples $ [] $ quote
             assert= (Some 20)
               find-map ([] 1 2 3)
@@ -12089,14 +12290,16 @@
         'fold-while $ %{} 'CodeEntry
           :doc "|Left fold that can stop early. The reducer receives the accumulator and element and returns ControlFlow: :continue passes the next accumulator on, :break returns its value at once. Without a break the final accumulator is returned; an empty list returns the initial value."
           :code $ quote $ defn fold-while (xs initial reducer)
-            loop
-                items xs
-                acc initial
-              if (&list:empty? items) acc $ match
-                reducer acc $ &list:nth items 0
-                (:continue next)
-                  recur (&list:rest items) next
-                (:break value) value
+            let
+                n $ &list:count xs
+              loop
+                  idx 0
+                  acc initial
+                if (&>= idx n) acc $ match
+                  reducer acc $ &list:nth xs idx
+                  (:continue next)
+                    recur (&+ idx 1) next
+                  (:break value) value
           :examples $ [] $ quote
             assert= 3 $ fold-while ([] 1 2 3 4) 0 $ fn (acc x)
               if (&>= acc 3) (ControlFlow :break acc)
@@ -12193,11 +12396,17 @@
               :tags $ #{} :core :unit
         'foldl-compare $ %{} 'CodeEntry
           :doc "|Helper used by comparison operators to ensure a relation holds across an entire list, short-circuiting on the first failure."
-          :code $ quote $ defn foldl-compare (xs acc f)
-            if (&list:empty? xs) true $ if
-              f acc $ &list:nth xs 0
-              recur (&list:rest xs) (&list:nth xs 0) f
-              , false
+          :code $ quote $ defn foldl-compare (xs acc0 f)
+            let
+                n $ &list:count xs
+              loop
+                  idx 0
+                  acc acc0
+                if (&>= idx n) true $ let
+                    item $ &list:nth xs idx
+                  if (f acc item)
+                    recur (&+ idx 1) item
+                    , false
           :examples $ []
             quote $ assert= true $ foldl-compare ([] 1 2 3 4) 0 &<
             quote $ assert= false $ foldl-compare ([] 1 3 2 4) 0 &<
@@ -12549,15 +12758,18 @@
         'frequencies $ %{} 'CodeEntry
           :code $ quote $ defn frequencies (xs0)
             assert "|expects a list for frequencies" $ list? xs0
-            loop
-                acc $ {}
-                xs xs0
-              &list-match-internal xs acc (x0 xss)
-                recur
-                  if (contains? acc x0)
-                    update acc x0 $ fn (n) (&+ n 1)
-                    &map:assoc acc x0 1
-                  , xss
+            let
+                n $ &list:count xs0
+              loop
+                  acc $ {}
+                  idx 0
+                if (&>= idx n) acc $ let
+                    x0 $ &list:nth xs0 idx
+                  recur
+                    if (contains? acc x0)
+                      update acc x0 $ fn (c) (&+ c 1)
+                      &map:assoc acc x0 1
+                    &+ idx 1
           :schema $ quote $ Fn (List T)
             -> $ Map T Number
             :generics T
@@ -12913,21 +13125,23 @@
         'group-by $ %{} 'CodeEntry
           :doc "|Group elements by the result of applying function f to each element"
           :code $ quote $ defn group-by (xs0 f)
-            loop
-                acc $ {}
-                xs xs0
-              fn-type $ Fn
-                Map K $ List T
-                List T
-                -> $ Map K $ List T
-              &list-match-internal xs acc (x0 xss)
-                let
+            let
+                n $ &list:count xs0
+              loop
+                  acc $ {}
+                  idx 0
+                fn-type $ Fn
+                  Map K $ List T
+                  , Number $ ->
+                    Map K $ List T
+                if (&>= idx n) acc $ let
+                    x0 $ &list:nth xs0 idx
                     key $ f x0
                   recur
                     &map:assoc acc key $ append
                       option:unwrap-or (get acc key) ([])
                       , x0
-                    , xss
+                    &+ idx 1
           :schema $ quote $ Fn (List T)
             Fn T (-> K) (:features :pass)
             -> $ Map K $ List T
@@ -13259,17 +13473,17 @@
                 not $ symbol? x
                 raise $ str-spaced "|expected a symbol for var name, got:" x
               if (&list:empty? rest-branches)
-                quasiquote $ option:fold
+                quasiquote $ match
                   ~ $ &list:nth pair 1
-                  fn () &unit
-                  fn (~x)
+                  (:some ~x)
                     &let () ~then &unit
+                  (:none) &unit
                 &let
                   else-branch $ &list:nth rest-branches 0
-                  quasiquote $ option:fold
+                  quasiquote $ match
                     ~ $ &list:nth pair 1
-                    fn () ~else-branch
-                    fn (~x) ~then
+                    (:some ~x) ~then
+                    (:none) ~else-branch
           :examples $ []
             quote $ assert= |found $ if-let
               v $ Some |found
@@ -13297,6 +13511,40 @@
                     value $ Some 1
                     , value
                   , Unit
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-tail-recur-across-collections)
+              :code $ quote $ let
+                  xs $ [] 10 20 30 40 50
+                  buf $ &buffer 5 15 25 255
+                  chain $ ->
+                    assert-type ({}) (Map Number Number)
+                    assoc 0 1
+                    assoc 1 2
+                    assoc 2 3
+                  list-sum $ loop
+                      i 0
+                      acc 0
+                    if-let
+                      v $ .get xs i
+                      recur (inc i) (+ acc v)
+                      , acc
+                  buf-sum $ loop
+                      i 0
+                      acc 0
+                    if-let
+                      b $ .get buf i
+                      recur (inc i) (+ acc b)
+                      , acc
+                  chain-res $ loop
+                      k 0
+                      steps 0
+                    if-let
+                      nxt $ .get chain k
+                      recur nxt $ inc steps
+                      + (* k 10) steps
+                assert= 150 list-sum
+                assert= 300 buf-sum
+                assert= 33 chain-res
               :tags $ #{} :core :unit
         'if-not $ %{} 'CodeEntry
           :doc "|Negated conditional macro: requires a Bool condition. With 3 arguments, evaluates else when true and then when false; with 2 arguments, evaluates then when false and returns &unit (Unit)."
@@ -13441,16 +13689,17 @@
         'index-by $ %{} 'CodeEntry
           :doc "|按键提取函数 f 将 List<T> 索引为 Map<K, T>；若多个元素映射到同一键，后面的元素会覆盖前面的元素。"
           :code $ quote $ defn index-by (xs0 f)
-            loop
-                acc $ {}
-                xs xs0
-              fn-type $ Fn (Map K T) (List T)
-                -> $ Map K T
-              if (&list:empty? xs) acc $ let
-                  item $ &list:nth xs 0
-                recur
-                  &map:assoc acc (f item) item
-                  &list:rest xs
+            let
+                n $ &list:count xs0
+              loop
+                  acc $ {}
+                  idx 0
+                fn-type $ Fn (Map K T) Number $ -> (Map K T)
+                if (&>= idx n) acc $ let
+                    item $ &list:nth xs0 idx
+                  recur
+                    &map:assoc acc (f item) item
+                    &+ idx 1
           :examples $ [] $ quote
             assert=
               {} (1 |a) (2 |bb)
@@ -13618,17 +13867,17 @@
         'intersperse $ %{} 'CodeEntry
           :doc "|在 List 元素之间插入同类型分隔值；保持原有元素顺序，空 List 和单元素 List 原样返回。"
           :code $ quote $ defn intersperse (xs0 separator)
-            loop
-                acc $ []
-                xs xs0
-                beginning? true
-              fn-type $ Fn (List T) (List T) Bool $ -> (List T)
-              &list-match-internal xs acc (x0 xss)
-                recur
+            let
+                n $ &list:count xs0
+              loop
+                  acc $ []
+                  idx 0
+                fn-type $ Fn (List T) Number $ -> (List T)
+                if (&>= idx n) acc $ recur
                   append
-                    if beginning? acc $ append acc separator
-                    , x0
-                  , xss false
+                    if (&= idx 0) acc $ append acc separator
+                    &list:nth xs0 idx
+                  &+ idx 1
           :schema $ quote $ Fn (List T) T
             -> $ List T
             :generics T
@@ -13656,17 +13905,17 @@
         'join-string $ %{} 'CodeEntry
           :doc "|将 List 元素按既有显示规则逐项转为文本，并用 String 分隔符连接；空 List 返回空字符串。"
           :code $ quote $ defn join-string (xs0 sep)
-            loop
-                acc |
-                xs xs0
-                beginning? true
-              fn-type $ Fn String (List T) Bool $ -> String
-              &list-match-internal xs acc (x0 xss)
-                recur
+            let
+                n $ &list:count xs0
+              loop
+                  acc |
+                  idx 0
+                fn-type $ Fn String Number $ -> String
+                if (&>= idx n) acc $ recur
                   &str:concat
-                    if beginning? acc $ &str:concat acc sep
-                    , x0
-                  , xss false
+                    if (&= idx 0) acc $ &str:concat acc sep
+                    &list:nth xs0 idx
+                  &+ idx 1
           :examples $ []
             quote $ assert= |1-2-3 $ join-string ([] 1 2 3) |-
             quote $ assert= |a,b $
@@ -14310,7 +14559,7 @@
                     Some x
               :tags $ #{} :core :unit
         'let? $ %{} 'CodeEntry
-          :doc "|Zero-overhead early-return binding macro over Result<T, E>. Evaluates each binding RHS once sequentially; (name expr) binds (:ok x) into subsequent steps and body or short-circuits with (Result :err err) on (:err err); (:let name expr) binds a plain value directly without unwrapping. Supports wildcard `_` bindings as well as empty or multiple body expressions."
+          :doc "|面向 Result<T, E> 的零分配早返回绑定宏，顺序单次求值每个绑定子句，支持四种形式：\n- `(name res-expr)`：解包 `Result :ok`，遇到 `(:err e)` 立即短路返回 `(Result :err e)`；\n- `(:let name plain-expr)`：直接绑定纯值表达式，不解包；\n- `(:some name opt-expr err-expr)`：解包 `Option :some`，遇到 `(:none)` 立即短路返回 `(Result :err err-expr)`（成功时不求值 `err-expr`）；\n- `(:when cond-expr err-expr)`：布尔守卫，条件为 `false` 时短路返回 `(Result :err err-expr)`（为 `true` 时不求值 `err-expr`）。\n支持通配符 `_` 绑定以及空体或多表达式顺序主体。"
           :code $ quote $ defmacro let? (pairs & body)
             if
               not $ list? pairs
@@ -14320,49 +14569,76 @@
                 &= 1 $ &list:count body
                 &list:nth body 0
                 quasiquote $ &let () ~@body
-              &let
-                pair0 $ &list:nth pairs 0
+              let
+                  pair0 $ &list:nth pairs 0
+                  rest-pairs $ &list:rest pairs
+                  body-expr $ if
+                    &= 1 $ &list:count body
+                    &list:nth body 0
+                    quasiquote $ &let () ~@body
+                  cont $ if (&list:empty? rest-pairs) body-expr $ quasiquote (let? ~rest-pairs ~@body)
                 if
                   and (list? pair0)
                     &= 3 $ &list:count pair0
                     &= :let $ &list:nth pair0 0
-                  &let
-                    var0 $ &list:nth pair0 1
+                  let
+                      var0 $ &list:nth pair0 1
                     if
                       not $ symbol? var0
                       raise $ str-spaced "|let? :let expects symbol binding name, got:" var0
                       let
                           rhs0 $ &list:nth pair0 2
-                          rest-pairs $ &list:rest pairs
-                          bind-var $ if (&= var0 '_) (gensym |_) var0
-                          body-expr $ if
-                            &= 1 $ &list:count body
-                            &list:nth body 0
-                            quasiquote $ &let () ~@body
-                          cont $ if (&list:empty? rest-pairs) body-expr $ quasiquote (let? ~rest-pairs ~@body)
+                          bind-var $ if
+                            &= var0 $ quote _
+                            gensym |_
+                            , var0
                         quasiquote $ &let (~bind-var ~rhs0) ~cont
                   if
-                    not $ and (list? pair0)
-                      &= 2 $ &list:count pair0
-                    raise $ str-spaced "|let? expects binding (name expr) or (:let name expr), got:" pair0
-                    &let
-                      var0 $ &list:nth pair0 0
+                    and (list? pair0)
+                      &= 4 $ &list:count pair0
+                      &= :some $ &list:nth pair0 0
+                    let
+                        var0 $ &list:nth pair0 1
                       if
                         not $ symbol? var0
-                        raise $ str-spaced "|let? expects symbol binding name, got:" var0
+                        raise $ str-spaced "|let? :some expects symbol binding name, got:" var0
                         let
-                            rhs0 $ &list:nth pair0 1
-                            rest-pairs $ &list:rest pairs
-                            err# $ gensym |err
-                            bind-var $ if (&= var0 '_) (gensym |_) var0
-                            body-expr $ if
-                              &= 1 $ &list:count body
-                              &list:nth body 0
-                              quasiquote $ &let () ~@body
-                            cont $ if (&list:empty? rest-pairs) body-expr $ quasiquote (let? ~rest-pairs ~@body)
-                          quasiquote $ match ~rhs0
-                            (:ok ~bind-var) ~cont
-                            (:err ~err#) (Result :err ~err#)
+                            opt0 $ &list:nth pair0 2
+                            err0 $ &list:nth pair0 3
+                            bind-var $ if
+                              &= var0 $ quote _
+                              gensym |_
+                              , var0
+                          quasiquote $ match ~opt0
+                            (:some ~bind-var) ~cont
+                            (:none) (Result :err ~err0)
+                    if
+                      and (list? pair0)
+                        &= 3 $ &list:count pair0
+                        &= :when $ &list:nth pair0 0
+                      let
+                          cond0 $ &list:nth pair0 1
+                          err0 $ &list:nth pair0 2
+                        quasiquote $ if ~cond0 ~cont $ Result :err ~err0
+                      if
+                        not $ and (list? pair0)
+                          &= 2 $ &list:count pair0
+                        raise $ str-spaced "|let? expects binding (name expr), (:let name expr), (:some name opt-expr err-expr), or (:when cond-expr err-expr), got:" pair0
+                        let
+                            var0 $ &list:nth pair0 0
+                          if
+                            not $ symbol? var0
+                            raise $ str-spaced "|let? expects symbol binding name, got:" var0
+                            let
+                                rhs0 $ &list:nth pair0 1
+                                err# $ gensym |err
+                                bind-var $ if
+                                  &= var0 $ quote _
+                                  gensym |_
+                                  , var0
+                              quasiquote $ match ~rhs0
+                                (:ok ~bind-var) ~cont
+                                (:err ~err#) (Result :err ~err#)
           :examples $ []
             quote $ let?
                 a $ Result :ok 10
@@ -14372,6 +14648,14 @@
                 a $ Result :ok 10
                 _ $ Result :err |failed
               Result :ok a
+            quote $ let?
+                :some raw
+                  ({} (:port |8080))
+                    , .get :port
+                  , |missing-port
+                port $ parse-float raw
+                :when (> port 0) |non-positive-port
+              Result :ok port
           :schema $ quote $ Macro SyntaxList (& Syntax)
             -> $ Expr $ Result T E
             :generics T E
@@ -14456,6 +14740,32 @@
                       x $ Result :ok 5
                       :let x $ &* x 3
                     Result :ok x
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |supports-some-and-when-guard-clauses)
+              :code $ quote $ let
+                  lookup-port $ fn (cfg)
+                    fn-type $ Fn (Map Tag String)
+                      -> $ Result Number String
+                    let?
+                        :some raw (cfg .get :port) |missing-port
+                        port $ parse-float raw
+                        :when (> port 0) |non-positive-port
+                        :when (< port 65536) |port-out-of-range
+                        :let next-port $ &+ port 1
+                      Result :ok next-port
+                assert= (Result :ok 8081)
+                  lookup-port $ {} $ :port |8080
+                assert= (Result :err |missing-port)
+                  lookup-port $ {} $ :host |localhost
+                assert= (Result :err |non-positive-port)
+                  lookup-port $ {} $ :port |-5
+                assert= (Result :err |port-out-of-range)
+                  lookup-port $ {} $ :port |70000
+                assert= (Result :ok 10)
+                  let?
+                      :some _ (Some 1) (raise |unreached-some-err)
+                      :when true $ raise |unreached-when-err
+                    Result :ok 10
               :tags $ #{} :core :unit
         'let[] $ %{} 'CodeEntry
           :doc "|Destructures a sequential value inside `let`, assigning each position to declared names and supporting `&` rest bindings."
@@ -14544,19 +14854,20 @@
         'list:dedup $ %{} 'CodeEntry
           :doc "|List 的内部方法实现；公开代码使用 .dedup。折叠连续相等的相邻元素（保留每段第一个），不去除非相邻重复项。"
           :code $ quote $ defn list:dedup (xs0)
-            if (&list:empty? xs0) xs0 $ let
-                first-item $ &list:nth xs0 0
-              loop
-                  prev first-item
-                  acc $ [] first-item
-                  xs $ &list:rest xs0
-                fn-type $ Fn T (List T) (List T)
-                  -> $ List T
-                if (&list:empty? xs) acc $ let
-                    item $ &list:nth xs 0
-                    next-xs $ &list:rest xs
-                  if (= item prev) (recur prev acc next-xs)
-                    recur item (append acc item) next-xs
+            let
+                n $ &list:count xs0
+              if (&= n 0) xs0 $ let
+                  first-item $ &list:nth xs0 0
+                loop
+                    prev first-item
+                    acc $ [] first-item
+                    idx 1
+                  fn-type $ Fn T (List T) Number $ -> (List T)
+                  if (&>= idx n) acc $ let
+                      item $ &list:nth xs0 idx
+                    if (= item prev)
+                      recur prev acc $ &+ idx 1
+                      recur item (append acc item) (&+ idx 1)
           :examples $ [] $ quote
             assert= ([] 1 2 1 3)
               .dedup $ [] 1 1 2 2 2 1 3 3
@@ -14579,23 +14890,51 @@
               assert= ([] 42) single
               assert= empty-xs $ .dedup empty-xs
             :tags $ #{} :core :unit
+        'list:get-or $ %{} 'CodeEntry
+          :doc "|List 的内部方法实现；公开代码使用 .get-or。按索引 idx 查询 List<T>，存在时返回对应元素，越界返回默认值 default。"
+          :code $ quote $ defn list:get-or (xs idx default)
+            match (get xs idx)
+              (:some v) v
+              (:none) default
+          :schema $ quote $ Fn (List T) Number T (-> T) (:generics T)
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |returns-element-or-default-for-out-of-bounds)
+            :code $ quote $ let
+                xs $ [] 10 20 30
+                words $ [] |alpha |beta
+                empty-xs $ assert-type ([]) (List Number)
+              assert= 10 $ list:get-or xs 0 -1
+              assert= 20 $ .get-or xs 1 -1
+              assert= 30 $ .get-or xs 2 -1
+              assert= -1 $ list:get-or xs 3 -1
+              assert= -1 $ .get-or xs 100 -1
+              assert= -1 $ .get-or xs -1 -1
+              assert= -1 $ list:get-or xs -5 -1
+              assert= 99 $ .get-or empty-xs 0 99
+              assert= |alpha $ list:get-or words 0 |fallback
+              assert= |beta $ .get-or words 1 |fallback
+              assert= |fallback $ .get-or words 5 |fallback
+              assert= |fallback $ .get-or words -1 |fallback
+            :tags $ #{} :core :unit
         'list:max-by $ %{} 'CodeEntry
           :doc "|List 的内部方法实现；公开代码使用 .max-by。按数值键函数 f 返回使 (f item) 最大的第一个元素，空列表返回 Option :none。"
           :code $ quote $ defn list:max-by (xs0 f)
-            if (&list:empty? xs0) None $ let
-                first-item $ &list:nth xs0 0
-              loop
-                  best first-item
-                  best-key $ f first-item
-                  xs $ &list:rest xs0
-                fn-type $ Fn T Number (List T)
-                  -> $ Option T
-                if (&list:empty? xs) (Some best)
-                  let
-                      item $ &list:nth xs 0
-                      k $ f item
-                      next-xs $ &list:rest xs
-                    if (> k best-key) (recur item k next-xs) (recur best best-key next-xs)
+            let
+                n $ &list:count xs0
+              if (&= n 0) None $ let
+                  first-item $ &list:nth xs0 0
+                loop
+                    best first-item
+                    best-key $ f first-item
+                    idx 1
+                  fn-type $ Fn T Number Number $ -> (Option T)
+                  if (&>= idx n) (Some best)
+                    let
+                        item $ &list:nth xs0 idx
+                        k $ f item
+                      if (> k best-key)
+                        recur item k $ &+ idx 1
+                        recur best best-key $ &+ idx 1
           :examples $ [] $ quote
             assert= (Some |ccc)
               .max-by ([] |a |ccc |bb)
@@ -14622,20 +14961,22 @@
         'list:min-by $ %{} 'CodeEntry
           :doc "|List 的内部方法实现；公开代码使用 .min-by。按数值键函数 f 返回使 (f item) 最小的第一个元素，空列表返回 Option :none。"
           :code $ quote $ defn list:min-by (xs0 f)
-            if (&list:empty? xs0) None $ let
-                first-item $ &list:nth xs0 0
-              loop
-                  best first-item
-                  best-key $ f first-item
-                  xs $ &list:rest xs0
-                fn-type $ Fn T Number (List T)
-                  -> $ Option T
-                if (&list:empty? xs) (Some best)
-                  let
-                      item $ &list:nth xs 0
-                      k $ f item
-                      next-xs $ &list:rest xs
-                    if (< k best-key) (recur item k next-xs) (recur best best-key next-xs)
+            let
+                n $ &list:count xs0
+              if (&= n 0) None $ let
+                  first-item $ &list:nth xs0 0
+                loop
+                    best first-item
+                    best-key $ f first-item
+                    idx 1
+                  fn-type $ Fn T Number Number $ -> (Option T)
+                  if (&>= idx n) (Some best)
+                    let
+                        item $ &list:nth xs0 idx
+                        k $ f item
+                      if (< k best-key)
+                        recur item k $ &+ idx 1
+                        recur best best-key $ &+ idx 1
           :examples $ [] $ quote
             assert= (Some |a)
               .min-by ([] |ccc |a |bb)
@@ -15142,14 +15483,15 @@
         'map:omit $ %{} 'CodeEntry
           :doc "|Map 的内部方法实现；公开代码使用 .omit。从 Map<K, V> 中移除指定键列表 keys 中的所有条目并返回新 Map<K, V>，忽略不存在的键，不修改原 Map。"
           :code $ quote $ defn map:omit (m keys)
-            loop
-                acc m
-                ks keys
-              fn-type $ Fn (Map K V) (List K)
-                -> $ Map K V
-              if (&list:empty? ks) acc $ recur
-                &map:dissoc acc $ &list:nth ks 0
-                &list:rest ks
+            let
+                n $ &list:count keys
+              loop
+                  acc m
+                  idx 0
+                fn-type $ Fn (Map K V) Number $ -> (Map K V)
+                if (&>= idx n) acc $ recur
+                  &map:dissoc acc $ &list:nth keys idx
+                  &+ idx 1
           :examples $ [] $ quote
             .omit
               {} (:a 1) (:b 2) (:c 3)
@@ -15183,18 +15525,19 @@
         'map:pick $ %{} 'CodeEntry
           :doc "|Map 的内部方法实现；公开代码使用 .pick。从 Map<K, V> 中仅保留指定键列表 keys 中存在的条目并返回新 Map<K, V>，忽略不存在的键，不修改原 Map。"
           :code $ quote $ defn map:pick (m keys)
-            loop
-                acc $ assert-type ({}) (Map K V)
-                ks keys
-              fn-type $ Fn (Map K V) (List K)
-                -> $ Map K V
-              if (&list:empty? ks) acc $ let
-                  k $ &list:nth ks 0
-                  next-ks $ &list:rest ks
-                match (&map:get m k)
-                  (:some v)
-                    recur (&map:assoc acc k v) next-ks
-                  (:none) (recur acc next-ks)
+            let
+                n $ &list:count keys
+              loop
+                  acc $ assert-type ({}) (Map K V)
+                  idx 0
+                fn-type $ Fn (Map K V) Number $ -> (Map K V)
+                if (&>= idx n) acc $ let
+                    k $ &list:nth keys idx
+                  match (&map:get m k)
+                    (:some v)
+                      recur (&map:assoc acc k v) (&+ idx 1)
+                    (:none)
+                      recur acc $ &+ idx 1
           :examples $ [] $ quote
             .pick
               {} (:a 1) (:b 2) (:c 3)
@@ -16160,6 +16503,36 @@
                   fn () |missing
                   fn (value) (raise |unselected-option-fold-some) (str value)
               :tags $ #{} :core :unit
+        'option:foldl $ %{} 'CodeEntry
+          :doc "|对 `Option<T>` 执行左折叠：当值为 `(:some v)` 时返回 `(f acc v)`，为 `(:none)` 时直接返回初始累积值 `acc`。可通过 `opt .foldl acc f` 或 `Foldable` 泛型约束调用。"
+          :code $ quote $ defn option:foldl (opt acc f)
+            match opt
+              (:some v) (f acc v)
+              (:none) acc
+          :examples $ []
+            quote $
+              Some 3
+              , .foldl 10 $ fn (acc x) (&+ acc x)
+            quote $
+              assert-type None $ Option Number
+              , .foldl 10 $ fn (acc x) (&+ acc x)
+          :schema $ quote $ Fn (Option T) Acc
+            Fn Acc T (-> Acc) (:features :pass)
+            -> Acc
+            :generics T Acc
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |option-foldl-some-and-none)
+            :code $ quote $ do
+              assert= 15 $
+                Some 5
+                , .foldl 10 $ fn (acc x) (&+ acc x)
+              assert= 10 $
+                assert-type None $ Option Number
+                , .foldl 10 $ fn (acc x) (&+ acc x)
+              assert= |hi:ada $
+                Some |ada
+                , .foldl |hi: $ fn (acc name) (str acc name)
+            :tags $ #{} :core :unit
         'option:map $ %{} 'CodeEntry (:doc "|Mappable map implementation for Option")
           :code $ quote $ defn option:map (opt f)
             match opt
@@ -16684,19 +17057,19 @@
           :doc "|按谓词 pred 将 List<T> 拆分为二元组 Tuple (List T) (List T)：第一项为满足 pred 的元素，第二项为不满足的元素，两侧均保持原顺序。"
           :code $ quote $ defn partition (xs0 pred)
             let
+                n $ &list:count xs0
                 res $ loop
                     matched $ []
                     unmatched $ []
-                    xs xs0
-                  fn-type $ Fn (List T) (List T) (List T)
-                    -> $ List $ List T
-                  if (&list:empty? xs) ([] matched unmatched)
+                    idx 0
+                  fn-type $ Fn (List T) (List T) Number $ ->
+                    List $ List T
+                  if (&>= idx n) ([] matched unmatched)
                     let
-                        item $ &list:nth xs 0
-                        next-xs $ &list:rest xs
+                        item $ &list:nth xs0 idx
                       if (pred item)
-                        recur (append matched item) unmatched next-xs
-                        recur matched (append unmatched item) next-xs
+                        recur (append matched item) unmatched $ &+ idx 1
+                        recur matched (append unmatched item) (&+ idx 1)
               [] (&list:nth res 0) (&list:nth res 1)
           :examples $ [] $ quote
             let[] (evens odds)
@@ -18565,16 +18938,17 @@
         'take-while $ %{} 'CodeEntry
           :doc "|从 List<T> 开头依次保留满足谓词 pred 的元素，遇到第一个不满足的元素即短路停止并返回前缀新 List<T>。"
           :code $ quote $ defn take-while (xs0 pred)
-            loop
-                acc $ []
-                xs xs0
-              fn-type $ Fn (List T) (List T)
-                -> $ List T
-              if (&list:empty? xs) acc $ let
-                  item $ &list:nth xs 0
-                if (pred item)
-                  recur (append acc item) (&list:rest xs)
-                  , acc
+            let
+                n $ &list:count xs0
+              loop
+                  acc $ []
+                  idx 0
+                fn-type $ Fn (List T) Number $ -> (List T)
+                if (&>= idx n) acc $ let
+                    item $ &list:nth xs0 idx
+                  if (pred item)
+                    recur (append acc item) (&+ idx 1)
+                    , acc
           :examples $ [] $ quote
             assert= ([] 1 2)
               take-while ([] 1 2 3 1)
@@ -18609,6 +18983,65 @@
                 assert-type res $ List Number
                 assert= ([] 1 2 3) res
               :tags $ #{} :core :unit
+        'the $ %{} 'CodeEntry
+          :doc "|统一短类型标注与闭包/异步签名宏。\n语法：(the Type expr)\n- 当 Type 为 `Async` 且 expr 为不以 `fn-type`/`hint-fn` 开头的 `(fn (args...) body...)` 时，展开为带异步标记的 `(fn args (fn-type ({} (:async true))) body...)`。\n- 其余情况（包括标量、空容器、`Option`/`Result` 以及 `(the (Fn ...) (fn (x) ...))` 闭包类型标注）展开为 `(assert-type expr Type)`，由预处理器的双向类型推断向下传播参数与返回类型。"
+          :code $ quote $ defmacro the (type-expr expr)
+            if (list? expr)
+              if
+                and
+                  &= type-expr $ quote Async
+                  >= (&list:count expr) 3
+                  &= (&list:nth expr 0) (quote fn)
+                  list? $ &list:nth expr 1
+                  let
+                      first-body $ &list:nth expr 2
+                    if (list? first-body)
+                      not $ and
+                        not $ &list:empty? first-body
+                        or
+                          &= (&list:nth first-body 0) (quote fn-type)
+                          &= (&list:nth first-body 0) (quote hint-fn)
+                      , true
+                let
+                    args $ &list:nth expr 1
+                    body $ &list:rest $ &list:rest expr
+                  quasiquote $ fn ~args (fn-type Async) ~@body
+                quasiquote $ assert-type ~expr ~type-expr
+              quasiquote $ assert-type ~expr ~type-expr
+          :examples $ []
+            quote $ the (List String) ([])
+            quote $ the
+              Fn Number $ -> Number
+              fn (x) (&+ x 1)
+          :schema $ quote $ Macro Syntax Syntax
+            -> $ Expr T
+            :generics T
+          :tags $ #{} :macro
+          :tests $ []
+            %{} 'TestEntry (:name |scalar-container-option-and-typed-closure)
+              :code $ quote $ let
+                  n $ the Int64 0
+                  empty-strs $ the (List String) ([])
+                  opt $ the (Option Number) None
+                  inc1 $ the
+                    Fn Number $ -> Number
+                    fn (x) (&+ x 1)
+                  already-typed $ the
+                    Fn Number $ -> Number
+                    fn (x)
+                      fn-type $ Fn Number $ -> Number
+                      &+ x 2
+                assert= 0 n
+                assert= 0 $ empty-strs .len
+                assert= None opt
+                assert= 42 $ inc1 41
+                assert= 43 $ already-typed 41
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |async-fn-annotation)
+              :code $ quote $ let
+                  f $ the Async $ fn () 1
+                assert= true $ fn? f
+              :tags $ #{} :async-return-boundary
         'thread-step? $ %{} 'CodeEntry
           :doc "|Check whether a value is a valid thread-macro step form"
           :code $ quote $ defn thread-step? (x)
@@ -19142,17 +19575,18 @@
         'try-fold $ %{} 'CodeEntry
           :doc "|按顺序从左到右折叠 List<T>，每步向 reducer 传入当前累积值与元素并期望返回 Result<U, E>；全部成功时返回 Result :ok 最终累积值（空列表返回 Result :ok initial），遇到第一个 :err 时立即短路停止并返回该 Result :err。"
           :code $ quote $ defn try-fold (xs0 initial reducer)
-            loop
-                acc initial
-                xs xs0
-              fn-type $ Fn U (List T)
-                -> $ Result U E
-              if (&list:empty? xs) (Result :ok acc)
-                match
-                  reducer acc $ &list:nth xs 0
-                  (:ok next)
-                    recur next $ &list:rest xs
-                  (:err err) (Result :err err)
+            let
+                n $ &list:count xs0
+              loop
+                  acc initial
+                  idx 0
+                fn-type $ Fn U Number $ -> (Result U E)
+                if (&>= idx n) (Result :ok acc)
+                  match
+                    reducer acc $ &list:nth xs0 idx
+                    (:ok next)
+                      recur next $ &+ idx 1
+                    (:err err) (Result :err err)
           :examples $ [] $ quote
             try-fold ([] 1 2 3) 0 $ fn (acc x)
               if (> x 0)
@@ -19226,17 +19660,19 @@
         'try-map $ %{} 'CodeEntry
           :doc "|按顺序对 List<T> 的每个元素调用返回 Result<U, E> 的函数 f；全部成功时返回 Result :ok (List<U>)，遇到第一个 :err 时立即短路停止并返回该 Result :err。"
           :code $ quote $ defn try-map (xs0 f)
-            loop
-                acc $ []
-                xs xs0
-              fn-type $ Fn (List U) (List T)
-                -> $ Result (List U) E
-              if (&list:empty? xs) (Result :ok acc)
-                match
-                  f $ &list:nth xs 0
-                  (:ok value)
-                    recur (append acc value) (&list:rest xs)
-                  (:err err) (Result :err err)
+            let
+                n $ &list:count xs0
+              loop
+                  acc $ []
+                  idx 0
+                fn-type $ Fn (List U) Number $ ->
+                  Result (List U) E
+                if (&>= idx n) (Result :ok acc)
+                  match
+                    f $ &list:nth xs0 idx
+                    (:ok value)
+                      recur (append acc value) (&+ idx 1)
+                    (:err err) (Result :err err)
           :examples $ [] $ quote
             try-map ([] 1 2 3)
               fn (x)
@@ -19760,16 +20196,17 @@
         'unzip $ %{} 'CodeEntry
           :doc "|将二元组列表 List<Tuple<A, B>> 拆分为两个列表组成的二元组 Tuple<List<A>, List<B>>，保持原顺序。"
           :code $ quote $ defn unzip (xs0)
-            loop
-                left $ assert-type ([]) (List A)
-                right $ assert-type ([]) (List B)
-                xs xs0
-              fn-type $ Fn (List A) (List B)
-                List $ Tuple A B
-                -> $ Tuple (List A) (List B)
-              if (&list:empty? xs) ([] left right)
-                let[] (a b) (&list:nth xs 0)
-                  recur (append left a) (append right b) (&list:rest xs)
+            let
+                n $ &list:count xs0
+              loop
+                  left $ assert-type ([]) (List A)
+                  right $ assert-type ([]) (List B)
+                  idx 0
+                fn-type $ Fn (List A) (List B) Number $ ->
+                  Tuple (List A) (List B)
+                if (&>= idx n) ([] left right)
+                  let[] (a b) (&list:nth xs0 idx)
+                    recur (append left a) (append right b) (&+ idx 1)
           :examples $ [] $ quote
             unzip $ zip ([] 1 2) ([] |a |b)
           :schema $ quote $ Fn
@@ -19918,6 +20355,47 @@
                     .update open-enum open-key $ fn (x) x
                     fn (message) |rejected
               :tags $ #{} :core :unit
+        'update-path $ %{} 'CodeEntry
+          :doc "|编译期递归深路径更新宏，按给定非空路径列表 `(s1 s2 ...)` 逐层展开为嵌套 `update` 调用。\n每一层均保留静态名义类型与容器元素类型，可无缝组合 `defstruct` 字段、`Map` 键与 `List` 索引。"
+          :code $ quote $ defmacro update-path (root path f)
+            if
+              or
+                not $ list? path
+                &list:empty? path
+              raise $ str-spaced "|update-path expects a non-empty path list, got:" path
+              let
+                  seg $ &list:nth path 0
+                  rest-path $ &list:rest path
+                if (&list:empty? rest-path)
+                  quasiquote $ update ~root ~seg ~f
+                  let
+                      child $ gensym |child
+                    quasiquote $ update ~root ~seg $ fn (~child) (update-path ~child ~rest-path ~f)
+          :examples $ [] $ quote
+            update-path
+              {} $ :a $ {} (:b 1)
+              :a :b
+              fn (n) (&+ n 1)
+          :schema $ quote $ Macro Syntax SyntaxList Syntax
+            -> $ Expr T
+            :generics T
+          :tags $ #{} :macro
+          :tests $ [] $ %{} 'TestEntry (:name |updates-nested-struct-map-and-list)
+            :code $ quote $ let
+                m $ MapEntry :key :buckets :value $ {}
+                  :fast $ [] 10 20
+                m2 $ update-path m (:value :fast 1)
+                  fn (n) (&+ n 5)
+                nested $ {} $ :a
+                  {} $ :b 1
+                nested2 $ update-path nested (:a :b)
+                  fn (n) (&* n 10)
+              assert=
+                Some $ [] 10 25
+                (:value m2) .get :fast
+              assert= (Some 10)
+                (nested2 .get :a) .and-then $ fn (inner) (inner .get :b)
+            :tags $ #{} :core :unit
         'wait-ms $ %{} 'CodeEntry
           :doc "|同步等待整数毫秒并返回 Result<Unit,String>；允许 0..4294967295，不做隐式舍入。"
           :code $ quote $ defn wait-ms (milliseconds)
@@ -19998,11 +20476,11 @@
               if
                 not $ symbol? x
                 raise $ str-spaced "|expected a symbol for var name, got:" x
-              quasiquote $ option:fold
+              quasiquote $ match
                 ~ $ &list:nth pair 1
-                fn () $ Option :none
-                fn (~x)
-                  Option :some $ do $ ~@ body
+                (:some ~x)
+                  Option :some $ &let () ~@body
+                (:none) (Option :none)
           :schema $ quote $ Macro SyntaxList (& Syntax)
             -> $ Expr $ Option T
             :generics T

@@ -267,6 +267,7 @@ impl<'a> FnCodegen<'a> {
     let k_is_heap = classify_ownership(k_acc.as_ref()).is_heap_managed();
     let v_is_heap = classify_ownership(v_acc.as_ref()).is_heap_managed();
     let desc_id = map_desc_id(k_is_heap, v_is_heap);
+    let can_hash_fast = self.can_hash_index_map_key(k_acc.as_ref(), 0);
 
     self.emit_expr(map_expr)?;
     let map_tmp = self.alloc_local(ValType::I32);
@@ -293,17 +294,400 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::If(BlockType::Empty));
       self.block_depth += 1;
       {
-        self.emit(Instruction::LocalGet(map_tmp));
-        self.emit(Instruction::LocalGet(idx_tmp));
-        self.emit(Instruction::I32Const(desc_id));
-        self.emit(Instruction::Call(FN_MAP_REMOVE_AT));
-        self.emit(Instruction::LocalSet(map_tmp));
+        if can_hash_fast {
+          self.emit_map_dissoc_at_hashed(map_tmp, idx_tmp, k_acc.as_ref(), k_val_ty, k_is_heap, v_is_heap, desc_id)?;
+        } else {
+          self.emit(Instruction::LocalGet(map_tmp));
+          self.emit(Instruction::LocalGet(idx_tmp));
+          self.emit(Instruction::I32Const(desc_id));
+          self.emit(Instruction::Call(FN_MAP_REMOVE_AT));
+          self.emit(Instruction::LocalSet(map_tmp));
+        }
       }
       self.emit(Instruction::End);
       self.block_depth -= 1;
     }
 
     self.emit(Instruction::LocalGet(map_tmp));
+    Ok(())
+  }
+
+  /// Mirrors `can_hash_index_type` in `collections/helpers.rs` for `Map` key types.
+  fn can_hash_index_map_key(&self, ty: &CalcitTypeAnnotation, depth: usize) -> bool {
+    if depth > 8 {
+      return false;
+    }
+    if let Some(expanded) = unwrap_schema_alias(ty) {
+      return self.can_hash_index_map_key(expanded.as_ref(), depth + 1);
+    }
+    if crate::perceus_codecs::is_nominal_named(ty, "JsonValue") || crate::perceus_codecs::is_nominal_named(ty, "EdnValue") {
+      return false;
+    }
+    match ty {
+      CalcitTypeAnnotation::Number
+      | CalcitTypeAnnotation::Numeric(_)
+      | CalcitTypeAnnotation::Bool
+      | CalcitTypeAnnotation::Tag
+      | CalcitTypeAnnotation::Nil
+      | CalcitTypeAnnotation::Unit
+      | CalcitTypeAnnotation::String
+      | CalcitTypeAnnotation::Symbol
+      | CalcitTypeAnnotation::Buffer
+      | CalcitTypeAnnotation::CirruQuote => true,
+      CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Nullable(inner) => {
+        self.can_hash_index_map_key(inner.as_ref(), depth + 1)
+      }
+      CalcitTypeAnnotation::Tuple(items) => items.iter().all(|t| self.can_hash_index_map_key(t.as_ref(), depth + 1)),
+      CalcitTypeAnnotation::Map(k, v) => {
+        self.can_hash_index_map_key(k.as_ref(), depth + 1) && self.can_hash_index_map_key(v.as_ref(), depth + 1)
+      }
+      CalcitTypeAnnotation::StructDef(s) => {
+        s.generics.is_empty() && s.field_types.iter().all(|t| self.can_hash_index_map_key(t.as_ref(), depth + 1))
+      }
+      CalcitTypeAnnotation::EnumDef(e) => {
+        e.generics().is_empty()
+          && e
+            .variants()
+            .iter()
+            .all(|v| v.payload_types().iter().all(|t| self.can_hash_index_map_key(t.as_ref(), depth + 1)))
+      }
+      CalcitTypeAnnotation::TypeRef(_, _) => {
+        if let Some(s_layout) = self.registry.lookup_struct_spec(None, ty, None) {
+          !self.component.is_resource_desc(s_layout.desc_id)
+            && s_layout
+              .fields
+              .iter()
+              .all(|f| self.can_hash_index_map_key(f.ty.as_ref(), depth + 1))
+        } else if let Some(e_layout) = self.registry.lookup_enum_spec(None, ty, None) {
+          e_layout
+            .variants
+            .iter()
+            .all(|v| v.payload_types.iter().all(|t| self.can_hash_index_map_key(t.as_ref(), depth + 1)))
+        } else {
+          false
+        }
+      }
+      _ => false,
+    }
+  }
+
+  /// O(1) in-place `Map` removal when `rc == 1` and the open-addressed hash trailer is active:
+  /// swap-removes the last entry into `idx_tmp` and performs backward-shift deletion in the
+  /// hash table, preserving `trailer[0] == new_len` so subsequent lookups avoid an O(N) rebuild.
+  #[allow(clippy::too_many_arguments)]
+  fn emit_map_dissoc_at_hashed(
+    &mut self,
+    map_tmp: u32,
+    idx_tmp: u32,
+    k_acc: &CalcitTypeAnnotation,
+    k_val_ty: ValType,
+    k_is_heap: bool,
+    v_is_heap: bool,
+    desc_id: i32,
+  ) -> Result<(), PerceusCodegenError> {
+    let saved_depth = self.block_depth;
+    let old_len_tmp = self.alloc_local(ValType::I32);
+    let new_len_tmp = self.alloc_local(ValType::I32);
+    let trailer_tmp = self.alloc_local(ValType::I32);
+
+    self.emit(Instruction::LocalGet(map_tmp));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalTee(old_len_tmp));
+    self.emit(Instruction::I32Const(1));
+    self.emit(Instruction::I32Sub);
+    self.emit(Instruction::LocalSet(new_len_tmp));
+
+    // Fast path condition: rc == 1 && new_len > HASH_INDEX_THRESHOLD && trailer != 0 && trailer[0] == old_len
+    self.emit(Instruction::LocalGet(map_tmp));
+    self.emit(Instruction::I32Load(mem_i32(0)));
+    self.emit(Instruction::I32Const(1));
+    self.emit(Instruction::I32Eq);
+    self.emit(Instruction::LocalGet(new_len_tmp));
+    self.emit(Instruction::I32Const(HASH_INDEX_THRESHOLD));
+    self.emit(Instruction::I32GtU);
+    self.emit(Instruction::I32And);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    {
+      self.emit(Instruction::LocalGet(map_tmp));
+      self.emit(Instruction::I32Const(4));
+      self.emit(Instruction::Call(FN_HASHED_COLL_TRAILER));
+      self.emit(Instruction::LocalTee(trailer_tmp));
+      self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+      self.block_depth += 1;
+      {
+        self.emit(Instruction::LocalGet(trailer_tmp));
+        self.emit(Instruction::I32Load(mem_i32(0)));
+        self.emit(Instruction::LocalGet(old_len_tmp));
+        self.emit(Instruction::I32Eq);
+      }
+      self.emit(Instruction::Else);
+      {
+        self.emit(Instruction::I32Const(0));
+      }
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+    }
+    self.emit(Instruction::Else);
+    {
+      self.emit(Instruction::I32Const(0));
+    }
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+
+    self.emit(Instruction::If(BlockType::Empty));
+    self.block_depth += 1;
+    {
+      let mask_tmp = self.alloc_local(ValType::I32);
+      let del_entry_addr = self.alloc_local(ValType::I32);
+      let del_key = self.alloc_local(k_val_ty);
+      let target_slot = self.alloc_local(ValType::I32);
+      let hole_tmp = self.alloc_local(ValType::I32);
+
+      // mask = trailer[4] ^ HASH_INDEX_COOKIE_XOR
+      self.emit(Instruction::LocalGet(trailer_tmp));
+      self.emit(Instruction::I32Load(mem_i32(4)));
+      self.emit(Instruction::I32Const(HASH_INDEX_COOKIE_XOR));
+      self.emit(Instruction::I32Xor);
+      self.emit(Instruction::LocalSet(mask_tmp));
+
+      // del_entry_addr = map_tmp + (idx_tmp << 4); del_key = entry[idx_tmp].key
+      self.emit_slot_addr(map_tmp, idx_tmp, 4);
+      self.emit(Instruction::LocalTee(del_entry_addr));
+      self.emit_load_slot(16, k_val_ty);
+      self.emit(Instruction::LocalSet(del_key));
+
+      // target_slot = idx_tmp + 1
+      self.emit(Instruction::LocalGet(idx_tmp));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalSet(target_slot));
+
+      // a) Probe from hash(del_key) & mask until bucket[hole] == idx_tmp + 1.
+      self.emit_borrowed_hash(k_acc, del_key, 0)?;
+      self.emit(Instruction::LocalGet(mask_tmp));
+      self.emit(Instruction::I32And);
+      self.emit(Instruction::LocalSet(hole_tmp));
+
+      self.emit(Instruction::Block(BlockType::Empty));
+      self.emit(Instruction::Loop(BlockType::Empty));
+      self.block_depth += 2;
+      {
+        self.emit(Instruction::LocalGet(trailer_tmp));
+        self.emit(Instruction::LocalGet(hole_tmp));
+        self.emit(Instruction::I32Const(2));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::LocalGet(target_slot));
+        self.emit(Instruction::I32Eq);
+        self.emit(Instruction::BrIf(1));
+
+        self.emit(Instruction::LocalGet(hole_tmp));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(mask_tmp));
+        self.emit(Instruction::I32And);
+        self.emit(Instruction::LocalSet(hole_tmp));
+        self.emit(Instruction::Br(0));
+      }
+      self.emit(Instruction::End);
+      self.emit(Instruction::End);
+      self.block_depth -= 2;
+
+      // b) Drop old heap key and old heap value at entry `idx_tmp`.
+      if k_is_heap {
+        self.emit_rc_drop(del_key);
+      }
+      if v_is_heap {
+        self.emit(Instruction::LocalGet(del_entry_addr));
+        self.emit(Instruction::I32Load(mem_i32(24)));
+        self.emit(Instruction::Call(FN_RC_DROP));
+      }
+
+      // c) If idx_tmp < new_len, move entry `new_len` into `idx_tmp` and retarget its bucket.
+      self.emit(Instruction::LocalGet(idx_tmp));
+      self.emit(Instruction::LocalGet(new_len_tmp));
+      self.emit(Instruction::I32LtU);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      {
+        let moved_key = self.alloc_local(k_val_ty);
+        let mpos_tmp = self.alloc_local(ValType::I32);
+
+        self.emit(Instruction::LocalGet(del_entry_addr));
+        self.emit(Instruction::I32Const(16));
+        self.emit(Instruction::I32Add);
+        self.emit_slot_addr(map_tmp, new_len_tmp, 4);
+        self.emit(Instruction::I32Const(16));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::I32Const(16));
+        self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+
+        self.emit(Instruction::LocalGet(del_entry_addr));
+        self.emit_load_slot(16, k_val_ty);
+        self.emit(Instruction::LocalSet(moved_key));
+
+        self.emit_borrowed_hash(k_acc, moved_key, 0)?;
+        self.emit(Instruction::LocalGet(mask_tmp));
+        self.emit(Instruction::I32And);
+        self.emit(Instruction::LocalSet(mpos_tmp));
+
+        self.emit(Instruction::Block(BlockType::Empty));
+        self.emit(Instruction::Loop(BlockType::Empty));
+        self.block_depth += 2;
+        {
+          self.emit(Instruction::LocalGet(trailer_tmp));
+          self.emit(Instruction::LocalGet(mpos_tmp));
+          self.emit(Instruction::I32Const(2));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::I32Load(mem_i32(8)));
+          self.emit(Instruction::LocalGet(old_len_tmp));
+          self.emit(Instruction::I32Eq);
+          self.emit(Instruction::BrIf(1));
+
+          self.emit(Instruction::LocalGet(mpos_tmp));
+          self.emit(Instruction::I32Const(1));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(mask_tmp));
+          self.emit(Instruction::I32And);
+          self.emit(Instruction::LocalSet(mpos_tmp));
+          self.emit(Instruction::Br(0));
+        }
+        self.emit(Instruction::End);
+        self.emit(Instruction::End);
+        self.block_depth -= 2;
+
+        self.emit(Instruction::LocalGet(trailer_tmp));
+        self.emit(Instruction::LocalGet(mpos_tmp));
+        self.emit(Instruction::I32Const(2));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(target_slot));
+        self.emit(Instruction::I32Store(mem_i32(8)));
+      }
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      // d) Open-addressing backward-shift deletion starting from `hole`.
+      let cur_tmp = self.alloc_local(ValType::I32);
+      let slot_val_tmp = self.alloc_local(ValType::I32);
+      let ckey_tmp = self.alloc_local(k_val_ty);
+      let nat_tmp = self.alloc_local(ValType::I32);
+
+      self.emit(Instruction::LocalGet(hole_tmp));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalGet(mask_tmp));
+      self.emit(Instruction::I32And);
+      self.emit(Instruction::LocalSet(cur_tmp));
+
+      self.emit(Instruction::Block(BlockType::Empty));
+      self.emit(Instruction::Loop(BlockType::Empty));
+      self.block_depth += 2;
+      {
+        self.emit(Instruction::LocalGet(trailer_tmp));
+        self.emit(Instruction::LocalGet(cur_tmp));
+        self.emit(Instruction::I32Const(2));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::LocalTee(slot_val_tmp));
+        self.emit(Instruction::I32Eqz);
+        self.emit(Instruction::BrIf(1));
+
+        self.emit(Instruction::LocalGet(slot_val_tmp));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Sub);
+        self.emit(Instruction::I32Const(4));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::LocalGet(map_tmp));
+        self.emit(Instruction::I32Add);
+        self.emit_load_slot(16, k_val_ty);
+        self.emit(Instruction::LocalSet(ckey_tmp));
+
+        self.emit_borrowed_hash(k_acc, ckey_tmp, 0)?;
+        self.emit(Instruction::LocalGet(mask_tmp));
+        self.emit(Instruction::I32And);
+        self.emit(Instruction::LocalSet(nat_tmp));
+
+        self.emit(Instruction::LocalGet(hole_tmp));
+        self.emit(Instruction::LocalGet(nat_tmp));
+        self.emit(Instruction::I32Sub);
+        self.emit(Instruction::LocalGet(mask_tmp));
+        self.emit(Instruction::I32And);
+
+        self.emit(Instruction::LocalGet(cur_tmp));
+        self.emit(Instruction::LocalGet(nat_tmp));
+        self.emit(Instruction::I32Sub);
+        self.emit(Instruction::LocalGet(mask_tmp));
+        self.emit(Instruction::I32And);
+
+        self.emit(Instruction::I32LtU);
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        {
+          self.emit(Instruction::LocalGet(trailer_tmp));
+          self.emit(Instruction::LocalGet(hole_tmp));
+          self.emit(Instruction::I32Const(2));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(slot_val_tmp));
+          self.emit(Instruction::I32Store(mem_i32(8)));
+
+          self.emit(Instruction::LocalGet(cur_tmp));
+          self.emit(Instruction::LocalSet(hole_tmp));
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+
+        self.emit(Instruction::LocalGet(cur_tmp));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(mask_tmp));
+        self.emit(Instruction::I32And);
+        self.emit(Instruction::LocalSet(cur_tmp));
+        self.emit(Instruction::Br(0));
+      }
+      self.emit(Instruction::End);
+      self.emit(Instruction::End);
+      self.block_depth -= 2;
+
+      self.emit(Instruction::LocalGet(trailer_tmp));
+      self.emit(Instruction::LocalGet(hole_tmp));
+      self.emit(Instruction::I32Const(2));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+
+      // e) Update map_tmp.len, trailer[0], and reuse counter.
+      self.emit(Instruction::LocalGet(map_tmp));
+      self.emit(Instruction::LocalGet(new_len_tmp));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+
+      self.emit(Instruction::LocalGet(trailer_tmp));
+      self.emit(Instruction::LocalGet(new_len_tmp));
+      self.emit(Instruction::I32Store(mem_i32(0)));
+
+      self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::GlobalSet(GLOBAL_REUSE_HITS));
+    }
+    self.emit(Instruction::Else);
+    {
+      self.emit(Instruction::LocalGet(map_tmp));
+      self.emit(Instruction::LocalGet(idx_tmp));
+      self.emit(Instruction::I32Const(desc_id));
+      self.emit(Instruction::Call(FN_MAP_REMOVE_AT));
+      self.emit(Instruction::LocalSet(map_tmp));
+    }
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+
+    debug_assert_eq!(self.block_depth, saved_depth);
     Ok(())
   }
 

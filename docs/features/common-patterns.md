@@ -15,7 +15,9 @@ aliases:
 
 本页汇总日常业务开发中高频使用的纯函数数据管道、错误处理、Ref 显式状态更新与受检 I/O 代码模板。
 
-## 1. 集合流水线、分组与提前终止（`fold-while`）
+## 1. 集合流水线（`->` + `Foldable`）、分组与提前终止（`fold-while`）
+
+使用 `->` 串联 `.filter`、`.map` 与 `Foldable` 统一方法 `.foldl`（同时适用于 `List`、`Set`、`Map` 与 `Option`），并用 `(the Type expr)` 标注空容器或闭包签名：
 
 ```cirru
 let
@@ -23,6 +25,7 @@ let
       .filter $ fn (n)
         = 0 $ &number:rem n 2
       .map $ fn (n) (&* n n)
+    sum-even-squares $ even-squares .foldl 0 $ fn (acc x) (&+ acc x)
     by-len $ group-by ([] |go |rust |js |calcit)
       fn (w) (w .len)
     first-over-50 $ fold-while (range 20) 0 $ fn (acc x)
@@ -30,14 +33,15 @@ let
           next $ &+ acc x
         if (> next 50) (ControlFlow :break next) (ControlFlow :continue next)
   assert= ([] 0 4 16 36 64) even-squares
+  assert= 120 sum-even-squares
   assert= ([] |go |js)
-    .unwrap-or (by-len .get 2) ([])
+    .unwrap-or (by-len .get 2) (the (List String) $ [])
   assert= 55 first-over-50
 ```
 
-## 2. `Result` 与 `Option` 组合校验
+## 2. `Result` 与 `Option` 组合校验（`let?` + `ensure`）
 
-用 `Option` 表达可选查找，用 `Result` 表达带原因的业务校验失败，配合 `if-let`、`when-let`、`.and-then` 与 `match` 保持零异常控制流：
+用 `Option` 表达可选查找，用 `Result` 表达带原因的业务校验失败，配合 `let?`（`:some` / `:when` / `:let`）与 `ensure` 保持零异常控制流：
 
 ```cirru
 defstruct User (:id String) (:age Number)
@@ -45,45 +49,38 @@ defstruct User (:id String) (:age Number)
 let
     find-adult-age $ fn (users target-id)
       fn-type $ Fn (List User) String $ -> (Result Number String)
-      match
-        find users $ fn (u)
-          = (:id u) target-id
-        (:some u)
-          if
-            >= (:age u) 18
-            Result :ok $ :age u
-            Result :err |underage
-        (:none) (Result :err |user-not-found)
+      let?
+          :some u (find users $ fn (item) (= (:id item) target-id)) |user-not-found
+          :when (>= (:age u) 18) |underage
+          _ $ ensure (< (:age u) 150) |invalid-age
+        Result :ok $ :age u
     roster $ [] (User :id |u1 :age 24) (User :id |u2 :age 15)
   assert= (Result :ok 24) (find-adult-age roster |u1)
   assert= (Result :err |underage) (find-adult-age roster |u2)
   assert= (Result :err |user-not-found) (find-adult-age roster |u9)
 ```
 
-## 3. 嵌套 `Map` 更新与 `Option` 值过滤
+## 3. 嵌套结构深路径更新（`assoc-path` / `update-path`）与 `Option` 值过滤
 
-固定字段数据优先使用名义 `defstruct` + `.with`；嵌套 `Map` 更新使用显式 `.get` + `.assoc`（动态深路径门面 `get-in`/`assoc-in`/`update-in`/`dissoc-in` 已于 `0.64.0` 弃用）：
+固定字段数据优先使用名义 `defstruct`，深层嵌套结构（`defstruct` + `Map` + `List`）直接用编译期宏 `update-path` 与 `assoc-path` 展开为静态类型的嵌套 `update` / `assoc`（动态深路径门面 `get-in`/`assoc-in`/`update-in`/`dissoc-in` 已移除）：
 
 ```cirru
+defstruct ServiceState (:metrics (Map Tag (List Number)))
+
 let
-    doc $ {} $ :metrics
-      {} $ :hits 10
-    metrics $ .unwrap-or (doc .get :metrics) ({})
-    hits $ .unwrap-or (metrics .get :hits) 0
-    doc2 $ doc .assoc :metrics
-      metrics .assoc :hits (&+ hits 5)
-    raw-opts $ assert-type
+    state $ ServiceState :metrics ({} (:hits ([] 10 20)))
+    state2 $ update-path state (:metrics :hits 0) $ fn (n) (&+ n 5)
+    state3 $ assoc-path state2 (:metrics :hits 1) 99
+    raw-opts $ the (Map Tag (Option Number))
       {}
         :a $ Some 1
         :b None
         :c $ Some 3
-      Map Tag $ Option Number
     compact-opts $ filter-map-kv raw-opts $ fn (k v)
       match v
         (:some n) (MapEntryDecision :keep k n)
         (:none) (MapEntryDecision :drop)
-  assert= (Some 15)
-    (doc2 .get :metrics) .and-then $ fn (m) (m .get :hits)
+  assert= (Some ([] 15 99)) ((:metrics state3) .get :hits)
   assert=
     {} (:a 1) (:c 3)
     , compact-opts

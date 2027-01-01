@@ -8,7 +8,7 @@ use crate::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral, TypedParam};
 
 use super::super::ir::{ParamOwnership, PerceusExpr, PerceusExprKind, PerceusLocal, PerceusParam, proc_arg_supports_borrow};
 use super::super::ownership::{RcOwnershipClass, classify_ownership};
-use super::super::reuse::{ReuseCandidate, collect_free_locals_in_fn};
+use super::super::reuse::{ReuseCandidate, collect_free_locals_in_fn, is_cow_collection_type};
 use super::{FnLowerCtx, LiveSet, lower_perceus_fn_with_defs, merge_stats, wrap_expr_with_drops, wrap_sequence_with_drops};
 
 impl<'a> FnLowerCtx<'a> {
@@ -91,13 +91,32 @@ impl<'a> FnLowerCtx<'a> {
         let p_binding = PerceusParam::from_typed(binding);
         let binding_local = p_binding.local();
         let seeded_reuse = if reuse.is_none() {
-          self.find_let_struct_reuse_candidate(init, body, &binding_local, live_out)
+          self.find_let_struct_reuse_candidate(init, body, binding, &binding_local, live_out)
         } else {
           None
         };
 
         let prev_type = self.local_types.insert(binding_local.clone(), binding.ty.clone());
         let shadowed_borrowed = self.borrowed_params.remove(&binding_local);
+        let prev_cow_origin = self.cow_field_origins.remove(&binding_local);
+        let shadowed_target_origins: Vec<(PerceusLocal, PerceusLocal)> = self
+          .cow_field_origins
+          .iter()
+          .filter(|(_, src)| **src == binding_local)
+          .map(|(k, v)| (k.clone(), v.clone()))
+          .collect();
+        for (k, _) in &shadowed_target_origins {
+          self.cow_field_origins.remove(k);
+        }
+        if let TypedExprKind::StructFieldGet { target, .. } = &init.kind
+          && let TypedExprKind::Local { sym, idx } = &target.kind
+          && (is_cow_collection_type(&binding.ty) || is_cow_collection_type(&init.ty))
+        {
+          let src_local = PerceusLocal::new(sym.clone(), *idx);
+          if src_local != binding_local {
+            self.cow_field_origins.insert(binding_local.clone(), src_local);
+          }
+        }
 
         // Handle shadowing: if an outer local with the same id is live after this `Let`,
         // hide it from `body` and restore it into `live_after_init`.
@@ -135,9 +154,16 @@ impl<'a> FnLowerCtx<'a> {
           self.borrowed_params.insert(binding_local.clone());
         }
         if let Some(old_ty) = prev_type {
-          self.local_types.insert(binding_local, old_ty);
+          self.local_types.insert(binding_local.clone(), old_ty);
         } else {
           self.local_types.remove(&binding_local);
+        }
+        self.cow_field_origins.remove(&binding_local);
+        for (k, v) in shadowed_target_origins {
+          self.cow_field_origins.insert(k, v);
+        }
+        if let Some(old_origin) = prev_cow_origin {
+          self.cow_field_origins.insert(binding_local, old_origin);
         }
 
         let (lowered_init, live_in) = self.lower_expr(init, &live_body, None);

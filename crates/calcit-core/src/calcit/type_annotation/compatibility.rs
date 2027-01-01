@@ -221,6 +221,7 @@ impl CalcitTypeAnnotation {
     "Lookup",
     "Iterable",
     "Filterable",
+    "Foldable",
     "Searchable",
     "Updatable",
     "Associable",
@@ -492,6 +493,7 @@ impl CalcitTypeAnnotation {
         "Lookup",
         "Iterable",
         "Filterable",
+        "Foldable",
         "Searchable",
         "Updatable",
         "Associable",
@@ -510,6 +512,7 @@ impl CalcitTypeAnnotation {
         "Lookup",
         "Iterable",
         "Filterable",
+        "Foldable",
         "Searchable",
         "Updatable",
         "Associable",
@@ -527,6 +530,7 @@ impl CalcitTypeAnnotation {
         "ContainsKey",
         "Iterable",
         "Filterable",
+        "Foldable",
         "Searchable",
       ],
       "&core-string-impls" => &[
@@ -791,7 +795,9 @@ impl CalcitTypeAnnotation {
         return false;
       }
     }
-    if !self.builtin_core_trait_names().contains(&expected_trait.name.ref_str()) {
+    let is_option_foldable = matches!(self, Self::Enum(enum_def, _) if enum_def.core_helper_prefix() == Some("option"))
+      && expected_trait.name.ref_str() == "Foldable";
+    if !is_option_foldable && !self.builtin_core_trait_names().contains(&expected_trait.name.ref_str()) {
       return false;
     }
 

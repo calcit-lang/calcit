@@ -4838,3 +4838,208 @@ fn js_promise_parses_prints_substitutes_and_checks_compatibility() {
   assert!(promise_num.prove_with_bindings(&promise_t, &mut inferred).is_proven());
   assert_eq!(inferred.get("T").map(Arc::as_ref), Some(&CalcitTypeAnnotation::Number));
 }
+
+#[test]
+fn foldable_trait_bounds_and_item_associated_type_resolution() {
+  struct TestTraitCtx;
+  impl TraitImplContext for TestTraitCtx {
+    fn unfold(&self, ty: &CalcitTypeAnnotation) -> Arc<CalcitTypeAnnotation> {
+      Arc::new(ty.clone())
+    }
+    fn hydrate_trait(&self, t: &Arc<CalcitTrait>) -> Arc<CalcitTrait> {
+      t.clone()
+    }
+    fn resolve_closed_union_members(&self, _ty: &CalcitTypeAnnotation) -> Option<(String, Vec<Arc<CalcitTypeAnnotation>>)> {
+      None
+    }
+    fn resolve_trait(&self, ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTrait>> {
+      match ty {
+        CalcitTypeAnnotation::DynTrait(t) => Some(t.clone()),
+        _ => None,
+      }
+    }
+    fn resolve_struct(&self, ty: &CalcitTypeAnnotation) -> Option<(Arc<CalcitStructDef>, Vec<Arc<CalcitTypeAnnotation>>)> {
+      match ty {
+        CalcitTypeAnnotation::Struct(s, args) => Some((s.clone(), args.as_ref().clone())),
+        _ => None,
+      }
+    }
+    fn resolve_enum(&self, ty: &CalcitTypeAnnotation) -> Option<(Arc<CalcitEnumDef>, Vec<Arc<CalcitTypeAnnotation>>)> {
+      match ty {
+        CalcitTypeAnnotation::Enum(e, args) => Some((e.clone(), args.as_ref().clone())),
+        _ => None,
+      }
+    }
+    fn program_has_impl_for_nominal(
+      &self,
+      _expected_trait: &CalcitTrait,
+      _target_struct: Option<&Arc<CalcitStructDef>>,
+      _target_enum: Option<&Arc<CalcitEnumDef>>,
+    ) -> bool {
+      false
+    }
+  }
+
+  let num = Arc::new(CalcitTypeAnnotation::Number);
+  let str_ty = Arc::new(CalcitTypeAnnotation::String);
+  let tag_ty = Arc::new(CalcitTypeAnnotation::Tag);
+  let bool_ty = Arc::new(CalcitTypeAnnotation::Bool);
+
+  let foldable_core = Arc::new(CalcitTrait::new_reference("calcit.core/Foldable"));
+  let foldable_other = Arc::new(CalcitTrait::new_reference("app.custom/Foldable"));
+
+  // Build Option<T> enum with definition_ref = "calcit.core/Option" and an attached Foldable impl binding Item = T.
+  let mut option_struct = CalcitStructDef::from_fields(EdnTag::new("Option"), vec![EdnTag::new("some"), EdnTag::new("none")]);
+  option_struct.generics = Arc::new(vec![Arc::from("T")]);
+  let option_foldable_impl = Arc::new(CalcitImpl {
+    name: EdnTag::new("OptionFoldableImpl"),
+    origin: Some(foldable_core.clone()),
+    fields: Arc::new(vec![]),
+    values: Arc::new(vec![]),
+    associated_types: Arc::new(vec![crate::calcit::CalcitAssociatedTypeBinding::simple(
+      EdnTag::new("Item"),
+      Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+    )]),
+  });
+  let option_bare_enum = Arc::new(
+    CalcitEnumDef::from_struct(CalcitStructValue::from_values(
+      Arc::new(option_struct),
+      vec![
+        Calcit::List(Arc::new(CalcitList::from(&[Calcit::tag("T")] as &[Calcit]))),
+        Calcit::List(Arc::new(CalcitList::default())),
+      ],
+    ))
+    .expect("Option enum")
+    .with_definition_ref("calcit.core", "Option"),
+  );
+  let mut option_with_impl_val = option_bare_enum.as_ref().clone();
+  option_with_impl_val.set_impls(vec![option_foldable_impl]);
+  let option_with_impl_enum = Arc::new(option_with_impl_val);
+
+  let mut result_struct = CalcitStructDef::from_fields(EdnTag::new("Result"), vec![EdnTag::new("ok"), EdnTag::new("err")]);
+  result_struct.generics = Arc::new(vec![Arc::from("T"), Arc::from("E")]);
+  let result_enum = Arc::new(
+    CalcitEnumDef::from_struct(CalcitStructValue::from_values(
+      Arc::new(result_struct),
+      vec![
+        Calcit::List(Arc::new(CalcitList::from(&[Calcit::tag("T")] as &[Calcit]))),
+        Calcit::List(Arc::new(CalcitList::from(&[Calcit::tag("E")] as &[Calcit]))),
+      ],
+    ))
+    .expect("Result enum")
+    .with_definition_ref("calcit.core", "Result"),
+  );
+
+  let list_num = Arc::new(CalcitTypeAnnotation::List(num.clone()));
+  let set_str = Arc::new(CalcitTypeAnnotation::Set(str_ty.clone()));
+  let map_tag_num = Arc::new(CalcitTypeAnnotation::Map(tag_ty.clone(), num.clone()));
+  let homo_tuple_num = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![num.clone(), num.clone()])));
+  let hetero_tuple = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![num.clone(), str_ty.clone()])));
+  let opt_bare_bool = Arc::new(CalcitTypeAnnotation::Enum(option_bare_enum, Arc::new(vec![bool_ty.clone()])));
+  let opt_impl_bool = Arc::new(CalcitTypeAnnotation::Enum(option_with_impl_enum, Arc::new(vec![bool_ty.clone()])));
+  let res_num_str = Arc::new(CalcitTypeAnnotation::Enum(result_enum, Arc::new(vec![num.clone(), str_ty.clone()])));
+
+  // Builtin trait tables include "Foldable" for list/set/map/homogeneous tuple only.
+  assert!(CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-list-impls").contains(&"Foldable"));
+  assert!(CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-set-impls").contains(&"Foldable"));
+  assert!(CalcitTypeAnnotation::builtin_core_trait_names_for_impl_list("&core-map-impls").contains(&"Foldable"));
+  assert!(CalcitTypeAnnotation::BUILTIN_HOMOGENEOUS_TUPLE_TRAIT_NAMES.contains(&"Foldable"));
+  assert!(!CalcitTypeAnnotation::BUILTIN_TUPLE_TRAIT_NAMES.contains(&"Foldable"));
+
+  // `satisfies_trait_bound` and `type_implements_trait_with` agree across all Foldable types.
+  let empty_bounds = HashMap::new();
+  for ty in [&list_num, &set_str, &map_tag_num, &homo_tuple_num, &opt_bare_bool, &opt_impl_bool] {
+    assert!(
+      ty.satisfies_trait_bound(&foldable_core),
+      "expected {ty:?} to satisfy calcit.core/Foldable"
+    );
+    assert!(
+      type_implements_trait_with(&TestTraitCtx, ty, &foldable_core, &empty_bounds),
+      "expected {ty:?} to implement calcit.core/Foldable via bounds::type_implements_trait_with"
+    );
+    assert!(
+      !ty.satisfies_trait_bound(&foldable_other),
+      "expected {ty:?} not to satisfy unrelated app.custom/Foldable"
+    );
+    assert!(
+      !type_implements_trait_with(&TestTraitCtx, ty, &foldable_other, &empty_bounds),
+      "expected {ty:?} not to implement unrelated app.custom/Foldable"
+    );
+  }
+
+  for non_foldable in [&hetero_tuple, &res_num_str, &num, &str_ty] {
+    assert!(
+      !non_foldable.satisfies_trait_bound(&foldable_core),
+      "expected {non_foldable:?} NOT to satisfy calcit.core/Foldable"
+    );
+    assert!(
+      !type_implements_trait_with(&TestTraitCtx, non_foldable, &foldable_core, &empty_bounds),
+      "expected {non_foldable:?} NOT to implement calcit.core/Foldable"
+    );
+  }
+
+  // Generic `:where (C Foldable)` fn schema parsing and `C::Item` substitution/projection.
+  let where_schema = Edn::enum_value(
+    "fn",
+    vec![Edn::Map(EdnMapView::from(HashMap::from([
+      (Edn::tag("args"), Edn::List(EdnListView(vec![Edn::Symbol(Arc::from("C"))]))),
+      (Edn::tag("generics"), Edn::List(EdnListView(vec![Edn::Symbol(Arc::from("C"))]))),
+      (
+        Edn::tag("where"),
+        Edn::Map(EdnMapView::from(HashMap::from([(
+          Edn::Symbol(Arc::from("C")),
+          Edn::Symbol(Arc::from("Foldable")),
+        )]))),
+      ),
+      (Edn::tag("return"), Edn::Symbol(Arc::from("C::Item"))),
+    ])))],
+  );
+  let parsed = CalcitTypeAnnotation::parse_fn_schema_from_edn(&where_schema).expect("Fn with :where (C Foldable)");
+  assert_eq!(parsed.where_bounds.len(), 1);
+  assert_eq!(parsed.where_bounds[0].name.as_ref(), "C");
+  assert_eq!(parsed.where_bounds[0].traits[0].name.ref_str(), "Foldable");
+  assert_eq!(
+    parsed.return_type.as_ref(),
+    &CalcitTypeAnnotation::AssocType(
+      Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("C"))),
+      EdnTag::new("Item"),
+      Arc::new(vec![]),
+    )
+  );
+
+  // Generic type variable `C` with `:where (C Foldable)` bound satisfies `Foldable`.
+  let mut tv_bounds: HashMap<Arc<str>, Vec<Arc<CalcitTrait>>> = HashMap::new();
+  tv_bounds.insert(Arc::from("C"), vec![foldable_core.clone()]);
+  assert!(type_implements_trait_with(
+    &TestTraitCtx,
+    &CalcitTypeAnnotation::TypeVar(Arc::from("C")),
+    &foldable_core,
+    &tv_bounds,
+  ));
+
+  // Verify `C::Item` resolves to the exact expected item type for each Foldable container.
+  let c_item = parsed.return_type;
+  let cases: Vec<(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> = vec![
+    (list_num, num.clone()),
+    (set_str, str_ty),
+    (
+      map_tag_num,
+      Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![tag_ty, num.clone()]))),
+    ),
+    (opt_impl_bool, bool_ty),
+    (homo_tuple_num, num),
+  ];
+  for (container, expected_item) in cases {
+    let bindings = TypeBindings::from([(Arc::from("C"), container.clone())]);
+    assert_eq!(
+      c_item.substitute_type_vars(&bindings),
+      expected_item,
+      "C::Item via substitute_type_vars for {container:?}"
+    );
+    assert_eq!(
+      CalcitTypeAnnotation::project_associated_type(container.clone(), EdnTag::new("Item")),
+      expected_item,
+      "project_associated_type(Item) for {container:?}"
+    );
+  }
+}

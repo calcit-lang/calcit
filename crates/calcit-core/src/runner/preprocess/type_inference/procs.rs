@@ -16,6 +16,11 @@ pub(super) fn infer_proc_call_return_type(
   xs: &CalcitList,
   scope_types: &ScopeTypes,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
+  if matches!(proc, CalcitProc::NativeAdd | CalcitProc::NativeMinus | CalcitProc::NativeMultiply)
+    && let Some(refined) = infer_closed_numeric_arithmetic_type(xs.iter().skip(1), scope_types)
+  {
+    return Some(refined);
+  }
   if let Some(updated) = infer_collection_growth(proc, xs, scope_types) {
     return Some(updated);
   }
@@ -684,4 +689,60 @@ pub(super) fn infer_shortcut_fold_return(xs: &CalcitList, scope_types: &ScopeTyp
     }
   }
   Some(result_ty)
+}
+
+/// Preserve exact width-specific numeric refinements across closed arithmetic
+/// (`+`/`&+`, `-`/`&-`, `*`/`&*`, `inc`/`dec`) when all operands either share
+/// the same arithmetic refinement `R` or combine `Numeric(R)` with in-range
+/// number literals accepted by `R`.
+pub(super) fn infer_closed_numeric_arithmetic_type<'a>(
+  operands: impl IntoIterator<Item = &'a Calcit>,
+  scope_types: &ScopeTypes,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let mut expanded_tys: Vec<Arc<CalcitTypeAnnotation>> = Vec::new();
+  let mut raw_ops: Vec<Option<f64>> = Vec::new();
+  for operand in operands {
+    if let Calcit::Number(n) = operand {
+      raw_ops.push(Some(*n));
+    } else {
+      let ty = resolve_type_value(operand, scope_types)?;
+      expanded_tys.push(CalcitTypeAnnotation::expand_schema_alias(&ty));
+      raw_ops.push(None);
+    }
+  }
+  let mut ty_iter = expanded_tys.iter();
+  let mapped = raw_ops.into_iter().map(|opt_lit| match opt_lit {
+    Some(n) => calcit::type_annotation::ClosedNumericOperand::Literal(n),
+    None => calcit::type_annotation::ClosedNumericOperand::Typed(ty_iter.next().expect("matched non-literal").as_ref()),
+  });
+  calcit::CalcitNumericRefinement::infer_closed_arithmetic(mapped, false)
+    .map(|refinement| Arc::new(CalcitTypeAnnotation::Numeric(refinement)))
+}
+
+pub(super) fn infer_core_numeric_arithmetic_return_type(
+  name: &str,
+  xs: &CalcitList,
+  scope_types: &ScopeTypes,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  match name {
+    "+" | "*" => infer_closed_numeric_arithmetic_type(xs.iter().skip(1), scope_types),
+    "-" => {
+      let refined = infer_closed_numeric_arithmetic_type(xs.iter().skip(1), scope_types)?;
+      // Unary negation on an unsigned integer cannot preserve an unsigned refinement.
+      if xs.len() == 2
+        && matches!(
+          refined.as_ref(),
+          CalcitTypeAnnotation::Numeric(r) if r.is_unsigned_integer()
+        )
+      {
+        return None;
+      }
+      Some(refined)
+    }
+    "inc" | "dec" if xs.len() == 2 => {
+      let one = Calcit::Number(1.0);
+      infer_closed_numeric_arithmetic_type([xs.get(1)?, &one], scope_types)
+    }
+    _ => None,
+  }
 }

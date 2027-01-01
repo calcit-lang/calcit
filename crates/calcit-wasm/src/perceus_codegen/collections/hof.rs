@@ -565,7 +565,9 @@ impl<'a> FnCodegen<'a> {
     let fn_eff = self.effective_type(fn_expr);
     let fn_sig = fn_eff.resolve_to_fn();
 
-    let raw_elem = extract_list_elem_type(xs_eff.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+    let raw_elem = extract_list_elem_type(xs_eff.as_ref())
+      .or_else(|| extract_set_elem_type(xs_eff.as_ref()))
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
     let elem_ty = if let Some(sig) = &fn_sig
       && let Some(p1) = sig.arg_types.get(1)
     {
@@ -673,7 +675,9 @@ impl<'a> FnCodegen<'a> {
     let xs_eff = self.effective_type(xs_expr);
     let fn_eff = self.effective_type(fn_expr);
     let fn_sig = fn_eff.resolve_to_fn();
-    let raw_elem = extract_list_elem_type(xs_eff.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+    let raw_elem = extract_list_elem_type(xs_eff.as_ref())
+      .or_else(|| extract_set_elem_type(xs_eff.as_ref()))
+      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
     let elem_ty = if let Some(sig) = &fn_sig
       && let Some(p0) = sig.arg_types.first()
     {

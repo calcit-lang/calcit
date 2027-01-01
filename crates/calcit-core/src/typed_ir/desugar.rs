@@ -659,12 +659,14 @@ fn fold_left_binary_proc(
   result_ty: Arc<CalcitTypeAnnotation>,
   loc: Option<Arc<crate::calcit::NodeLocation>>,
 ) -> TypedExpr {
+  let preserve_result_ty = matches!(proc, CalcitProc::NativeAdd | CalcitProc::NativeMinus | CalcitProc::NativeMultiply)
+    && matches!(result_ty.as_ref(), CalcitTypeAnnotation::Numeric(_));
   let mut iter = args.into_iter();
   let mut acc = iter.next().expect("fold_left_binary_proc requires >= 2 args");
   let rest_len = iter.len();
   for (i, next) in iter.enumerate() {
     let is_last = i + 1 == rest_len;
-    let step_ty = if is_last {
+    let step_ty = if is_last || preserve_result_ty {
       result_ty.clone()
     } else {
       Arc::new(CalcitTypeAnnotation::Number)

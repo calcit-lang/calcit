@@ -144,25 +144,6 @@ pub(in super::super) fn preprocess_assert_type_with_obligation(
   )?;
   let type_form = &desugar_compact_type_form(raw_type_form, ctx)?;
 
-  let expanded_absence =
-    resolve_type_value(target_raw, &ScopeTypes::new()).is_some_and(|annotation| type_inference::has_inferred_empty_slot(&annotation));
-  let absence_obligation = retained.as_ref().is_some_and(|assertion| assertion.required) || expanded_absence;
-  // Only expanded core carries stale inline evidence. Original source must
-  // keep its identity so macros inside the assertion still evaluate once.
-  let refreshed_target = if expanded_absence {
-    body_for_parameter_recheck(target_raw)
-  } else {
-    target_raw.clone()
-  };
-  let target_form = preprocess_expr(
-    &refreshed_target,
-    ctx.scope_defs,
-    ctx.scope_types,
-    ctx.file_ns,
-    ctx.check_warnings,
-    ctx.call_stack,
-  )?;
-
   // The type position may refer directly to a Struct/Enum definition. Resolve
   // only an unquoted symbol here: a quoted symbol remains a TypeVar or an
   // explicit nominal TypeRef, while `assert-type value Store` can use the
@@ -220,13 +201,56 @@ pub(in super::super) fn preprocess_assert_type_with_obligation(
     _ => qualify_assert_type_form(type_form, ctx.file_ns, ctx.scope_types),
   };
 
-  let asserted_target = target_form;
   let lexical_generics = ctx.scope_types.generic_names();
   let asserted_type = resolve_type_form_in_scope(type_form, &asserted_type_form, &lexical_generics, ctx.scope_types);
   let assertion_location = args
     .get(1)
     .and_then(|form| form.get_location())
     .or_else(|| find_preferred_macro_location(ctx.call_stack));
+
+  let expanded_absence =
+    resolve_type_value(target_raw, &ScopeTypes::new()).is_some_and(|annotation| type_inference::has_inferred_empty_slot(&annotation));
+  let absence_obligation = retained.as_ref().is_some_and(|assertion| assertion.required) || expanded_absence;
+  // Only expanded core carries stale inline evidence. Original source must
+  // keep its identity so macros inside the assertion still evaluate once.
+  let refreshed_target = if expanded_absence {
+    body_for_parameter_recheck(target_raw)
+  } else {
+    target_raw.clone()
+  };
+  // Push expected types top-down into `assert-type` / `the` targets so
+  // collection literals, constructors, bare enum tags, and inline `fn`
+  // callbacks are typed bidirectionally.
+  let target_form = {
+    let callback_ctx = asserted_type.resolve_to_nonoptional_fn().map(|signature| ExpectedFunctionContext {
+      signature,
+      member_inputs: false,
+      immediate: false,
+      callee_owned_generics: Arc::from([]),
+      offered_return: None,
+      check_return: false,
+      redundant_hint: RedundantHintContext::SameAsExpected,
+    });
+    let expected = (!matches!(asserted_type.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)).then(|| {
+      tail_context::Expected {
+        annotation: asserted_type.clone(),
+        position: "type annotation".into(),
+        location: assertion_location.clone(),
+        callback: callback_ctx.map(Arc::new),
+      }
+    });
+    let _offered = tail_context::TailScope::offer(expected);
+    preprocess_expr(
+      &refreshed_target,
+      ctx.scope_defs,
+      ctx.scope_types,
+      ctx.file_ns,
+      ctx.check_warnings,
+      ctx.call_stack,
+    )?
+  };
+
+  let asserted_target = target_form;
   let assertion_owner = assertion_location
     .as_ref()
     .map_or_else(|| ctx.file_ns.to_owned(), |location| format!("{}/{}", location.ns, location.def));

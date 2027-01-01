@@ -4467,3 +4467,421 @@ fn name_section_populates_all_functions_in_ascending_order_and_produces_readable
     "expected both bounds trap helper name and caller `<ns>/<def>` in Wasmtime backtrace, got:\n{oob_bt}"
   );
 }
+
+#[test]
+fn perceus_bitwise_chain_unboxing_and_bitwise_bounded_recur_loop() {
+  let snapshot_cirru = r#"
+{} (:about "|Chained bitwise unboxing and bitwise-bounded recur loop promotion") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.bitloop/main!) (:mode :native) (:reload-fn 'demo.bitloop/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.bitloop
+    %{} 'FileEntry
+      :defs $ {}
+        'mix-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mix-loop (i n state)
+            if (< i n)
+              let
+                  a $ bit-xor state i
+                  b $ bit-imul a 2246822519
+                  c $ bit-xor b (bit-ushr b 13)
+                  d $ bit-ushr (bit-imul c 3266489917) 0
+                recur (+ i 1) n d
+              , state
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number (-> Number)
+        'chain-ops $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn chain-ops (x)
+            bit-ushr
+              bit-xor
+                bit-or (bit-shl x 5) (bit-shr x 3)
+                bit-and (bit-not x) 2863311530
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            mix-loop 0 256 2166136261
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.bitloop
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(snapshot_cirru, "demo.bitloop", &["mix-loop", "chain-ops", "main!"]);
+
+  // Verify the compiled WASM module uses the widened `i64.trunc_sat_f64_s` entry guard
+  // for `mix-loop`'s bitwise-bounded `state` parameter.
+  let mut saw_i64_trunc_sat = false;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    if let Ok(wasmparser::Payload::CodeSectionEntry(body)) = payload {
+      let mut reader = body.get_operators_reader().expect("ops reader");
+      while !reader.eof() {
+        if let Ok(wasmparser::Operator::I64TruncSatF64S) = reader.read() {
+          saw_i64_trunc_sat = true;
+        }
+      }
+    }
+  }
+  assert!(
+    saw_i64_trunc_sat,
+    "expected widened I64TruncSatF64S entry guard for bitwise-bounded recur parameter"
+  );
+
+  // Reference computation in Rust u32/i32 arithmetic.
+  let ref_mix = |n: u32, init: u32| -> f64 {
+    let mut state = init;
+    for i in 0..n {
+      let a = (state as i32) ^ (i as i32);
+      let b = a.wrapping_mul(2246822519_u32 as i32);
+      let c = b ^ (((b as u32) >> 13) as i32);
+      let d = (c.wrapping_mul(3266489917_u32 as i32)) as u32;
+      state = d;
+    }
+    f64::from(state)
+  };
+  let ref_chain = |x: i32| -> f64 {
+    let lhs = (x.wrapping_shl(5)) | (x.wrapping_shr(3));
+    let rhs = (!x) & (2863311530_u32 as i32);
+    f64::from((lhs ^ rhs) as u32)
+  };
+
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, &wasm).expect("compile wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate");
+
+  let mix_fn = instance
+    .get_typed_func::<(f64, f64, f64), f64>(&mut store, "demo.bitloop/mix-loop")
+    .expect("mix-loop");
+  // Seed > 2^25 (FNV-1a offset basis 2166136261), u32::MAX, i32::MIN, 0, and -0.0 preservation.
+  assert_eq!(
+    mix_fn.call(&mut store, (0.0, 256.0, 2166136261.0)).unwrap(),
+    ref_mix(256, 2166136261)
+  );
+  assert_eq!(
+    mix_fn.call(&mut store, (0.0, 64.0, f64::from(u32::MAX))).unwrap(),
+    ref_mix(64, u32::MAX)
+  );
+  assert_eq!(
+    mix_fn.call(&mut store, (0.0, 64.0, f64::from(i32::MIN))).unwrap(),
+    ref_mix(64, i32::MIN as u32)
+  );
+  let neg_zero_res = mix_fn.call(&mut store, (0.0, 0.0, -0.0)).unwrap();
+  assert!(
+    neg_zero_res == 0.0 && neg_zero_res.is_sign_negative(),
+    "-0.0 must fall back to generic f64 loop and preserve sign"
+  );
+  // Out-of-range seed (> u32::MAX) must trap on bitwise op.
+  assert!(
+    mix_fn.call(&mut store, (0.0, 1.0, f64::from(u32::MAX) + 1.0)).is_err(),
+    "out-of-range bitwise operand > u32::MAX must trap"
+  );
+
+  let chain_fn = instance
+    .get_typed_func::<f64, f64>(&mut store, "demo.bitloop/chain-ops")
+    .expect("chain-ops");
+  for &v in &[0_i32, 1, -1, 42, i32::MIN, i32::MAX] {
+    assert_eq!(chain_fn.call(&mut store, f64::from(v)).unwrap(), ref_chain(v));
+  }
+  assert_eq!(chain_fn.call(&mut store, f64::from(u32::MAX)).unwrap(), ref_chain(u32::MAX as i32));
+  assert!(chain_fn.call(&mut store, 1.5).is_err(), "non-integer bitwise operand must trap");
+  assert!(
+    chain_fn.call(&mut store, f64::from(i32::MIN) - 1.0).is_err(),
+    "out-of-range bitwise operand < i32::MIN must trap"
+  );
+}
+
+#[test]
+fn perceus_eq_guarded_mix_loop_and_u32_add_i32_wrap_unboxing() {
+  let snapshot_cirru = r#"
+{} (:about "|Equality-guarded mix/run loop with u32-add i32 modular wrap, inverted fallback, and boundary checks") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.mix_eq/main!) (:mode :native) (:reload-fn 'demo.mix_eq/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.mix_eq
+    %{} 'FileEntry
+      :defs $ {}
+        'mix-run $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mix-run (i steps x)
+            if (= i steps)
+              , x
+              let
+                  a $ bit-imul (bit-xor x i) 2246822519
+                  b $ bit-xor a (bit-ushr a 13)
+                  c $ bit-imul b 3266489917
+                  next-x $ let
+                      s (+ c 1013904223)
+                    if (>= s 2147483648)
+                      - s 4294967296
+                      if (< s -2147483648)
+                        + s 4294967296
+                        , s
+                recur (+ i 1) steps next-x
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number (-> Number)
+        'wrap-sum-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn wrap-sum-loop (i steps a b acc)
+            if (= i steps)
+              , acc
+              let
+                  s (+ a b)
+                  w $ if (>= s 2147483648)
+                    - s 4294967296
+                    if (< s -2147483648)
+                      + s 4294967296
+                      , s
+                recur (+ i 1) steps a b w
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number Number Number (-> Number)
+        'eq-inverted-inc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn eq-inverted-inc (i steps acc)
+            if (= i steps)
+              , acc
+              if (= i 100)
+                , -999
+                recur (+ i 1) steps (+ acc 1)
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number (-> Number)
+        'eq-countdown $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn eq-countdown (i acc)
+            if (= i 0)
+              , acc
+              if (= i -5)
+                , -777
+                recur (- i 1) (+ acc i)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            mix-run 0 128 2166136261
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.mix_eq
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(
+    snapshot_cirru,
+    "demo.mix_eq",
+    &["mix-run", "wrap-sum-loop", "eq-inverted-inc", "eq-countdown", "main!"],
+  );
+
+  // Inspect emitted operators for `mix-run` and `eq-countdown`:
+  // - `I64LeS` for `(= i steps)` ascending entry order guard
+  // - `I64GeS` for `(= i 0)` descending entry order guard
+  // - `I64TruncSatF64S` for widened bitwise/i32-bounded `x` entry guard
+  // - `I32WrapI64` + `I64ExtendI32S` for collapsed `u32-add` modular wrap
+  let mut saw_i64_le_s = false;
+  let mut saw_i64_ge_s = false;
+  let mut saw_i64_trunc_sat = false;
+  let mut saw_i32_wrap_extend_pair = false;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    if let Ok(wasmparser::Payload::CodeSectionEntry(body)) = payload {
+      let mut reader = body.get_operators_reader().expect("ops reader");
+      let mut prev_was_wrap = false;
+      while !reader.eof() {
+        match reader.read().expect("op") {
+          wasmparser::Operator::I64LeS => {
+            saw_i64_le_s = true;
+            prev_was_wrap = false;
+          }
+          wasmparser::Operator::I64GeS => {
+            saw_i64_ge_s = true;
+            prev_was_wrap = false;
+          }
+          wasmparser::Operator::I64TruncSatF64S => {
+            saw_i64_trunc_sat = true;
+            prev_was_wrap = false;
+          }
+          wasmparser::Operator::I32WrapI64 => {
+            prev_was_wrap = true;
+          }
+          wasmparser::Operator::I64ExtendI32S => {
+            if prev_was_wrap {
+              saw_i32_wrap_extend_pair = true;
+            }
+            prev_was_wrap = false;
+          }
+          _ => {
+            prev_was_wrap = false;
+          }
+        }
+      }
+    }
+  }
+  assert!(saw_i64_le_s, "expected I64LeS entry order check for `(= i steps)` loop");
+  assert!(saw_i64_ge_s, "expected I64GeS entry order check for `(= i 0)` countdown loop");
+  assert!(
+    saw_i64_trunc_sat,
+    "expected widened I64TruncSatF64S entry guard for u32-add/bitwise-bounded state `x`"
+  );
+  assert!(
+    saw_i32_wrap_extend_pair,
+    "expected `u32-add` modular wrap to lower directly to `i32.wrap_i64; i64.extend_i32_s`"
+  );
+
+  let ref_mix = |steps: i32, init: i64| -> f64 {
+    let mut x = init;
+    for i in 0..steps {
+      let a = ((x as i32) ^ i).wrapping_mul(2246822519_u32 as i32);
+      let b = a ^ (((a as u32) >> 13) as i32);
+      let c = b.wrapping_mul(3266489917_u32 as i32);
+      let s = i64::from(c) + 1_013_904_223;
+      x = i64::from(s as i32);
+    }
+    x as f64
+  };
+
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, &wasm).expect("compile wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate");
+
+  let mix_run = instance
+    .get_typed_func::<(f64, f64, f64), f64>(&mut store, "demo.mix_eq/mix-run")
+    .expect("mix-run");
+  for &(steps, seed) in &[
+    (0, 0_i64),
+    (1, 42),
+    (128, 2_166_136_261),
+    (64, i64::from(i32::MIN)),
+    (64, i64::from(i32::MAX)),
+    (64, i64::from(u32::MAX)),
+  ] {
+    assert_eq!(
+      mix_run.call(&mut store, (0.0, f64::from(steps), seed as f64)).unwrap(),
+      ref_mix(steps, seed),
+      "mix-run mismatch for steps={steps}, seed={seed}"
+    );
+  }
+  let neg_zero = mix_run.call(&mut store, (0.0, 0.0, -0.0)).unwrap();
+  assert!(
+    neg_zero == 0.0 && neg_zero.is_sign_negative(),
+    "-0.0 must fall back to f64 loop and preserve sign"
+  );
+
+  // Boundary wrap values for `u32-add`: `±2147483648`, `±4294967296`, `2147483647`, `-2147483649`.
+  let wrap_sum = instance
+    .get_typed_func::<(f64, f64, f64, f64, f64), f64>(&mut store, "demo.mix_eq/wrap-sum-loop")
+    .expect("wrap-sum-loop");
+  for &(a, b, expected) in &[
+    (2_147_483_647.0, 0.0, 2_147_483_647.0),
+    (2_147_483_647.0, 1.0, -2_147_483_648.0),  // s = +2147483648 -> -2147483648
+    (-2_147_483_648.0, 0.0, -2_147_483_648.0), // s = -2147483648 -> -2147483648
+    (-2_147_483_648.0, -1.0, 2_147_483_647.0), // s = -2147483649 -> +2147483647
+    (2_147_483_648.0, 2_147_483_648.0, 0.0),   // s = +4294967296 -> 0
+    (-2_147_483_648.0, -2_147_483_648.0, 0.0), // s = -4294967296 -> 0
+    (2_147_483_647.0, 2_147_483_647.0, -2.0),  // s = +4294967294 -> -2
+    (-2_147_483_648.0, -2_147_483_647.0, 1.0), // s = -4294967295 -> +1
+  ] {
+    assert_eq!(
+      wrap_sum.call(&mut store, (0.0, 1.0, a, b, 0.0)).unwrap(),
+      expected,
+      "u32-add wrap mismatch for a={a}, b={b}"
+    );
+  }
+
+  // Inverted `i > steps` must cleanly fall back to the `f64` loop and hit the secondary exit `(= i 100)`.
+  let inv_inc = instance
+    .get_typed_func::<(f64, f64, f64), f64>(&mut store, "demo.mix_eq/eq-inverted-inc")
+    .expect("eq-inverted-inc");
+  assert_eq!(inv_inc.call(&mut store, (0.0, 10.0, 0.0)).unwrap(), 10.0);
+  assert_eq!(inv_inc.call(&mut store, (95.0, 50.0, 0.0)).unwrap(), -999.0);
+
+  // Decrementing `(= i 0)` fast path (`i >= 0`) and inverted fallback (`i < 0`).
+  let countdown = instance
+    .get_typed_func::<(f64, f64), f64>(&mut store, "demo.mix_eq/eq-countdown")
+    .expect("eq-countdown");
+  assert_eq!(countdown.call(&mut store, (10.0, 0.0)).unwrap(), 55.0);
+  assert_eq!(countdown.call(&mut store, (0.0, 7.0)).unwrap(), 7.0);
+  assert_eq!(countdown.call(&mut store, (-2.0, 0.0)).unwrap(), -777.0);
+}
+
+#[test]
+fn perceus_eq_guarded_matrix_dot_mixed_i64_counter_f64_accum_loop() {
+  let snapshot_cirru = r#"
+{} (:about "|Equality-guarded matrix/dot mixed loop: unboxed i64 counter k/n + f64 accumulator acc") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.mat_dot/main!) (:mode :native) (:reload-fn 'demo.mat_dot/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.mat_dot
+    %{} 'FileEntry
+      :defs $ {}
+        'dot-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn dot-loop (a b k n acc)
+            if (= k n)
+              , acc
+              let
+                  av $ &list:nth a k
+                  bv $ &list:nth b k
+                recur a b (+ k 1) n (+ acc (* av bv))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (List Number) Number Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                a $ [] 1.5 -2.25 3.0 4.5
+                b $ [] 2.0 4.0 -1.5 0.5
+              dot-loop a b 0 4 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'empty-dot! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn empty-dot! ()
+            let
+                a $ [] 1.0 2.0
+                b $ [] 3.0 4.0
+              dot-loop a b 2 2 12.5
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.mat_dot
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(snapshot_cirru, "demo.mat_dot", &["dot-loop", "main!", "empty-dot!"]);
+
+  // Verify `dot-loop` promoted `k` and `n` to unboxed `i64` with `I64LeS` entry order check
+  // while keeping `acc` in native `f64` (`F64Mul` + `F64Add`).
+  let mut saw_i64_le_s = false;
+  let mut saw_i64_eq = false;
+  let mut saw_i64_add = false;
+  let mut saw_f64_mul = false;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    if let Ok(wasmparser::Payload::CodeSectionEntry(body)) = payload {
+      let mut reader = body.get_operators_reader().expect("ops reader");
+      while !reader.eof() {
+        match reader.read().expect("op") {
+          wasmparser::Operator::I64LeS => saw_i64_le_s = true,
+          wasmparser::Operator::I64Eq => saw_i64_eq = true,
+          wasmparser::Operator::I64Add => saw_i64_add = true,
+          wasmparser::Operator::F64Mul => saw_f64_mul = true,
+          _ => {}
+        }
+      }
+    }
+  }
+  assert!(saw_i64_le_s, "expected I64LeS entry order check for `(= k n)` in matrix/dot");
+  assert!(saw_i64_eq, "expected unboxed I64Eq loop termination check in matrix/dot");
+  assert!(saw_i64_add, "expected unboxed I64Add counter increment in matrix/dot");
+  assert!(saw_f64_mul, "expected F64Mul float accumulator product in matrix/dot");
+
+  // 1.5*2.0 + (-2.25)*4.0 + 3.0*(-1.5) + 4.5*0.5 = 3.0 - 9.0 - 4.5 + 2.25 = -8.25
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, -8.25, "matrix/dot must compute exact f64 inner product");
+  assert_eq!(metrics.live_allocs, 0, "matrix/dot must have zero heap leaks");
+
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, &wasm).expect("compile wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate");
+  let empty_dot = instance
+    .get_typed_func::<(), f64>(&mut store, "demo.mat_dot/empty-dot!")
+    .expect("empty-dot!");
+  assert_eq!(empty_dot.call(&mut store, ()).unwrap(), 12.5);
+}

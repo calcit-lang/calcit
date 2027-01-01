@@ -1341,40 +1341,85 @@ fn compile_perceus_fn(
   if has_recur {
     let ret_ty = wasm_val_type(perceus_fn.return_ty.as_ref());
     if let Some(plan) = numeric::analyze_bounded_i64_recur_fn(perceus_fn) {
-      let i32_tmp = cg.alloc_local(ValType::I32);
+      let mut i32_tmp: Option<u32> = None;
       let mut fast_i64_locals: Vec<(usize, u32, u128)> = Vec::with_capacity(plan.promoted_params.len());
       for &(k, bound) in &plan.promoted_params {
         fast_i64_locals.push((k, cg.alloc_local(ValType::I64), bound));
       }
-      for (pos, &(k, fast_local, _)) in fast_i64_locals.iter().enumerate() {
+      for (pos, &(k, fast_local, bound)) in fast_i64_locals.iter().enumerate() {
         let f64_idx = cg.param_base + (k as u32);
-        cg.emit(Instruction::LocalGet(f64_idx));
-        cg.emit(Instruction::I32TruncSatF64S);
-        cg.emit(Instruction::LocalTee(i32_tmp));
-        cg.emit(Instruction::I64ExtendI32S);
-        cg.emit(Instruction::LocalSet(fast_local));
+        if bound == u32::MAX as u128 {
+          // Bitwise-bounded parameters accept the full `i32::MIN..=u32::MAX` (-2147483648..=4294967295) range.
+          cg.emit(Instruction::LocalGet(f64_idx));
+          cg.emit(Instruction::I64TruncSatF64S);
+          cg.emit(Instruction::LocalTee(fast_local));
+          cg.emit(Instruction::F64ConvertI64S);
+          cg.emit(Instruction::LocalGet(f64_idx));
+          cg.emit(Instruction::F64Eq);
 
-        cg.emit(Instruction::LocalGet(i32_tmp));
-        cg.emit(Instruction::F64ConvertI32S);
-        cg.emit(Instruction::LocalGet(f64_idx));
-        cg.emit(Instruction::F64Eq);
+          cg.emit(Instruction::LocalGet(fast_local));
+          cg.emit(Instruction::I64Const(2_147_483_648));
+          cg.emit(Instruction::I64Add);
+          cg.emit(Instruction::I64Const(6_442_450_943));
+          cg.emit(Instruction::I64LeU);
+          cg.emit(Instruction::I32And);
 
-        cg.emit(Instruction::LocalGet(i32_tmp));
-        cg.emit(Instruction::I32Const(33_554_431));
-        cg.emit(Instruction::I32Add);
-        cg.emit(Instruction::I32Const(67_108_862));
-        cg.emit(Instruction::I32LeU);
-        cg.emit(Instruction::I32And);
+          cg.emit(Instruction::LocalGet(f64_idx));
+          cg.emit(Instruction::I64ReinterpretF64);
+          cg.emit(Instruction::I64Const(i64::MIN));
+          cg.emit(Instruction::I64Ne);
+          cg.emit(Instruction::I32And);
+        } else {
+          let tmp = *i32_tmp.get_or_insert_with(|| cg.alloc_local(ValType::I32));
+          cg.emit(Instruction::LocalGet(f64_idx));
+          cg.emit(Instruction::I32TruncSatF64S);
+          cg.emit(Instruction::LocalTee(tmp));
+          cg.emit(Instruction::I64ExtendI32S);
+          cg.emit(Instruction::LocalSet(fast_local));
 
-        cg.emit(Instruction::LocalGet(f64_idx));
-        cg.emit(Instruction::I64ReinterpretF64);
-        cg.emit(Instruction::I64Const(i64::MIN));
-        cg.emit(Instruction::I64Ne);
-        cg.emit(Instruction::I32And);
+          cg.emit(Instruction::LocalGet(tmp));
+          cg.emit(Instruction::F64ConvertI32S);
+          cg.emit(Instruction::LocalGet(f64_idx));
+          cg.emit(Instruction::F64Eq);
+
+          cg.emit(Instruction::LocalGet(tmp));
+          cg.emit(Instruction::I32Const(33_554_431));
+          cg.emit(Instruction::I32Add);
+          cg.emit(Instruction::I32Const(67_108_862));
+          cg.emit(Instruction::I32LeU);
+          cg.emit(Instruction::I32And);
+
+          cg.emit(Instruction::LocalGet(f64_idx));
+          cg.emit(Instruction::I64ReinterpretF64);
+          cg.emit(Instruction::I64Const(i64::MIN));
+          cg.emit(Instruction::I64Ne);
+          cg.emit(Instruction::I32And);
+        }
 
         if pos > 0 {
           cg.emit(Instruction::I32And);
         }
+      }
+      for &(param_idx, is_inc, limit) in &plan.entry_order_checks {
+        let fast_p = fast_i64_locals
+          .iter()
+          .find_map(|&(k, local, _)| (k == param_idx).then_some(local))
+          .expect("entry_order_checks param must be promoted");
+        cg.emit(Instruction::LocalGet(fast_p));
+        match limit {
+          numeric::EqualityGuardLimit::Param(limit_idx) => {
+            let fast_limit = fast_i64_locals
+              .iter()
+              .find_map(|&(k, local, _)| (k == limit_idx).then_some(local))
+              .expect("entry_order_checks limit param must be promoted");
+            cg.emit(Instruction::LocalGet(fast_limit));
+          }
+          numeric::EqualityGuardLimit::Const(c) => {
+            cg.emit(Instruction::I64Const(c));
+          }
+        }
+        cg.emit(if is_inc { Instruction::I64LeS } else { Instruction::I64GeS });
+        cg.emit(Instruction::I32And);
       }
 
       cg.emit(Instruction::If(BlockType::Result(ret_ty)));

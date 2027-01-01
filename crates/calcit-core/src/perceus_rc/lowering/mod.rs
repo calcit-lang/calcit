@@ -236,6 +236,7 @@ pub(super) struct FnLowerCtx<'a> {
   pub(super) current_fn_param_ownerships: &'a [ParamOwnership],
   pub(super) borrowed_params: HashSet<PerceusLocal>,
   pub(super) local_types: HashMap<PerceusLocal, Arc<CalcitTypeAnnotation>>,
+  pub(super) cow_field_origins: HashMap<PerceusLocal, PerceusLocal>,
   pub(super) next_token_id: u32,
   pub(super) next_temp_idx: u16,
   pub(super) stats: PerceusStats,
@@ -253,6 +254,7 @@ impl<'a> FnLowerCtx<'a> {
       current_fn_param_ownerships,
       borrowed_params: HashSet::new(),
       local_types: HashMap::new(),
+      cow_field_origins: HashMap::new(),
       next_token_id: 0,
       // Start synthetic temps at a high u16 range to avoid colliding with real interned CalcitLocal indices.
       next_temp_idx: 0xF000,

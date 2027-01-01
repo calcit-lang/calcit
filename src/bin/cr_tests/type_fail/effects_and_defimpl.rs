@@ -100,7 +100,7 @@ deftrait Store
 deftrait InlineStore
   .persist! $ Fn Self (-> Unit) (:features :io)
 
-deftrait Foldable
+deftrait ItemVisitor
   .each-item $ Fn Self (Fn Number (-> Unit) (:features :pass)) (-> Unit)
 
 deftrait CustomDeref
@@ -110,7 +110,7 @@ deftype IoCallback (Fn Number (-> Unit) (:features :io))
 
 deftype PureCallback (Fn Number (-> Unit))
 
-defstruct Disk (:id Number) (:impls Store InlineStore Foldable)
+defstruct Disk (:id Number) (:impls Store InlineStore ItemVisitor)
 
 defstruct Box (:v Number) (:impls CustomDeref)
 
@@ -126,7 +126,7 @@ defimpl Disk Store
 defimpl Disk InlineStore
   .persist! $ fn (d) (println d)
 
-defimpl Disk Foldable
+defimpl Disk ItemVisitor
   .each-item $ fn (d cb)
     fn-type $ Fn Disk (Fn Number (-> Unit) (:features :pass)) (-> Unit)
     cb 1
@@ -300,7 +300,7 @@ defn main! ()
       ("impl-method-inline-io", "Fn Disk (-> Unit)"),
       ("impl-method-inline-pass", "Fn Disk (-> Unit)"),
       ("explicit-trait-call-io", "Fn Disk (-> Unit)"),
-      ("trait-where-pass", "Fn T (-> Unit) (:generics T) (:where (T Foldable))"),
+      ("trait-where-pass", "Fn T (-> Unit) (:generics T) (:where (T ItemVisitor))"),
       ("deref-global-method", "Fn (-> Number)"),
       ("deref-local-method", "Fn (-> Number)"),
       ("deref-custom-method", "Fn Box (-> Number)"),

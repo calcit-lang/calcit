@@ -2,11 +2,12 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
-use calcit_core::calcit::CORE_NS;
+use calcit_core::calcit::{CORE_NS, CalcitEnumDef, CalcitTypeAnnotation};
 use calcit_core::typed_ir::{
-  TypedExpr, TypedExprKind, TypedFn, TypedJsHostOp, TypedJsImportedBinding, TypedLiteral, TypedMatchArm, TypedMatchPattern, TypedParam,
-  TypedStructFieldUpdate, TypedTypeValue,
+  TypedDefKind, TypedExpr, TypedExprKind, TypedFn, TypedJsHostOp, TypedJsImportedBinding, TypedLiteral, TypedMatchArm,
+  TypedMatchPattern, TypedParam, TypedProgram, TypedStructFieldUpdate, TypedTypeValue,
 };
 
 use super::EmitContext;
@@ -346,8 +347,8 @@ pub(super) fn emit_stmt_to_target(
       emit_stmt_to_target(else_branch, target, indent + 2, &mut else_bound, ctx, out);
       let _ = writeln!(out, "{pad}}}");
     }
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      emit_match_stmt_to_target(scrutinee, arms, target, indent, bound, ctx, out);
+    TypedExprKind::Match { scrutinee, enum_def, arms } => {
+      emit_match_stmt_to_target(scrutinee, enum_def.as_ref(), arms, target, indent, bound, ctx, out);
     }
     TypedExprKind::CallMethod { .. } | TypedExprKind::CallDirect { .. } | TypedExprKind::CallProc { .. }
       if try_emit_inline_list_hof_stmt_to_target(expr, target, indent, bound, ctx, out) => {}
@@ -483,34 +484,68 @@ pub(super) fn emit_stmt_to_target(
         super::linear_loop::emit_linear_recur(args, &target_recur.fixed_params, &target_recur.linear_slots, indent, ctx, out);
         return;
       }
+      struct ChangedRecurSlot<'a> {
+        lhs: String,
+        rhs_js: String,
+        rhs_ast: &'a [TypedExpr],
+      }
       let emitted_args: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
-      let mut lhs_names = Vec::with_capacity(target_recur.fixed_params.len() + usize::from(target_recur.rest_param.is_some()));
-      let mut rhs_exprs = Vec::with_capacity(lhs_names.capacity());
+      let mut changed: Vec<ChangedRecurSlot<'_>> =
+        Vec::with_capacity(target_recur.fixed_params.len() + usize::from(target_recur.rest_param.is_some()));
       for (idx, (name, _)) in target_recur.fixed_params.iter().enumerate() {
-        lhs_names.push(name.clone());
-        rhs_exprs.push(emitted_args.get(idx).cloned().unwrap_or_else(|| "$none".to_owned()));
+        if let Some(arg) = args.get(idx) {
+          let rhs_js = emitted_args[idx].clone();
+          if matches!(arg.kind, TypedExprKind::Local { .. }) && rhs_js == *name {
+            continue;
+          }
+          changed.push(ChangedRecurSlot {
+            lhs: name.clone(),
+            rhs_js,
+            rhs_ast: &args[idx..=idx],
+          });
+        } else {
+          changed.push(ChangedRecurSlot {
+            lhs: name.clone(),
+            rhs_js: "$none".to_owned(),
+            rhs_ast: &[],
+          });
+        }
       }
       if let Some(rest_name) = &target_recur.rest_param {
-        lhs_names.push(rest_name.clone());
         let tail_start = target_recur.fixed_params.len().min(emitted_args.len());
-        rhs_exprs.push(format!("[{}]", emitted_args[tail_start..].join(", ")));
+        changed.push(ChangedRecurSlot {
+          lhs: rest_name.clone(),
+          rhs_js: format!("[{}]", emitted_args[tail_start..].join(", ")),
+          rhs_ast: &args[tail_start..],
+        });
       }
-      if lhs_names.is_empty() {
-        let _ = writeln!(out, "{pad}continue;");
-      } else if lhs_names.len() == 1 {
-        let _ = writeln!(out, "{pad}{} = {};", lhs_names[0], rhs_exprs[0]);
-        let _ = writeln!(out, "{pad}continue;");
-      } else {
-        let mut tmps = Vec::with_capacity(lhs_names.len());
-        for (lhs, rhs) in lhs_names.iter().zip(rhs_exprs.iter()) {
-          let tmp = ctx.fresh_tmp("rn");
-          let _ = writeln!(out, "{pad}const {tmp} = {rhs};");
-          tmps.push((lhs, tmp));
+      match changed.as_slice() {
+        [] => {
+          let _ = writeln!(out, "{pad}continue;");
         }
-        for (lhs, tmp) in tmps {
-          let _ = writeln!(out, "{pad}{lhs} = {tmp};");
+        [only] => {
+          let _ = writeln!(out, "{pad}{} = {};", only.lhs, only.rhs_js);
+          let _ = writeln!(out, "{pad}continue;");
         }
-        let _ = writeln!(out, "{pad}continue;");
+        _ => {
+          let mut deferred: Vec<(&str, String)> = Vec::new();
+          for i in 0..changed.len() {
+            let read_later = changed[i + 1..]
+              .iter()
+              .any(|later| later.rhs_ast.iter().any(|e| expr_may_reference_ident(e, &changed[i].lhs, ctx)));
+            if read_later {
+              let tmp = ctx.fresh_tmp("rn");
+              let _ = writeln!(out, "{pad}const {tmp} = {};", changed[i].rhs_js);
+              deferred.push((&changed[i].lhs, tmp));
+            } else {
+              let _ = writeln!(out, "{pad}{} = {};", changed[i].lhs, changed[i].rhs_js);
+            }
+          }
+          for (lhs, tmp) in deferred {
+            let _ = writeln!(out, "{pad}{lhs} = {tmp};");
+          }
+          let _ = writeln!(out, "{pad}continue;");
+        }
       }
     }
     _ => {
@@ -520,8 +555,57 @@ pub(super) fn emit_stmt_to_target(
   }
 }
 
+/// Resolve a concrete nominal `CalcitEnumDef` from a type annotation (checking both
+/// `program.modules` and `expand_schema_alias(...).resolve_to_enum()`).
+fn resolve_concrete_nominal_enum_def(
+  program: &TypedProgram,
+  current_ns: &Arc<str>,
+  ty: &Arc<CalcitTypeAnnotation>,
+) -> Option<Arc<CalcitEnumDef>> {
+  use CalcitTypeAnnotation as T;
+  if let T::TypeRef(name, _) = ty.as_ref() {
+    let stripped = name.trim_start_matches('\'');
+    if let Some((ns, def_name)) = stripped.split_once('/') {
+      if let Some(def) = program.modules.get(ns).and_then(|m| m.defs.get(def_name))
+        && let TypedDefKind::EnumDef(e) = &def.kind
+      {
+        return Some(e.clone());
+      }
+    } else if let Some(def) = program.modules.get(current_ns.as_ref()).and_then(|m| m.defs.get(stripped))
+      && let TypedDefKind::EnumDef(e) = &def.kind
+    {
+      return Some(e.clone());
+    }
+  }
+  let expanded = T::expand_schema_alias(ty);
+  match expanded.as_ref() {
+    T::Enum(e, _) => Some(e.clone()),
+    _ => expanded.resolve_to_enum().map(Arc::new),
+  }
+}
+
+/// Returns `true` if `expr` may read the JS local `target_ident` (directly, via a captured
+/// lambda, or conservatively through a host boundary / opaque expression).
+fn expr_may_reference_ident(expr: &TypedExpr, target_ident: &str, ctx: &EmitContext<'_>) -> bool {
+  match &expr.kind {
+    TypedExprKind::Local { sym, idx } => ctx.resolve_local(sym, *idx) == target_ident,
+    TypedExprKind::JsHostBoundary(_) | TypedExprKind::Opaque(_) => true,
+    _ => {
+      let mut found = false;
+      expr.for_each_child(|child| {
+        if !found && expr_may_reference_ident(child, target_ident, ctx) {
+          found = true;
+        }
+      });
+      found
+    }
+  }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_match_stmt_to_target(
   scrutinee: &TypedExpr,
+  match_enum_def: Option<&Arc<CalcitEnumDef>>,
   arms: &[TypedMatchArm],
   target: StmtTarget<'_>,
   indent: usize,
@@ -607,9 +691,24 @@ pub(super) fn emit_match_stmt_to_target(
   if try_emit_option_result_match_stmt_to_target(scrutinee, arms, target, indent, outer_bound, ctx, out) {
     return;
   }
-  let scrut_tmp = ctx.fresh_tmp("match");
   let scrut_js = emit_expr(scrutinee, ctx);
-  let _ = writeln!(out, "{pad}const {scrut_tmp} = {scrut_js};");
+  let scrut_shadowed_by_arm = arms.iter().any(|arm| {
+    matches!(
+      &arm.pattern,
+      TypedMatchPattern::Variant { bindings, .. }
+        if bindings.iter().any(|b| b.sym.as_ref() != "_" && mangle_local(b) == scrut_js)
+    )
+  });
+  let scrut_ref = if matches!(scrutinee.kind, TypedExprKind::Local { .. }) && !scrut_shadowed_by_arm {
+    scrut_js
+  } else {
+    let tmp = ctx.fresh_tmp("match");
+    let _ = writeln!(out, "{pad}const {tmp} = {scrut_js};");
+    tmp
+  };
+  let resolved_enum_def = match_enum_def
+    .cloned()
+    .or_else(|| resolve_concrete_nominal_enum_def(ctx.program, &ctx.current_ns, &scrutinee.ty));
 
   let mut seen_tags = HashSet::new();
   let mut distinct_variant_tags = true;
@@ -651,13 +750,23 @@ pub(super) fn emit_match_stmt_to_target(
     };
     let sw_pad = " ".repeat(sw_indent);
 
-    let _ = writeln!(out, "{sw_pad}switch ({scrut_tmp}.tag) {{");
+    let _ = writeln!(out, "{sw_pad}switch ({scrut_ref}.tag) {{");
     let mut wildcard_body: Option<&TypedExpr> = None;
     for arm in arms {
       match &arm.pattern {
         TypedMatchPattern::Variant { tag, bindings, .. } => {
+          let arity_proven = resolved_enum_def
+            .as_ref()
+            .and_then(|ed| ed.find_variant(tag))
+            .is_some_and(|v| v.arity() == bindings.len());
           let _ = writeln!(out, "{sw_pad}  case {}: {{", js_string(tag.ref_str()));
-          let _ = writeln!(out, "{sw_pad}    if ({scrut_tmp}.fields.length === {}) {{", bindings.len());
+          let body_indent = if arity_proven {
+            sw_indent + 4
+          } else {
+            let _ = writeln!(out, "{sw_pad}    if ({scrut_ref}.fields.length === {}) {{", bindings.len());
+            sw_indent + 6
+          };
+          let body_pad = " ".repeat(body_indent);
           let prev_scope = ctx.in_scope.clone();
           let prev_renames = ctx.local_renames.clone();
           let mut arm_bound = outer_bound.clone();
@@ -685,14 +794,16 @@ pub(super) fn emit_match_stmt_to_target(
               raw_name
             };
             let decl_kw = if expr_mutates_local(&arm.body, binding) { "let" } else { "const" };
-            let _ = writeln!(out, "{sw_pad}      {decl_kw} {bind_name} = {scrut_tmp}.fields[{idx}];");
+            let _ = writeln!(out, "{body_pad}{decl_kw} {bind_name} = {scrut_ref}.fields[{idx}];");
             arm_bound.insert(bind_name.clone());
             ctx.in_scope.insert(bind_name);
           }
-          emit_stmt_to_target(&arm.body, arm_target, sw_indent + 6, &mut arm_bound, ctx, out);
+          emit_stmt_to_target(&arm.body, arm_target, body_indent, &mut arm_bound, ctx, out);
           ctx.in_scope = prev_scope;
           ctx.local_renames = prev_renames;
-          let _ = writeln!(out, "{sw_pad}    }}");
+          if !arity_proven {
+            let _ = writeln!(out, "{sw_pad}    }}");
+          }
           let _ = writeln!(out, "{sw_pad}    break;");
           let _ = writeln!(out, "{sw_pad}  }}");
         }
@@ -709,7 +820,7 @@ pub(super) fn emit_match_stmt_to_target(
       emit_stmt_to_target(body, target, sw_indent + 2, &mut arm_bound, ctx, out);
       let _ = writeln!(out, "{sw_pad}}}");
     } else {
-      let _ = writeln!(out, "{sw_pad}throw {};", ctx.non_exhaustive_match_err_js(&scrut_tmp));
+      let _ = writeln!(out, "{sw_pad}throw {};", ctx.non_exhaustive_match_err_js(&scrut_ref));
     }
     if switch_lbl.is_some() {
       let _ = writeln!(out, "{pad}}}");
@@ -722,14 +833,22 @@ pub(super) fn emit_match_stmt_to_target(
   for arm in arms {
     match &arm.pattern {
       TypedMatchPattern::Variant { tag, bindings, .. } => {
+        let arity_proven = resolved_enum_def
+          .as_ref()
+          .and_then(|ed| ed.find_variant(tag))
+          .is_some_and(|v| v.arity() == bindings.len());
         let kw = if first_arm { "if" } else { "else if" };
         first_arm = false;
-        let _ = writeln!(
-          out,
-          "{pad}{kw} ({scrut_tmp}.tag === {} && {scrut_tmp}.fields.length === {}) {{",
-          js_string(tag.ref_str()),
-          bindings.len()
-        );
+        if arity_proven {
+          let _ = writeln!(out, "{pad}{kw} ({scrut_ref}.tag === {}) {{", js_string(tag.ref_str()));
+        } else {
+          let _ = writeln!(
+            out,
+            "{pad}{kw} ({scrut_ref}.tag === {} && {scrut_ref}.fields.length === {}) {{",
+            js_string(tag.ref_str()),
+            bindings.len()
+          );
+        }
         let prev_scope = ctx.in_scope.clone();
         let prev_renames = ctx.local_renames.clone();
         let mut arm_bound = outer_bound.clone();
@@ -757,7 +876,7 @@ pub(super) fn emit_match_stmt_to_target(
             raw_name
           };
           let decl_kw = if expr_mutates_local(&arm.body, binding) { "let" } else { "const" };
-          let _ = writeln!(out, "{pad}  {decl_kw} {bind_name} = {scrut_tmp}.fields[{idx}];");
+          let _ = writeln!(out, "{pad}  {decl_kw} {bind_name} = {scrut_ref}.fields[{idx}];");
           arm_bound.insert(bind_name.clone());
           ctx.in_scope.insert(bind_name);
         }
@@ -782,7 +901,7 @@ pub(super) fn emit_match_stmt_to_target(
   }
 
   if !has_wildcard {
-    let err_js = ctx.non_exhaustive_match_err_js(&scrut_tmp);
+    let err_js = ctx.non_exhaustive_match_err_js(&scrut_ref);
     if first_arm {
       let _ = writeln!(out, "{pad}throw {err_js};");
     } else {
@@ -1532,6 +1651,12 @@ fn try_emit_builtin_nominal_method_fast_path(
     )),
     ("calcit.core/Option", "fold", 2) => Some(format!(
       "$optionFold({}, {}, {})",
+      emit_expr(receiver, ctx),
+      emit_expr(&args[0], ctx),
+      emit_expr(&args[1], ctx)
+    )),
+    ("calcit.core/Option", "foldl", 2) => Some(format!(
+      "((($o, $acc, $f) => $o.tag === \"some\" ? $f($acc, $o.fields[0]) : $acc)({}, {}, {}))",
       emit_expr(receiver, ctx),
       emit_expr(&args[0], ctx),
       emit_expr(&args[1], ctx)

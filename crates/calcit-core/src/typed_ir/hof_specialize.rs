@@ -112,10 +112,22 @@ fn specialize_fold_callback(
   scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
   compiled: &program::CompiledProgram,
 ) {
-  let elem = match CalcitTypeAnnotation::expand_schema_alias(coll_ty).as_ref() {
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(coll_ty);
+  let elem = match expanded.as_ref() {
     CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => elem.clone(),
     CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k.clone(), v.clone()]))),
-    _ => return,
+    CalcitTypeAnnotation::Tuple(slots) => {
+      let Some(item) = CalcitTypeAnnotation::homogeneous_tuple_item(slots) else {
+        return;
+      };
+      item.clone()
+    }
+    _ => {
+      let Some(inner) = coll_ty.extract_option_inner().or_else(|| expanded.extract_option_inner()) else {
+        return;
+      };
+      inner
+    }
   };
   let acc = converge_fold_empty_seed(seed, cb, std::slice::from_ref(&elem));
   specialize_callback_expr_arg(raw_cb, cb, &[acc.clone(), elem], Some(&acc), scope, compiled);
@@ -221,7 +233,7 @@ pub(super) fn specialize_import_hof_callbacks(
           }
         }
       }
-      ("fold" | "foldl" | "reduce" | "&list:foldl", 3) => {
+      ("fold" | "foldl" | "reduce" | "&list:foldl" | "option:foldl", 3) => {
         let coll_ty = args[0].ty.clone();
         let (seed_slice, cb_slice) = args.split_at_mut(2);
         specialize_fold_callback(&coll_ty, &mut seed_slice[1], raw_args[2], &mut cb_slice[0], scope, compiled);
@@ -1116,7 +1128,15 @@ pub(super) fn specialize_method_hof_callbacks(
     (CalcitTypeAnnotation::List(elem), "sort", 1) => {
       specialize_callback_expr_arg(raw_args[0], &mut args[0], &[elem.clone(), elem.clone()], None, scope, compiled);
     }
-    (CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Set(_), "fold" | "foldl" | "reduce", 2) => {
+    (
+      CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Set(_) | CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::Tuple(_),
+      "fold" | "foldl" | "reduce",
+      2,
+    ) => {
+      let (seed_slice, cb_slice) = args.split_at_mut(1);
+      specialize_fold_callback(receiver_ty, &mut seed_slice[0], raw_args[1], &mut cb_slice[0], scope, compiled);
+    }
+    (_, "foldl", 2) if receiver_ty.extract_option_inner().is_some() || expanded_recv.extract_option_inner().is_some() => {
       let (seed_slice, cb_slice) = args.split_at_mut(1);
       specialize_fold_callback(receiver_ty, &mut seed_slice[0], raw_args[1], &mut cb_slice[0], scope, compiled);
     }

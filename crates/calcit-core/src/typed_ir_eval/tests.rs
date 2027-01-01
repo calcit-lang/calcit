@@ -1115,3 +1115,216 @@ fn nested_recur_in_argument_and_fast_method_error_stack_preserve_semantics() {
     "expected .map method frame on materialized call stack, got {frame_defs:?}"
   );
 }
+
+#[test]
+fn fast_paths_for_each_get_or_foldl_ensure_option_result_and_fused_pipeline() {
+  let _guard = program::lock_program_test_state();
+  let core = crate::load_core_snapshot().expect("embedded core");
+  let app_cirru = r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |demo.fast/main!) (:reload-fn |demo.fast/main!)
+  :files $ {}
+    |demo.fast $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote $ ns demo.fast
+      :defs $ {}
+        |acc-ref $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defref acc-ref 0
+        |test-each $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number) (:features :state)
+          :code $ quote $ defn test-each ()
+            let
+                _r0 $ reset! acc-ref 0
+                u1 $ .each ([] 10 20 30) $ fn (x) (reset! acc-ref (+ (deref acc-ref) x))
+                u2 $ .each (#{} 1 2 3) $ fn (x) (reset! acc-ref (+ (deref acc-ref) x))
+              if (and (= u1 &unit) (= u2 &unit))
+                deref acc-ref
+                , -1
+        |test-get-or $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-get-or ()
+            let
+                xs $ [] 10 20 30
+                buf $ &buffer 7 42 255
+                m $ {} (:a 100) (:b 200)
+              []
+                .get-or xs 1 -1
+                .get-or xs -1 -1
+                .get-or xs 5 -1
+                list:get-or xs 2 -1
+                list:get-or xs 99 -9
+                .get-or buf 1 -1
+                .get-or buf -1 -1
+                .get-or buf 9 -1
+                .get-or buf 0.5 -2
+                buffer:get-or buf 2 -1
+                buffer:get-or buf 1.5 -3
+                .get-or m :a 0
+                .get-or m :missing 77
+                map:get-or m :b 0
+                map:get-or m :nope 88
+        |test-list-get-or-fractional-err $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote $ defn test-list-get-or-fractional-err ()
+            .get-or ([] 10 20) 0.5 -1
+        |test-foldl-collections-and-option $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-foldl-collections-and-option ()
+            let
+                s-sum $ .foldl (#{} 2 4 6) 0 $ fn (acc x) (+ acc x)
+                m-sum $ .foldl ({} (:a 3) (:b 7)) 1 $ fn (acc pair) (+ acc (nth pair 1))
+                opt-some-sum $ .foldl (Some 5) 10 $ fn (acc x) (+ acc x)
+                opt-none-val $ assert-type None (Option Number)
+                opt-none-sum $ .foldl opt-none-val 10 $ fn (acc x) (+ acc x)
+                direct-some $ option:foldl (Some 8) 2 $ fn (acc x) (+ acc x)
+                direct-none $ option:foldl opt-none-val 2 $ fn (acc x) (+ acc x)
+              [] s-sum m-sum opt-some-sum opt-none-sum direct-some direct-none
+        |test-ensure-option-result-direct $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Bool))
+          :code $ quote $ defn test-ensure-option-result-direct ()
+            let
+                r-ok $ ensure true |bad
+                r-err $ ensure false |bad
+                o-some $ Some 42
+                o-none $ assert-type None (Option Number)
+              []
+                result:ok? r-ok
+                result:err? r-ok
+                result:ok? r-err
+                result:err? r-err
+                = (result:unwrap-or (Result :ok 9) 0) 9
+                = (result:unwrap-or (Result :err |x) 7) 7
+                option:some? o-some
+                option:none? o-some
+                option:some? o-none
+                option:none? o-none
+                = (option:unwrap-or o-some 0) 42
+                = (option:unwrap-or o-none 99) 99
+        |test-fused-pipeline $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote $ defn test-fused-pipeline ()
+            let
+                xs $ [] 1 2 3 4 5 6 7 8
+              .foldl
+                .map
+                  .filter xs $ fn (x) (= (&number:rem x 2) 0)
+                  fn (y) (+ (* y 3) 1)
+                , 0
+                fn (acc v) (+ acc v)
+        |main! $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote $ defn main! () (test-fused-pipeline)
+"#;
+  let edn = cirru_edn::parse(app_cirru).expect("parse snapshot");
+  let snap = crate::snapshot::load_snapshot_data(&edn, "<fast-paths-test>").expect("load snapshot");
+  let mut data = program::extract_program_data(&core).expect("core program");
+  data.extend(program::extract_program_data(&snap).expect("app program"));
+  *program::PROGRAM_CODE_DATA.write().expect("program lock") = data;
+
+  let warnings = std::cell::RefCell::new(Vec::new());
+  let stack = CallStackList::default();
+  for def in [
+    "acc-ref",
+    "test-each",
+    "test-get-or",
+    "test-list-get-or-fractional-err",
+    "test-foldl-collections-and-option",
+    "test-ensure-option-result-direct",
+    "test-fused-pipeline",
+    "main!",
+  ] {
+    crate::runner::preprocess::ensure_ns_def_compiled("demo.fast", def, &warnings, &stack)
+      .unwrap_or_else(|e| panic!("preprocess demo.fast/{def} failed: {e}"));
+  }
+
+  let compiled = program::clone_reachable_compiled_program_snapshot().expect("compiled program");
+  let target_ns = HashSet::from(["demo.fast".to_owned()]);
+  let mut typed = crate::typed_ir::lower_compiled_program(&compiled, Some(&target_ns)).expect("lower typed program");
+  let opt_stats = crate::typed_ir_opt::optimize_typed_program(&mut typed);
+  assert!(
+    opt_stats.fused_pipelines >= 2,
+    "expected fused filter->map->foldl pipeline, got {opt_stats:?}"
+  );
+  let (_report, lint_errs) = crate::typed_ir_lint::lint_typed_program(&typed);
+  assert!(lint_errs.is_empty(), "CoreLint failed after optimization: {lint_errs:?}");
+
+  let mut evaluator = TypedIrEvaluator::new(&typed);
+
+  // 1. `.each` on List and Set
+  assert_eq!(
+    evaluator.eval_entry("demo.fast", "test-each", &[], &stack).expect("test-each"),
+    Calcit::Number(66.0)
+  );
+
+  // 2. `.get-or` and direct `list:get-or`, `buffer:get-or`, `map:get-or`
+  assert_eq!(
+    evaluator.eval_entry("demo.fast", "test-get-or", &[], &stack).expect("test-get-or"),
+    Calcit::from(vec![
+      Calcit::Number(20.0),
+      Calcit::Number(-1.0),
+      Calcit::Number(-1.0),
+      Calcit::Number(30.0),
+      Calcit::Number(-9.0),
+      Calcit::Number(42.0),
+      Calcit::Number(-1.0),
+      Calcit::Number(-1.0),
+      Calcit::Number(-2.0),
+      Calcit::Number(255.0),
+      Calcit::Number(-3.0),
+      Calcit::Number(100.0),
+      Calcit::Number(77.0),
+      Calcit::Number(200.0),
+      Calcit::Number(88.0),
+    ])
+  );
+
+  // 3. Fractional in-range index on List `.get-or` preserves `list:get-or` error
+  let frac_err = evaluator
+    .eval_entry("demo.fast", "test-list-get-or-fractional-err", &[], &stack)
+    .expect_err("fractional in-range list index must error");
+  assert_eq!(frac_err.kind, CalcitErrKind::Type);
+
+  // 4. `.foldl` on Set, Map, and Option + direct `option:foldl`
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.fast", "test-foldl-collections-and-option", &[], &stack)
+      .expect("test-foldl"),
+    Calcit::from(vec![
+      Calcit::Number(12.0),
+      Calcit::Number(11.0),
+      Calcit::Number(15.0),
+      Calcit::Number(10.0),
+      Calcit::Number(10.0),
+      Calcit::Number(2.0),
+    ])
+  );
+
+  // 5. Direct `ensure`, `option:*`, `result:*`
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.fast", "test-ensure-option-result-direct", &[], &stack)
+      .expect("test-ensure-option-result-direct"),
+    Calcit::from(vec![
+      Calcit::Bool(true),
+      Calcit::Bool(false),
+      Calcit::Bool(false),
+      Calcit::Bool(true),
+      Calcit::Bool(true),
+      Calcit::Bool(true),
+      Calcit::Bool(true),
+      Calcit::Bool(false),
+      Calcit::Bool(false),
+      Calcit::Bool(true),
+      Calcit::Bool(true),
+      Calcit::Bool(true),
+    ])
+  );
+
+  // 6. Fused 3-stage `filter -> map -> foldl`: evens [2,4,6,8] -> [7,13,19,25] -> 64
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.fast", "test-fused-pipeline", &[], &stack)
+      .expect("test-fused-pipeline"),
+    Calcit::Number(64.0)
+  );
+}

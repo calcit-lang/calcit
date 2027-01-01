@@ -794,6 +794,10 @@ fn extract_option_result_combinator<'a>(
         Some((true, op, &args[0], &args[1..]))
       } else if let Some(op) = callee_def.strip_prefix("result:") {
         Some((false, op, &args[0], &args[1..]))
+      } else if matches!(callee_def.as_ref(), "foldl" | "fold")
+        && concrete_nominal_type_id(ctx.program, &args[0].ty).as_deref() == Some("calcit.core/Option")
+      {
+        Some((true, callee_def.as_ref(), &args[0], &args[1..]))
       } else {
         None
       }
@@ -1035,39 +1039,103 @@ pub(super) fn try_emit_option_result_combinator_stmt_to_target(
           return true;
         }
       }
-      ("fold", [on_none_expr, on_some_expr]) => {
-        if let TypedExprKind::Lambda(on_none) = &on_none_expr.kind
-          && let TypedExprKind::Lambda(on_some) = &on_some_expr.kind
-          && is_inlineable_lambda(on_none, 0)
-          && is_inlineable_lambda(on_some, 1)
+      ("fold", [on_none_expr, on_some_expr])
+        if matches!(&on_none_expr.kind, TypedExprKind::Lambda(on_none) if is_inlineable_lambda(on_none, 0))
+          && matches!(&on_some_expr.kind, TypedExprKind::Lambda(on_some) if is_inlineable_lambda(on_some, 1)) =>
+      {
+        let (TypedExprKind::Lambda(on_none), TypedExprKind::Lambda(on_some)) = (&on_none_expr.kind, &on_some_expr.kind) else {
+          unreachable!();
+        };
+        let opt_js = emit_expr(receiver, ctx);
+        let opt_ref = if matches!(receiver.kind, TypedExprKind::Local { .. }) && !binding_shadows_ident(Some(&on_some.params), &opt_js)
         {
-          let opt_js = emit_expr(receiver, ctx);
-          let opt_ref =
-            if matches!(receiver.kind, TypedExprKind::Local { .. }) && !binding_shadows_ident(Some(&on_some.params), &opt_js) {
-              opt_js
+          opt_js
+        } else {
+          let tmp = ctx.fresh_tmp("opt");
+          let _ = writeln!(out, "{pad}const {tmp} = {opt_js};");
+          tmp
+        };
+        let payload_rhs = format!("({opt_ref}).fields[0]");
+        let _ = writeln!(out, "{pad}if (({opt_ref}).tag === \"some\") {{");
+        emit_single_binding_and_body_to_target(
+          on_some.params.first(),
+          Some(&payload_rhs),
+          &on_some.body,
+          target,
+          indent + 2,
+          outer_bound,
+          ctx,
+          out,
+        );
+        let _ = writeln!(out, "{pad}}} else {{");
+        let mut none_bound = outer_bound.clone();
+        emit_body_to_target(&on_none.body, target, indent + 2, &mut none_bound, ctx, out);
+        let _ = writeln!(out, "{pad}}}");
+        return true;
+      }
+      ("foldl" | "fold", [init_expr, f_expr]) if matches!(&f_expr.kind, TypedExprKind::Lambda(f) if is_inlineable_lambda(f, 2)) => {
+        let TypedExprKind::Lambda(f) = &f_expr.kind else {
+          unreachable!();
+        };
+        let opt_js = emit_expr(receiver, ctx);
+        let opt_ref = if matches!(receiver.kind, TypedExprKind::Local { .. }) && !binding_shadows_ident(Some(&f.params), &opt_js) {
+          opt_js
+        } else {
+          let tmp = ctx.fresh_tmp("opt");
+          let _ = writeln!(out, "{pad}const {tmp} = {opt_js};");
+          tmp
+        };
+        let init_ref = match &init_expr.kind {
+          TypedExprKind::Literal(_) => emit_expr(init_expr, ctx),
+          TypedExprKind::Local { .. } => {
+            let init_js = emit_expr(init_expr, ctx);
+            if !binding_shadows_ident(Some(&f.params), &init_js) {
+              init_js
             } else {
-              let tmp = ctx.fresh_tmp("opt");
-              let _ = writeln!(out, "{pad}const {tmp} = {opt_js};");
+              let tmp = ctx.fresh_tmp("acc");
+              let _ = writeln!(out, "{pad}const {tmp} = {init_js};");
               tmp
-            };
-          let payload_rhs = format!("({opt_ref}).fields[0]");
-          let _ = writeln!(out, "{pad}if (({opt_ref}).tag === \"some\") {{");
-          emit_single_binding_and_body_to_target(
-            on_some.params.first(),
-            Some(&payload_rhs),
-            &on_some.body,
-            target,
+            }
+          }
+          _ => emit_inline_hof_operand(init_expr, "acc", indent, outer_bound, ctx, out),
+        };
+        let _ = writeln!(out, "{pad}if (({opt_ref}).tag === \"some\") {{");
+        let prev_scope = ctx.in_scope.clone();
+        let prev_renames = ctx.local_renames.clone();
+        let mut some_bound = outer_bound.clone();
+        let mut seen_params = HashSet::with_capacity(2);
+        if let Some(acc_param) = f.params.first() {
+          bind_inline_callback_param(
+            acc_param,
+            &init_ref,
+            &f.body,
             indent + 2,
-            outer_bound,
+            &mut some_bound,
+            &mut seen_params,
             ctx,
             out,
           );
-          let _ = writeln!(out, "{pad}}} else {{");
-          let mut none_bound = outer_bound.clone();
-          emit_body_to_target(&on_none.body, target, indent + 2, &mut none_bound, ctx, out);
-          let _ = writeln!(out, "{pad}}}");
-          return true;
         }
+        if let Some(item_param) = f.params.get(1) {
+          let payload_rhs = format!("({opt_ref}).fields[0]");
+          bind_inline_callback_param(
+            item_param,
+            &payload_rhs,
+            &f.body,
+            indent + 2,
+            &mut some_bound,
+            &mut seen_params,
+            ctx,
+            out,
+          );
+        }
+        emit_body_to_target(&f.body, target, indent + 2, &mut some_bound, ctx, out);
+        ctx.in_scope = prev_scope;
+        ctx.local_renames = prev_renames;
+        let _ = writeln!(out, "{pad}}} else {{");
+        emit_leaf_to_target(&init_ref, target, indent + 2, out);
+        let _ = writeln!(out, "{pad}}}");
+        return true;
       }
       _ => {}
     }
@@ -1181,6 +1249,10 @@ enum InlineListHof<'a> {
     init: &'a TypedExpr,
     func: &'a TypedFn,
   },
+  Each {
+    list: &'a TypedExpr,
+    func: &'a TypedFn,
+  },
 }
 
 fn is_static_list_type(ty: &std::sync::Arc<CalcitTypeAnnotation>) -> bool {
@@ -1216,6 +1288,12 @@ fn extract_inline_list_hof<'a>(expr: &'a TypedExpr, ctx: &EmitContext<'_>) -> Op
             func: f,
           })
         }
+        ("each", [f_expr]) => {
+          let TypedExprKind::Lambda(f) = &f_expr.kind else {
+            return None;
+          };
+          is_inlineable_lambda(f, 1).then_some(InlineListHof::Each { list: receiver, func: f })
+        }
         _ => None,
       }
     }
@@ -1223,7 +1301,9 @@ fn extract_inline_list_hof<'a>(expr: &'a TypedExpr, ctx: &EmitContext<'_>) -> Op
       callee_ns,
       callee_def,
       args,
-    } if callee_ns.as_ref() == CORE_NS && !ctx.program.modules.get(callee_ns).is_some_and(|m| m.defs.contains_key(callee_def)) => {
+    } if matches!(callee_ns.as_ref(), CORE_NS | "calcit.internal")
+      && !ctx.program.modules.get(callee_ns).is_some_and(|m| m.defs.contains_key(callee_def)) =>
+    {
       match (callee_def.as_ref(), args.as_slice()) {
         ("filter" | "&list:filter", [list_expr, f_expr]) if is_static_list_type(&list_expr.ty) => {
           let TypedExprKind::Lambda(f) = &f_expr.kind else {
@@ -1246,6 +1326,12 @@ fn extract_inline_list_hof<'a>(expr: &'a TypedExpr, ctx: &EmitContext<'_>) -> Op
             init: init_expr,
             func: f,
           })
+        }
+        ("each" | "&iter-list-each", [list_expr, f_expr]) if is_static_list_type(&list_expr.ty) => {
+          let TypedExprKind::Lambda(f) = &f_expr.kind else {
+            return None;
+          };
+          is_inlineable_lambda(f, 1).then_some(InlineListHof::Each { list: list_expr, func: f })
         }
         _ => None,
       }
@@ -1291,6 +1377,12 @@ fn should_emit_init_as_stmt_inner(expr: &TypedExpr, ctx: &EmitContext<'_>) -> bo
   {
     return true;
   }
+  if let Some((true, "foldl" | "fold", _, [_, f_expr])) = extract_option_result_combinator(expr, ctx)
+    && let TypedExprKind::Lambda(f) = &f_expr.kind
+    && is_inlineable_lambda(f, 2)
+  {
+    return true;
+  }
   match &expr.kind {
     TypedExprKind::Let { .. } | TypedExprKind::Do(_) => true,
     TypedExprKind::Match { scrutinee, arms, .. } => !can_inline_option_result_match_expr(scrutinee, arms, ctx),
@@ -1323,9 +1415,11 @@ fn bind_inline_callback_param(
     .get(&ctx.current_ns)
     .is_some_and(|m| m.defs.keys().any(|d| mangle_ident(d) == raw_name))
     || raw_name.contains("__");
+  let collides_recur = ctx.recur_params.as_ref().is_some_and(|rp| rp.contains_ident(&raw_name));
   let bind_name = if inner_bound.contains(&raw_name)
     || ctx.in_scope.contains(&raw_name)
     || top_level_collision
+    || collides_recur
     || !seen_params.insert(raw_name.clone())
   {
     let fresh = ctx.fresh_tmp(&raw_name);
@@ -1409,25 +1503,59 @@ pub(super) fn try_emit_inline_list_hof_stmt_to_target(
       let len_tmp = ctx.fresh_tmp("len");
       let out_tmp = ctx.fresh_tmp("out");
       let i_tmp = ctx.fresh_tmp("i");
-      let el_tmp = ctx.fresh_tmp("el");
       let _ = writeln!(out, "{pad}const {len_tmp} = {xs_tmp}.length;");
       let _ = writeln!(out, "{pad}const {out_tmp} = [];");
       let _ = writeln!(out, "{pad}for (let {i_tmp} = 0; {i_tmp} < {len_tmp}; {i_tmp}++) {{");
-      let _ = writeln!(out, "{pad}  const {el_tmp} = {xs_tmp}[{i_tmp}];");
 
       let prev_scope = ctx.in_scope.clone();
       let prev_renames = ctx.local_renames.clone();
       let prev_recur = ctx.recur_params.take();
       let mut iter_bound = bound.clone();
       let mut seen_params = HashSet::with_capacity(1);
-      if let Some(param) = func.params.first() {
-        bind_inline_callback_param(param, &el_tmp, &func.body, indent + 2, &mut iter_bound, &mut seen_params, ctx, out);
-      }
+
+      let direct_param_name = func.params.first().and_then(|param| {
+        if param.sym.as_ref() == "_" || exprs_mutate_local(&func.body, param) {
+          return None;
+        }
+        let raw_name = mangle_local(param);
+        let top_level_collision = ctx
+          .program
+          .modules
+          .get(&ctx.current_ns)
+          .is_some_and(|m| m.defs.keys().any(|d| mangle_ident(d) == raw_name))
+          || raw_name.contains("__");
+        if iter_bound.contains(&raw_name)
+          || ctx.in_scope.contains(&raw_name)
+          || top_level_collision
+          || raw_name == xs_tmp
+          || raw_name == len_tmp
+          || raw_name == out_tmp
+          || raw_name == i_tmp
+        {
+          return None;
+        }
+        Some((param, raw_name))
+      });
+
+      let push_var = if let Some((param, raw_name)) = direct_param_name {
+        let _ = writeln!(out, "{pad}  const {raw_name} = {xs_tmp}[{i_tmp}];");
+        ctx.local_renames.remove(&(param.sym.clone(), param.idx));
+        iter_bound.insert(raw_name.clone());
+        ctx.in_scope.insert(raw_name.clone());
+        raw_name
+      } else {
+        let el_tmp = ctx.fresh_tmp("el");
+        let _ = writeln!(out, "{pad}  const {el_tmp} = {xs_tmp}[{i_tmp}];");
+        if let Some(param) = func.params.first() {
+          bind_inline_callback_param(param, &el_tmp, &func.body, indent + 2, &mut iter_bound, &mut seen_params, ctx, out);
+        }
+        el_tmp
+      };
 
       if func.body.len() == 1 && is_simple_non_block_expr(&func.body[0]) && !should_emit_init_as_stmt(&func.body[0], ctx) {
         let cond_js = emit_expr(&func.body[0], ctx);
         let _ = writeln!(out, "{pad}  if ({cond_js}) {{");
-        let _ = writeln!(out, "{pad}    {out_tmp}.push({el_tmp});");
+        let _ = writeln!(out, "{pad}    {out_tmp}.push({push_var});");
         let _ = writeln!(out, "{pad}  }}");
       } else {
         let keep_tmp = ctx.fresh_tmp("keep");
@@ -1444,7 +1572,7 @@ pub(super) fn try_emit_inline_list_hof_stmt_to_target(
           out,
         );
         let _ = writeln!(out, "{pad}  if ({keep_tmp}) {{");
-        let _ = writeln!(out, "{pad}    {out_tmp}.push({el_tmp});");
+        let _ = writeln!(out, "{pad}    {out_tmp}.push({push_var});");
         let _ = writeln!(out, "{pad}  }}");
       }
 
@@ -1593,7 +1721,55 @@ pub(super) fn try_emit_inline_list_hof_stmt_to_target(
       ctx.local_renames = prev_renames;
       ctx.recur_params = prev_recur;
       let _ = writeln!(out, "{pad}}}");
-      emit_leaf_to_target(&acc_tmp, target, indent, out);
+      if let StmtTarget::Discard { break_label } = target {
+        if let Some(lbl) = break_label {
+          let _ = writeln!(out, "{pad}break {lbl};");
+        }
+      } else {
+        emit_leaf_to_target(&acc_tmp, target, indent, out);
+      }
+      true
+    }
+    InlineListHof::Each { list, func } => {
+      let xs_tmp = emit_inline_hof_operand(list, "xs", indent, bound, ctx, out);
+      let len_tmp = ctx.fresh_tmp("len");
+      let i_tmp = ctx.fresh_tmp("i");
+      let _ = writeln!(out, "{pad}const {len_tmp} = {xs_tmp}.length;");
+      let _ = writeln!(out, "{pad}for (let {i_tmp} = 0; {i_tmp} < {len_tmp}; {i_tmp}++) {{");
+
+      let prev_scope = ctx.in_scope.clone();
+      let prev_renames = ctx.local_renames.clone();
+      let prev_recur = ctx.recur_params.take();
+      let mut iter_bound = bound.clone();
+      let mut seen_params = HashSet::with_capacity(1);
+      if let Some(param) = func.params.first() {
+        let elem_rhs = format!("{xs_tmp}[{i_tmp}]");
+        bind_inline_callback_param(
+          param,
+          &elem_rhs,
+          &func.body,
+          indent + 2,
+          &mut iter_bound,
+          &mut seen_params,
+          ctx,
+          out,
+        );
+      }
+
+      emit_body_to_target(
+        &func.body,
+        StmtTarget::Discard { break_label: None },
+        indent + 2,
+        &mut iter_bound,
+        ctx,
+        out,
+      );
+
+      ctx.in_scope = prev_scope;
+      ctx.local_renames = prev_renames;
+      ctx.recur_params = prev_recur;
+      let _ = writeln!(out, "{pad}}}");
+      emit_leaf_to_target("undefined", target, indent, out);
       true
     }
   }
@@ -1629,6 +1805,7 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         ("append", [a]) => Some(format!("[...({r}), {}]", emit_expr(a, ctx))),
         ("prepend", [a]) => Some(format!("[{}, ...({r})]", emit_expr(a, ctx))),
         ("nth" | "get", [i]) => Some(format!("$nth({r}, {})", emit_expr(i, ctx))),
+        ("get-or", [i, d]) => Some(format!("$listGetOr({r}, {}, {})", emit_expr(i, ctx), emit_expr(d, ctx))),
         ("contains?" | "contains-index?", [i]) => Some(format!("$listContains({r}, {})", emit_expr(i, ctx))),
         ("includes?", [item]) => {
           let item_js = emit_expr(item, ctx);
@@ -1680,6 +1857,15 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
             Some(format!("$mapGet({r}, {k_js})"))
           }
         }
+        ("get-or", [k, d]) => {
+          let k_js = emit_expr(k, ctx);
+          let d_js = emit_expr(d, ctx);
+          if is_primitive_map_key(receiver, k) {
+            Some(format!("$mapGetPrimOr({r}, {k_js}, {d_js})"))
+          } else {
+            Some(format!("$mapGetOr({r}, {k_js}, {d_js})"))
+          }
+        }
         ("contains?" | "contains-key?", [k]) => {
           let k_js = emit_expr(k, ctx);
           if is_primitive_map_key(receiver, k) {
@@ -1711,6 +1897,7 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         }
         ("map", [f]) => Some(format!("$mapMap({r}, {})", emit_expr(f, ctx))),
         ("filter", [f]) => Some(format!("$mapFilter({r}, {})", emit_expr(f, ctx))),
+        ("foldl", [init, f]) => Some(format!("$listFoldl({r}, {}, {})", emit_expr(init, ctx), emit_expr(f, ctx))),
         ("foldl-kv", [init, f]) => Some(format!("$mapFoldKv({r}, {}, {})", emit_expr(init, ctx), emit_expr(f, ctx))),
         ("upsert", [k, d, f]) => Some(format!(
           "$mapUpsert({r}, {}, {}, {})",
@@ -1751,6 +1938,7 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         ("intersection", [other]) => Some(format!("$setInter({r}, {})", emit_expr(other, ctx))),
         ("map", [f]) => Some(format!("$setMap({r}, {})", emit_expr(f, ctx))),
         ("filter", [f]) => Some(format!("$setFilter({r}, {})", emit_expr(f, ctx))),
+        ("foldl", [init, f]) => Some(format!("$listFoldl({r}, {}, {})", emit_expr(init, ctx), emit_expr(f, ctx))),
         ("eq?", [other]) => Some(format!("$eq({r}, {})", emit_expr(other, ctx))),
         _ => None,
       }
@@ -1838,12 +2026,26 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         ("to-utf8", []) => Some(format!("$bufferToUtf8({r})")),
         ("to-bytes", []) => Some(format!("$bufferToBytes({r})")),
         ("get", [idx]) => Some(format!("$bufferGet({r}, {})", emit_expr(idx, ctx))),
+        ("get-or", [idx, d]) => Some(format!("$bufferGetOr({r}, {}, {})", emit_expr(idx, ctx), emit_expr(d, ctx))),
         ("slice", [start]) => Some(format!("$bufferSlice({r}, {})", emit_expr(start, ctx))),
         ("slice", [start, end]) => Some(format!("$slice({r}, {}, {})", emit_expr(start, ctx), emit_expr(end, ctx))),
         ("concat", [other]) => Some(format!("$bufferConcat({r}, {})", emit_expr(other, ctx))),
         ("eq?", [other]) => Some(format!("$eq({r}, {})", emit_expr(other, ctx))),
         _ => None,
       }
+    }
+    T::Tuple(_) => {
+      let r = emit_expr(receiver, ctx);
+      match (method, args) {
+        ("fold" | "foldl" | "reduce", [init, f]) => Some(format!("$listFoldl({r}, {}, {})", emit_expr(init, ctx), emit_expr(f, ctx))),
+        _ => None,
+      }
+    }
+    _ if method == "foldl" && args.len() == 2 => {
+      let r = emit_expr(receiver, ctx);
+      let init = emit_expr(&args[0], ctx);
+      let f = emit_expr(&args[1], ctx);
+      Some(format!("$foldableFoldl({r}, {init}, {f})"))
     }
     _ => None,
   }
@@ -1857,6 +2059,10 @@ pub(super) fn emit_number_rem_expr(lhs: &TypedExpr, rhs: &TypedExpr, lhs_js: &st
   );
   if const_safe_rhs {
     let lhs_proven_safe_int = matches!(
+      &lhs.kind,
+      TypedExprKind::Literal(calcit_core::typed_ir::TypedLiteral::Number(n))
+        if n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0
+    ) || matches!(
       CalcitTypeAnnotation::expand_schema_alias(&lhs.ty).as_ref(),
       CalcitTypeAnnotation::Numeric(
         calcit_core::calcit::CalcitNumericRefinement::Int8

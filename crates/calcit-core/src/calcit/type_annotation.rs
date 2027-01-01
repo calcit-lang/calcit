@@ -583,6 +583,61 @@ impl CalcitNumericRefinement {
       }
     }
   }
+
+  pub fn is_closed_arithmetic(self) -> bool {
+    matches!(
+      self,
+      Self::Int32 | Self::UInt32 | Self::Int64 | Self::UInt64 | Self::Float32 | Self::Float64
+    )
+  }
+
+  pub fn is_unsigned_integer(self) -> bool {
+    matches!(self, Self::UInt8 | Self::UInt16 | Self::UInt32 | Self::UInt64)
+  }
+
+  pub fn infer_closed_arithmetic<'a>(
+    operands: impl IntoIterator<Item = ClosedNumericOperand<'a>>,
+    disallow_unsigned: bool,
+  ) -> Option<Self> {
+    let mut shared: Option<Self> = None;
+    let mut literals: Vec<f64> = Vec::new();
+    let mut count = 0usize;
+
+    for operand in operands {
+      count += 1;
+      match operand {
+        ClosedNumericOperand::Literal(n) => literals.push(n),
+        ClosedNumericOperand::Typed(ty) => {
+          let CalcitTypeAnnotation::Numeric(refinement) = ty else {
+            return None;
+          };
+          if !refinement.is_closed_arithmetic() {
+            return None;
+          }
+          match shared {
+            None => shared = Some(*refinement),
+            Some(existing) if existing == *refinement => {}
+            Some(_) => return None,
+          }
+        }
+      }
+    }
+
+    if count == 0 {
+      return None;
+    }
+    let refinement = shared?;
+    if disallow_unsigned && refinement.is_unsigned_integer() {
+      return None;
+    }
+    literals.iter().all(|n| refinement.accepts(*n)).then_some(refinement)
+  }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ClosedNumericOperand<'a> {
+  Literal(f64),
+  Typed(&'a CalcitTypeAnnotation),
 }
 
 /// Closed set of open nominal / meta-definition family markers that do not carry
@@ -1205,6 +1260,7 @@ impl CalcitTypeAnnotation {
     match self {
       Self::List(e) | Self::Set(e) => Some(e.clone()),
       Self::Map(k, v) => Some(Arc::new(Self::Tuple(Arc::new(vec![k.clone(), v.clone()])))),
+      Self::Tuple(slots) => Self::homogeneous_tuple_item(slots).cloned(),
       _ => None,
     }
   }

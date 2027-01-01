@@ -14,6 +14,11 @@
 //!    when the initializer is provably pure and total (no `:state`, `:io`,
 //!    `:js-ffi`, host FFI, `ResetRef`, `Recur`, `raise`, `quit!`, or
 //!    potentially-throwing / non-terminating operations).
+//! 4. **Collection pipeline stream fusion**: fuses adjacent `List<T>` `map`,
+//!    `filter`, and `foldl` stages with inline `Lambda` callbacks bottom-up to
+//!    a fixpoint so JS, Native, and WASM backends share single-pass loops.
+
+mod stream_fusion;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -32,6 +37,7 @@ pub struct TypedIrOptStats {
   pub folded_constants: usize,
   pub eliminated_branches: usize,
   pub eliminated_pure_lets: usize,
+  pub fused_pipelines: usize,
 }
 
 impl TypedIrOptStats {
@@ -39,12 +45,13 @@ impl TypedIrOptStats {
     self.folded_constants += other.folded_constants;
     self.eliminated_branches += other.eliminated_branches;
     self.eliminated_pure_lets += other.eliminated_pure_lets;
+    self.fused_pipelines += other.fused_pipelines;
   }
 }
 
-struct OptPurityContext {
-  pure_fns: HashSet<(Arc<str>, Arc<str>)>,
-  impure_consts: HashSet<(Arc<str>, Arc<str>)>,
+pub(super) struct OptPurityContext {
+  pub(super) pure_fns: HashSet<(Arc<str>, Arc<str>)>,
+  pub(super) impure_consts: HashSet<(Arc<str>, Arc<str>)>,
 }
 
 /// Run effect-aware constant folding, dead-branch elimination, and pure unused
@@ -75,6 +82,7 @@ pub fn optimize_typed_program(program: &mut TypedProgram) -> TypedIrOptStats {
         TypedDefKind::Const(expr) => optimize_expr(expr, &ctx, &mut stats),
         TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
       }
+      stream_fusion::fuse_collection_pipelines_in_def(def, &ctx, &mut stats);
     }
   }
 
@@ -734,7 +742,7 @@ fn is_pure_expr_with_program(
   is_pure_expr_with(expr, &mut resolver)
 }
 
-fn is_pure_expr_with_impure_consts(
+pub(super) fn is_pure_expr_with_impure_consts(
   expr: &TypedExpr,
   pure_fns: &HashSet<(Arc<str>, Arc<str>)>,
   impure_consts: &HashSet<(Arc<str>, Arc<str>)>,
@@ -1787,5 +1795,381 @@ mod tests {
         }
       }
     }
+  }
+
+  fn count_list_hofs(expr: &TypedExpr) -> (usize, usize, usize) {
+    let mut maps = 0usize;
+    let mut filters = 0usize;
+    let mut foldls = 0usize;
+    match &expr.kind {
+      TypedExprKind::CallMethod { receiver, method, args } => {
+        match method.trim_start_matches(['.', ':']) {
+          "map" => maps += 1,
+          "filter" => filters += 1,
+          "foldl" | "fold" | "reduce" => foldls += 1,
+          _ => {}
+        }
+        let (m, f, fl) = count_list_hofs(receiver);
+        maps += m;
+        filters += f;
+        foldls += fl;
+        for a in args {
+          let (m, f, fl) = count_list_hofs(a);
+          maps += m;
+          filters += f;
+          foldls += fl;
+        }
+      }
+      TypedExprKind::CallProc { proc, args } => {
+        if *proc == CalcitProc::NativeListFoldl {
+          foldls += 1;
+        }
+        for a in args {
+          let (m, f, fl) = count_list_hofs(a);
+          maps += m;
+          filters += f;
+          foldls += fl;
+        }
+      }
+      TypedExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } => {
+        if callee_ns.as_ref() == crate::calcit::CORE_NS {
+          match callee_def.as_ref() {
+            "map" | "&list:map" => maps += 1,
+            "filter" | "&list:filter" => filters += 1,
+            "foldl" | "fold" | "reduce" | "&list:foldl" => foldls += 1,
+            _ => {}
+          }
+        }
+        for a in args {
+          let (m, f, fl) = count_list_hofs(a);
+          maps += m;
+          filters += f;
+          foldls += fl;
+        }
+      }
+      TypedExprKind::Let { init, body, .. } => {
+        let (m, f, fl) = count_list_hofs(init);
+        maps += m;
+        filters += f;
+        foldls += fl;
+        for e in body {
+          let (m, f, fl) = count_list_hofs(e);
+          maps += m;
+          filters += f;
+          foldls += fl;
+        }
+      }
+      TypedExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        for sub in [cond.as_ref(), then_branch.as_ref(), else_branch.as_ref()] {
+          let (m, f, fl) = count_list_hofs(sub);
+          maps += m;
+          filters += f;
+          foldls += fl;
+        }
+      }
+      TypedExprKind::Do(xs)
+      | TypedExprKind::Recur(xs)
+      | TypedExprKind::ListLiteral { elements: xs, .. }
+      | TypedExprKind::SetLiteral { elements: xs, .. }
+      | TypedExprKind::TupleLiteral { elements: xs }
+      | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
+        for x in xs {
+          let (m, f, fl) = count_list_hofs(x);
+          maps += m;
+          filters += f;
+          foldls += fl;
+        }
+      }
+      TypedExprKind::Lambda(func) => {
+        for e in &func.body {
+          let (m, f, fl) = count_list_hofs(e);
+          maps += m;
+          filters += f;
+          foldls += fl;
+        }
+      }
+      _ => {}
+    }
+    (maps, filters, foldls)
+  }
+
+  fn count_list_hofs_in_def(program: &TypedProgram, ns: &str, def_name: &str) -> (usize, usize, usize) {
+    fn_body(program, ns, def_name).iter().fold((0, 0, 0), |(am, af, afl), e| {
+      let (m, f, fl) = count_list_hofs(e);
+      (am + m, af + f, afl + fl)
+    })
+  }
+
+  #[test]
+  fn stream_fusion_fuses_map_filter_foldl_pipelines_and_passes_core_lint() {
+    let snapshot = r#"{} (:package |fusion-opt)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.fuse/three-stage) (:mode :native) (:reload-fn 'demo.fuse/three-stage)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.fuse $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote $ ns demo.fuse
+      :defs $ {}
+        |counter $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defref counter 0
+        |map-map $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List Number) (-> (List Number))
+          :code $ quote $ defn map-map (xs)
+            .map
+              .map xs $ fn (x) (+ x 1)
+              fn (y) (* y 2)
+        |filter-filter $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List Number) (-> (List Number))
+          :code $ quote $ defn filter-filter (xs)
+            .filter
+              .filter xs $ fn (x) (> x 2)
+              fn (y) (< y 10)
+        |map-foldl $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List Number) (-> Number)
+          :code $ quote $ defn map-foldl (xs)
+            .foldl
+              .map xs $ fn (x) (* x 3)
+              , 0
+              fn (acc y) (+ acc y)
+        |filter-foldl $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List Number) (-> Number)
+          :code $ quote $ defn filter-foldl (xs)
+            .foldl
+              .filter xs $ fn (x) (> x 0)
+              , 10
+              fn (acc y) (+ acc y)
+        |three-stage $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote $ defn three-stage ()
+            let
+                xs $ [] 1 2 3 4 5 6
+              .foldl
+                .map
+                  .filter xs $ fn (x) (= (&number:rem x 2) 0)
+                  fn (y) (+ (* y 3) 1)
+                , 0
+                fn (acc v) (+ acc v)
+        |impure-init-skipped $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List Number) (-> Number) (:features :state)
+          :code $ quote $ defn impure-init-skipped (xs)
+            .foldl
+              .map xs $ fn (x) (+ x 1)
+              reset! counter 100
+              fn (acc y) (+ acc y)
+"#;
+
+    let mut lowered = compile_and_lower_snapshot(
+      snapshot,
+      "demo.fuse",
+      &[
+        "counter",
+        "map-map",
+        "filter-filter",
+        "map-foldl",
+        "filter-foldl",
+        "three-stage",
+        "impure-init-skipped",
+      ],
+    );
+    let stats = optimize_typed_program(&mut lowered);
+    assert!(stats.fused_pipelines >= 6, "expected >= 6 fusions, got {stats:?}");
+
+    assert_eq!(count_list_hofs_in_def(&lowered, "demo.fuse", "map-map"), (1, 0, 0));
+    assert_eq!(count_list_hofs_in_def(&lowered, "demo.fuse", "filter-filter"), (0, 1, 0));
+    assert_eq!(count_list_hofs_in_def(&lowered, "demo.fuse", "map-foldl"), (0, 0, 1));
+    assert_eq!(count_list_hofs_in_def(&lowered, "demo.fuse", "filter-foldl"), (0, 0, 1));
+    assert_eq!(count_list_hofs_in_def(&lowered, "demo.fuse", "three-stage"), (0, 0, 1));
+    assert_eq!(
+      count_list_hofs_in_def(&lowered, "demo.fuse", "impure-init-skipped"),
+      (1, 0, 1),
+      "foldl with impure reset! init must not be fused"
+    );
+
+    let (_report, errors) = crate::typed_ir_lint::lint_typed_program(&lowered);
+    assert!(errors.is_empty(), "post-fusion CoreLint failed: {errors:?}");
+  }
+
+  #[test]
+  fn stream_fusion_unions_io_and_state_callback_features_and_passes_core_lint() {
+    let list_num_ty = Arc::new(CalcitTypeAnnotation::List(num_ty()));
+    let ref_num_ty = Arc::new(CalcitTypeAnnotation::Ref(num_ty(), Default::default()));
+
+    // Inner map callback carries `:io` feature (calls `println`).
+    let inner_cb = TypedExpr::new(
+      fn_schema(vec![num_ty()], num_ty(), &["io"]),
+      TypedExprKind::Lambda(TypedFn {
+        params: vec![TypedParam {
+          sym: Arc::from("x"),
+          idx: 2,
+          ty: num_ty(),
+        }],
+        rest_param: None,
+        return_ty: num_ty(),
+        body: vec![TypedExpr::new(
+          num_ty(),
+          TypedExprKind::Let {
+            binding: TypedParam {
+              sym: Arc::from("_io"),
+              idx: 3,
+              ty: unit_ty(),
+            },
+            init: Box::new(TypedExpr::new(
+              unit_ty(),
+              TypedExprKind::CallDirect {
+                callee_ns: Arc::from(crate::calcit::CORE_NS),
+                callee_def: Arc::from("println"),
+                args: vec![str_lit("step")],
+              },
+            )),
+            body: vec![TypedExpr::new(
+              num_ty(),
+              TypedExprKind::CallProc {
+                proc: CalcitProc::NativeAdd,
+                args: vec![
+                  TypedExpr::new(
+                    num_ty(),
+                    TypedExprKind::Local {
+                      sym: Arc::from("x"),
+                      idx: 2,
+                    },
+                  ),
+                  num_lit(1.0),
+                ],
+              },
+            )],
+          },
+        )],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    );
+
+    // Outer map callback carries `:state` feature (calls `reset!`).
+    let outer_cb = TypedExpr::new(
+      fn_schema(vec![num_ty()], num_ty(), &["state"]),
+      TypedExprKind::Lambda(TypedFn {
+        params: vec![TypedParam {
+          sym: Arc::from("y"),
+          idx: 4,
+          ty: num_ty(),
+        }],
+        rest_param: None,
+        return_ty: num_ty(),
+        body: vec![TypedExpr::new(
+          num_ty(),
+          TypedExprKind::ResetRef {
+            target: Box::new(TypedExpr::new(
+              ref_num_ty.clone(),
+              TypedExprKind::Local {
+                sym: Arc::from("r"),
+                idx: 1,
+              },
+            )),
+            value: Box::new(TypedExpr::new(
+              num_ty(),
+              TypedExprKind::Local {
+                sym: Arc::from("y"),
+                idx: 4,
+              },
+            )),
+          },
+        )],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    );
+
+    let pipeline = TypedExpr::new(
+      list_num_ty.clone(),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(TypedExpr::new(
+          list_num_ty.clone(),
+          TypedExprKind::CallMethod {
+            receiver: Box::new(TypedExpr::new(
+              list_num_ty.clone(),
+              TypedExprKind::Local {
+                sym: Arc::from("xs"),
+                idx: 0,
+              },
+            )),
+            method: Arc::from("map"),
+            args: vec![inner_cb],
+          },
+        )),
+        method: Arc::from("map"),
+        args: vec![outer_cb],
+      },
+    );
+
+    let mut program = single_module_program(
+      "demo.fx",
+      vec![make_fn_def(
+        "demo.fx",
+        "run-effects",
+        vec![
+          TypedParam {
+            sym: Arc::from("xs"),
+            idx: 0,
+            ty: list_num_ty.clone(),
+          },
+          TypedParam {
+            sym: Arc::from("r"),
+            idx: 1,
+            ty: ref_num_ty,
+          },
+        ],
+        list_num_ty,
+        TypedEffects {
+          io: true,
+          state: true,
+          js_ffi: false,
+        },
+        &["io", "state"],
+        vec![pipeline],
+      )],
+    );
+
+    let stats = optimize_typed_program(&mut program);
+    assert_eq!(stats.fused_pipelines, 1);
+
+    let body = &fn_body(&program, "demo.fx", "run-effects")[0];
+    let TypedExprKind::CallMethod { args, .. } = &body.kind else {
+      panic!("expected fused CallMethod(.map), got {:?}", body.kind);
+    };
+    let CalcitTypeAnnotation::Fn(sig) = args[0].ty.as_ref() else {
+      panic!("expected Fn type on fused lambda, got {:?}", args[0].ty);
+    };
+    assert!(
+      sig.features.iter().any(|f| f.ref_str() == "io"),
+      "fused lambda must preserve :io feature, got {:?}",
+      sig.features
+    );
+    assert!(
+      sig.features.iter().any(|f| f.ref_str() == "state"),
+      "fused lambda must preserve :state feature, got {:?}",
+      sig.features
+    );
+    let TypedExprKind::Lambda(fused_fn) = &args[0].kind else {
+      panic!("expected Lambda in fused map");
+    };
+    assert!(
+      fused_fn.params[0].idx > 4,
+      "fresh param idx must exceed max_local_idx_in_def (4), got {}",
+      fused_fn.params[0].idx
+    );
+
+    let (_report, errors) = crate::typed_ir_lint::lint_typed_program(&program);
+    assert!(errors.is_empty(), "post-fusion CoreLint failed: {errors:?}");
   }
 }

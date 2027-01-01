@@ -211,6 +211,19 @@ impl Linter<'_, '_> {
     };
 
     let ret = self.check_fn_signature_call(&fn_sig, None, is_stdlib, arg_tys, hint, label)?;
+    if is_stdlib && callee_ns == CORE_NS {
+      let closed_arith = match callee_def {
+        "+" | "*" => super::procs::infer_lint_closed_numeric_arithmetic(env, ns, raw_args, arg_tys, false, false),
+        "-" => super::procs::infer_lint_closed_numeric_arithmetic(env, ns, raw_args, arg_tys, arg_tys.len() == 1, false),
+        "inc" | "dec" if arg_tys.len() == 1 => {
+          super::procs::infer_lint_closed_numeric_arithmetic(env, ns, raw_args, arg_tys, false, true)
+        }
+        _ => None,
+      };
+      if let Some(refined) = closed_arith {
+        return Some(refined);
+      }
+    }
     if is_stdlib
       && callee_ns == CORE_NS
       && let Ty::List(elem_ty) = env.unfold_type_alias(&ret, ns).as_ref()

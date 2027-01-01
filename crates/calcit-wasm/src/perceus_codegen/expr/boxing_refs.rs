@@ -1017,4 +1017,99 @@ impl<'a> FnCodegen<'a> {
     self.block_depth -= 1;
     Ok(())
   }
+
+  pub(in crate::perceus_codegen) fn emit_option_foldl(
+    &mut self,
+    expr_ty: &CalcitTypeAnnotation,
+    opt_expr: &PerceusExpr,
+    init_expr: &PerceusExpr,
+    fn_expr: &PerceusExpr,
+  ) -> Result<(), PerceusCodegenError> {
+    let opt_eff = self.effective_type(opt_expr);
+    let in_layout = self.resolve_enum_layout(None, opt_eff.as_ref(), None)?;
+    let some_idx = in_layout
+      .resolve_variant_index(&EdnTag::new("some"), None)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, "`.foldl` requires Option"))?;
+    let init_eff = self.effective_type(init_expr);
+    let fn_eff = self.effective_type(fn_expr);
+    let fn_sig = fn_eff.resolve_to_fn();
+
+    let mut acc_ty = merge_type_evidence(&Arc::new(expr_ty.clone()), &init_eff);
+    if let Some(sig) = &fn_sig {
+      acc_ty = merge_type_evidence(&acc_ty, &sig.return_type);
+      if let Some(p0) = sig.arg_types.first() {
+        acc_ty = merge_type_evidence(&acc_ty, p0);
+      }
+    }
+    let acc_vt = wasm_val_type(acc_ty.as_ref());
+    let acc_heap = classify_ownership(acc_ty.as_ref()).is_heap_managed() && acc_vt == ValType::I32;
+
+    self.emit_expr(opt_expr)?;
+    let opt_tmp = self.alloc_set(ValType::I32);
+    self.emit_expr_coerced(init_expr, acc_ty.as_ref())?;
+    let acc_tmp = self.alloc_set(acc_vt);
+    if init_expr.borrowed && acc_heap {
+      self.emit_dup_ptr(acc_tmp);
+    }
+    self.emit_expr(fn_expr)?;
+    let fn_tmp = self.alloc_set(ValType::I32);
+
+    self.emit(Instruction::LocalGet(opt_tmp));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::I32Const(some_idx as i32));
+    self.emit(Instruction::I32Eq);
+    self.emit(Instruction::If(BlockType::Result(acc_vt)));
+    self.block_depth += 1;
+    if in_layout.variants[some_idx].payloads.is_empty() {
+      // `Option<Never>` cannot hold `:some` at runtime.
+      if !opt_expr.borrowed {
+        self.emit_drop_ptr(opt_tmp);
+      }
+      if !fn_expr.borrowed {
+        self.emit_drop_ptr(fn_tmp);
+      }
+      if acc_heap {
+        self.emit_drop_ptr(acc_tmp);
+      }
+      self.emit(Instruction::Unreachable);
+    } else {
+      let (p_vt, p_own) = in_layout.variants[some_idx].payloads[0];
+      let sig_idx = self.intern_sig(vec![ValType::I32, acc_vt, p_vt], vec![acc_vt]);
+      let v_tmp = self.alloc_local(p_vt);
+      self.emit(Instruction::LocalGet(opt_tmp));
+      self.emit_load_slot(EnumLayout::payload_offset(0), p_vt);
+      self.emit(Instruction::LocalSet(v_tmp));
+      if p_own.is_heap_managed() && p_vt == ValType::I32 {
+        self.emit_dup_ptr(v_tmp);
+      }
+      if !opt_expr.borrowed {
+        self.emit_drop_ptr(opt_tmp);
+      }
+      if fn_expr.borrowed {
+        self.emit_dup_ptr(fn_tmp);
+      }
+      self.emit(Instruction::LocalGet(fn_tmp));
+      self.emit(Instruction::LocalGet(acc_tmp));
+      self.emit(Instruction::LocalGet(v_tmp));
+      self.emit(Instruction::LocalGet(fn_tmp));
+      self.emit(Instruction::I32Load(mem_i32(8)));
+      self.emit(Instruction::CallIndirect {
+        type_index: sig_idx,
+        table_index: 0,
+      });
+    }
+    self.emit(Instruction::Else);
+    {
+      if !opt_expr.borrowed {
+        self.emit_drop_ptr(opt_tmp);
+      }
+      if !fn_expr.borrowed {
+        self.emit_drop_ptr(fn_tmp);
+      }
+      self.emit(Instruction::LocalGet(acc_tmp));
+    }
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    Ok(())
+  }
 }

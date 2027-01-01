@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use crate::calcit::{CalcitEnumDef, CalcitStructDef, CalcitTypeAnnotation};
-use crate::typed_ir::{TypedExpr, TypedExprKind, TypedFn, TypedMatchPattern};
+use crate::calcit::{CalcitEnumDef, CalcitProc, CalcitStructDef, CalcitTypeAnnotation};
+use crate::typed_ir::{TypedDefKind, TypedExpr, TypedExprKind, TypedFn, TypedMatchPattern, TypedParam, TypedProgram};
 
 use super::ir::PerceusLocal;
 
@@ -417,4 +417,304 @@ fn collect_free_locals_in_expr(
     }
     _ => for_each_non_binding_typed_expr_child(expr, |c| collect_free_locals_in_expr(c, bound, free)),
   }
+}
+
+pub(super) fn is_cow_collection_type(ty: &CalcitTypeAnnotation) -> bool {
+  matches!(
+    ty,
+    CalcitTypeAnnotation::List(_)
+      | CalcitTypeAnnotation::Map(_, _)
+      | CalcitTypeAnnotation::Set(_)
+      | CalcitTypeAnnotation::Buffer
+      | CalcitTypeAnnotation::BufList(_)
+  )
+}
+
+fn is_cow_mutating_proc(proc: CalcitProc) -> bool {
+  matches!(
+    proc,
+    CalcitProc::NativeMapAssoc
+      | CalcitProc::NativeMapDissoc
+      | CalcitProc::NativeMerge
+      | CalcitProc::NativeListAssoc
+      | CalcitProc::NativeListAppend
+      | CalcitProc::NativeListPrepend
+      | CalcitProc::Append
+      | CalcitProc::Prepend
+      | CalcitProc::Butlast
+      | CalcitProc::NativeListAssocBefore
+      | CalcitProc::NativeListAssocAfter
+      | CalcitProc::NativeListDissoc
+      | CalcitProc::NativeListRest
+      | CalcitProc::NativeListButlast
+      | CalcitProc::NativeListSlice
+      | CalcitProc::NativeListReverse
+      | CalcitProc::NativeListConcat
+      | CalcitProc::NativeInclude
+      | CalcitProc::NativeExclude
+      | CalcitProc::NativeDifference
+      | CalcitProc::NativeUnion
+      | CalcitProc::NativeSetIntersection
+  )
+}
+
+fn expr_yields_projected_cow(expr: &TypedExpr, struct_local: Option<&PerceusLocal>, cow_locals: &HashSet<PerceusLocal>) -> bool {
+  match &expr.kind {
+    TypedExprKind::Local { sym, idx } => cow_locals.contains(&PerceusLocal::new(sym.clone(), *idx)),
+    TypedExprKind::StructFieldGet { target, .. } => {
+      struct_local.is_some_and(|s| is_direct_local(target, s)) && is_cow_collection_type(&expr.ty)
+    }
+    TypedExprKind::CallProc { proc, args } if is_cow_mutating_proc(*proc) && !args.is_empty() => {
+      expr_yields_projected_cow(&args[0], struct_local, cow_locals)
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      let mut inner_cow = cow_locals.clone();
+      let bind_local = PerceusLocal::from_param(binding);
+      inner_cow.remove(&bind_local);
+      if let Some(s) = struct_local
+        && matches!(&init.kind, TypedExprKind::StructFieldGet { target, .. } if is_direct_local(target, s))
+        && (is_cow_collection_type(&binding.ty) || is_cow_collection_type(&init.ty))
+      {
+        inner_cow.insert(bind_local.clone());
+      }
+      let inner_struct = struct_local.filter(|s| **s != bind_local);
+      body
+        .last()
+        .is_some_and(|tail| expr_yields_projected_cow(tail, inner_struct, &inner_cow))
+    }
+    _ => false,
+  }
+}
+
+fn callee_param_mutates_cow(
+  program: &TypedProgram,
+  ns: &Arc<str>,
+  def: &Arc<str>,
+  param_idx: usize,
+  visited: &mut HashSet<(Arc<str>, Arc<str>, usize)>,
+) -> bool {
+  let Some(module) = program.modules.get(ns) else {
+    return false;
+  };
+  let Some(typed_def) = module.defs.get(def) else {
+    return false;
+  };
+  let TypedDefKind::Function(tf) = &typed_def.kind else {
+    return false;
+  };
+  if param_idx >= tf.params.len() || !visited.insert((ns.clone(), def.clone(), param_idx)) {
+    return false;
+  }
+  let mut cow_locals = HashSet::new();
+  cow_locals.insert(PerceusLocal::from_param(&tf.params[param_idx]));
+  scan_block_for_cow_mutation(&tf.body, None, &mut cow_locals, Some((program, ns, def)), visited)
+}
+
+fn scan_block_for_cow_mutation(
+  block: &[TypedExpr],
+  mut struct_local: Option<&PerceusLocal>,
+  cow_locals: &mut HashSet<PerceusLocal>,
+  prog_ctx: Option<(&TypedProgram, &Arc<str>, &Arc<str>)>,
+  visited: &mut HashSet<(Arc<str>, Arc<str>, usize)>,
+) -> bool {
+  for expr in block {
+    if scan_expr_for_cow_mutation(expr, &mut struct_local, cow_locals, prog_ctx, visited) {
+      return true;
+    }
+  }
+  false
+}
+
+fn scan_expr_for_cow_mutation(
+  expr: &TypedExpr,
+  struct_local: &mut Option<&PerceusLocal>,
+  cow_locals: &mut HashSet<PerceusLocal>,
+  prog_ctx: Option<(&TypedProgram, &Arc<str>, &Arc<str>)>,
+  visited: &mut HashSet<(Arc<str>, Arc<str>, usize)>,
+) -> bool {
+  match &expr.kind {
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_) => false,
+
+    TypedExprKind::CallProc { proc, args } => {
+      if is_cow_mutating_proc(*proc) && !args.is_empty() && expr_yields_projected_cow(&args[0], *struct_local, cow_locals) {
+        return true;
+      }
+      let mut s = *struct_local;
+      let mut c = cow_locals.clone();
+      args
+        .iter()
+        .any(|a| scan_expr_for_cow_mutation(a, &mut s, &mut c, prog_ctx, visited))
+    }
+
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      if let Some((program, _, _)) = prog_ctx {
+        for (idx, arg) in args.iter().enumerate() {
+          if expr_yields_projected_cow(arg, *struct_local, cow_locals)
+            && callee_param_mutates_cow(program, callee_ns, callee_def, idx, visited)
+          {
+            return true;
+          }
+        }
+      }
+      let mut s = *struct_local;
+      let mut c = cow_locals.clone();
+      args
+        .iter()
+        .any(|a| scan_expr_for_cow_mutation(a, &mut s, &mut c, prog_ctx, visited))
+    }
+
+    TypedExprKind::Recur(args) => {
+      if let Some((program, cur_ns, cur_def)) = prog_ctx {
+        for (idx, arg) in args.iter().enumerate() {
+          if expr_yields_projected_cow(arg, *struct_local, cow_locals)
+            && callee_param_mutates_cow(program, cur_ns, cur_def, idx, visited)
+          {
+            return true;
+          }
+        }
+      }
+      let mut s = *struct_local;
+      let mut c = cow_locals.clone();
+      args
+        .iter()
+        .any(|a| scan_expr_for_cow_mutation(a, &mut s, &mut c, prog_ctx, visited))
+    }
+
+    TypedExprKind::Let { binding, init, body } => {
+      let mut init_s = *struct_local;
+      let mut init_c = cow_locals.clone();
+      if scan_expr_for_cow_mutation(init, &mut init_s, &mut init_c, prog_ctx, visited) {
+        return true;
+      }
+      let bind_local = PerceusLocal::from_param(binding);
+      let mut body_c = cow_locals.clone();
+      body_c.remove(&bind_local);
+      if let Some(s) = *struct_local
+        && matches!(&init.kind, TypedExprKind::StructFieldGet { target, .. } if is_direct_local(target, s))
+        && (is_cow_collection_type(&binding.ty) || is_cow_collection_type(&init.ty))
+      {
+        body_c.insert(bind_local.clone());
+      }
+      let mut body_s = struct_local.filter(|s| **s != bind_local);
+      scan_block_for_cow_mutation(body, body_s.take(), &mut body_c, prog_ctx, visited)
+    }
+
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      let mut scrut_s = *struct_local;
+      let mut scrut_c = cow_locals.clone();
+      if scan_expr_for_cow_mutation(scrutinee, &mut scrut_s, &mut scrut_c, prog_ctx, visited) {
+        return true;
+      }
+      for arm in arms {
+        let mut arm_c = cow_locals.clone();
+        let mut arm_bound = HashSet::new();
+        insert_match_arm_bindings(&arm.pattern, &mut arm_bound);
+        for b in &arm_bound {
+          arm_c.remove(b);
+        }
+        let mut arm_s = struct_local.filter(|s| !arm_bound.contains(*s));
+        if scan_expr_for_cow_mutation(&arm.body, &mut arm_s, &mut arm_c, prog_ctx, visited) {
+          return true;
+        }
+      }
+      false
+    }
+
+    TypedExprKind::Lambda(inner) => {
+      let mut inner_c = cow_locals.clone();
+      let mut inner_bound = HashSet::new();
+      for p in &inner.params {
+        inner_bound.insert(PerceusLocal::from_param(p));
+      }
+      if let Some(rp) = &inner.rest_param {
+        inner_bound.insert(PerceusLocal::from_param(rp));
+      }
+      for b in &inner_bound {
+        inner_c.remove(b);
+      }
+      let inner_s = struct_local.filter(|s| !inner_bound.contains(*s));
+      scan_block_for_cow_mutation(&inner.body, inner_s, &mut inner_c, prog_ctx, visited)
+    }
+
+    _ => {
+      let mut found = false;
+      visit_non_binding_typed_expr_children(expr, &mut |child| {
+        let mut s = *struct_local;
+        let mut c = cow_locals.clone();
+        if scan_expr_for_cow_mutation(child, &mut s, &mut c, prog_ctx, visited) {
+          found = true;
+          return false;
+        }
+        true
+      });
+      found
+    }
+  }
+}
+
+/// Returns `true` if `expr` directly mutates a COW collection projected from `cand_local`.
+pub(super) fn expr_mutates_direct_cow_projection(expr: &TypedExpr, cand_local: &PerceusLocal) -> bool {
+  let mut s = Some(cand_local);
+  let mut cow_locals = HashSet::new();
+  let mut visited = HashSet::new();
+  scan_expr_for_cow_mutation(expr, &mut s, &mut cow_locals, None, &mut visited)
+}
+
+/// Returns `true` if a `Let` chain starting at `(binding = init; body)` projects a
+/// copy-on-write collection (`List`/`Map`/`Set`/`Buffer`) from `cand_local` and mutates
+/// it via a COW collection proc (such as `&map:assoc` / `&map:dissoc`), meaning keeping
+/// `cand_local` alive for deferred `StructConstruct` cell reuse would forfeit `rc == 1`
+/// in-place collection mutation.
+pub(super) fn let_mutates_projected_cow_field(
+  init: &TypedExpr,
+  binding: &TypedParam,
+  body: &[TypedExpr],
+  cand_local: &PerceusLocal,
+  outer_cow_locals: &HashSet<PerceusLocal>,
+) -> bool {
+  let mut init_s = Some(cand_local);
+  let mut init_c = outer_cow_locals.clone();
+  let mut visited = HashSet::new();
+  if scan_expr_for_cow_mutation(init, &mut init_s, &mut init_c, None, &mut visited) {
+    return true;
+  }
+  let bind_local = PerceusLocal::from_param(binding);
+  let mut cow_locals = outer_cow_locals.clone();
+  cow_locals.remove(&bind_local);
+  if matches!(&init.kind, TypedExprKind::StructFieldGet { target, .. } if is_direct_local(target, cand_local))
+    && (is_cow_collection_type(&binding.ty) || is_cow_collection_type(&init.ty))
+  {
+    cow_locals.insert(bind_local.clone());
+  }
+  let active_struct = (bind_local != *cand_local).then_some(cand_local);
+  scan_block_for_cow_mutation(body, active_struct, &mut cow_locals, None, &mut visited)
+}
+
+/// Returns `true` if `typed_fn` projects a COW collection field from `struct_local`
+/// and mutates it (directly, inside a `Lambda`, or via a `CallDirect` helper in `program`),
+/// so borrowing `struct_local` as `@borrow` would force the caller to keep `struct_local`
+/// alive with `rc >= 2` on its collection fields across the mutation.
+pub(super) fn fn_mutates_projected_cow_field(
+  typed_fn: &TypedFn,
+  fn_key: &(Arc<str>, Arc<str>),
+  struct_local: &PerceusLocal,
+  program: &TypedProgram,
+) -> bool {
+  let mut cow_locals = HashSet::new();
+  let mut visited = HashSet::new();
+  scan_block_for_cow_mutation(
+    &typed_fn.body,
+    Some(struct_local),
+    &mut cow_locals,
+    Some((program, &fn_key.0, &fn_key.1)),
+    &mut visited,
+  )
 }

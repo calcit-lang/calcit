@@ -969,6 +969,21 @@ pub(super) fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<
         expr.ty = expected.clone();
       }
     }
+    CalcitTypeAnnotation::Fn(sig) => {
+      if let TypedExprKind::Lambda(f) = &mut expr.kind {
+        if sig.is_async_invocation() {
+          f.is_async = true;
+        }
+        if !is_dynamic_expr_type(&sig.return_type) && !sig.return_type.contains_type_var() {
+          if let Some(tail) = f.body.last_mut() {
+            coerce_expr_to_expected_type(tail, &sig.return_type);
+          }
+          if is_dynamic_expr_type(&f.return_ty) || f.return_ty.as_ref().is_proven_for(sig.return_type.as_ref()) {
+            f.return_ty = sig.return_type.clone();
+          }
+        }
+      }
+    }
     _ => {
       // Propagate expected generic type arguments into nominal enum/struct constructors
       // (e.g. `(Some ([] 1 2))` or `(Box ([] 1 2))` expecting `(Option CoordKey)`).

@@ -285,7 +285,7 @@ impl Linter<'_, '_> {
     let arg_tys: &[Arc<Ty>] = if proc == CalcitProc::NativeListFoldl
       && let Some(coll) = arg_tys.first()
       && let u_coll = env.unfold_type_alias(coll, ns)
-      && matches!(u_coll.as_ref(), Ty::Map(_, _) | Ty::Set(_))
+      && matches!(u_coll.as_ref(), Ty::Map(_, _) | Ty::Set(_) | Ty::Tuple(_))
       && let Some(elem) = u_coll.collection_fold_item_type()
     {
       foldl_norm = prepend_ty(&Arc::new(Ty::List(elem)), &arg_tys[1..]);
@@ -493,11 +493,50 @@ impl Linter<'_, '_> {
     if let Some(cs) = CORE_STDLIB_INDEX.schemas.get(&(Arc::from(CORE_NS), Arc::from(proc.as_ref())))
       && let Some(fn_sig) = cs.resolve_to_fn()
     {
-      return self.check_fn_signature_call(&fn_sig, proc.arity(), true, arg_tys, hint, label);
+      let ret = self.check_fn_signature_call(&fn_sig, proc.arity(), true, arg_tys, hint, label)?;
+      if matches!(proc, CalcitProc::NativeAdd | CalcitProc::NativeMinus | CalcitProc::NativeMultiply)
+        && let Some(refined) = infer_lint_closed_numeric_arithmetic(
+          env,
+          ns,
+          raw_args,
+          arg_tys,
+          proc == CalcitProc::NativeMinus && arg_tys.len() == 1,
+          false,
+        )
+      {
+        return Some(refined);
+      }
+      return Some(ret);
     }
     self.fail(
       ErrKind::UnresolvedGlobal,
       format!("{label} has no static signature available in Typed Core"),
     )
   }
+}
+
+pub(super) fn infer_lint_closed_numeric_arithmetic(
+  env: &CoreLintEnv<'_>,
+  ns: &str,
+  raw_args: Option<&[TypedExpr]>,
+  arg_tys: &[Arc<Ty>],
+  disallow_unsigned: bool,
+  extra_one: bool,
+) -> Option<Arc<Ty>> {
+  let unfolded: Vec<Arc<Ty>> = arg_tys.iter().map(|ty| env.unfold_type_alias(ty, ns)).collect();
+  let ops = unfolded
+    .iter()
+    .enumerate()
+    .map(|(idx, ty)| {
+      if matches!(ty.as_ref(), Ty::Number)
+        && let Some(Kind::Literal(TypedLiteral::Number(n))) = raw_args.and_then(|rs| rs.get(idx)).map(|e| &e.kind)
+      {
+        crate::calcit::type_annotation::ClosedNumericOperand::Literal(*n)
+      } else {
+        crate::calcit::type_annotation::ClosedNumericOperand::Typed(ty.as_ref())
+      }
+    })
+    .chain(extra_one.then_some(crate::calcit::type_annotation::ClosedNumericOperand::Literal(1.0)));
+  crate::calcit::CalcitNumericRefinement::infer_closed_arithmetic(ops, disallow_unsigned)
+    .map(|refinement| Arc::new(Ty::Numeric(refinement)))
 }

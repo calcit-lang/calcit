@@ -166,6 +166,7 @@ pub(super) fn generated_optional_index_access(
   count_proc: CalcitProc,
   nth_proc: CalcitProc,
   file_ns: &str,
+  skip_number_guard: bool,
 ) -> Calcit {
   let none = generated_absent_value(file_ns);
   let in_bounds = generated_if(
@@ -187,6 +188,9 @@ pub(super) fn generated_optional_index_access(
     ),
     file_ns,
   );
+  if skip_number_guard {
+    return in_bounds;
+  }
   generated_if(
     generated_call(vec![Calcit::Proc(CalcitProc::NumberQuestion), index]),
     in_bounds,
@@ -378,7 +382,18 @@ pub(super) fn try_expand_typed_optional_access_call_at(
       let (count_proc, nth_proc) = indexed_procs.expect("guarded indexed procs");
       let receiver = generated_path_symbol(&format!("typed_{fn_def}_receiver"), file_ns, call_stack)?;
       let index = generated_path_symbol(&format!("typed_{fn_def}_index"), file_ns, call_stack)?;
-      let body = generated_optional_index_access(receiver.to_owned(), index.to_owned(), count_proc, nth_proc, file_ns);
+      let index_is_numeric = resolve_type_value(&args[1], scope_types).is_some_and(|ty| {
+        let resolved = CalcitTypeAnnotation::expand_schema_alias(&resolve_bound_type_slot_chain(ty));
+        matches!(resolved.as_ref(), T::Number | T::Numeric(_))
+      });
+      let body = generated_optional_index_access(
+        receiver.to_owned(),
+        index.to_owned(),
+        count_proc,
+        nth_proc,
+        file_ns,
+        index_is_numeric,
+      );
       Ok(Some(generated_lets(
         vec![(receiver, receiver_expr.to_owned()), (index, args[1].to_owned())],
         body,

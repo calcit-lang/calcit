@@ -451,6 +451,11 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
           {
             return Some(field_type);
           }
+          if &**ns == calcit::CORE_NS
+            && let Some(refined) = super::procs::infer_core_numeric_arithmetic_return_type(def.as_ref(), xs, scope_types)
+          {
+            return Some(refined);
+          }
           infer_return_type_from_compiled_callable(ns, def, xs, scope_types)
         }
 
@@ -499,6 +504,11 @@ pub(super) fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> 
             && matches!(mapped.as_ref(), CalcitTypeAnnotation::Tuple(_))
           {
             return Some(mapped);
+          }
+          if info.def_ns.as_ref() == calcit::CORE_NS
+            && let Some(refined) = super::procs::infer_core_numeric_arithmetic_return_type(info.name.as_ref(), xs, scope_types)
+          {
+            return Some(refined);
           }
           if info.def_ns.as_ref() == calcit::CORE_NS
             && let Some(contract) = resolve_checked_call_contract(&info.def_ns, &info.name, &xs.drop_left(), scope_types)

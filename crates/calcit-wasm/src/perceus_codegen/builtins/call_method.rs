@@ -392,6 +392,10 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".get", args, 1)?;
           self.emit_buffer_get(expr_ty, receiver, &args[0])
         }
+        "get-or" => {
+          self.expect_arity(".get-or", args, 2)?;
+          self.emit_buffer_get_or(receiver, &args[0], &args[1])
+        }
         "slice" => {
           let mut full = Vec::with_capacity(1 + args.len());
           full.push(receiver.clone());
@@ -428,6 +432,10 @@ impl<'a> FnCodegen<'a> {
         "get" | "nth" => {
           self.expect_arity(".get", args, 1)?;
           self.emit_list_nth_optional(expr_ty, receiver, &args[0])
+        }
+        "get-or" => {
+          self.expect_arity(".get-or", args, 2)?;
+          self.emit_list_get_or(expr_ty, receiver, &args[0], &args[1])
         }
         "update" => {
           self.expect_arity(".update", args, 2)?;
@@ -624,6 +632,10 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".filter", args, 1)?;
           self.emit_list_filter(expr_ty, receiver, &args[0])
         }
+        "foldl" => {
+          self.expect_arity(".foldl", args, 2)?;
+          self.emit_list_foldl(expr_ty, receiver, &args[0], &args[1])
+        }
         _ => Err(PerceusCodegenError::new(
           self.owner,
           format!("unsupported Set method `.{method}` in Perceus RC WASM prototype backend"),
@@ -650,6 +662,68 @@ impl<'a> FnCodegen<'a> {
         "get" => {
           self.expect_arity(".get", args, 1)?;
           self.emit_map_get_optional(expr_ty, receiver, &args[0])
+        }
+        "get-or" => {
+          self.expect_arity(".get-or", args, 2)?;
+          let key_eff = self.effective_type(&args[0]);
+          let merged_k = merge_type_evidence(&map_k, &key_eff);
+          let k_val_ty = wasm_val_type(merged_k.as_ref());
+          let k_is_heap = classify_ownership(merged_k.as_ref()).is_heap_managed() && k_val_ty == ValType::I32;
+          let val_ty = wasm_val_type(expr_ty);
+          let val_is_heap = classify_ownership(map_v.as_ref()).is_heap_managed() && val_ty == ValType::I32;
+          let def_eff = self.effective_type(&args[1]);
+          let def_is_heap = effective_ownership(args[1].ownership, def_eff.as_ref()).is_heap_managed() && val_ty == ValType::I32;
+
+          self.emit_expr(receiver)?;
+          let map_tmp = self.alloc_local(ValType::I32);
+          self.emit(Instruction::LocalSet(map_tmp));
+
+          self.emit_expr_coerced(&args[0], merged_k.as_ref())?;
+          let k_tmp = self.alloc_local(k_val_ty);
+          self.emit(Instruction::LocalSet(k_tmp));
+
+          self.emit_expr_coerced(&args[1], expr_ty)?;
+          let def_tmp = self.alloc_local(val_ty);
+          self.emit(Instruction::LocalSet(def_tmp));
+
+          let idx_tmp = self.alloc_local(ValType::I32);
+          self.emit_map_find_index_with_depth(map_tmp, k_tmp, merged_k.as_ref(), 0)?;
+          self.emit(Instruction::LocalSet(idx_tmp));
+          if k_is_heap {
+            self.emit_rc_drop(k_tmp);
+          }
+
+          self.emit(Instruction::LocalGet(idx_tmp));
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::I32GeS);
+          self.emit(Instruction::If(BlockType::Result(val_ty)));
+          self.block_depth += 1;
+          {
+            let v_tmp = self.alloc_local(val_ty);
+            self.emit_slot_addr(map_tmp, idx_tmp, 4);
+            self.emit_load_slot(24, val_ty);
+            self.emit(Instruction::LocalSet(v_tmp));
+            if val_is_heap {
+              self.emit_rc_dup(v_tmp);
+            }
+            if !receiver.borrowed {
+              self.emit_rc_drop(map_tmp);
+            }
+            if def_is_heap {
+              self.emit_rc_drop(def_tmp);
+            }
+            self.emit(Instruction::LocalGet(v_tmp));
+          }
+          self.emit(Instruction::Else);
+          {
+            if !receiver.borrowed {
+              self.emit_rc_drop(map_tmp);
+            }
+            self.emit(Instruction::LocalGet(def_tmp));
+          }
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+          Ok(())
         }
         "update" => {
           self.expect_arity(".update", args, 2)?;
@@ -686,6 +760,10 @@ impl<'a> FnCodegen<'a> {
         "filter" => {
           self.expect_arity(".filter", args, 1)?;
           self.emit_map_filter(expr_ty, receiver, &args[0])
+        }
+        "foldl" => {
+          self.expect_arity(".foldl", args, 2)?;
+          self.emit_list_foldl(expr_ty, receiver, &args[0], &args[1])
         }
         "any?" => {
           self.expect_arity(".any?", args, 1)?;
@@ -790,6 +868,33 @@ impl<'a> FnCodegen<'a> {
 
           if method == "unwrap" {
             self.expect_arity(".unwrap", args, 0)?;
+            if active_tag == "some" {
+              match &receiver.kind {
+                PerceusExprKind::CallMethod {
+                  receiver: inner_recv,
+                  method: inner_m,
+                  args: inner_args,
+                } if matches!(inner_m.as_ref(), "get" | "nth") && inner_args.len() == 1 => {
+                  let inner_recv_eff = self.effective_type(inner_recv);
+                  if let Some(elem_ty) = extract_list_elem_type(inner_recv_eff.as_ref())
+                    && wasm_val_type(elem_ty.as_ref()) == val_ty
+                    && classify_ownership(elem_ty.as_ref()).is_heap_managed() == val_is_heap
+                  {
+                    return self.emit_list_get_unwrap(expr_ty, inner_recv, &inner_args[0]);
+                  }
+                  if matches!(inner_recv_eff.as_ref(), CalcitTypeAnnotation::Buffer) && val_ty == ValType::F64 {
+                    return self.emit_buffer_get_unwrap(inner_recv, &inner_args[0]);
+                  }
+                }
+                PerceusExprKind::CallProc {
+                  proc: CalcitProc::NativeBufferGet,
+                  args: inner_args,
+                } if inner_args.len() == 2 && val_ty == ValType::F64 => {
+                  return self.emit_buffer_get_unwrap(&inner_args[0], &inner_args[1]);
+                }
+                _ => {}
+              }
+            }
             self.emit_expr(receiver)?;
             let r_tmp = self.alloc_local(ValType::I32);
             self.emit(Instruction::LocalTee(r_tmp));
@@ -818,6 +923,33 @@ impl<'a> FnCodegen<'a> {
             return Ok(());
           } else {
             self.expect_arity(".unwrap-or", args, 1)?;
+            if active_tag == "some" {
+              match &receiver.kind {
+                PerceusExprKind::CallMethod {
+                  receiver: inner_recv,
+                  method: inner_m,
+                  args: inner_args,
+                } if matches!(inner_m.as_ref(), "get" | "nth") && inner_args.len() == 1 => {
+                  let inner_recv_eff = self.effective_type(inner_recv);
+                  if let Some(elem_ty) = extract_list_elem_type(inner_recv_eff.as_ref())
+                    && wasm_val_type(elem_ty.as_ref()) == val_ty
+                    && classify_ownership(elem_ty.as_ref()).is_heap_managed() == val_is_heap
+                  {
+                    return self.emit_list_get_or(expr_ty, inner_recv, &inner_args[0], &args[0]);
+                  }
+                  if matches!(inner_recv_eff.as_ref(), CalcitTypeAnnotation::Buffer) && val_ty == ValType::F64 {
+                    return self.emit_buffer_get_or(inner_recv, &inner_args[0], &args[0]);
+                  }
+                }
+                PerceusExprKind::CallProc {
+                  proc: CalcitProc::NativeBufferGet,
+                  args: inner_args,
+                } if inner_args.len() == 2 && val_ty == ValType::F64 => {
+                  return self.emit_buffer_get_or(&inner_args[0], &inner_args[1], &args[0]);
+                }
+                _ => {}
+              }
+            }
             let map_get_pair = match &receiver.kind {
               PerceusExprKind::CallMethod {
                 receiver: inner_recv,
@@ -1018,6 +1150,10 @@ impl<'a> FnCodegen<'a> {
         "ok-or" => {
           self.expect_arity(".ok-or", args, 1)?;
           return self.emit_option_ok_or(expr_ty, receiver, &args[0]);
+        }
+        "foldl" if e_layout.resolve_variant_index(&EdnTag::new("some"), None).is_some() => {
+          self.expect_arity(".foldl", args, 2)?;
+          return self.emit_option_foldl(expr_ty, receiver, &args[0], &args[1]);
         }
         "map" | "and-then" | "map-err" | "or-else" | "filter" => {
           self.expect_arity(method, args, 1)?;

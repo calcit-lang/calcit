@@ -42,7 +42,7 @@ impl<'a> FnCodegen<'a> {
   }
 
   /// Allocates a local `i32` and loads the collection length word (`offset 8`) from `ptr_local`.
-  pub(super) fn emit_load_collection_len(&mut self, ptr_local: u32) -> u32 {
+  pub(in crate::perceus_codegen) fn emit_load_collection_len(&mut self, ptr_local: u32) -> u32 {
     let len_tmp = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalGet(ptr_local));
     self.emit(Instruction::I32Load(mem_i32(8)));

@@ -49,30 +49,54 @@ let
   assert= |zoo $ keep-max |ant |zoo
 ```
 
-## 3. `Option<T>` 与 `Result<T, E>` 链式管道
+## 3. `Option<T>`、`Result<T, E>` 与 `->` 方法管道
 
-查询与解析接口统一返回名义 `Option` 或 `Result`，通过接收者方法 `.map`、`.and-then`、`.map-err`、`.unwrap-or` 串联，杜绝裸 `nil` 判空（对 `Option` 调用 `nil?` 报 `E_NIL_LITERAL_FORBIDDEN`）：
+查询与解析接口统一返回名义 `Option` 或 `Result`，通过 `->` 串联 `.map`、`.and-then`、`.map-err`、`.unwrap-or` 等接收者方法，杜绝裸 `nil` 判空（对 `Option` 调用 `nil?` 报 `E_NIL_LITERAL_FORBIDDEN`）：
 
 ```cirru
 let
-    parse-positive $ fn (raw)
-      fn-type $ Fn String $ -> (Result Number String)
-      .and-then (.parse-float raw)
-        fn (n)
-          if (> n 0) (Result :ok n) (Result :err |must-be-positive)
-    doubled $
-      parse-positive |12.5
-      , .map $ fn (x) (&* x 2)
-    fallback $ .unwrap-or
-      find ([] 2 4 6)
-        fn (x) (> x 10)
-      , 0
+    parse-positive $ the
+      Fn String $ -> (Result Number String)
+      fn (raw)
+        -> (.parse-float raw)
+          .and-then $ fn (n)
+            if (> n 0) (Result :ok n) (Result :err |must-be-positive)
+    doubled $ -> (parse-positive |12.5)
+      .map $ fn (x) (&* x 2)
+    fallback $ -> (find ([] 2 4 6) $ fn (x) (> x 10))
+      .unwrap-or 0
   assert= (Result :ok 25) doubled
   assert= (Result :err |must-be-positive) (parse-positive |-3)
   assert= 0 fallback
 ```
 
-## 4. 一元函数组合（`.map` / `.bind` / `.apply`）
+## 4. `Foldable` Trait 与统一 `.foldl` 归约
+
+`Foldable` 定义关联类型 `Item` 与左折叠方法 `.foldl (coll acc f)`，内建实现覆盖 `List<T>`（`Item = T`）、`Set<T>`（`Item = T`）、`Map<K, V>`（`Item = Tuple K V`）与 `Option<T>`（`Item = T`）。借助 `:where (T Foldable)`，同一个泛型归约函数可以直接作用于列表、集合、映射与 `Option`：
+
+```cirru
+let
+    count-items $ fn (coll)
+      fn-type $ Fn T (-> Number) (:generics T)
+        :where $ T Foldable
+      coll .foldl 0 $ fn (acc _item) (&+ acc 1)
+    total $ -> ([] 1 2 3 4)
+      .filter $ fn (n) (> n 1)
+      .foldl 0 $ fn (acc x) (&+ acc x)
+    opt-sum $ (Some 7) .foldl 3 $ fn (acc x) (&+ acc x)
+    set-sum $ (#{} 2 4 6) .foldl 0 $ fn (acc x) (&+ acc x)
+    map-sum $ ({} (:a 10) (:b 20)) .foldl 0 $ fn (acc entry)
+      let[] (_k v) entry (&+ acc v)
+  assert= 9 total
+  assert= 10 opt-sum
+  assert= 12 set-sum
+  assert= 30 map-sum
+  assert= 3 $ count-items (#{} :a :b :c)
+  assert= 1 $ count-items (Some 99)
+  assert= 0 $ count-items (the (Option Number) None)
+```
+
+## 5. 一元函数组合（`.map` / `.bind` / `.apply`）
 
 在 Native 与 JS 目标上，一元函数自身也实现了保持完整签名的惰性组合方法：
 
@@ -99,7 +123,7 @@ let
   assert= -3 $ applied 3
 ```
 
-## 5. 静态类型覆盖率审计命令
+## 6. 静态类型覆盖率审计命令
 
 迁移遗留动态分派或检查未收窄槽位时，直接运行只读静态分析：
 

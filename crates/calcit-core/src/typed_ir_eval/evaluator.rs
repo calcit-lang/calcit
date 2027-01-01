@@ -1386,6 +1386,44 @@ impl<'a> TypedIrEvaluator<'a> {
                 return builtins::option_value::none();
               }
             }
+            (Calcit::List(xs), "each", f) if matches!(f, Calcit::Fn { .. } | Calcit::Proc(_)) => {
+              let xs_cloned = Arc::clone(xs);
+              let f_cloned = f.clone();
+              let frame_args = [recv_val, arg0];
+              return with_frame(
+                call_stack,
+                FrameStr::Arc(current_ns),
+                FrameStr::Arc(method),
+                StackKind::Method,
+                FrameCode::Nil,
+                FrameArgs::Slice(&frame_args),
+                |next_stack| {
+                  for item in xs_cloned.iter() {
+                    self.invoke_value(&f_cloned, std::slice::from_ref(item), next_stack)?;
+                  }
+                  Ok(Calcit::Unit)
+                },
+              );
+            }
+            (Calcit::Set(xs), "each", f) if matches!(f, Calcit::Fn { .. } | Calcit::Proc(_)) => {
+              let xs_cloned = xs.clone();
+              let f_cloned = f.clone();
+              let frame_args = [recv_val, arg0];
+              return with_frame(
+                call_stack,
+                FrameStr::Arc(current_ns),
+                FrameStr::Arc(method),
+                StackKind::Method,
+                FrameCode::Nil,
+                FrameArgs::Slice(&frame_args),
+                |next_stack| {
+                  for item in xs_cloned.iter() {
+                    self.invoke_value(&f_cloned, std::slice::from_ref(item), next_stack)?;
+                  }
+                  Ok(Calcit::Unit)
+                },
+              );
+            }
             (Calcit::List(xs), "map", f) if matches!(f, Calcit::Fn { .. } | Calcit::Proc(_)) => {
               let xs_cloned = Arc::clone(xs);
               let f_cloned = f.clone();
@@ -1467,6 +1505,30 @@ impl<'a> TypedIrEvaluator<'a> {
               next.insert_mut(arg0, arg1);
               return Ok(Calcit::Map(next));
             }
+            (Calcit::Map(m), "get-or") => {
+              return Ok(m.get(&arg0).cloned().unwrap_or(arg1));
+            }
+            (Calcit::List(xs), "get-or") => {
+              if let Calcit::Number(n) = &arg0 {
+                if n.is_finite() && *n >= 0.0 && *n < xs.len() as f64 {
+                  if n.fract() == 0.0 {
+                    return Ok(xs[*n as usize].clone());
+                  }
+                  // Fractional in-range index falls through to match `list:get-or` -> `&list:nth` error.
+                } else {
+                  return Ok(arg1);
+                }
+              }
+            }
+            (Calcit::Buffer(buf), "get-or") => {
+              if let Calcit::Number(n) = &arg0 {
+                if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n < buf.len() as f64 {
+                  return Ok(Calcit::Number(f64::from(buf[*n as usize])));
+                } else {
+                  return Ok(arg1);
+                }
+              }
+            }
             (Calcit::List(xs), "fold" | "foldl") if matches!(arg1, Calcit::Fn { .. } | Calcit::Proc(_)) => {
               let xs_cloned = Arc::clone(xs);
               let f_cloned = arg1.clone();
@@ -1488,6 +1550,76 @@ impl<'a> TypedIrEvaluator<'a> {
                   Ok(acc)
                 },
               );
+            }
+            (Calcit::Set(xs), "foldl") if matches!(arg1, Calcit::Fn { .. } | Calcit::Proc(_)) => {
+              let xs_cloned = xs.clone();
+              let f_cloned = arg1.clone();
+              let init_cloned = arg0.clone();
+              let frame_args = [recv_val, arg0, arg1];
+              return with_frame(
+                call_stack,
+                FrameStr::Arc(current_ns),
+                FrameStr::Arc(method),
+                StackKind::Method,
+                FrameCode::Nil,
+                FrameArgs::Slice(&frame_args),
+                |next_stack| {
+                  let mut acc = init_cloned;
+                  for item in xs_cloned.iter() {
+                    let step = [acc, item.clone()];
+                    acc = self.invoke_value(&f_cloned, &step, next_stack)?;
+                  }
+                  Ok(acc)
+                },
+              );
+            }
+            (Calcit::Map(m), "foldl") if matches!(arg1, Calcit::Fn { .. } | Calcit::Proc(_)) => {
+              let m_cloned = m.clone();
+              let f_cloned = arg1.clone();
+              let init_cloned = arg0.clone();
+              let frame_args = [recv_val, arg0, arg1];
+              return with_frame(
+                call_stack,
+                FrameStr::Arc(current_ns),
+                FrameStr::Arc(method),
+                StackKind::Method,
+                FrameCode::Nil,
+                FrameArgs::Slice(&frame_args),
+                |next_stack| {
+                  let mut acc = init_cloned;
+                  for (k, v) in m_cloned.iter() {
+                    let entry = Calcit::from(vec![k.clone(), v.clone()]);
+                    let step = [acc, entry];
+                    acc = self.invoke_value(&f_cloned, &step, next_stack)?;
+                  }
+                  Ok(acc)
+                },
+              );
+            }
+            (Calcit::Enum(enum_val), "foldl")
+              if is_standard_core_option(enum_val, "foldl") && matches!(arg1, Calcit::Fn { .. } | Calcit::Proc(_)) =>
+            {
+              match enum_val.tag.as_ref() {
+                Calcit::Tag(t) if t.ref_str() == "some" && enum_val.extra.len() == 1 => {
+                  let payload = enum_val.extra[0].clone();
+                  let f_cloned = arg1.clone();
+                  let init_cloned = arg0.clone();
+                  let frame_args = [recv_val, arg0, arg1];
+                  return with_frame(
+                    call_stack,
+                    FrameStr::Arc(current_ns),
+                    FrameStr::Arc(method),
+                    StackKind::Method,
+                    FrameCode::Nil,
+                    FrameArgs::Slice(&frame_args),
+                    |next_stack| self.invoke_value(&f_cloned, &[init_cloned, payload], next_stack),
+                  );
+                }
+                Calcit::Tag(t) if t.ref_str() == "none" && enum_val.extra.is_empty() => {
+                  return Ok(arg0);
+                }
+                _ => {}
+              }
             }
             _ => {}
           }
@@ -1825,6 +1957,132 @@ impl<'a> TypedIrEvaluator<'a> {
         "-" => {
           if let [Calcit::Number(a)] = args {
             return Ok(Calcit::Number(-*a));
+          }
+        }
+        "ensure" => {
+          if let [Calcit::Bool(ok), err] = args {
+            return if *ok {
+              builtins::core_enum_value("Result", "ok", vec![Calcit::Unit])
+            } else {
+              builtins::core_enum_value("Result", "err", vec![err.clone()])
+            };
+          }
+        }
+        "list:get-or" => {
+          if let [Calcit::List(xs), Calcit::Number(n), fallback] = args {
+            if n.is_finite() && *n >= 0.0 && *n < xs.len() as f64 {
+              if n.fract() == 0.0 {
+                return Ok(xs[*n as usize].clone());
+              }
+              // Fractional in-range index falls through to preserve `&list:nth` error.
+            } else {
+              return Ok(fallback.clone());
+            }
+          }
+        }
+        "buffer:get-or" => {
+          if let [Calcit::Buffer(buf), Calcit::Number(n), fallback] = args {
+            return if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n < buf.len() as f64 {
+              Ok(Calcit::Number(f64::from(buf[*n as usize])))
+            } else {
+              Ok(fallback.clone())
+            };
+          }
+        }
+        "map:get-or" => {
+          if let [Calcit::Map(m), k, fallback] = args {
+            return Ok(m.get(k).cloned().unwrap_or_else(|| fallback.clone()));
+          }
+        }
+        "option:foldl" => {
+          if let [Calcit::Enum(enum_val), init, f] = args {
+            match enum_val.tag.as_ref() {
+              Calcit::Tag(t) if t.ref_str() == "some" && enum_val.extra.len() == 1 => {
+                return self.invoke_value(f, &[init.clone(), enum_val.extra[0].clone()], call_stack);
+              }
+              Calcit::Tag(t) if t.ref_str() == "none" && enum_val.extra.is_empty() => {
+                return Ok(init.clone());
+              }
+              _ => {}
+            }
+          }
+        }
+        "option:some?" => {
+          if let [Calcit::Enum(enum_val)] = args {
+            match enum_val.tag.as_ref() {
+              Calcit::Tag(t) if t.ref_str() == "some" && enum_val.extra.len() == 1 => {
+                return Ok(Calcit::Bool(true));
+              }
+              Calcit::Tag(t) if t.ref_str() == "none" && enum_val.extra.is_empty() => {
+                return Ok(Calcit::Bool(false));
+              }
+              _ => {}
+            }
+          }
+        }
+        "option:none?" => {
+          if let [Calcit::Enum(enum_val)] = args {
+            match enum_val.tag.as_ref() {
+              Calcit::Tag(t) if t.ref_str() == "some" && enum_val.extra.len() == 1 => {
+                return Ok(Calcit::Bool(false));
+              }
+              Calcit::Tag(t) if t.ref_str() == "none" && enum_val.extra.is_empty() => {
+                return Ok(Calcit::Bool(true));
+              }
+              _ => {}
+            }
+          }
+        }
+        "option:unwrap-or" => {
+          if let [Calcit::Enum(enum_val), fallback] = args {
+            match enum_val.tag.as_ref() {
+              Calcit::Tag(t) if t.ref_str() == "some" && enum_val.extra.len() == 1 => {
+                return Ok(enum_val.extra[0].clone());
+              }
+              Calcit::Tag(t) if t.ref_str() == "none" && enum_val.extra.is_empty() => {
+                return Ok(fallback.clone());
+              }
+              _ => {}
+            }
+          }
+        }
+        "result:ok?" => {
+          if let [Calcit::Enum(enum_val)] = args {
+            match enum_val.tag.as_ref() {
+              Calcit::Tag(t) if t.ref_str() == "ok" && enum_val.extra.len() == 1 => {
+                return Ok(Calcit::Bool(true));
+              }
+              Calcit::Tag(t) if t.ref_str() == "err" && enum_val.extra.len() == 1 => {
+                return Ok(Calcit::Bool(false));
+              }
+              _ => {}
+            }
+          }
+        }
+        "result:err?" => {
+          if let [Calcit::Enum(enum_val)] = args {
+            match enum_val.tag.as_ref() {
+              Calcit::Tag(t) if t.ref_str() == "ok" && enum_val.extra.len() == 1 => {
+                return Ok(Calcit::Bool(false));
+              }
+              Calcit::Tag(t) if t.ref_str() == "err" && enum_val.extra.len() == 1 => {
+                return Ok(Calcit::Bool(true));
+              }
+              _ => {}
+            }
+          }
+        }
+        "result:unwrap-or" => {
+          if let [Calcit::Enum(enum_val), fallback] = args {
+            match enum_val.tag.as_ref() {
+              Calcit::Tag(t) if t.ref_str() == "ok" && enum_val.extra.len() == 1 => {
+                return Ok(enum_val.extra[0].clone());
+              }
+              Calcit::Tag(t) if t.ref_str() == "err" && enum_val.extra.len() == 1 => {
+                return Ok(fallback.clone());
+              }
+              _ => {}
+            }
           }
         }
         "&try-catch" => return self.eval_try_catch_intrinsic(args, call_stack),

@@ -171,7 +171,8 @@ pub(in super::super::super) fn specialize_collection_fold_expected_types(
   if expected_types.len() < 3 || args.len() < 3 {
     return None;
   }
-  let receiver_type = resolve_type_value(args.first()?, scope_types)?;
+  let raw_receiver_type = resolve_type_value(args.first()?, scope_types)?;
+  let receiver_type = CalcitTypeAnnotation::expand_value_type_aliases(&raw_receiver_type);
   let shortcut = expected_types.len() == 4;
   if shortcut
     && matches!(expected_types[0].as_ref(), CalcitTypeAnnotation::List(_))
@@ -191,6 +192,13 @@ pub(in super::super::super) fn specialize_collection_fold_expected_types(
       if !separate_key_value && !super::super::checked_call_contract::is_syntax_member(item_type) =>
     {
       vec![item_type.clone()]
+    }
+    CalcitTypeAnnotation::Tuple(slots)
+      if !separate_key_value
+        && CalcitTypeAnnotation::homogeneous_tuple_item(slots)
+          .is_some_and(|item_type| !super::super::checked_call_contract::is_syntax_member(item_type)) =>
+    {
+      vec![CalcitTypeAnnotation::homogeneous_tuple_item(slots).expect("checked").clone()]
     }
     CalcitTypeAnnotation::Map(key, value) if !shortcut => {
       // Runtime pairs are Lists. Preserve callbacks that explicitly consume

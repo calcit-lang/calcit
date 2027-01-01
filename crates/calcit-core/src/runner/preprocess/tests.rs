@@ -14169,3 +14169,369 @@ fn user_macro_expansion_recovers_deepest_caller_argument_or_call_site_location()
     box_mismatch.location()
   );
 }
+
+#[test]
+fn assert_type_propagates_expected_type_bidirectionally_to_literals_constructors_and_fns() {
+  let _guard = lock_preprocess_test_state();
+  let file_ns = "tests.assert_type_bidir";
+  let snapshot_text = r#"
+{} (:package |tests)
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |tests.assert_type_bidir/main) (:reload-fn |tests.assert_type_bidir/main) (:version |0.0.1)
+      :modules $ []
+  :files $ {}
+    'tests.assert_type_bidir $ %{} 'FileEntry
+      :ns $ %{} 'CodeEntry (:doc "|")
+        :code $ quote
+          ns tests.assert_type_bidir
+      :defs $ {}
+        'Status $ %{} 'CodeEntry (:doc "|")
+          :code $ quote
+            defenum Status
+              :idle
+              :busy Number
+        'empty-list-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> (List Number)
+          :code $ quote
+            defn empty-list-typed ()
+              assert-type ([]) (List Number)
+        'list-of-fns-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> (List (Fn Number (-> Number)))
+          :code $ quote
+            defn list-of-fns-typed ()
+              assert-type
+                [] $ fn (x) (+ x 1)
+                List $ Fn Number (-> Number)
+        'empty-map-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> (Map Tag Number)
+          :code $ quote
+            defn empty-map-typed ()
+              assert-type ({}) (Map Tag Number)
+        'map-of-fns-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> (Map Tag (Fn Number (-> Number)))
+          :code $ quote
+            defn map-of-fns-typed ()
+              assert-type
+                {} $ :inc (fn (x) (+ x 1))
+                Map Tag $ Fn Number (-> Number)
+        'empty-set-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> (Set String)
+          :code $ quote
+            defn empty-set-typed ()
+              assert-type (#{}) (Set String)
+        'none-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> (Option Number)
+          :code $ quote
+            defn none-typed ()
+              assert-type None (Option Number)
+        'some-fn-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> (Option (Fn Number (-> Number)))
+          :code $ quote
+            defn some-fn-typed ()
+              assert-type
+                Some $ fn (x) (+ x 1)
+                Option $ Fn Number (-> Number)
+        'result-ok-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> (Result Number String)
+          :code $ quote
+            defn result-ok-typed ()
+              assert-type (Result :ok 42) (Result Number String)
+        'result-err-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> (Result Number String)
+          :code $ quote
+            defn result-err-typed ()
+              assert-type (Result :err |boom) (Result Number String)
+        'enum-tag-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> Status
+          :code $ quote
+            defn enum-tag-typed ()
+              assert-type :idle Status
+        'inline-fn-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> (Fn Number (-> Number))
+          :code $ quote
+            defn inline-fn-typed ()
+              assert-type
+                fn (x) (+ x 1)
+                Fn Number (-> Number)
+        'emit-io $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn String (-> Unit) (:features :io)
+          :code $ quote
+            defn emit-io (msg)
+              do msg &unit
+        'inline-io-fn-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> (Fn String (-> Unit) (:features :io))
+          :code $ quote
+            defn inline-io-fn-typed ()
+              assert-type
+                fn (msg) (emit-io msg)
+                Fn String (-> Unit) (:features :io)
+        'inline-async-fn-typed $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> (Fn Number (-> Number) (:async))
+          :code $ quote
+            defn inline-async-fn-typed ()
+              assert-type
+                fn (x) (+ x 1)
+                Fn Number (-> Number) (:async)
+        'main $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> Unit
+          :code $ quote
+            defn main () &unit
+"#;
+
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
+  let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = crate::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from([file_ns.to_owned()]);
+  set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(
+    calcit::CORE_NS,
+    calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+
+  let defs = [
+    "Status",
+    "empty-list-typed",
+    "list-of-fns-typed",
+    "empty-map-typed",
+    "map-of-fns-typed",
+    "empty-set-typed",
+    "none-typed",
+    "some-fn-typed",
+    "result-ok-typed",
+    "result-err-typed",
+    "enum-tag-typed",
+    "inline-fn-typed",
+    "inline-io-fn-typed",
+    "inline-async-fn-typed",
+  ];
+  let warnings = RefCell::new(vec![]);
+  for def in defs {
+    ensure_ns_def_compiled(file_ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess {file_ns}/{def} failed: {e}"));
+  }
+  let project_warnings: Vec<_> = warnings
+    .borrow()
+    .iter()
+    .filter(|w| w.location().ns.as_ref() == file_ns)
+    .cloned()
+    .collect();
+  assert!(
+    project_warnings.is_empty(),
+    "expected zero warnings for bidirectional assert-type forms, got: {project_warnings:?}"
+  );
+}
+
+#[test]
+fn closed_exact_numeric_refinement_arithmetic_preserves_refinement_and_degrades_unsound_mixes() {
+  let _guard = lock_preprocess_test_state();
+  let file_ns = "tests.closed_numeric_arith";
+  let snapshot_text = r#"
+{} (:package |tests)
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |tests.closed_numeric_arith/main) (:reload-fn |tests.closed_numeric_arith/main) (:version |0.0.1)
+      :modules $ []
+  :files $ {}
+    'tests.closed_numeric_arith $ %{} 'FileEntry
+      :ns $ %{} 'CodeEntry (:doc "|")
+        :code $ quote
+          ns tests.closed_numeric_arith
+      :defs $ {}
+        'inc-i64 $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn Int64 (-> Int64)
+          :code $ quote
+            defn inc-i64 (i)
+              + i 1
+        'add-lit-left-i64 $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn Int64 (-> Int64)
+          :code $ quote
+            defn add-lit-left-i64 (i)
+              &+ 1 i
+        'sub-i64 $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn Int64 Int64 (-> Int64)
+          :code $ quote
+            defn sub-i64 (a b)
+              &- a b
+        'mul-i32 $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn Int32 Int32 (-> Int32)
+          :code $ quote
+            defn mul-i32 (a b)
+              * a b
+        'inc-u32 $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn UInt32 (-> UInt32)
+          :code $ quote
+            defn inc-u32 (u)
+              inc u
+        'scale-f32 $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn Float32 (-> Float32)
+          :code $ quote
+            defn scale-f32 (x)
+              &* x 0.5
+        'main $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> Unit
+          :code $ quote
+            defn main () &unit
+"#;
+
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
+  let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = crate::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from([file_ns.to_owned()]);
+  set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(
+    calcit::CORE_NS,
+    calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+
+  let warnings = RefCell::new(vec![]);
+  for def in ["inc-i64", "add-lit-left-i64", "sub-i64", "mul-i32", "inc-u32", "scale-f32"] {
+    ensure_ns_def_compiled(file_ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess {file_ns}/{def} failed: {e}"));
+  }
+  let project_warnings: Vec<_> = warnings
+    .borrow()
+    .iter()
+    .filter(|w| w.location().ns.as_ref() == file_ns)
+    .cloned()
+    .collect();
+  assert!(
+    project_warnings.is_empty(),
+    "expected zero warnings for closed numeric refinement arithmetic, got: {project_warnings:?}"
+  );
+
+  // Direct type-inference checks for both preservation and degradation cases.
+  let mut scope = ScopeTypes::new();
+  let i64_ty = Arc::new(CalcitTypeAnnotation::Numeric(calcit::CalcitNumericRefinement::Int64));
+  let i32_ty = Arc::new(CalcitTypeAnnotation::Numeric(calcit::CalcitNumericRefinement::Int32));
+  let u32_ty = Arc::new(CalcitTypeAnnotation::Numeric(calcit::CalcitNumericRefinement::UInt32));
+  let i8_ty = Arc::new(CalcitTypeAnnotation::Numeric(calcit::CalcitNumericRefinement::Int8));
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  scope.insert(Arc::from("i64_a"), i64_ty.clone());
+  scope.insert(Arc::from("i32_a"), i32_ty.clone());
+  scope.insert(Arc::from("i32_b"), i32_ty.clone());
+  scope.insert(Arc::from("u32_a"), u32_ty);
+  scope.insert(Arc::from("i8_a"), i8_ty);
+  scope.insert(Arc::from("num_a"), num_ty.clone());
+
+  let sym = |name: &str| {
+    Calcit::Local(calcit::CalcitLocal {
+      idx: 0,
+      sym: Arc::from(name),
+      info: Arc::new(calcit::CalcitSymbolInfo {
+        at_ns: Arc::from(file_ns),
+        at_def: Arc::from("test"),
+      }),
+      location: None,
+      type_info: scope.get(name).unwrap().clone(),
+    })
+  };
+  let core_import = |name: &str| {
+    Calcit::Import(calcit::CalcitImport {
+      ns: Arc::from(calcit::CORE_NS),
+      def: Arc::from(name),
+      info: Arc::new(calcit::ImportInfo::Core { at_ns: Arc::from(file_ns) }),
+      def_id: None,
+    })
+  };
+
+  // Preserves Int64 for (+ i64_a 1) and (&+ i64_a 1).
+  assert_eq!(
+    type_inference::infer_type_from_expr(&Calcit::from(vec![core_import("+"), sym("i64_a"), Calcit::Number(1.0)]), &scope),
+    Some(i64_ty.clone())
+  );
+  assert_eq!(
+    type_inference::infer_type_from_expr(
+      &Calcit::from(vec![Calcit::Proc(CalcitProc::NativeAdd), sym("i64_a"), Calcit::Number(1.0)]),
+      &scope
+    ),
+    Some(i64_ty)
+  );
+  // Preserves Int32 for (* i32_a i32_b) and (&* i32_a i32_b).
+  assert_eq!(
+    type_inference::infer_type_from_expr(&Calcit::from(vec![core_import("*"), sym("i32_a"), sym("i32_b")]), &scope),
+    Some(i32_ty.clone())
+  );
+  assert_eq!(
+    type_inference::infer_type_from_expr(
+      &Calcit::from(vec![Calcit::Proc(CalcitProc::NativeMultiply), sym("i32_a"), sym("i32_b")]),
+      &scope
+    ),
+    Some(i32_ty)
+  );
+  // Degrades to Number when literal is out of refinement range: (+ i64_a 1.5), (+ u32_a -1).
+  assert_eq!(
+    type_inference::infer_type_from_expr(&Calcit::from(vec![core_import("+"), sym("i64_a"), Calcit::Number(1.5)]), &scope),
+    Some(num_ty.clone())
+  );
+  assert_eq!(
+    type_inference::infer_type_from_expr(
+      &Calcit::from(vec![Calcit::Proc(CalcitProc::NativeAdd), sym("u32_a"), Calcit::Number(-1.0)]),
+      &scope
+    ),
+    Some(num_ty.clone())
+  );
+  // Degrades to Number for unary negation on unsigned integer: (- u32_a).
+  assert_eq!(
+    type_inference::infer_type_from_expr(&Calcit::from(vec![core_import("-"), sym("u32_a")]), &scope),
+    Some(num_ty.clone())
+  );
+  // Degrades to Number for mismatched refinements (+ i32_a i64_a), non-closed Int8 (+ i8_a 1), and plain Number (+ i64_a num_a).
+  assert_eq!(
+    type_inference::infer_type_from_expr(&Calcit::from(vec![core_import("+"), sym("i32_a"), sym("i64_a")]), &scope),
+    Some(num_ty.clone())
+  );
+  assert_eq!(
+    type_inference::infer_type_from_expr(
+      &Calcit::from(vec![Calcit::Proc(CalcitProc::NativeAdd), sym("i8_a"), Calcit::Number(1.0)]),
+      &scope
+    ),
+    Some(num_ty.clone())
+  );
+  assert_eq!(
+    type_inference::infer_type_from_expr(&Calcit::from(vec![core_import("+"), sym("i64_a"), sym("num_a")]), &scope),
+    Some(num_ty)
+  );
+}

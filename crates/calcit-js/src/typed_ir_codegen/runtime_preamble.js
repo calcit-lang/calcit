@@ -282,6 +282,7 @@ function $callMethod(receiver, method, ...args) {
       case "ok-or": return $optionOkOr(receiver, args[0]);
       case "ok-or-else": return $optionOkOrElse(receiver, args[0]);
       case "fold": return $optionFold(receiver, args[0], args[1]);
+      case "foldl": return receiver.tag === "some" ? args[1](args[0], receiver.fields[0]) : args[0];
       case "map": return $optionMap(receiver, args[0]);
       case "and-then": return $optionAndThen(receiver, args[0]);
       case "eq?": return $eq(receiver, args[0]);
@@ -315,6 +316,7 @@ function $callMethod(receiver, method, ...args) {
       case "to-utf8": return $bufferToUtf8(receiver);
       case "to-bytes": return $bufferToBytes(receiver);
       case "get": return $bufferGet(receiver, args[0]);
+      case "get-or": return $bufferGetOr(receiver, args[0], args[1]);
       case "slice": return $slice(receiver, args[0], args.length > 1 ? args[1] : $none);
       case "concat": return $bufferConcat(receiver, args[0]);
       case "eq?": return $eq(receiver, args[0]);
@@ -334,6 +336,7 @@ function $callMethod(receiver, method, ...args) {
       case "butlast": return receiver.slice(0, -1);
       case "nth":
       case "get": return $nth(receiver, args[0]);
+      case "get-or": return $listGetOr(receiver, args[0], args[1]);
       case "slice": return $slice(receiver, args[0], args.length > 1 ? args[1] : $none);
       case "take": return $listTake(receiver, args[0]);
       case "take-last": return $listTakeLast(receiver, args[0]);
@@ -402,6 +405,7 @@ function $callMethod(receiver, method, ...args) {
       case "to-set": return receiver;
       case "map": return $setMap(receiver, args[0]);
       case "filter": return $setFilter(receiver, args[0]);
+      case "foldl": return $listFoldl(receiver, args[0], args[1]);
       case "any?": return $any(receiver, args[0]);
       case "every?": return $every(receiver, args[0]);
       case "each": return $each(receiver, args[0]);
@@ -416,6 +420,7 @@ function $callMethod(receiver, method, ...args) {
       case "empty?": return receiver.size === 0;
       case "empty": return new Map();
       case "get": return $mapGet(receiver, args[0]);
+      case "get-or": return $mapGetOr(receiver, args[0], args[1]);
       case "contains?":
       case "contains-key?": return $mapHas(receiver, args[0]);
       case "includes?":
@@ -440,6 +445,7 @@ function $callMethod(receiver, method, ...args) {
       case "every?": return $every(receiver, args[0]);
       case "each": return $each(receiver, args[0]);
       case "filter-map-kv": return $filterMapKv(receiver, args[0]);
+      case "foldl": return $listFoldl(receiver, args[0], args[1]);
       case "foldl-kv": return $mapFoldKv(receiver, args[0], args[1]);
       case "destruct": return $mapDestruct(receiver);
       case "eq?": return $eq(receiver, args[0]);
@@ -1355,8 +1361,7 @@ function $mapGetPrim(m, k) {
 }
 
 function $mapGetPrimOr(m, k, fallback) {
-  const v = m.get(k);
-  return v !== undefined ? v : fallback;
+  return m.has(k) ? m.get(k) : fallback;
 }
 
 function $mapAssocPrim(m, ...kvs) {
@@ -1643,6 +1648,16 @@ function $bufferGet(bytes, idx) {
     return $some(bytes[idx]);
   }
   return $none;
+}
+
+function $bufferGetOr(bytes, idx, fallback) {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:get expected a Buffer, got ${$toStr(bytes)}`);
+  }
+  if (typeof idx !== "number") {
+    throw new TypeError(`&buffer:get expected a Number index, got ${$toStr(idx)}`);
+  }
+  return (Number.isInteger(idx) && idx >= 0 && idx < bytes.length) ? bytes[idx] : fallback;
 }
 
 function $bufferSlice(bytes, start, end) {
@@ -2671,6 +2686,12 @@ function $listFoldl(xs, init, f) {
   throw new TypeError(`foldl expected a List, Map, or Set, got ${$toStr(xs)}`);
 }
 
+function $foldableFoldl(r, init, f) {
+  if (Array.isArray(r) || r instanceof Map || r instanceof Set) return $listFoldl(r, init, f);
+  if (r && r.__enum === "calcit.core/Option") return r.tag === "some" ? f(init, r.fields[0]) : init;
+  return $callMethod(r, "foldl", init, f);
+}
+
 function $repeat(x, n) {
   if (!Number.isInteger(n) || n < 0) throw new RangeError(`repeat expected non-negative integer, got ${n}`);
   return Array.from({ length: n }, () => x);
@@ -3553,6 +3574,15 @@ function $mapOmit(m, keys) {
 function $mapGetOr(m, k, fallback) {
   const hit = $mapFindKey(m, k);
   return hit.found ? m.get(hit.key) : fallback;
+}
+
+function $listGetOr(xs, idx, fallback) {
+  if (!Array.isArray(xs)) {
+    throw new TypeError(`list:get-or expected a List, got ${$toStr(xs)}`);
+  }
+  if (typeof idx !== "number" || idx < 0 || idx >= xs.length) return fallback;
+  if (!Number.isInteger(idx)) return $listNthStrict(xs, idx);
+  return xs[idx];
 }
 
 function $mapInvert(m) {

@@ -1,6 +1,6 @@
 //! Core runtime helper tables, direct `calcit.core`/`calcit.test` calls, and `CalcitProc` emission.
 
-use calcit_core::calcit::{CORE_NS, CalcitProc, CalcitTypeAnnotation};
+use calcit_core::calcit::{CORE_NS, CalcitNumericRefinement, CalcitProc, CalcitTypeAnnotation};
 use calcit_core::typed_ir::{TypedExpr, TypedExprKind, TypedLiteral, TypedStructFieldUpdate};
 
 use super::EmitContext;
@@ -12,7 +12,7 @@ use super::fast_paths::{
 use super::mangle::{format_prop_access, js_string};
 use super::nominal::{
   can_use_strict_js_eq, concrete_nominal_struct_def, emit_enum_def_js, emit_struct_def_js, emit_trait_def_js, is_primitive_js_key_type,
-  is_primitive_map_key, is_string_type,
+  is_primitive_map_key, is_proven_32bit_int_expr, is_string_type,
 };
 use super::reachability::extract_shape_json_nominal_ids;
 
@@ -31,6 +31,26 @@ pub(super) fn number_convert_kind(def: &str) -> Option<&'static str> {
     "number->float32" => Some("f32"),
     "number->float64" => Some("f64"),
     _ => None,
+  }
+}
+
+fn numeric_refinement_fits_convert_kind(refinement: CalcitNumericRefinement, kind: &str) -> bool {
+  use CalcitNumericRefinement as R;
+  match refinement {
+    R::Int8 => matches!(kind, "i8" | "i16" | "i32" | "i64" | "isize" | "f32" | "f64"),
+    R::Int16 => matches!(kind, "i16" | "i32" | "i64" | "isize" | "f32" | "f64"),
+    R::Int32 => matches!(kind, "i32" | "i64" | "isize" | "f64"),
+    R::Int64 => matches!(kind, "i64" | "f64"),
+    R::UInt8 => matches!(
+      kind,
+      "u8" | "u16" | "u32" | "u64" | "usize" | "i16" | "i32" | "i64" | "isize" | "f32" | "f64"
+    ),
+    R::UInt16 => matches!(kind, "u16" | "u32" | "u64" | "usize" | "i32" | "i64" | "isize" | "f32" | "f64"),
+    R::UInt32 => matches!(kind, "u32" | "u64" | "usize" | "i64" | "f64"),
+    R::UInt64 => matches!(kind, "u64" | "f64"),
+    R::Char => matches!(kind, "u32" | "u64" | "usize" | "i32" | "i64" | "isize" | "f32" | "f64"),
+    R::Float32 => matches!(kind, "f32" | "f64"),
+    R::Float64 => matches!(kind, "f64"),
   }
 }
 
@@ -202,6 +222,7 @@ pub(super) fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::
     "buffer:from-bytes" => ("$bufferFromBytes", EXACT_1),
     "buffer:to-bytes" => ("$bufferToBytes", EXACT_1),
     "buffer:get" => ("$bufferGet", EXACT_2),
+    "buffer:get-or" => ("$bufferGetOr", EXACT_3),
     "buffer:slice" | "&slice-buffer" => ("$slice", TWO_OR_THREE),
     "buffer:concat" => ("$bufferConcat", EXACT_2),
     "&buffer-empty?" => ("$isEmpty", EXACT_1),
@@ -230,8 +251,9 @@ pub(super) fn core_runtime_helper(def: &str) -> Option<(&'static str, std::ops::
     "list:split-at" => ("$listSplitAt", EXACT_2),
     "list:windows" => ("$listWindows", EXACT_2),
     "list:dedup" => ("$listDedup", EXACT_1),
+    "list:get-or" => ("$listGetOr", EXACT_3),
     "zip-with" => ("$zipWith", EXACT_3),
-    "fold" | "foldl" | "reduce" => ("$listFoldl", EXACT_3),
+    "fold" | "reduce" => ("$listFoldl", EXACT_3),
     "each" => ("$each", EXACT_2),
     "find" => ("$listFind", EXACT_2),
     "find-map" => ("$listFindMap", EXACT_2),
@@ -339,7 +361,7 @@ pub(super) fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> Stri
     "format-cirru-edn" => "$formatCirruEdn".to_owned(),
     "edn:format" => "$ednFormatValue".to_owned(),
     "Debug" | "Eq" | "Hash" | "ToString" | "Compare" | "Len" | "Countable" | "Empty" | "Show" | "Add" | "Mappend" | "Contains"
-    | "Mappable" | "Into" | "Indexable" => {
+    | "Mappable" | "Filterable" | "Foldable" | "Into" | "Indexable" => {
       if let Some(calcit_core::calcit::Calcit::Trait(t)) = calcit_core::program::lookup_runtime_ready(CORE_NS, def) {
         emit_trait_def_js(&t, CORE_NS, def)
       } else {
@@ -406,8 +428,11 @@ pub(super) fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> Stri
     "sort" => "(($xs, $cmp = $compare) => $listSort($xs, $cmp))".to_owned(),
     "option:some?" => "(($o) => $o.tag === \"some\")".to_owned(),
     "option:none?" => "(($o) => $o.tag === \"none\")".to_owned(),
+    "option:foldl" => "(($o, $acc, $f) => $o.tag === \"some\" ? $f($acc, $o.fields[0]) : $acc)".to_owned(),
+    "foldl" => "$foldableFoldl".to_owned(),
     "result:ok?" => "(($r) => $r.tag === \"ok\")".to_owned(),
     "result:err?" => "(($r) => $r.tag === \"err\")".to_owned(),
+    "ensure" => "(($cond, $e) => $cond ? $ok(undefined) : $err($e))".to_owned(),
     "println" | "echo" => "((...$xs) => { console.log($printableLine(...$xs)); return undefined; })".to_owned(),
     "eprintln" => "((...$xs) => { console.error($printableLine(...$xs)); return undefined; })".to_owned(),
     other => {
@@ -515,6 +540,16 @@ fn try_emit_typed_core_collection_call(def: &str, args: &[TypedExpr], emitted: &
       }
       _ => None,
     },
+    ("map:get-or", [coll, k, d]) => match first_ty.as_ref() {
+      T::Map(_, _) => {
+        if is_primitive_map_key(first_arg, &args[1]) {
+          Some(format!("$mapGetPrimOr({coll}, {k}, {d})"))
+        } else {
+          Some(format!("$mapGetOr({coll}, {k}, {d})"))
+        }
+      }
+      _ => None,
+    },
     ("map", [coll, f]) => match first_ty.as_ref() {
       T::List(_) => Some(format!("$listMap({coll}, {f})")),
       T::Set(_) => Some(format!("$setMap({coll}, {f})")),
@@ -527,6 +562,18 @@ fn try_emit_typed_core_collection_call(def: &str, args: &[TypedExpr], emitted: &
       T::Map(_, _) => Some(format!("$mapFilter({coll}, {f})")),
       _ => None,
     },
+    ("foldl", [coll, init, f]) => match first_ty.as_ref() {
+      T::List(_) | T::Tuple(_) | T::Set(_) | T::Map(_, _) => Some(format!("$listFoldl({coll}, {init}, {f})")),
+      _ if first_ty
+        .resolve_to_enum()
+        .is_some_and(|e| e.definition_ref().map(AsRef::as_ref) == Some("calcit.core/Option")) =>
+      {
+        Some(format!(
+          "((($o, $acc, $f) => $o.tag === \"some\" ? $f($acc, $o.fields[0]) : $acc)({coll}, {init}, {f}))"
+        ))
+      }
+      _ => None,
+    },
     _ => None,
   }
 }
@@ -537,8 +584,19 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
   match (def, args) {
     ("option:some?", [o]) => return format!("(({}).tag === \"some\")", emit_expr(o, ctx)),
     ("option:none?", [o]) => return format!("(({}).tag === \"none\")", emit_expr(o, ctx)),
+    ("option:foldl", [o, acc, f]) => {
+      return format!(
+        "((($o, $acc, $f) => $o.tag === \"some\" ? $f($acc, $o.fields[0]) : $acc)({}, {}, {}))",
+        emit_expr(o, ctx),
+        emit_expr(acc, ctx),
+        emit_expr(f, ctx)
+      );
+    }
     ("result:ok?", [r]) => return format!("(({}).tag === \"ok\")", emit_expr(r, ctx)),
     ("result:err?", [r]) => return format!("(({}).tag === \"err\")", emit_expr(r, ctx)),
+    ("ensure", [cond, err]) => {
+      return format!("(({}) ? $ok(undefined) : $err({}))", emit_expr(cond, ctx), emit_expr(err, ctx));
+    }
     ("option:unwrap-or", [o, fb]) => return emit_option_unwrap_or(o, fb, ctx),
     ("option:unwrap-or-else", [o, f]) => return emit_option_unwrap_or_else(o, f, ctx),
     ("option:or", [o, other]) => return emit_option_or(o, other, ctx),
@@ -603,7 +661,14 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     ("&init-builtin-impls!", []) => "undefined".to_owned(),
     (d, [n]) if number_convert_kind(d).is_some() => {
       let kind = number_convert_kind(d).expect("checked Some");
-      format!("$numberConvert({n}, {}, {})", js_string(kind), js_string(d))
+      if matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref(),
+        CalcitTypeAnnotation::Numeric(refinement) if numeric_refinement_fits_convert_kind(*refinement, kind)
+      ) {
+        format!("$ok({n})")
+      } else {
+        format!("$numberConvert({n}, {}, {})", js_string(kind), js_string(d))
+      }
     }
     ("min" | "&min", [a, b]) => format!("Math.min({a}, {b})"),
     ("max" | "&max", [a, b]) => format!("Math.max({a}, {b})"),
@@ -666,6 +731,7 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     ("dbg", [label, x]) => format!("$dbgLabeled({label}, {x})"),
     ("assert", [cond]) => format!("$assert({cond}, \"assertion failed\")"),
     ("assert", [cond, msg]) => format!("$assert({cond}, {msg})"),
+    ("foldl", [coll, init, f]) => format!("$foldableFoldl({coll}, {init}, {f})"),
     _ => {
       if let Some((helper, arity)) = core_runtime_helper(def)
         && arity.contains(&emitted.len())
@@ -808,14 +874,62 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
     Cos => check_unary(proc, &emitted, ctx, |a| format!("Math.cos({a})")),
     Pow => check_binary(proc, &emitted, ctx, |a, b| format!("$pow({a}, {b})")),
     IsInteger => check_unary(proc, &emitted, ctx, |a| format!("Number.isInteger({a})")),
-    BitShl => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \"<<\")")),
-    BitShr => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \">>\")")),
-    BitUshr => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \">>>\")")),
-    BitAnd => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \"&\")")),
-    BitOr => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \"|\")")),
-    BitXor => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \"^\")")),
-    BitImul => check_binary(proc, &emitted, ctx, |a, b| format!("$bitOp({a}, {b}, \"imul\")")),
-    BitNot => check_unary(proc, &emitted, ctx, |a| format!("$bitNot({a})")),
+    BitShl => check_binary(proc, &emitted, ctx, |a, b| {
+      if is_proven_32bit_int_expr(&args[0]) && is_proven_32bit_int_expr(&args[1]) {
+        format!("(({a}) << ({b}))")
+      } else {
+        format!("$bitOp({a}, {b}, \"<<\")")
+      }
+    }),
+    BitShr => check_binary(proc, &emitted, ctx, |a, b| {
+      if is_proven_32bit_int_expr(&args[0]) && is_proven_32bit_int_expr(&args[1]) {
+        format!("(({a}) >> ({b}))")
+      } else {
+        format!("$bitOp({a}, {b}, \">>\")")
+      }
+    }),
+    BitUshr => check_binary(proc, &emitted, ctx, |a, b| {
+      if is_proven_32bit_int_expr(&args[0]) && is_proven_32bit_int_expr(&args[1]) {
+        format!("(({a}) >>> ({b}))")
+      } else {
+        format!("$bitOp({a}, {b}, \">>>\")")
+      }
+    }),
+    BitAnd => check_binary(proc, &emitted, ctx, |a, b| {
+      if is_proven_32bit_int_expr(&args[0]) && is_proven_32bit_int_expr(&args[1]) {
+        format!("(({a}) & ({b}))")
+      } else {
+        format!("$bitOp({a}, {b}, \"&\")")
+      }
+    }),
+    BitOr => check_binary(proc, &emitted, ctx, |a, b| {
+      if is_proven_32bit_int_expr(&args[0]) && is_proven_32bit_int_expr(&args[1]) {
+        format!("(({a}) | ({b}))")
+      } else {
+        format!("$bitOp({a}, {b}, \"|\")")
+      }
+    }),
+    BitXor => check_binary(proc, &emitted, ctx, |a, b| {
+      if is_proven_32bit_int_expr(&args[0]) && is_proven_32bit_int_expr(&args[1]) {
+        format!("(({a}) ^ ({b}))")
+      } else {
+        format!("$bitOp({a}, {b}, \"^\")")
+      }
+    }),
+    BitImul => check_binary(proc, &emitted, ctx, |a, b| {
+      if is_proven_32bit_int_expr(&args[0]) && is_proven_32bit_int_expr(&args[1]) {
+        format!("Math.imul({a}, {b})")
+      } else {
+        format!("$bitOp({a}, {b}, \"imul\")")
+      }
+    }),
+    BitNot => check_unary(proc, &emitted, ctx, |a| {
+      if is_proven_32bit_int_expr(&args[0]) {
+        format!("(~({a}))")
+      } else {
+        format!("$bitNot({a})")
+      }
+    }),
 
     // Comparison & logic
     NativeEquals => check_binary(proc, &emitted, ctx, |a, b| {

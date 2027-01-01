@@ -108,56 +108,373 @@ pub(in crate::perceus_codegen) fn collect_direct_def_refs_in_typed_expr(expr: &T
   }
 }
 
+const FOLD_SYNTH_IDX_START: u16 = 54_000;
+const FOLD_SYNTH_IDX_LIMIT: u16 = 55_900;
+
+fn alloc_fold_param(prefix: &str, ty: Arc<CalcitTypeAnnotation>, next_synth_idx: &mut u16) -> Option<TypedParam> {
+  if *next_synth_idx >= FOLD_SYNTH_IDX_LIMIT {
+    return None;
+  }
+  let idx = *next_synth_idx;
+  *next_synth_idx += 1;
+  Some(TypedParam {
+    sym: Arc::from(format!("__fold_{prefix}_{idx}")),
+    idx,
+    ty,
+  })
+}
+
+fn is_option_none(expr: &TypedExpr) -> bool {
+  matches!(
+    &expr.kind,
+    TypedExprKind::EnumConstruct { variant, payloads, .. }
+      if variant.ref_str() == "none" && payloads.is_empty()
+  )
+}
+
+fn is_option_some_single(expr: &TypedExpr) -> bool {
+  matches!(
+    &expr.kind,
+    TypedExprKind::EnumConstruct { variant, payloads, .. }
+      if variant.ref_str() == "some" && payloads.len() == 1
+  )
+}
+
+/// Returns `Some(true)` if `expr` is `If { then: EnumConstruct(:some, [p]), else: EnumConstruct(:none, []) }`,
+/// `Some(false)` if `expr` is `If { then: EnumConstruct(:none, []), else: EnumConstruct(:some, [p]) }`,
+/// or `None` otherwise.
+fn option_if_some_in_then(expr: &TypedExpr) -> Option<bool> {
+  let TypedExprKind::If {
+    then_branch, else_branch, ..
+  } = &expr.kind
+  else {
+    return None;
+  };
+  if is_option_some_single(then_branch) && is_option_none(else_branch) {
+    Some(true)
+  } else if is_option_none(then_branch) && is_option_some_single(else_branch) {
+    Some(false)
+  } else {
+    None
+  }
+}
+
+fn expr_mentions_local(expr: &TypedExpr, key: &(Arc<str>, u16)) -> bool {
+  match &expr.kind {
+    TypedExprKind::Local { sym, idx } => *idx == key.1 && *sym == key.0,
+    TypedExprKind::Let { binding, .. } if binding.idx == key.1 && binding.sym == key.0 => true,
+    TypedExprKind::Match { arms, .. }
+      if arms.iter().any(|arm| match &arm.pattern {
+        TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| b.idx == key.1 && b.sym == key.0),
+        TypedMatchPattern::Wildcard => false,
+      }) =>
+    {
+      true
+    }
+    TypedExprKind::Lambda(lfn)
+      if lfn.params.iter().any(|p| p.idx == key.1 && p.sym == key.0)
+        || lfn.rest_param.as_ref().is_some_and(|rp| rp.idx == key.1 && rp.sym == key.0) =>
+    {
+      true
+    }
+    _ => {
+      let mut found = false;
+      expr.for_each_child(|child| {
+        if !found && expr_mentions_local(child, key) {
+          found = true;
+        }
+      });
+      found
+    }
+  }
+}
+
+fn arms_mention_local(arms: &[calcit_core::typed_ir::TypedMatchArm], key: &(Arc<str>, u16)) -> bool {
+  arms.iter().any(|arm| {
+    let bound_in_pat = match &arm.pattern {
+      TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| b.idx == key.1 && b.sym == key.0),
+      TypedMatchPattern::Wildcard => false,
+    };
+    bound_in_pat || expr_mentions_local(&arm.body, key)
+  })
+}
+
+fn fold_let_body_with_known(
+  binding: &TypedParam,
+  init: &TypedExpr,
+  body: &mut [TypedExpr],
+  known_unit_variants: &mut HashMap<(Arc<str>, u16), EdnTag>,
+  next_synth_idx: &mut u16,
+) {
+  let key = (binding.sym.clone(), binding.idx);
+  let prev = if let TypedExprKind::EnumConstruct { variant, payloads, .. } = &init.kind
+    && payloads.is_empty()
+  {
+    known_unit_variants.insert(key.clone(), variant.clone())
+  } else {
+    known_unit_variants.remove(&key)
+  };
+  for e in body {
+    fold_static_enum_matches_in_expr(e, known_unit_variants, next_synth_idx);
+  }
+  match prev {
+    Some(v) => {
+      known_unit_variants.insert(key, v);
+    }
+    None => {
+      known_unit_variants.remove(&key);
+    }
+  }
+}
+
+fn build_fused_option_unwrap_or(
+  result_ty: Arc<CalcitTypeAnnotation>,
+  location: Option<Arc<calcit_core::calcit::NodeLocation>>,
+  opt_if: TypedExpr,
+  some_in_then: bool,
+  def_expr: TypedExpr,
+  def_tmp: TypedParam,
+) -> TypedExpr {
+  let TypedExprKind::If {
+    cond,
+    then_branch,
+    else_branch,
+  } = opt_if.kind
+  else {
+    unreachable!("option_if_some_in_then verified If")
+  };
+  let some_branch = if some_in_then { then_branch } else { else_branch };
+  let TypedExprKind::EnumConstruct { mut payloads, .. } = some_branch.kind else {
+    unreachable!("option_if_some_in_then verified :some EnumConstruct")
+  };
+  let payload = payloads.pop().expect("option_if_some_in_then verified single payload");
+  let def_local = TypedExpr {
+    ty: def_tmp.ty.clone(),
+    kind: TypedExprKind::Local {
+      sym: def_tmp.sym.clone(),
+      idx: def_tmp.idx,
+    },
+    location: def_expr.location.clone(),
+  };
+  let (new_then, new_else) = if some_in_then { (payload, def_local) } else { (def_local, payload) };
+  let fused_if = TypedExpr {
+    ty: result_ty.clone(),
+    kind: TypedExprKind::If {
+      cond,
+      then_branch: Box::new(new_then),
+      else_branch: Box::new(new_else),
+    },
+    location: location.clone(),
+  };
+  TypedExpr {
+    ty: result_ty,
+    kind: TypedExprKind::Let {
+      binding: def_tmp,
+      init: Box::new(def_expr),
+      body: vec![fused_if],
+    },
+    location,
+  }
+}
+
 pub(in crate::perceus_codegen) fn fold_static_enum_matches_in_expr(
   expr: &mut TypedExpr,
   known_unit_variants: &mut HashMap<(Arc<str>, u16), EdnTag>,
+  next_synth_idx: &mut u16,
 ) {
   match &mut expr.kind {
     TypedExprKind::Let { binding, init, body } => {
-      fold_static_enum_matches_in_expr(init, known_unit_variants);
-      let key = (binding.sym.clone(), binding.idx);
-      let prev = if let TypedExprKind::EnumConstruct { variant, payloads, .. } = &init.kind
-        && payloads.is_empty()
-      {
-        known_unit_variants.insert(key.clone(), variant.clone())
-      } else {
-        known_unit_variants.remove(&key)
-      };
-      for e in body {
-        fold_static_enum_matches_in_expr(e, known_unit_variants);
-      }
-      match prev {
-        Some(v) => {
-          known_unit_variants.insert(key, v);
-        }
-        None => {
-          known_unit_variants.remove(&key);
-        }
-      }
+      fold_static_enum_matches_in_expr(init, known_unit_variants, next_synth_idx);
+      fold_let_body_with_known(binding, init, body, known_unit_variants, next_synth_idx);
     }
     TypedExprKind::Match { scrutinee, arms, .. } => {
-      fold_static_enum_matches_in_expr(scrutinee, known_unit_variants);
-      let known_tag = match &scrutinee.kind {
-        TypedExprKind::Local { sym, idx } => known_unit_variants.get(&(sym.clone(), *idx)).cloned(),
-        TypedExprKind::EnumConstruct { variant, payloads, .. } if payloads.is_empty() => Some(variant.clone()),
-        _ => None,
+      fold_static_enum_matches_in_expr(scrutinee, known_unit_variants, next_synth_idx);
+
+      // Float single-body `Let` out of `Match.scrutinee` when its binding is not captured/bound in `arms`.
+      let can_float_let = if let TypedExprKind::Let { binding, body, .. } = &scrutinee.kind {
+        body.len() == 1 && !arms_mention_local(arms, &(binding.sym.clone(), binding.idx))
+      } else {
+        false
       };
-      if let Some(tag) = known_tag
+      if can_float_let {
+        let TypedExprKind::Match { scrutinee, enum_def, arms } =
+          std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit))
+        else {
+          unreachable!()
+        };
+        let TypedExprKind::Let { binding, init, mut body } = scrutinee.kind else {
+          unreachable!()
+        };
+        let inner_scrutinee = body.pop().expect("single-body Let");
+        let inner_match = TypedExpr {
+          ty: expr.ty.clone(),
+          kind: TypedExprKind::Match {
+            scrutinee: Box::new(inner_scrutinee),
+            enum_def,
+            arms,
+          },
+          location: expr.location.clone(),
+        };
+        expr.kind = TypedExprKind::Let {
+          binding,
+          init,
+          body: vec![inner_match],
+        };
+        if let TypedExprKind::Let { binding, init, body } = &mut expr.kind {
+          fold_let_body_with_known(binding, init, body, known_unit_variants, next_synth_idx);
+        }
+        return;
+      }
+
+      // Fold `Match` over a known unit-variant `Local`.
+      if let TypedExprKind::Local { sym, idx } = &scrutinee.kind
+        && let Some(tag) = known_unit_variants.get(&(sym.clone(), *idx)).cloned()
         && let Some(matched_idx) = arms.iter().position(|arm| match &arm.pattern {
-          calcit_core::typed_ir::TypedMatchPattern::Variant {
+          TypedMatchPattern::Variant {
             tag: arm_tag, bindings, ..
           } => *arm_tag == tag && bindings.is_empty(),
-          calcit_core::typed_ir::TypedMatchPattern::Wildcard => true,
+          TypedMatchPattern::Wildcard => true,
         })
       {
         let mut chosen = arms.swap_remove(matched_idx).body;
-        fold_static_enum_matches_in_expr(&mut chosen, known_unit_variants);
+        fold_static_enum_matches_in_expr(&mut chosen, known_unit_variants, next_synth_idx);
         *expr = chosen;
         return;
       }
+
+      // Fold `Match` over `EnumConstruct` with 0 or 1 payload (`bindings.len() == payloads.len()`).
+      if let TypedExprKind::EnumConstruct { variant, payloads, .. } = &scrutinee.kind
+        && payloads.len() <= 1
+        && let Some(matched_idx) = arms.iter().position(|arm| match &arm.pattern {
+          TypedMatchPattern::Variant {
+            tag: arm_tag, bindings, ..
+          } => *arm_tag == *variant && bindings.len() == payloads.len(),
+          TypedMatchPattern::Wildcard => payloads.is_empty(),
+        })
+      {
+        let TypedExprKind::Match { scrutinee, mut arms, .. } =
+          std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit))
+        else {
+          unreachable!()
+        };
+        let chosen_arm = arms.swap_remove(matched_idx);
+        let TypedExprKind::EnumConstruct { mut payloads, .. } = scrutinee.kind else {
+          unreachable!()
+        };
+        if payloads.is_empty() {
+          let mut chosen = chosen_arm.body;
+          fold_static_enum_matches_in_expr(&mut chosen, known_unit_variants, next_synth_idx);
+          *expr = chosen;
+        } else {
+          let payload = payloads.pop().expect("single payload");
+          let TypedMatchPattern::Variant { mut bindings, .. } = chosen_arm.pattern else {
+            unreachable!("single-payload match only selects Variant pattern")
+          };
+          let binding = bindings.pop().expect("single binding");
+          expr.ty = chosen_arm.body.ty.clone();
+          expr.kind = TypedExprKind::Let {
+            binding,
+            init: Box::new(payload),
+            body: vec![chosen_arm.body],
+          };
+          if let TypedExprKind::Let { binding, init, body } = &mut expr.kind {
+            fold_let_body_with_known(binding, init, body, known_unit_variants, next_synth_idx);
+          }
+        }
+        return;
+      }
+
+      // Fold `Match` over `If { cond, :some [p], :none [] }` (in either branch order) directly into `If`.
+      if let Some(some_in_then) = option_if_some_in_then(scrutinee) {
+        let some_arm_idx = arms.iter().position(|arm| match &arm.pattern {
+          TypedMatchPattern::Variant { tag, bindings, .. } => tag.ref_str() == "some" && bindings.len() == 1,
+          TypedMatchPattern::Wildcard => true,
+        });
+        let none_arm_idx = arms.iter().position(|arm| match &arm.pattern {
+          TypedMatchPattern::Variant { tag, bindings, .. } => tag.ref_str() == "none" && bindings.is_empty(),
+          TypedMatchPattern::Wildcard => true,
+        });
+        if let (Some(si), Some(ni)) = (some_arm_idx, none_arm_idx)
+          && si != ni
+        {
+          let TypedExprKind::Match { scrutinee, mut arms, .. } =
+            std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit))
+          else {
+            unreachable!()
+          };
+          let (some_arm, mut none_arm) = if si > ni {
+            let sa = arms.swap_remove(si);
+            let na = arms.swap_remove(ni);
+            (sa, na)
+          } else {
+            let na = arms.swap_remove(ni);
+            let sa = arms.swap_remove(si);
+            (sa, na)
+          };
+          let TypedExprKind::If {
+            cond,
+            then_branch,
+            else_branch,
+          } = scrutinee.kind
+          else {
+            unreachable!()
+          };
+          let some_ctor = if some_in_then { then_branch } else { else_branch };
+          let TypedExprKind::EnumConstruct { mut payloads, .. } = some_ctor.kind else {
+            unreachable!()
+          };
+          let payload = payloads.pop().expect("single :some payload");
+
+          let mut some_branch = match some_arm.pattern {
+            TypedMatchPattern::Variant { mut bindings, .. } => {
+              let some_binding = bindings.pop().expect("single :some binding");
+              TypedExpr {
+                ty: some_arm.body.ty.clone(),
+                kind: TypedExprKind::Let {
+                  binding: some_binding,
+                  init: Box::new(payload),
+                  body: vec![some_arm.body],
+                },
+                location: expr.location.clone(),
+              }
+            }
+            TypedMatchPattern::Wildcard => TypedExpr {
+              ty: some_arm.body.ty.clone(),
+              kind: TypedExprKind::Do(vec![payload, some_arm.body]),
+              location: expr.location.clone(),
+            },
+          };
+
+          match &mut some_branch.kind {
+            TypedExprKind::Let { binding, init, body } => {
+              fold_let_body_with_known(binding, init, body, known_unit_variants, next_synth_idx);
+            }
+            TypedExprKind::Do(items) => {
+              if let Some(last) = items.last_mut() {
+                fold_static_enum_matches_in_expr(last, known_unit_variants, next_synth_idx);
+              }
+            }
+            _ => unreachable!(),
+          }
+          fold_static_enum_matches_in_expr(&mut none_arm.body, known_unit_variants, next_synth_idx);
+
+          let (new_then, new_else) = if some_in_then {
+            (some_branch, none_arm.body)
+          } else {
+            (none_arm.body, some_branch)
+          };
+          expr.kind = TypedExprKind::If {
+            cond,
+            then_branch: Box::new(new_then),
+            else_branch: Box::new(new_else),
+          };
+          return;
+        }
+      }
+
       for arm in arms {
         let shadowed = match &arm.pattern {
-          calcit_core::typed_ir::TypedMatchPattern::Variant { bindings, .. } => bindings
+          TypedMatchPattern::Variant { bindings, .. } => bindings
             .iter()
             .map(|b| {
               let k = (b.sym.clone(), b.idx);
@@ -165,9 +482,9 @@ pub(in crate::perceus_codegen) fn fold_static_enum_matches_in_expr(
               (k, prev)
             })
             .collect::<Vec<_>>(),
-          calcit_core::typed_ir::TypedMatchPattern::Wildcard => Vec::new(),
+          TypedMatchPattern::Wildcard => Vec::new(),
         };
-        fold_static_enum_matches_in_expr(&mut arm.body, known_unit_variants);
+        fold_static_enum_matches_in_expr(&mut arm.body, known_unit_variants, next_synth_idx);
         for (k, prev) in shadowed {
           match prev {
             Some(v) => {
@@ -185,9 +502,56 @@ pub(in crate::perceus_codegen) fn fold_static_enum_matches_in_expr(
       then_branch,
       else_branch,
     } => {
-      fold_static_enum_matches_in_expr(cond, known_unit_variants);
-      fold_static_enum_matches_in_expr(then_branch, known_unit_variants);
-      fold_static_enum_matches_in_expr(else_branch, known_unit_variants);
+      fold_static_enum_matches_in_expr(cond, known_unit_variants, next_synth_idx);
+      fold_static_enum_matches_in_expr(then_branch, known_unit_variants, next_synth_idx);
+      fold_static_enum_matches_in_expr(else_branch, known_unit_variants, next_synth_idx);
+
+      // Collapse double-`:none` Option `If` trees:
+      // `If(c1, :none, If(c2, some_br, :none))` -> `If(If(c1, false, c2), some_br, :none)`.
+      let can_collapse = is_option_none(then_branch)
+        && matches!(
+          &else_branch.kind,
+          TypedExprKind::If {
+            else_branch: inner_else,
+            ..
+          } if is_option_none(inner_else)
+        );
+      if can_collapse {
+        let TypedExprKind::If {
+          cond: c1,
+          else_branch: inner_if,
+          ..
+        } = std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit))
+        else {
+          unreachable!()
+        };
+        let TypedExprKind::If {
+          cond: c2,
+          then_branch: some_br,
+          else_branch: none_br,
+        } = inner_if.kind
+        else {
+          unreachable!()
+        };
+        let false_lit = TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::Bool),
+          TypedExprKind::Literal(TypedLiteral::Bool(false)),
+        );
+        let combined_cond = TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::Bool),
+          TypedExprKind::If {
+            cond: c1,
+            then_branch: Box::new(false_lit),
+            else_branch: c2,
+          },
+        )
+        .with_location(expr.location.clone());
+        expr.kind = TypedExprKind::If {
+          cond: Box::new(combined_cond),
+          then_branch: some_br,
+          else_branch: none_br,
+        };
+      }
     }
     TypedExprKind::Do(items)
     | TypedExprKind::ListLiteral { elements: items, .. }
@@ -195,41 +559,167 @@ pub(in crate::perceus_codegen) fn fold_static_enum_matches_in_expr(
     | TypedExprKind::TupleLiteral { elements: items }
     | TypedExprKind::Recur(items) => {
       for e in items {
-        fold_static_enum_matches_in_expr(e, known_unit_variants);
+        fold_static_enum_matches_in_expr(e, known_unit_variants, next_synth_idx);
       }
     }
-    TypedExprKind::CallDirect { args, .. } | TypedExprKind::CallProc { args, .. } => {
-      for a in args {
-        fold_static_enum_matches_in_expr(a, known_unit_variants);
-      }
-    }
-    TypedExprKind::CallDynamic { callee, args }
-    | TypedExprKind::CallMethod {
-      receiver: callee, args, ..
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
     } => {
-      fold_static_enum_matches_in_expr(callee, known_unit_variants);
+      let is_opt_unwrap_or = callee_ns.as_ref() == "calcit.core" && callee_def.as_ref() == "option:unwrap-or" && args.len() == 2;
+      let is_opt_unwrap = callee_ns.as_ref() == "calcit.core" && callee_def.as_ref() == "option:unwrap" && args.len() == 1;
+      if is_opt_unwrap_or || is_opt_unwrap {
+        fold_static_enum_matches_in_expr(&mut args[0], known_unit_variants, next_synth_idx);
+        let can_float_let = if let TypedExprKind::Let { binding, body, .. } = &args[0].kind {
+          let key = (binding.sym.clone(), binding.idx);
+          body.len() == 1 && !args[1..].iter().any(|a| expr_mentions_local(a, &key))
+        } else {
+          false
+        };
+        if can_float_let {
+          let TypedExprKind::CallDirect {
+            callee_ns,
+            callee_def,
+            mut args,
+          } = std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit))
+          else {
+            unreachable!()
+          };
+          let arg0 = args.remove(0);
+          let TypedExprKind::Let { binding, init, mut body } = arg0.kind else {
+            unreachable!()
+          };
+          let inner_arg0 = body.pop().expect("single-body Let");
+          args.insert(0, inner_arg0);
+          let inner_call = TypedExpr {
+            ty: expr.ty.clone(),
+            kind: TypedExprKind::CallDirect {
+              callee_ns,
+              callee_def,
+              args,
+            },
+            location: expr.location.clone(),
+          };
+          expr.kind = TypedExprKind::Let {
+            binding,
+            init,
+            body: vec![inner_call],
+          };
+          if let TypedExprKind::Let { binding, init, body } = &mut expr.kind {
+            fold_let_body_with_known(binding, init, body, known_unit_variants, next_synth_idx);
+          }
+          return;
+        }
+        for a in &mut args[1..] {
+          fold_static_enum_matches_in_expr(a, known_unit_variants, next_synth_idx);
+        }
+        if is_opt_unwrap_or
+          && let Some(some_in_then) = option_if_some_in_then(&args[0])
+          && let Some(def_tmp) = alloc_fold_param("opt_def", args[1].ty.clone(), next_synth_idx)
+        {
+          let TypedExprKind::CallDirect { mut args, .. } =
+            std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit))
+          else {
+            unreachable!()
+          };
+          let def_expr = args.pop().expect("default arg");
+          let opt_if = args.pop().expect("option arg");
+          *expr = build_fused_option_unwrap_or(expr.ty.clone(), expr.location.clone(), opt_if, some_in_then, def_expr, def_tmp);
+        }
+      } else {
+        for a in args {
+          fold_static_enum_matches_in_expr(a, known_unit_variants, next_synth_idx);
+        }
+      }
+    }
+    TypedExprKind::CallProc { args, .. } => {
       for a in args {
-        fold_static_enum_matches_in_expr(a, known_unit_variants);
+        fold_static_enum_matches_in_expr(a, known_unit_variants, next_synth_idx);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      fold_static_enum_matches_in_expr(callee, known_unit_variants, next_synth_idx);
+      for a in args {
+        fold_static_enum_matches_in_expr(a, known_unit_variants, next_synth_idx);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, method, args } => {
+      fold_static_enum_matches_in_expr(receiver, known_unit_variants, next_synth_idx);
+      let clean_method = method.trim_start_matches('.').trim_start_matches(':');
+      let is_unwrap_or = clean_method == "unwrap-or" && args.len() == 1;
+      let is_unwrap = clean_method == "unwrap" && args.is_empty();
+      if is_unwrap_or || is_unwrap {
+        let can_float_let = if let TypedExprKind::Let { binding, body, .. } = &receiver.kind {
+          let key = (binding.sym.clone(), binding.idx);
+          body.len() == 1 && !args.iter().any(|a| expr_mentions_local(a, &key))
+        } else {
+          false
+        };
+        if can_float_let {
+          let TypedExprKind::CallMethod { receiver, method, args } =
+            std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit))
+          else {
+            unreachable!()
+          };
+          let TypedExprKind::Let { binding, init, mut body } = receiver.kind else {
+            unreachable!()
+          };
+          let inner_recv = body.pop().expect("single-body Let");
+          let inner_call = TypedExpr {
+            ty: expr.ty.clone(),
+            kind: TypedExprKind::CallMethod {
+              receiver: Box::new(inner_recv),
+              method,
+              args,
+            },
+            location: expr.location.clone(),
+          };
+          expr.kind = TypedExprKind::Let {
+            binding,
+            init,
+            body: vec![inner_call],
+          };
+          if let TypedExprKind::Let { binding, init, body } = &mut expr.kind {
+            fold_let_body_with_known(binding, init, body, known_unit_variants, next_synth_idx);
+          }
+          return;
+        }
+      }
+      for a in args.iter_mut() {
+        fold_static_enum_matches_in_expr(a, known_unit_variants, next_synth_idx);
+      }
+      if is_unwrap_or
+        && let Some(some_in_then) = option_if_some_in_then(receiver)
+        && let Some(def_tmp) = alloc_fold_param("opt_def", args[0].ty.clone(), next_synth_idx)
+      {
+        let TypedExprKind::CallMethod { receiver, mut args, .. } =
+          std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit))
+        else {
+          unreachable!()
+        };
+        let def_expr = args.pop().expect("default arg");
+        *expr = build_fused_option_unwrap_or(expr.ty.clone(), expr.location.clone(), *receiver, some_in_then, def_expr, def_tmp);
       }
     }
     TypedExprKind::TraitCall {
       trait_ref, receiver, args, ..
     } => {
-      fold_static_enum_matches_in_expr(trait_ref, known_unit_variants);
-      fold_static_enum_matches_in_expr(receiver, known_unit_variants);
+      fold_static_enum_matches_in_expr(trait_ref, known_unit_variants, next_synth_idx);
+      fold_static_enum_matches_in_expr(receiver, known_unit_variants, next_synth_idx);
       for a in args {
-        fold_static_enum_matches_in_expr(a, known_unit_variants);
+        fold_static_enum_matches_in_expr(a, known_unit_variants, next_synth_idx);
       }
     }
     TypedExprKind::MapLiteral { entries, .. } => {
       for (k, v) in entries {
-        fold_static_enum_matches_in_expr(k, known_unit_variants);
-        fold_static_enum_matches_in_expr(v, known_unit_variants);
+        fold_static_enum_matches_in_expr(k, known_unit_variants, next_synth_idx);
+        fold_static_enum_matches_in_expr(v, known_unit_variants, next_synth_idx);
       }
     }
     TypedExprKind::StructConstruct { fields, .. } => {
       for (_, v) in fields {
-        fold_static_enum_matches_in_expr(v, known_unit_variants);
+        fold_static_enum_matches_in_expr(v, known_unit_variants, next_synth_idx);
       }
     }
     TypedExprKind::TupleNth { tuple: inner, .. }
@@ -237,27 +727,27 @@ pub(in crate::perceus_codegen) fn fold_static_enum_matches_in_expr(
     | TypedExprKind::DynBox { value: inner, .. }
     | TypedExprKind::AnyBox { value: inner, .. }
     | TypedExprKind::AnyDowncast { boxed: inner, .. } => {
-      fold_static_enum_matches_in_expr(inner, known_unit_variants);
+      fold_static_enum_matches_in_expr(inner, known_unit_variants, next_synth_idx);
     }
     TypedExprKind::StructFieldUpdate { target, updates } => {
-      fold_static_enum_matches_in_expr(target, known_unit_variants);
+      fold_static_enum_matches_in_expr(target, known_unit_variants, next_synth_idx);
       for u in updates {
-        fold_static_enum_matches_in_expr(&mut u.value, known_unit_variants);
+        fold_static_enum_matches_in_expr(&mut u.value, known_unit_variants, next_synth_idx);
       }
     }
     TypedExprKind::ResetRef { target, value } => {
-      fold_static_enum_matches_in_expr(target, known_unit_variants);
-      fold_static_enum_matches_in_expr(value, known_unit_variants);
+      fold_static_enum_matches_in_expr(target, known_unit_variants, next_synth_idx);
+      fold_static_enum_matches_in_expr(value, known_unit_variants, next_synth_idx);
     }
     TypedExprKind::EnumConstruct { payloads, .. } => {
       for p in payloads {
-        fold_static_enum_matches_in_expr(p, known_unit_variants);
+        fold_static_enum_matches_in_expr(p, known_unit_variants, next_synth_idx);
       }
     }
     TypedExprKind::Lambda(inner) => {
       let mut lambda_known = HashMap::new();
       for e in &mut inner.body {
-        fold_static_enum_matches_in_expr(e, &mut lambda_known);
+        fold_static_enum_matches_in_expr(e, &mut lambda_known, next_synth_idx);
       }
     }
     TypedExprKind::Literal(_)
@@ -273,17 +763,22 @@ pub(in crate::perceus_codegen) fn fold_static_enum_matches_in_typed_program(prog
   for module in program.modules.values_mut() {
     for def in module.defs.values_mut() {
       let mut known = HashMap::new();
+      let mut next_synth_idx = FOLD_SYNTH_IDX_START;
       match &mut def.kind {
         TypedDefKind::Function(tf) => {
           for e in &mut tf.body {
-            fold_static_enum_matches_in_expr(e, &mut known);
+            fold_static_enum_matches_in_expr(e, &mut known, &mut next_synth_idx);
           }
         }
-        TypedDefKind::GlobalRef { init, .. } => fold_static_enum_matches_in_expr(init, &mut known),
-        TypedDefKind::Const(e) => fold_static_enum_matches_in_expr(e, &mut known),
+        TypedDefKind::GlobalRef { init, .. } => {
+          fold_static_enum_matches_in_expr(init, &mut known, &mut next_synth_idx);
+        }
+        TypedDefKind::Const(e) => {
+          fold_static_enum_matches_in_expr(e, &mut known, &mut next_synth_idx);
+        }
         TypedDefKind::ImplDef(impl_def) => {
           for (_, m) in &mut impl_def.methods {
-            fold_static_enum_matches_in_expr(m, &mut known);
+            fold_static_enum_matches_in_expr(m, &mut known, &mut next_synth_idx);
           }
         }
         _ => {}
@@ -869,4 +1364,514 @@ pub(in crate::perceus_codegen) fn validate_no_polymorphic_nil_spread_calls(progr
     }
   }
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use calcit_core::typed_ir::TypedMatchArm;
+
+  fn num_ty() -> Arc<CalcitTypeAnnotation> {
+    Arc::new(CalcitTypeAnnotation::Number)
+  }
+
+  fn bool_ty() -> Arc<CalcitTypeAnnotation> {
+    Arc::new(CalcitTypeAnnotation::Bool)
+  }
+
+  fn opt_ty() -> Arc<CalcitTypeAnnotation> {
+    Arc::new(CalcitTypeAnnotation::Dynamic)
+  }
+
+  fn num_lit(v: f64) -> TypedExpr {
+    TypedExpr::new(num_ty(), TypedExprKind::Literal(TypedLiteral::Number(v)))
+  }
+
+  fn bool_local(name: &str, idx: u16) -> TypedExpr {
+    TypedExpr::new(bool_ty(), TypedExprKind::Local { sym: Arc::from(name), idx })
+  }
+
+  fn num_local(name: &str, idx: u16) -> TypedExpr {
+    TypedExpr::new(num_ty(), TypedExprKind::Local { sym: Arc::from(name), idx })
+  }
+
+  fn num_param(name: &str, idx: u16) -> TypedParam {
+    TypedParam {
+      sym: Arc::from(name),
+      idx,
+      ty: num_ty(),
+    }
+  }
+
+  fn enum_none() -> TypedExpr {
+    TypedExpr::new(
+      opt_ty(),
+      TypedExprKind::EnumConstruct {
+        enum_def: None,
+        variant: EdnTag::new("none"),
+        variant_index: None,
+        payloads: vec![],
+      },
+    )
+  }
+
+  fn enum_some(payload: TypedExpr) -> TypedExpr {
+    TypedExpr::new(
+      opt_ty(),
+      TypedExprKind::EnumConstruct {
+        enum_def: None,
+        variant: EdnTag::new("some"),
+        variant_index: None,
+        payloads: vec![payload],
+      },
+    )
+  }
+
+  fn contains_enum_construct(expr: &TypedExpr) -> bool {
+    if matches!(expr.kind, TypedExprKind::EnumConstruct { .. }) {
+      return true;
+    }
+    let mut found = false;
+    expr.for_each_child(|c| {
+      if !found && contains_enum_construct(c) {
+        found = true;
+      }
+    });
+    found
+  }
+
+  fn run_fold(expr: &mut TypedExpr) {
+    let mut known = HashMap::new();
+    let mut next_synth_idx = FOLD_SYNTH_IDX_START;
+    fold_static_enum_matches_in_expr(expr, &mut known, &mut next_synth_idx);
+  }
+
+  #[test]
+  fn collapses_double_none_option_if_tree() {
+    let mut expr = TypedExpr::new(
+      opt_ty(),
+      TypedExprKind::If {
+        cond: Box::new(bool_local("c1", 1)),
+        then_branch: Box::new(enum_none()),
+        else_branch: Box::new(TypedExpr::new(
+          opt_ty(),
+          TypedExprKind::If {
+            cond: Box::new(bool_local("c2", 2)),
+            then_branch: Box::new(enum_some(num_lit(42.0))),
+            else_branch: Box::new(enum_none()),
+          },
+        )),
+      },
+    );
+    run_fold(&mut expr);
+
+    let TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } = &expr.kind
+    else {
+      panic!("expected collapsed If, got {:?}", expr.kind);
+    };
+    let TypedExprKind::If {
+      cond: inner_c1,
+      then_branch: inner_then,
+      else_branch: inner_c2,
+    } = &cond.kind
+    else {
+      panic!("expected short-circuit If in cond, got {:?}", cond.kind);
+    };
+    assert!(matches!(&inner_c1.kind, TypedExprKind::Local { sym, idx: 1 } if sym.as_ref() == "c1"));
+    assert!(matches!(inner_then.kind, TypedExprKind::Literal(TypedLiteral::Bool(false))));
+    assert!(matches!(&inner_c2.kind, TypedExprKind::Local { sym, idx: 2 } if sym.as_ref() == "c2"));
+    assert!(is_option_some_single(then_branch));
+    assert!(is_option_none(else_branch));
+  }
+
+  #[test]
+  fn folds_single_payload_enum_match_into_let() {
+    let mut expr = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::Match {
+        scrutinee: Box::new(enum_some(num_lit(7.0))),
+        enum_def: None,
+        arms: vec![
+          TypedMatchArm {
+            pattern: TypedMatchPattern::Variant {
+              tag: EdnTag::new("some"),
+              variant_index: None,
+              bindings: vec![num_param("v", 10)],
+            },
+            body: num_local("v", 10),
+          },
+          TypedMatchArm {
+            pattern: TypedMatchPattern::Variant {
+              tag: EdnTag::new("none"),
+              variant_index: None,
+              bindings: vec![],
+            },
+            body: num_lit(0.0),
+          },
+        ],
+      },
+    );
+    run_fold(&mut expr);
+
+    let TypedExprKind::Let { binding, init, body } = &expr.kind else {
+      panic!("expected Let, got {:?}", expr.kind);
+    };
+    assert_eq!(binding.sym.as_ref(), "v");
+    assert_eq!(binding.idx, 10);
+    assert!(matches!(init.kind, TypedExprKind::Literal(TypedLiteral::Number(n)) if n == 7.0));
+    assert_eq!(body.len(), 1);
+    assert!(matches!(&body[0].kind, TypedExprKind::Local { sym, idx: 10 } if sym.as_ref() == "v"));
+    assert!(!contains_enum_construct(&expr));
+  }
+
+  #[test]
+  fn fuses_nested_let_double_none_list_get_with_match() {
+    let opt_tree = TypedExpr::new(
+      opt_ty(),
+      TypedExprKind::Let {
+        binding: num_param("r", 1),
+        init: Box::new(num_lit(100.0)),
+        body: vec![TypedExpr::new(
+          opt_ty(),
+          TypedExprKind::Let {
+            binding: num_param("i", 2),
+            init: Box::new(num_lit(3.0)),
+            body: vec![TypedExpr::new(
+              opt_ty(),
+              TypedExprKind::If {
+                cond: Box::new(bool_local("c1", 3)),
+                then_branch: Box::new(enum_none()),
+                else_branch: Box::new(TypedExpr::new(
+                  opt_ty(),
+                  TypedExprKind::If {
+                    cond: Box::new(bool_local("c2", 4)),
+                    then_branch: Box::new(enum_some(num_local("r", 1))),
+                    else_branch: Box::new(enum_none()),
+                  },
+                )),
+              },
+            )],
+          },
+        )],
+      },
+    );
+    let mut expr = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::Match {
+        scrutinee: Box::new(opt_tree),
+        enum_def: None,
+        arms: vec![
+          TypedMatchArm {
+            pattern: TypedMatchPattern::Variant {
+              tag: EdnTag::new("some"),
+              variant_index: None,
+              bindings: vec![num_param("v", 5)],
+            },
+            body: num_local("v", 5),
+          },
+          TypedMatchArm {
+            pattern: TypedMatchPattern::Variant {
+              tag: EdnTag::new("none"),
+              variant_index: None,
+              bindings: vec![],
+            },
+            body: num_lit(-1.0),
+          },
+        ],
+      },
+    );
+    run_fold(&mut expr);
+
+    assert!(!contains_enum_construct(&expr));
+    let TypedExprKind::Let {
+      binding: b1, body: body1, ..
+    } = &expr.kind
+    else {
+      panic!("expected outer Let(r), got {:?}", expr.kind);
+    };
+    assert_eq!((b1.sym.as_ref(), b1.idx), ("r", 1));
+    let TypedExprKind::Let {
+      binding: b2, body: body2, ..
+    } = &body1[0].kind
+    else {
+      panic!("expected inner Let(i), got {:?}", body1[0].kind);
+    };
+    assert_eq!((b2.sym.as_ref(), b2.idx), ("i", 2));
+    let TypedExprKind::If {
+      then_branch, else_branch, ..
+    } = &body2[0].kind
+    else {
+      panic!("expected fused If, got {:?}", body2[0].kind);
+    };
+    assert!(matches!(&then_branch.kind, TypedExprKind::Let { binding, .. } if binding.sym.as_ref() == "v" && binding.idx == 5));
+    assert!(matches!(else_branch.kind, TypedExprKind::Literal(TypedLiteral::Number(n)) if n == -1.0));
+  }
+
+  #[test]
+  fn folds_match_over_swapped_none_then_option_if() {
+    let mut expr = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::Match {
+        scrutinee: Box::new(TypedExpr::new(
+          opt_ty(),
+          TypedExprKind::If {
+            cond: Box::new(bool_local("is_empty", 1)),
+            then_branch: Box::new(enum_none()),
+            else_branch: Box::new(enum_some(num_lit(9.0))),
+          },
+        )),
+        enum_def: None,
+        arms: vec![
+          TypedMatchArm {
+            pattern: TypedMatchPattern::Variant {
+              tag: EdnTag::new("some"),
+              variant_index: None,
+              bindings: vec![num_param("x", 2)],
+            },
+            body: num_local("x", 2),
+          },
+          TypedMatchArm {
+            pattern: TypedMatchPattern::Variant {
+              tag: EdnTag::new("none"),
+              variant_index: None,
+              bindings: vec![],
+            },
+            body: num_lit(0.0),
+          },
+        ],
+      },
+    );
+    run_fold(&mut expr);
+
+    assert!(!contains_enum_construct(&expr));
+    let TypedExprKind::If {
+      then_branch, else_branch, ..
+    } = &expr.kind
+    else {
+      panic!("expected If, got {:?}", expr.kind);
+    };
+    assert!(matches!(then_branch.kind, TypedExprKind::Literal(TypedLiteral::Number(n)) if n == 0.0));
+    assert!(matches!(&else_branch.kind, TypedExprKind::Let { binding, .. } if binding.sym.as_ref() == "x" && binding.idx == 2));
+  }
+
+  #[test]
+  fn does_not_float_let_from_match_scrutinee_on_arm_collision() {
+    let mut expr = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::Match {
+        scrutinee: Box::new(TypedExpr::new(
+          opt_ty(),
+          TypedExprKind::Let {
+            binding: num_param("x", 1),
+            init: Box::new(num_lit(1.0)),
+            body: vec![enum_some(num_local("x", 1))],
+          },
+        )),
+        enum_def: None,
+        arms: vec![
+          TypedMatchArm {
+            pattern: TypedMatchPattern::Variant {
+              tag: EdnTag::new("some"),
+              variant_index: None,
+              bindings: vec![num_param("v", 2)],
+            },
+            body: num_local("x", 1),
+          },
+          TypedMatchArm {
+            pattern: TypedMatchPattern::Wildcard,
+            body: num_lit(0.0),
+          },
+        ],
+      },
+    );
+    run_fold(&mut expr);
+    assert!(matches!(expr.kind, TypedExprKind::Match { .. }));
+  }
+
+  #[test]
+  fn fuses_unwrap_or_method_and_direct_over_option_if_and_floats_let() {
+    // 1) CallMethod `.unwrap-or` over Let-wrapped double-none Option If
+    let mut method_expr = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(TypedExpr::new(
+          opt_ty(),
+          TypedExprKind::Let {
+            binding: num_param("r", 1),
+            init: Box::new(num_lit(10.0)),
+            body: vec![TypedExpr::new(
+              opt_ty(),
+              TypedExprKind::If {
+                cond: Box::new(bool_local("c1", 2)),
+                then_branch: Box::new(enum_none()),
+                else_branch: Box::new(TypedExpr::new(
+                  opt_ty(),
+                  TypedExprKind::If {
+                    cond: Box::new(bool_local("c2", 3)),
+                    then_branch: Box::new(enum_some(num_local("r", 1))),
+                    else_branch: Box::new(enum_none()),
+                  },
+                )),
+              },
+            )],
+          },
+        )),
+        method: Arc::from("unwrap-or"),
+        args: vec![num_lit(99.0)],
+      },
+    );
+    run_fold(&mut method_expr);
+
+    assert!(!contains_enum_construct(&method_expr));
+    let TypedExprKind::Let {
+      binding: r_bind,
+      body: r_body,
+      ..
+    } = &method_expr.kind
+    else {
+      panic!("expected floated Let(r), got {:?}", method_expr.kind);
+    };
+    assert_eq!((r_bind.sym.as_ref(), r_bind.idx), ("r", 1));
+    let TypedExprKind::Let {
+      binding: def_bind,
+      init: def_init,
+      body: def_body,
+    } = &r_body[0].kind
+    else {
+      panic!("expected outer Let(def_tmp), got {:?}", r_body[0].kind);
+    };
+    assert!(matches!(def_init.kind, TypedExprKind::Literal(TypedLiteral::Number(n)) if n == 99.0));
+    let TypedExprKind::If {
+      then_branch, else_branch, ..
+    } = &def_body[0].kind
+    else {
+      panic!("expected fused If, got {:?}", def_body[0].kind);
+    };
+    assert!(matches!(&then_branch.kind, TypedExprKind::Local { sym, idx: 1 } if sym.as_ref() == "r"));
+    assert!(matches!(&else_branch.kind, TypedExprKind::Local { sym, idx } if *sym == def_bind.sym && *idx == def_bind.idx));
+
+    // 2) CallDirect `calcit.core/option:unwrap-or` over swapped (:none in then) Option If
+    let mut direct_expr = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallDirect {
+        callee_ns: Arc::from("calcit.core"),
+        callee_def: Arc::from("option:unwrap-or"),
+        args: vec![
+          TypedExpr::new(
+            opt_ty(),
+            TypedExprKind::If {
+              cond: Box::new(bool_local("empty", 4)),
+              then_branch: Box::new(enum_none()),
+              else_branch: Box::new(enum_some(num_lit(5.0))),
+            },
+          ),
+          num_lit(0.0),
+        ],
+      },
+    );
+    run_fold(&mut direct_expr);
+    assert!(!contains_enum_construct(&direct_expr));
+    let TypedExprKind::Let {
+      binding: def_bind,
+      body: def_body,
+      ..
+    } = &direct_expr.kind
+    else {
+      panic!("expected outer Let(def_tmp), got {:?}", direct_expr.kind);
+    };
+    let TypedExprKind::If {
+      then_branch, else_branch, ..
+    } = &def_body[0].kind
+    else {
+      panic!("expected fused If, got {:?}", def_body[0].kind);
+    };
+    assert!(matches!(&then_branch.kind, TypedExprKind::Local { sym, idx } if *sym == def_bind.sym && *idx == def_bind.idx));
+    assert!(matches!(else_branch.kind, TypedExprKind::Literal(TypedLiteral::Number(n)) if n == 5.0));
+  }
+
+  #[test]
+  fn does_not_float_let_from_unwrap_or_when_arg_collides() {
+    let mut expr = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(TypedExpr::new(
+          opt_ty(),
+          TypedExprKind::Let {
+            binding: num_param("k", 1),
+            init: Box::new(num_lit(1.0)),
+            body: vec![TypedExpr::new(
+              opt_ty(),
+              TypedExprKind::CallProc {
+                proc: CalcitProc::NativeMapGet,
+                args: vec![num_local("m", 2), num_local("k", 1)],
+              },
+            )],
+          },
+        )),
+        method: Arc::from("unwrap-or"),
+        args: vec![num_local("k", 1)],
+      },
+    );
+    run_fold(&mut expr);
+    assert!(matches!(expr.kind, TypedExprKind::CallMethod { .. }));
+  }
+
+  #[test]
+  fn floats_let_out_of_map_get_unwrap_and_unwrap_or() {
+    let mut expr = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(TypedExpr::new(
+          opt_ty(),
+          TypedExprKind::Let {
+            binding: num_param("r", 1),
+            init: Box::new(num_local("m", 10)),
+            body: vec![TypedExpr::new(
+              opt_ty(),
+              TypedExprKind::Let {
+                binding: num_param("k", 2),
+                init: Box::new(num_lit(3.0)),
+                body: vec![TypedExpr::new(
+                  opt_ty(),
+                  TypedExprKind::CallProc {
+                    proc: CalcitProc::NativeMapGet,
+                    args: vec![num_local("r", 1), num_local("k", 2)],
+                  },
+                )],
+              },
+            )],
+          },
+        )),
+        method: Arc::from("unwrap"),
+        args: vec![],
+      },
+    );
+    run_fold(&mut expr);
+
+    let TypedExprKind::Let {
+      binding: b1, body: body1, ..
+    } = &expr.kind
+    else {
+      panic!("expected outer Let(r), got {:?}", expr.kind);
+    };
+    assert_eq!((b1.sym.as_ref(), b1.idx), ("r", 1));
+    let TypedExprKind::Let {
+      binding: b2, body: body2, ..
+    } = &body1[0].kind
+    else {
+      panic!("expected inner Let(k), got {:?}", body1[0].kind);
+    };
+    assert_eq!((b2.sym.as_ref(), b2.idx), ("k", 2));
+    assert!(matches!(
+      &body2[0].kind,
+      TypedExprKind::CallMethod { receiver, method, args }
+        if method.as_ref() == "unwrap"
+          && args.is_empty()
+          && matches!(receiver.kind, TypedExprKind::CallProc { proc: CalcitProc::NativeMapGet, .. })
+    ));
+  }
 }

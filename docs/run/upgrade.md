@@ -24,6 +24,14 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.84.0：统一类型标注 `the`、`Foldable` Trait、增强 `let?` / 路径更新宏与三端类型驱动优化
+
+次版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），统一类型标注与高阶多态抽象，并在 Native / JS / Perceus WASM 三端同步落地类型驱动优化：
+- **统一表达式级类型标注 `(the Type expr)` 与精确数值封闭推导**：新增 `calcit.core/the`，以 `(the Type expr)` 统一标注值、空容器、`Option`/`Result`、内联闭包及 JS 异步闭包（`the Async $ fn ...` 与 `the (Fn ... (:async)) $ fn ...`）；`assert-type` 现自顶向下传播期望类型；`+`/`-`/`*`/`inc`/`dec` 在 `Int32`/`UInt32`/`Int64`/`UInt64`/`Float32`/`Float64` 同精化类型与范围内字面量之间保持原精化类型。
+- **高阶多态 Trait `Foldable` 与 `option:foldl`**：在三端新增 `calcit.core/Foldable`（关联类型 `Item` + 方法 `.foldl`），覆盖 `List`、`Set`、`Map`、`Option`（`OptionFoldableImpl`）与同质 `Tuple`。
+- **数据转换、校验与索引宏/方法补齐**：新增 `ensure`、`assoc-path` / `update-path`（编译期卫生路径更新）、`list:get-or` / `buffer:get-or`（`.get-or`），并在 `let?` 中新增零分配 `(:some name opt-expr err-expr)` 与 `(:when cond-expr err-expr)` 守卫子句；`if-let`/`when-let` 改写为直接 `match`（支持尾递归 `recur`），24 个核心集合函数升级为 O(N) 实现。
+- **共享集合流水线融合与三端后端性能/质量提升**：在共享 `TypedProgram` 优化层实现 `List<T>` 流水线融合（`map->map`、`filter->filter`、`map->foldl`、`filter->foldl`），Native `TypedIrEvaluator` 补齐 `.each`/`.get-or`/`.foldl`/`ensure`/`Option`/`Result` 直接快路径；JS 后端新增非 `NaN` 数值直接 `===`、32 位无装箱位运算、已知范围 `number->*` 直出 `$ok(n)`、依赖感知零多余 `$rn` 临时变量 `recur`、无冗余 `fields.length` 的具名 `Enum` `switch` 及 `List .each` / 副作用位 `foldl` / `Option .foldl` 内联；Perceus WASM 后端新增字段投影提升、借用消除、`=` 计步循环无装箱、零分配 `Option` 查找融合与 8 字节 SWAR 字符串比较。
+
 ## 0.83.0：三端不可变 `Buffer` 切片/拼接/索引、不可变更新语法、`let-ok?` 与安全整数进制解析/格式化
 
 次版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），在 Native / JS（`@calcit/procs` 与 typed IR）/ Perceus WASM（`calcit wasm` 与 `calcit wasi`）三端统一扩展不可变字节缓冲、值更新人体工学与整数编解码基础能力：
