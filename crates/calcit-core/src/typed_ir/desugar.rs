@@ -194,6 +194,7 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
     TypedExprKind::CallDirect { callee_ns, .. } if callee_ns.as_ref() == CORE_NS
   );
   if !is_core_direct {
+    try_fuse_get_unwrap_or(expr);
     return;
   }
 
@@ -217,6 +218,36 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
       let drained = std::mem::take(args);
       expr.kind = TypedExprKind::CallProc {
         proc: CalcitProc::NativeListFoldl,
+        args: drained,
+      };
+      return;
+    }
+    ("list:get-or", 3)
+      if matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref(),
+        CalcitTypeAnnotation::List(_)
+      ) =>
+    {
+      let mut drained = std::mem::take(args);
+      let receiver = drained.remove(0);
+      expr.kind = TypedExprKind::CallMethod {
+        receiver: Box::new(receiver),
+        method: Arc::from("get-or"),
+        args: drained,
+      };
+      return;
+    }
+    ("buffer:get-or", 3)
+      if matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref(),
+        CalcitTypeAnnotation::Buffer
+      ) =>
+    {
+      let mut drained = std::mem::take(args);
+      let receiver = drained.remove(0);
+      expr.kind = TypedExprKind::CallMethod {
+        receiver: Box::new(receiver),
+        method: Arc::from("get-or"),
         args: drained,
       };
       return;
@@ -628,6 +659,7 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
       method: Arc::from(method_name),
       args: drained,
     };
+    try_fuse_get_unwrap_or(expr);
     return;
   }
 
@@ -643,6 +675,113 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
   if let Some(canonical_name) = canonicalize_core_alias(def_name) {
     *callee_def = Arc::from(canonical_name);
   }
+}
+
+fn clean_method_name(name: &str) -> &str {
+  name.trim_start_matches('.').trim_start_matches(':')
+}
+
+fn is_pure_trait_ref(expr: &TypedExpr) -> bool {
+  matches!(
+    expr.kind,
+    TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Literal(_)
+  )
+}
+
+fn can_fuse_get_or_for_coll(coll_ty: &Arc<CalcitTypeAnnotation>, expr_ty: &Arc<CalcitTypeAnnotation>, buffer_only: bool) -> bool {
+  let expanded_coll = CalcitTypeAnnotation::expand_schema_alias(coll_ty);
+  let expanded_expr = CalcitTypeAnnotation::expand_schema_alias(expr_ty);
+  match expanded_coll.as_ref() {
+    CalcitTypeAnnotation::List(elem_ty) if !buffer_only => {
+      let expanded_elem = CalcitTypeAnnotation::expand_schema_alias(elem_ty);
+      !matches!(
+        expanded_elem.as_ref(),
+        CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::TypeSlot(_)
+      ) && expanded_elem == expanded_expr
+    }
+    CalcitTypeAnnotation::Buffer => matches!(expanded_expr.as_ref(), CalcitTypeAnnotation::Number),
+    _ => false,
+  }
+}
+
+fn can_fuse_inner_get(opt_expr: &TypedExpr, expr_ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  match &opt_expr.kind {
+    TypedExprKind::TraitCall {
+      trait_ref,
+      receiver,
+      method,
+      args,
+      ..
+    } if is_pure_trait_ref(trait_ref) && matches!(clean_method_name(method.ref_str()), "get" | "nth") && args.len() == 1 => {
+      can_fuse_get_or_for_coll(&receiver.ty, expr_ty, false)
+    }
+    TypedExprKind::CallMethod { receiver, method, args } if matches!(clean_method_name(method), "get" | "nth") && args.len() == 1 => {
+      can_fuse_get_or_for_coll(&receiver.ty, expr_ty, false)
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == CORE_NS && args.len() == 2 => match callee_def.as_ref() {
+      "get" | "nth" => can_fuse_get_or_for_coll(&args[0].ty, expr_ty, false),
+      "buffer:get" => can_fuse_get_or_for_coll(&args[0].ty, expr_ty, true),
+      _ => false,
+    },
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeBufferGet,
+      args,
+    } if args.len() == 2 => can_fuse_get_or_for_coll(&args[0].ty, expr_ty, true),
+    _ => false,
+  }
+}
+
+/// Fuse `(.unwrap-or (.get coll idx) default)` into `(.get-or coll idx default)`
+/// for statically-typed `List<Elem>` and `Buffer` lookups.
+fn try_fuse_get_unwrap_or(expr: &mut TypedExpr) {
+  let can_fuse = match &expr.kind {
+    TypedExprKind::CallMethod { receiver, method, args } if clean_method_name(method) == "unwrap-or" && args.len() == 1 => {
+      can_fuse_inner_get(receiver, &expr.ty)
+    }
+    TypedExprKind::TraitCall {
+      trait_ref,
+      receiver,
+      method,
+      args,
+      ..
+    } if is_pure_trait_ref(trait_ref) && clean_method_name(method.ref_str()) == "unwrap-or" && args.len() == 1 => {
+      can_fuse_inner_get(receiver, &expr.ty)
+    }
+    _ => false,
+  };
+
+  if !can_fuse {
+    return;
+  }
+
+  let (opt_expr, default_expr) = match std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit)) {
+    TypedExprKind::CallMethod { receiver, mut args, .. } | TypedExprKind::TraitCall { receiver, mut args, .. } => {
+      (*receiver, args.pop().expect("unwrap-or arity checked"))
+    }
+    _ => unreachable!(),
+  };
+
+  let (coll_expr, idx_expr) = match opt_expr.kind {
+    TypedExprKind::TraitCall { receiver, mut args, .. } | TypedExprKind::CallMethod { receiver, mut args, .. } => {
+      (*receiver, args.pop().expect("get/nth arity checked"))
+    }
+    TypedExprKind::CallDirect { mut args, .. } | TypedExprKind::CallProc { mut args, .. } => {
+      let idx = args.pop().expect("get/nth arity checked");
+      let coll = args.pop().expect("get/nth arity checked");
+      (coll, idx)
+    }
+    _ => unreachable!(),
+  };
+
+  expr.kind = TypedExprKind::CallMethod {
+    receiver: Box::new(coll_expr),
+    method: Arc::from("get-or"),
+    args: vec![idx_expr, default_expr],
+  };
 }
 
 fn core_result_global_ref(loc: Option<Arc<crate::calcit::NodeLocation>>) -> TypedExpr {
@@ -1417,6 +1556,309 @@ mod tests {
     assert!(matches!(
       &method_dyn_fold.kind,
       TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "fold" && args.len() == 2
+    ));
+  }
+
+  fn pure_trait_ref(name: &str) -> TypedExpr {
+    TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Dynamic),
+      TypedExprKind::GlobalRef {
+        ns: Arc::from(CORE_NS),
+        def: Arc::from(name),
+        def_id: None,
+      },
+    )
+  }
+
+  fn local_var(sym: &str, idx: u16, ty: CalcitTypeAnnotation) -> TypedExpr {
+    TypedExpr::new(Arc::new(ty), TypedExprKind::Local { sym: Arc::from(sym), idx })
+  }
+
+  #[test]
+  fn fuses_trait_call_get_with_unwrap_or_on_list_option_list_and_buffer() {
+    let opt_num_ty = CalcitTypeAnnotation::TypeRef(Arc::from("Option"), Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]));
+    let opt_opt_num_ty = CalcitTypeAnnotation::TypeRef(Arc::from("Option"), Arc::new(vec![Arc::new(opt_num_ty.clone())]));
+
+    // 1. TraitCall(.get) + CallMethod(.unwrap-or) on List<Number>, preserving ty and location
+    let xs_num = local_var("xs", 0, CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)));
+    let trait_get_num = TypedExpr::new(
+      Arc::new(opt_num_ty.clone()),
+      TypedExprKind::TraitCall {
+        trait_def: None,
+        trait_ref: Box::new(pure_trait_ref("Indexable")),
+        method: cirru_edn::EdnTag::new("get"),
+        receiver: Box::new(xs_num),
+        args: vec![num_lit(2.0)],
+      },
+    );
+    let loc = Some(Arc::new(crate::calcit::NodeLocation::new(
+      Arc::from("app.main"),
+      Arc::from("demo"),
+      Arc::new(vec![0, 1]),
+    )));
+    let mut fused_num = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Number),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(trait_get_num),
+        method: Arc::from(".unwrap-or"),
+        args: vec![num_lit(99.0)],
+      },
+    )
+    .with_location(loc.clone());
+    desugar_typed_expr(&mut fused_num);
+    assert_eq!(fused_num.ty.as_ref(), &CalcitTypeAnnotation::Number);
+    assert_eq!(fused_num.location, loc);
+    match &fused_num.kind {
+      TypedExprKind::CallMethod { receiver, method, args } => {
+        assert_eq!(method.as_ref(), "get-or");
+        assert!(matches!(&receiver.kind, TypedExprKind::Local { sym, .. } if sym.as_ref() == "xs"));
+        assert_eq!(args.len(), 2);
+        assert!(matches!(args[0].kind, TypedExprKind::Literal(TypedLiteral::Number(2.0))));
+        assert!(matches!(args[1].kind, TypedExprKind::Literal(TypedLiteral::Number(99.0))));
+      }
+      other => panic!("expected fused CallMethod(get-or), got {other:?}"),
+    }
+
+    // 2. TraitCall(.get) + TraitCall(.unwrap-or) on List<Option<Number>>
+    let xs_opt = local_var("xs-opt", 1, CalcitTypeAnnotation::List(Arc::new(opt_num_ty.clone())));
+    let default_opt = local_var("fallback", 2, opt_num_ty.clone());
+    let trait_get_opt = TypedExpr::new(
+      Arc::new(opt_opt_num_ty),
+      TypedExprKind::TraitCall {
+        trait_def: None,
+        trait_ref: Box::new(pure_trait_ref("Indexable")),
+        method: cirru_edn::EdnTag::new("get"),
+        receiver: Box::new(xs_opt),
+        args: vec![num_lit(0.0)],
+      },
+    );
+    let mut fused_opt = TypedExpr::new(
+      Arc::new(opt_num_ty.clone()),
+      TypedExprKind::TraitCall {
+        trait_def: None,
+        trait_ref: Box::new(pure_trait_ref("Option")),
+        method: cirru_edn::EdnTag::new("unwrap-or"),
+        receiver: Box::new(trait_get_opt),
+        args: vec![default_opt],
+      },
+    );
+    desugar_typed_expr(&mut fused_opt);
+    assert_eq!(fused_opt.ty.as_ref(), &opt_num_ty);
+    match &fused_opt.kind {
+      TypedExprKind::CallMethod { receiver, method, args } => {
+        assert_eq!(method.as_ref(), "get-or");
+        assert!(matches!(&receiver.kind, TypedExprKind::Local { sym, .. } if sym.as_ref() == "xs-opt"));
+        assert_eq!(args.len(), 2);
+        assert!(matches!(args[0].kind, TypedExprKind::Literal(TypedLiteral::Number(0.0))));
+        assert!(matches!(&args[1].kind, TypedExprKind::Local { sym, .. } if sym.as_ref() == "fallback"));
+      }
+      other => panic!("expected fused CallMethod(get-or) for List<Option<Number>>, got {other:?}"),
+    }
+
+    // 3. TraitCall(.get) + TraitCall(.unwrap-or) on Buffer
+    let buf = local_var("buf", 3, CalcitTypeAnnotation::Buffer);
+    let trait_get_buf = TypedExpr::new(
+      Arc::new(opt_num_ty),
+      TypedExprKind::TraitCall {
+        trait_def: None,
+        trait_ref: Box::new(pure_trait_ref("Indexable")),
+        method: cirru_edn::EdnTag::new("get"),
+        receiver: Box::new(buf),
+        args: vec![num_lit(4.0)],
+      },
+    );
+    let mut fused_buf = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Number),
+      TypedExprKind::TraitCall {
+        trait_def: None,
+        trait_ref: Box::new(pure_trait_ref("Option")),
+        method: cirru_edn::EdnTag::new("unwrap-or"),
+        receiver: Box::new(trait_get_buf),
+        args: vec![num_lit(0.0)],
+      },
+    );
+    desugar_typed_expr(&mut fused_buf);
+    match &fused_buf.kind {
+      TypedExprKind::CallMethod { receiver, method, args } => {
+        assert_eq!(method.as_ref(), "get-or");
+        assert!(matches!(&receiver.kind, TypedExprKind::Local { sym, .. } if sym.as_ref() == "buf"));
+        assert_eq!(args.len(), 2);
+        assert!(matches!(args[0].kind, TypedExprKind::Literal(TypedLiteral::Number(4.0))));
+        assert!(matches!(args[1].kind, TypedExprKind::Literal(TypedLiteral::Number(0.0))));
+      }
+      other => panic!("expected fused CallMethod(get-or) for Buffer, got {other:?}"),
+    }
+  }
+
+  #[test]
+  fn fuses_method_get_and_core_nth_with_option_unwrap_or_and_desugars_direct_get_or() {
+    let opt_num_ty = CalcitTypeAnnotation::TypeRef(Arc::from("Option"), Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]));
+    let xs = local_var("xs", 0, CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)));
+    let buf = local_var("buf", 1, CalcitTypeAnnotation::Buffer);
+
+    // CallMethod(.get) + CallDirect("calcit.core", "option:unwrap-or")
+    let method_get = TypedExpr::new(
+      Arc::new(opt_num_ty.clone()),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(xs.clone()),
+        method: Arc::from("get"),
+        args: vec![num_lit(1.0)],
+      },
+    );
+    let mut expr1 = core_call("option:unwrap-or", vec![method_get, num_lit(-1.0)], CalcitTypeAnnotation::Number);
+    desugar_typed_expr(&mut expr1);
+    assert!(matches!(
+      &expr1.kind,
+      TypedExprKind::CallMethod { receiver, method, args }
+        if method.as_ref() == "get-or"
+        && matches!(&receiver.kind, TypedExprKind::Local { sym, .. } if sym.as_ref() == "xs")
+        && args.len() == 2
+        && matches!(args[0].kind, TypedExprKind::Literal(TypedLiteral::Number(1.0)))
+        && matches!(args[1].kind, TypedExprKind::Literal(TypedLiteral::Number(-1.0)))
+    ));
+
+    // CallDirect("calcit.core", "nth") + CallDirect("calcit.core", "option:unwrap-or")
+    let core_nth = core_call("nth", vec![xs.clone(), num_lit(3.0)], opt_num_ty.clone());
+    let mut expr2 = core_call("option:unwrap-or", vec![core_nth, num_lit(7.0)], CalcitTypeAnnotation::Number);
+    desugar_typed_expr(&mut expr2);
+    assert!(matches!(
+      &expr2.kind,
+      TypedExprKind::CallMethod { receiver, method, args }
+        if method.as_ref() == "get-or"
+        && matches!(&receiver.kind, TypedExprKind::Local { sym, .. } if sym.as_ref() == "xs")
+        && args.len() == 2
+        && matches!(args[0].kind, TypedExprKind::Literal(TypedLiteral::Number(3.0)))
+        && matches!(args[1].kind, TypedExprKind::Literal(TypedLiteral::Number(7.0)))
+    ));
+
+    // CallDirect("calcit.core", "buffer:get") -> NativeBufferGet + option:unwrap-or -> CallMethod("get-or")
+    let core_buf_get = core_call("buffer:get", vec![buf.clone(), num_lit(2.0)], opt_num_ty);
+    let mut expr3 = core_call("option:unwrap-or", vec![core_buf_get, num_lit(0.0)], CalcitTypeAnnotation::Number);
+    desugar_typed_expr(&mut expr3);
+    assert!(matches!(
+      &expr3.kind,
+      TypedExprKind::CallMethod { receiver, method, args }
+        if method.as_ref() == "get-or"
+        && matches!(&receiver.kind, TypedExprKind::Local { sym, .. } if sym.as_ref() == "buf")
+        && args.len() == 2
+        && matches!(args[0].kind, TypedExprKind::Literal(TypedLiteral::Number(2.0)))
+        && matches!(args[1].kind, TypedExprKind::Literal(TypedLiteral::Number(0.0)))
+    ));
+
+    // CallDirect("calcit.core", "list:get-or", [List<Number>, idx, default]) -> CallMethod("get-or")
+    let mut list_get_or = core_call("list:get-or", vec![xs, num_lit(0.0), num_lit(5.0)], CalcitTypeAnnotation::Number);
+    desugar_typed_expr(&mut list_get_or);
+    assert!(matches!(
+      &list_get_or.kind,
+      TypedExprKind::CallMethod { receiver, method, args }
+        if method.as_ref() == "get-or"
+        && matches!(&receiver.kind, TypedExprKind::Local { sym, .. } if sym.as_ref() == "xs")
+        && args.len() == 2
+    ));
+
+    // CallDirect("calcit.core", "buffer:get-or", [Buffer, idx, default]) -> CallMethod("get-or")
+    let mut buf_get_or = core_call("buffer:get-or", vec![buf, num_lit(0.0), num_lit(5.0)], CalcitTypeAnnotation::Number);
+    desugar_typed_expr(&mut buf_get_or);
+    assert!(matches!(
+      &buf_get_or.kind,
+      TypedExprKind::CallMethod { receiver, method, args }
+        if method.as_ref() == "get-or"
+        && matches!(&receiver.kind, TypedExprKind::Local { sym, .. } if sym.as_ref() == "buf")
+        && args.len() == 2
+    ));
+
+    // CallDirect("calcit.core", "list:get-or", [Dynamic, idx, default]) -> preserved
+    let dyn_xs = local_var("dyn-xs", 2, CalcitTypeAnnotation::Dynamic);
+    let mut dyn_list_get_or = core_call(
+      "list:get-or",
+      vec![dyn_xs, num_lit(0.0), num_lit(5.0)],
+      CalcitTypeAnnotation::Dynamic,
+    );
+    desugar_typed_expr(&mut dyn_list_get_or);
+    assert!(matches!(
+      &dyn_list_get_or.kind,
+      TypedExprKind::CallDirect { callee_ns, callee_def, args }
+        if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "list:get-or" && args.len() == 3
+    ));
+  }
+
+  #[test]
+  fn does_not_fuse_map_get_or_native_list_nth() {
+    let opt_num_ty = CalcitTypeAnnotation::TypeRef(Arc::from("Option"), Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]));
+
+    // Map .get + .unwrap-or must NOT fuse (preserve existing Map fast paths)
+    let map_val = local_var(
+      "m",
+      0,
+      CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), Arc::new(CalcitTypeAnnotation::Number)),
+    );
+    let map_get = TypedExpr::new(
+      Arc::new(opt_num_ty.clone()),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(map_val),
+        method: Arc::from("get"),
+        args: vec![num_lit(0.0)],
+      },
+    );
+    let mut map_unwrap = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Number),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(map_get),
+        method: Arc::from("unwrap-or"),
+        args: vec![num_lit(42.0)],
+      },
+    );
+    desugar_typed_expr(&mut map_unwrap);
+    assert!(matches!(
+      &map_unwrap.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "unwrap-or" && args.len() == 1
+    ));
+
+    // CalcitProc::NativeListNth + .unwrap-or must NOT fuse (NativeListNth traps out-of-bounds)
+    let xs = local_var("xs", 1, CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)));
+    let native_nth = TypedExpr::new(
+      Arc::new(opt_num_ty.clone()),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeListNth,
+        args: vec![xs, num_lit(0.0)],
+      },
+    );
+    let mut nth_unwrap = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Number),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(native_nth),
+        method: Arc::from("unwrap-or"),
+        args: vec![num_lit(42.0)],
+      },
+    );
+    desugar_typed_expr(&mut nth_unwrap);
+    assert!(matches!(
+      &nth_unwrap.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "unwrap-or" && args.len() == 1
+    ));
+
+    // List<Dynamic> + .unwrap-or must NOT fuse
+    let dyn_list = local_var("dxs", 2, CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Dynamic)));
+    let dyn_get = TypedExpr::new(
+      Arc::new(opt_num_ty),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(dyn_list),
+        method: Arc::from("get"),
+        args: vec![num_lit(0.0)],
+      },
+    );
+    let mut dyn_unwrap = TypedExpr::new(
+      Arc::new(CalcitTypeAnnotation::Dynamic),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(dyn_get),
+        method: Arc::from("unwrap-or"),
+        args: vec![num_lit(42.0)],
+      },
+    );
+    desugar_typed_expr(&mut dyn_unwrap);
+    assert!(matches!(
+      &dyn_unwrap.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "unwrap-or" && args.len() == 1
     ));
   }
 }
