@@ -136,6 +136,7 @@ pub(crate) struct TypeRegistry {
   pub(in crate::perceus_codegen) uses_dyn_box: bool,
   pub(in crate::perceus_codegen) uses_anon_enum: bool,
   pub(in crate::perceus_codegen) uses_buf_list: bool,
+  pub(crate) uses_cirru_quote: bool,
   pub(in crate::perceus_codegen) uses_type_of: bool,
   pub(in crate::perceus_codegen) uses_stdio_line: bool,
   pub(crate) uses_buffer_to_utf8: bool,

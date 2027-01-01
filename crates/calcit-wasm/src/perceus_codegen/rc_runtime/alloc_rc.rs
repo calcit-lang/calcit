@@ -603,6 +603,7 @@ pub(in crate::perceus_codegen) fn build_rt_rc_drop_children(
   let needs_ref_drop = registry.uses_heap_ref || registry.uses_buf_list;
   let needs_anon_enum_drop = registry.uses_anon_enum;
   let needs_existential_drop = registry.uses_any_box || registry.uses_dyn_box;
+  let needs_cirru_quote_drop = registry.uses_cirru_quote;
   let needs_resource_drop = !resource_drop_hooks.is_empty();
   if !needs_struct_drop
     && !needs_enum_drop
@@ -612,6 +613,7 @@ pub(in crate::perceus_codegen) fn build_rt_rc_drop_children(
     && !needs_ref_drop
     && !needs_anon_enum_drop
     && !needs_existential_drop
+    && !needs_cirru_quote_drop
     && !needs_resource_drop
   {
     let mut f = Function::new([]);
@@ -847,54 +849,56 @@ pub(in crate::perceus_codegen) fn build_rt_rc_drop_children(
     f.instruction(&Instruction::End);
   }
 
-  // DESC_CIRRU_QUOTE (19): kind @ 8 (0 = leaf with str_ptr @ 12; 1 = list with count @ 12 and 8-byte child ptrs @ 16..)
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::I32Const(DESC_CIRRU_QUOTE));
-  f.instruction(&Instruction::I32Eq);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::I32Load(mem_i32(8)));
-    f.instruction(&Instruction::I32Eqz);
+  if needs_cirru_quote_drop {
+    // DESC_CIRRU_QUOTE (19): kind @ 8 (0 = leaf with str_ptr @ 12; 1 = list with count @ 12 and 8-byte child ptrs @ 16..)
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Const(DESC_CIRRU_QUOTE));
+    f.instruction(&Instruction::I32Eq);
     f.instruction(&Instruction::If(BlockType::Empty));
     {
       f.instruction(&Instruction::LocalGet(0));
-      f.instruction(&Instruction::I32Load(mem_i32(12)));
-      f.instruction(&Instruction::Call(rc_drop_idx));
-    }
-    f.instruction(&Instruction::Else);
-    {
-      f.instruction(&Instruction::LocalGet(0));
-      f.instruction(&Instruction::I32Load(mem_i32(12)));
-      f.instruction(&Instruction::LocalSet(3));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalSet(2));
-      f.instruction(&Instruction::Block(BlockType::Empty));
-      f.instruction(&Instruction::Loop(BlockType::Empty));
+      f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::I32Eqz);
+      f.instruction(&Instruction::If(BlockType::Empty));
       {
-        f.instruction(&Instruction::LocalGet(2));
-        f.instruction(&Instruction::LocalGet(3));
-        f.instruction(&Instruction::I32GeU);
-        f.instruction(&Instruction::BrIf(1));
-
         f.instruction(&Instruction::LocalGet(0));
-        f.instruction(&Instruction::LocalGet(2));
-        f.instruction(&Instruction::I32Const(3));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::I32Load(mem_i32(16)));
+        f.instruction(&Instruction::I32Load(mem_i32(12)));
         f.instruction(&Instruction::Call(rc_drop_idx));
+      }
+      f.instruction(&Instruction::Else);
+      {
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Load(mem_i32(12)));
+        f.instruction(&Instruction::LocalSet(3));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::LocalSet(2));
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        f.instruction(&Instruction::Loop(BlockType::Empty));
+        {
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::LocalGet(3));
+          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::BrIf(1));
 
-        emit_fn_inc_i32(&mut f, 2);
-        f.instruction(&Instruction::Br(0));
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32Const(3));
+          f.instruction(&Instruction::I32Shl);
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::I32Load(mem_i32(16)));
+          f.instruction(&Instruction::Call(rc_drop_idx));
+
+          emit_fn_inc_i32(&mut f, 2);
+          f.instruction(&Instruction::Br(0));
+        }
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
       }
       f.instruction(&Instruction::End);
-      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::Return);
     }
     f.instruction(&Instruction::End);
-    f.instruction(&Instruction::Return);
   }
-  f.instruction(&Instruction::End);
 
   for layout in &registry.closures {
     if !layout.has_heap_captures() {
@@ -1287,4 +1291,103 @@ pub(in crate::perceus_codegen) fn emit_alloc_const_header(cg: &mut FnCodegen<'_>
   cg.emit(Instruction::I32Const(kind_and_size));
   cg.emit(Instruction::I32Store(mem_i32(4)));
   ptr
+}
+
+/// Emits an inline Perceus drop for a guaranteed childless fixed-size heap object
+/// (`aligned_bytes < FREE_LIST_MAX_BYTES`). Decrements `rc` when `rc > 1`, or pushes
+/// `ptr_local` directly onto its compile-time constant segregated free-list bucket
+/// and decrements `$live_allocs` with zero calls to `$rc_drop`, `$rc_drop_children`, or `$free`.
+pub(in crate::perceus_codegen) fn emit_drop_flat_const_bytes(cg: &mut FnCodegen<'_>, ptr_local: u32, const_bytes: i32) {
+  let aligned_bytes = if const_bytes <= MIN_ALLOC_BYTES {
+    MIN_ALLOC_BYTES
+  } else {
+    (const_bytes + 7) & !7
+  };
+  if aligned_bytes >= FREE_LIST_MAX_BYTES {
+    emit_drop_childless_dynamic_bytes(cg, ptr_local);
+    return;
+  }
+
+  let bucket = aligned_bytes >> 3;
+  let head_addr = FREE_LIST_TABLE_BASE + (bucket << 2);
+  let rc_tmp = cg.alloc_local(ValType::I32);
+
+  cg.emit(Instruction::LocalGet(ptr_local));
+  cg.emit(Instruction::If(BlockType::Empty));
+  cg.block_depth += 1;
+  {
+    cg.emit(Instruction::LocalGet(ptr_local));
+    cg.emit(Instruction::I32Load(mem_i32(0)));
+    cg.emit(Instruction::LocalTee(rc_tmp));
+    cg.emit(Instruction::I32Const(1));
+    cg.emit(Instruction::I32GtS);
+    cg.emit(Instruction::If(BlockType::Empty));
+    cg.block_depth += 1;
+    {
+      cg.emit(Instruction::LocalGet(ptr_local));
+      cg.emit(Instruction::LocalGet(rc_tmp));
+      cg.emit(Instruction::I32Const(1));
+      cg.emit(Instruction::I32Sub);
+      cg.emit(Instruction::I32Store(mem_i32(0)));
+    }
+    cg.emit(Instruction::Else);
+    {
+      // Push directly onto segregated free-list head: store_i32(ptr, load_i32(head_addr)); store_i32(head_addr, ptr)
+      cg.emit(Instruction::LocalGet(ptr_local));
+      cg.emit(Instruction::I32Const(head_addr));
+      cg.emit(Instruction::I32Load(mem_i32(0)));
+      cg.emit(Instruction::I32Store(mem_i32(0)));
+
+      cg.emit(Instruction::I32Const(head_addr));
+      cg.emit(Instruction::LocalGet(ptr_local));
+      cg.emit(Instruction::I32Store(mem_i32(0)));
+
+      // live_allocs -= 1
+      cg.emit(Instruction::GlobalGet(GLOBAL_LIVE_ALLOCS));
+      cg.emit(Instruction::I32Const(1));
+      cg.emit(Instruction::I32Sub);
+      cg.emit(Instruction::GlobalSet(GLOBAL_LIVE_ALLOCS));
+    }
+    cg.emit(Instruction::End);
+    cg.block_depth -= 1;
+  }
+  cg.emit(Instruction::End);
+  cg.block_depth -= 1;
+}
+
+/// Emits an inline Perceus drop for a variable-size guaranteed childless heap object
+/// (`List<Scalar>`, `Set<Scalar>`, `Map<Scalar, Scalar>`, `String`, `Buffer`).
+/// Decrements `rc` when `rc > 1`, or calls `$free(ptr_local)` directly (skipping
+/// `$rc_drop` and `$rc_drop_children`).
+pub(in crate::perceus_codegen) fn emit_drop_childless_dynamic_bytes(cg: &mut FnCodegen<'_>, ptr_local: u32) {
+  let rc_tmp = cg.alloc_local(ValType::I32);
+
+  cg.emit(Instruction::LocalGet(ptr_local));
+  cg.emit(Instruction::If(BlockType::Empty));
+  cg.block_depth += 1;
+  {
+    cg.emit(Instruction::LocalGet(ptr_local));
+    cg.emit(Instruction::I32Load(mem_i32(0)));
+    cg.emit(Instruction::LocalTee(rc_tmp));
+    cg.emit(Instruction::I32Const(1));
+    cg.emit(Instruction::I32GtS);
+    cg.emit(Instruction::If(BlockType::Empty));
+    cg.block_depth += 1;
+    {
+      cg.emit(Instruction::LocalGet(ptr_local));
+      cg.emit(Instruction::LocalGet(rc_tmp));
+      cg.emit(Instruction::I32Const(1));
+      cg.emit(Instruction::I32Sub);
+      cg.emit(Instruction::I32Store(mem_i32(0)));
+    }
+    cg.emit(Instruction::Else);
+    {
+      cg.emit(Instruction::LocalGet(ptr_local));
+      cg.emit(Instruction::Call(FN_FREE));
+    }
+    cg.emit(Instruction::End);
+    cg.block_depth -= 1;
+  }
+  cg.emit(Instruction::End);
+  cg.block_depth -= 1;
 }

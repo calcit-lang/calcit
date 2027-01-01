@@ -67,6 +67,12 @@ impl TypeRegistry {
       }
       if matches!(
         callee_def.as_ref(),
+        "parse-cirru" | "try-parse-cirru" | "cirru-quote:to-list" | "cirru-quote:leaf-text"
+      ) {
+        self.uses_cirru_quote = true;
+      }
+      if matches!(
+        callee_def.as_ref(),
         "str" | "println" | "echo" | "eprintln" | "join-string" | "&apply-proc"
       ) {
         self.uses_str_format = true;
@@ -239,11 +245,16 @@ impl TypeRegistry {
       CalcitProc::TypeOf => {
         self.uses_type_of = true;
       }
+      CalcitProc::ParseCirru | CalcitProc::NativeTryParseCirru | CalcitProc::NativeCirruNth | CalcitProc::NativeCirruQuoteLeafText => {
+        self.uses_cirru_quote = true;
+      }
       CalcitProc::NativeCirruType => {
+        self.uses_cirru_quote = true;
         self.intern_tag(&EdnTag::new("leaf"));
         self.intern_tag(&EdnTag::new("list"));
       }
       CalcitProc::NativeCirruQuoteToList => {
+        self.uses_cirru_quote = true;
         self.uses_heap_list = true;
       }
       CalcitProc::NativeNumberFits => {
@@ -527,6 +538,9 @@ impl TypeRegistry {
   ) {
     let recv_eff = resolve_effective_expr_type(receiver, local_types);
     let clean_m = method.trim_start_matches('.').trim_start_matches(':');
+    if clean_m == "parse-cirru" {
+      self.uses_cirru_quote = true;
+    }
     if matches!(clean_m, "to-string" | "join-string" | "join" | "debug") {
       self.uses_str_format = true;
     }

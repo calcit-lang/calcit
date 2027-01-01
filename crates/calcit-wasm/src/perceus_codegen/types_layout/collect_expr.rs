@@ -261,6 +261,9 @@ impl TypeRegistry {
         if matches!(method.ref_str(), "to-string" | ".to-string" | "debug" | ".debug") {
           self.uses_str_format = true;
         }
+        if method.ref_str().trim_start_matches('.').trim_start_matches(':') == "parse-cirru" {
+          self.uses_cirru_quote = true;
+        }
         if method.ref_str() == "get"
           && let Some((_, val_ty)) = extract_map_kv_types(recv_eff.as_ref())
         {

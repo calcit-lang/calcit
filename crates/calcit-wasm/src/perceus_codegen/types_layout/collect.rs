@@ -100,6 +100,9 @@ impl TypeRegistry {
           self.collect_edn_value(x);
         }
       }
+      Edn::Quote(_) => {
+        self.uses_cirru_quote = true;
+      }
       _ => {}
     }
   }
@@ -427,6 +430,9 @@ impl TypeRegistry {
       CalcitTypeAnnotation::BufList(elem) => {
         self.uses_buf_list = true;
         self.collect_type(elem.as_ref());
+      }
+      CalcitTypeAnnotation::CirruQuote => {
+        self.uses_cirru_quote = true;
       }
       CalcitTypeAnnotation::OpenFamily(_) => {
         if let Some(expanded) = unwrap_schema_alias(ty) {

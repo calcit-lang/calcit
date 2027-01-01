@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn type_has_unresolved_generic(ty: &CalcitTypeAnnotation) -> bool {
+pub(super) fn type_has_unresolved_generic(ty: &CalcitTypeAnnotation) -> bool {
   match ty {
     CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never => true,
     CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Nullable(inner) => {
@@ -330,11 +330,12 @@ impl<'a> FnCodegen<'a> {
         self.emit_expr(body)
       }
 
-      PerceusExprKind::Drop { local, body, .. } => {
+      PerceusExprKind::Drop { local, ty, body } => {
         if self.lookup_native_local(local).is_none() {
           let wasm_idx = self.lookup_local(local)?;
           if self.local_wasm_type(wasm_idx) == ValType::I32 {
-            self.emit_drop_ptr(wasm_idx);
+            let eff_ty = self.lookup_local_eff_type(local).unwrap_or_else(|| ty.clone());
+            self.emit_drop_ptr_typed(wasm_idx, eff_ty.as_ref());
           }
         }
         self.emit_expr(body)
@@ -493,6 +494,45 @@ impl<'a> FnCodegen<'a> {
           let res = self.emit_sequence(body);
           self.unbind_local(&local);
           return res;
+        }
+        if val_ty == ValType::I32
+          && init_val_ty == ValType::I32
+          && classify_ownership(bind_eff.as_ref()).is_heap_managed()
+          && resolve_union_def(bind_eff.as_ref()).is_none()
+          && resolve_union_def(init_eff.as_ref()).is_none()
+          && !matches!(bind_eff.as_ref(), CalcitTypeAnnotation::Nullable(_))
+          && !matches!(init_eff.as_ref(), CalcitTypeAnnotation::Nullable(_))
+          && !body.iter().any(perceus_expr_contains_lambda)
+          && analyze_seq_borrowed(body.iter(), &local) == Some(1)
+          && let Some(borrowed_lookup) = self.match_borrowed_list_lookup(init)
+        {
+          let sources: Vec<PerceusLocal> = match &borrowed_lookup {
+            BorrowedListLookup::GetOr { xs_local, def_local, .. } => vec![xs_local.clone(), def_local.clone()],
+            BorrowedListLookup::GetUnwrap { xs_local, .. } => vec![xs_local.clone()],
+          };
+          if !sources.contains(&local) && seq_sources_unmodified_before_drop(body.iter(), &local, &sources) == Some(true) {
+            match borrowed_lookup {
+              BorrowedListLookup::GetOr {
+                xs_wasm_idx,
+                idx_expr,
+                def_wasm_idx,
+                ..
+              } => {
+                self.emit_list_get_or_borrowed(xs_wasm_idx, idx_expr, def_wasm_idx)?;
+              }
+              BorrowedListLookup::GetUnwrap { xs_wasm_idx, idx_expr, .. } => {
+                self.emit_list_get_unwrap_borrowed(xs_wasm_idx, idx_expr)?;
+              }
+            }
+            let wasm_idx = self.bind_local_typed(local.clone(), val_ty, bind_eff);
+            self.emit(Instruction::LocalSet(wasm_idx));
+            let mut elided = HashSet::new();
+            elided.insert(local.clone());
+            let rewritten_body: Vec<PerceusExpr> = body.iter().map(|e| strip_elided_drops(e, &elided)).collect();
+            let res = self.emit_sequence(&rewritten_body);
+            self.unbind_local(&local);
+            return res;
+          }
         }
         let prev_dom = self.let_init_dominating_depth.replace(self.block_depth);
         let pending_base = self.pending_let_map_lookups.len();
@@ -801,7 +841,7 @@ impl<'a> FnCodegen<'a> {
             self.emit_dup_ptr(val_tmp);
           }
           if target.ownership.is_heap_managed() {
-            self.emit_drop_ptr(target_tmp);
+            self.emit_drop_ptr_typed(target_tmp, target_eff.as_ref());
           }
           self.emit(Instruction::LocalGet(val_tmp));
         }
@@ -1109,7 +1149,7 @@ impl<'a> FnCodegen<'a> {
                   };
                   if body_res.is_ok() && defer_scrut_drop {
                     let arm_val = self.alloc_set(res_ty);
-                    self.emit_drop_ptr(scrut_ptr);
+                    self.emit_drop_ptr_typed(scrut_ptr, scrut_eff.as_ref());
                     self.emit(Instruction::LocalGet(arm_val));
                   }
                   body_res
@@ -2487,6 +2527,391 @@ fn analyze_seq_borrowed<'e>(iter: impl Iterator<Item = &'e PerceusExpr>, target:
     }
   }
   Some(total)
+}
+
+enum BorrowedListLookup<'e> {
+  GetOr {
+    xs_local: PerceusLocal,
+    xs_wasm_idx: u32,
+    idx_expr: &'e PerceusExpr,
+    def_local: PerceusLocal,
+    def_wasm_idx: u32,
+  },
+  GetUnwrap {
+    xs_local: PerceusLocal,
+    xs_wasm_idx: u32,
+    idx_expr: &'e PerceusExpr,
+  },
+}
+
+/// Extracts `(xs_expr, idx_expr)` from a `List` `.get`/`.nth` or `calcit.core`/`calcit.internal` nth call.
+fn extract_list_get_parts(expr: &PerceusExpr) -> Option<(&PerceusExpr, &PerceusExpr)> {
+  match &expr.kind {
+    PerceusExprKind::CallMethod { receiver, method, args }
+      if matches!(method.trim_start_matches('.').trim_start_matches(':'), "get" | "nth") && args.len() == 1 =>
+    {
+      Some((receiver.as_ref(), &args[0]))
+    }
+    PerceusExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if args.len() == 2
+      && ((callee_ns.as_ref() == "calcit.internal" && callee_def.as_ref() == "&seq-list-nth")
+        || (callee_ns.as_ref() == "calcit.core" && matches!(callee_def.as_ref(), "nth" | "get"))) =>
+    {
+      Some((&args[0], &args[1]))
+    }
+    _ => None,
+  }
+}
+
+/// Matches a fused `List` lookup (`.get-or`, `.unwrap-or (.get xs i) def`, or `.unwrap (.get xs i)`).
+fn extract_fused_list_lookup(expr: &PerceusExpr) -> Option<(&PerceusExpr, &PerceusExpr, Option<&PerceusExpr>)> {
+  let PerceusExprKind::CallMethod { receiver, method, args } = &expr.kind else {
+    return None;
+  };
+  let clean = method.trim_start_matches('.').trim_start_matches(':');
+  match clean {
+    "get-or" if args.len() == 2 => Some((receiver.as_ref(), &args[0], Some(&args[1]))),
+    "unwrap-or" if args.len() == 1 => {
+      let (xs_expr, idx_expr) = extract_list_get_parts(receiver)?;
+      Some((xs_expr, idx_expr, Some(&args[0])))
+    }
+    "unwrap" if args.is_empty() => {
+      let (xs_expr, idx_expr) = extract_list_get_parts(receiver)?;
+      Some((xs_expr, idx_expr, None))
+    }
+    _ => None,
+  }
+}
+
+/// Checks whether `expr` is either a borrowed `Local` (when `allow_borrowed_local` is true)
+/// or `Dup(local, Local(local))`, returning the `PerceusLocal`.
+fn extract_live_local_expr(expr: &PerceusExpr, allow_borrowed_local: bool) -> Option<PerceusLocal> {
+  if allow_borrowed_local && expr.borrowed {
+    if let PerceusExprKind::Local { sym, idx } = &expr.kind {
+      return Some(PerceusLocal::new(sym.clone(), *idx));
+    }
+    return None;
+  }
+  if !expr.borrowed
+    && let PerceusExprKind::Dup { local, body, .. } = &expr.kind
+    && matches!(&body.kind, PerceusExprKind::Local { sym, idx } if *idx == local.idx && sym == &local.sym)
+  {
+    return Some(local.clone());
+  }
+  None
+}
+
+impl<'a> FnCodegen<'a> {
+  fn resolve_live_i32_local(&self, expr: &PerceusExpr, allow_borrowed_local: bool) -> Option<(PerceusLocal, u32)> {
+    let local = extract_live_local_expr(expr, allow_borrowed_local)?;
+    if self.lookup_native_local(&local).is_some() {
+      return None;
+    }
+    let wasm_idx = self.lookup_local(&local).ok()?;
+    if self.local_wasm_type(wasm_idx) != ValType::I32 {
+      return None;
+    }
+    Some((local, wasm_idx))
+  }
+
+  fn match_borrowed_list_lookup<'e>(&mut self, init: &'e PerceusExpr) -> Option<BorrowedListLookup<'e>> {
+    let (xs_expr, idx_expr, default_expr) = extract_fused_list_lookup(init)?;
+    let xs_eff = self.effective_type(xs_expr);
+    let elem_ty = extract_list_elem_type(xs_eff.as_ref())?;
+    if wasm_val_type(elem_ty.as_ref()) != ValType::I32
+      || !classify_ownership(elem_ty.as_ref()).is_heap_managed()
+      || resolve_union_def(elem_ty.as_ref()).is_some()
+    {
+      return None;
+    }
+    let (xs_local, xs_wasm_idx) = self.resolve_live_i32_local(xs_expr, true)?;
+    if !FnCodegen::expr_cannot_drop_local(idx_expr, &xs_local) {
+      return None;
+    }
+    if let Some(def_expr) = default_expr {
+      let def_eff = self.effective_type(def_expr);
+      if wasm_val_type(def_eff.as_ref()) != ValType::I32
+        || !effective_ownership(def_expr.ownership, def_eff.as_ref()).is_heap_managed()
+        || resolve_union_def(def_eff.as_ref()).is_some()
+      {
+        return None;
+      }
+      // Require `Dup(def_local, Local(def_local))` so eliding `Dup` + eliding `Drop(local)` is 0-sum RC.
+      let (def_local, def_wasm_idx) = self.resolve_live_i32_local(def_expr, false)?;
+      if !FnCodegen::expr_cannot_drop_local(idx_expr, &def_local) {
+        return None;
+      }
+      Some(BorrowedListLookup::GetOr {
+        xs_local,
+        xs_wasm_idx,
+        idx_expr,
+        def_local,
+        def_wasm_idx,
+      })
+    } else {
+      Some(BorrowedListLookup::GetUnwrap {
+        xs_local,
+        xs_wasm_idx,
+        idx_expr,
+      })
+    }
+  }
+}
+
+/// Conservatively verifies that along every control-flow path in `expr` up to `Drop(target)`,
+/// no local in `sources` is dropped, consumed, or mutated.
+/// Returns:
+/// - `Some(true)`: safe, and `target` has been dropped on all paths through `expr`.
+/// - `Some(false)`: safe so far, and `target` has not yet been dropped.
+/// - `None`: unsafe (a source may be dropped, consumed, or mutated before `Drop(target)`).
+fn expr_sources_unmodified_before_drop(expr: &PerceusExpr, target: &PerceusLocal, sources: &[PerceusLocal]) -> Option<bool> {
+  if sources.is_empty() {
+    return Some(false);
+  }
+  let mentions_any_source = |e: &PerceusExpr| sources.iter().any(|s| perceus_expr_mentions_local(e, s));
+  match &expr.kind {
+    PerceusExprKind::Literal(_) | PerceusExprKind::GlobalRef { .. } | PerceusExprKind::TypeValue(_) | PerceusExprKind::Opaque(_) => {
+      Some(false)
+    }
+    PerceusExprKind::Local { sym, idx } => {
+      if sources.iter().any(|s| s.idx == *idx && s.sym == *sym) {
+        expr.borrowed.then_some(false)
+      } else {
+        Some(false)
+      }
+    }
+    PerceusExprKind::Dup { local, body, .. } => {
+      if sources.contains(local) {
+        None
+      } else {
+        expr_sources_unmodified_before_drop(body, target, sources)
+      }
+    }
+    PerceusExprKind::Drop { local, body, .. } => {
+      if local == target {
+        Some(true)
+      } else if sources.contains(local) {
+        None
+      } else {
+        expr_sources_unmodified_before_drop(body, target, sources)
+      }
+    }
+    PerceusExprKind::DropReuse { local, body, .. } => {
+      if local == target || sources.contains(local) {
+        None
+      } else {
+        expr_sources_unmodified_before_drop(body, target, sources)
+      }
+    }
+    PerceusExprKind::StructFieldGet { target: recv, .. } => {
+      if let PerceusExprKind::Local { sym, idx } = &recv.kind
+        && sources.iter().any(|s| s.idx == *idx && s.sym == *sym)
+      {
+        return Some(false);
+      }
+      expr_sources_unmodified_before_drop(recv, target, sources)
+    }
+    PerceusExprKind::CallProc { proc, args } => {
+      if !FnCodegen::is_pure_scalar_proc(*proc) {
+        return None;
+      }
+      let mut dropped = false;
+      for (i, arg) in args.iter().enumerate() {
+        if dropped {
+          break;
+        }
+        if (matches!(&arg.kind, PerceusExprKind::Local { sym, idx } if *idx == target.idx && *sym == target.sym)
+          && !arg.borrowed
+          && calcit_core::perceus_rc::proc_arg_supports_borrow(*proc, i, args.len()))
+          || expr_sources_unmodified_before_drop(arg, target, sources)?
+        {
+          dropped = true;
+        }
+      }
+      Some(dropped)
+    }
+    PerceusExprKind::StructConstruct { fields, .. } => {
+      if fields.iter().any(|(_, v)| mentions_any_source(v)) {
+        return None;
+      }
+      seq_sources_unmodified_before_drop(fields.iter().map(|(_, v)| v), target, sources)
+    }
+    PerceusExprKind::EnumConstruct { payloads, .. } => {
+      if payloads.iter().any(mentions_any_source) {
+        return None;
+      }
+      seq_sources_unmodified_before_drop(payloads.iter(), target, sources)
+    }
+    PerceusExprKind::ReuseAlloc { kind, .. } => match kind {
+      ReuseAllocKind::StructUpdate { updates } => {
+        if updates.iter().any(|u| mentions_any_source(&u.value)) {
+          return None;
+        }
+        seq_sources_unmodified_before_drop(updates.iter().map(|u| &u.value), target, sources)
+      }
+      ReuseAllocKind::StructConstruct { fields, .. } => {
+        if fields.iter().any(|(_, v)| mentions_any_source(v)) {
+          return None;
+        }
+        seq_sources_unmodified_before_drop(fields.iter().map(|(_, v)| v), target, sources)
+      }
+      ReuseAllocKind::EnumConstruct { payloads, .. } => {
+        if payloads.iter().any(mentions_any_source) {
+          return None;
+        }
+        seq_sources_unmodified_before_drop(payloads.iter(), target, sources)
+      }
+    },
+    PerceusExprKind::Let { binding, init, body } => {
+      if expr_sources_unmodified_before_drop(init, target, sources)? {
+        return Some(true);
+      }
+      if binding.local() == *target {
+        return Some(false);
+      }
+      let active_sources: Vec<PerceusLocal> = sources.iter().filter(|s| **s != binding.local()).cloned().collect();
+      seq_sources_unmodified_before_drop(body.iter(), target, &active_sources)
+    }
+    PerceusExprKind::Do(items) => seq_sources_unmodified_before_drop(items.iter(), target, sources),
+    PerceusExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      if expr_sources_unmodified_before_drop(cond, target, sources)? {
+        return Some(true);
+      }
+      let then_dropped = expr_sources_unmodified_before_drop(then_branch, target, sources)?;
+      let else_dropped = expr_sources_unmodified_before_drop(else_branch, target, sources)?;
+      Some(then_dropped && else_dropped)
+    }
+    PerceusExprKind::Match { scrutinee, arms, .. } => {
+      if expr_sources_unmodified_before_drop(scrutinee, target, sources)? {
+        return Some(true);
+      }
+      if arms.is_empty() {
+        return Some(false);
+      }
+      let mut all_dropped = true;
+      for arm in arms {
+        let arm_dropped = match &arm.pattern {
+          PerceusMatchPattern::Variant { bindings, .. } => {
+            if bindings.iter().any(|b| b.local() == *target) {
+              false
+            } else {
+              let active_sources: Vec<PerceusLocal> = sources
+                .iter()
+                .filter(|s| !bindings.iter().any(|b| b.local() == **s))
+                .cloned()
+                .collect();
+              expr_sources_unmodified_before_drop(&arm.body, target, &active_sources)?
+            }
+          }
+          PerceusMatchPattern::Wildcard => expr_sources_unmodified_before_drop(&arm.body, target, sources)?,
+        };
+        all_dropped &= arm_dropped;
+      }
+      Some(all_dropped)
+    }
+    PerceusExprKind::CallMethod { receiver, method, args } => {
+      // Allow another read-only fused list lookup (e.g., `bj` lookup in `nbody` while `bi` is borrowed)
+      // or read-only `.len` / `.count` / `.empty?` on a live source.
+      if let Some((xs_expr, idx_expr, default_expr)) = extract_fused_list_lookup(expr) {
+        let xs_ok = extract_live_local_expr(xs_expr, true).is_some()
+          || (!mentions_any_source(xs_expr) && expr_sources_unmodified_before_drop(xs_expr, target, sources).is_some());
+        if !xs_ok {
+          return None;
+        }
+        let idx_dropped = expr_sources_unmodified_before_drop(idx_expr, target, sources)?;
+        if idx_dropped {
+          return Some(true);
+        }
+        if let Some(def_expr) = default_expr {
+          if extract_live_local_expr(def_expr, true).is_some() {
+            return Some(false);
+          }
+          return expr_sources_unmodified_before_drop(def_expr, target, sources);
+        }
+        return Some(false);
+      }
+      let clean = method.trim_start_matches('.').trim_start_matches(':');
+      if matches!(clean, "len" | "count" | "empty?") && args.is_empty() && extract_live_local_expr(receiver, true).is_some() {
+        return Some(false);
+      }
+      if mentions_any_source(receiver) || args.iter().any(mentions_any_source) {
+        return None;
+      }
+      seq_sources_unmodified_before_drop(std::iter::once(receiver.as_ref()).chain(args.iter()), target, sources)
+    }
+    PerceusExprKind::CallDirect { args, .. } => {
+      if args.iter().any(mentions_any_source) {
+        return None;
+      }
+      seq_sources_unmodified_before_drop(args.iter(), target, sources)
+    }
+    PerceusExprKind::CallDynamic { callee, args } => {
+      if mentions_any_source(callee) || args.iter().any(mentions_any_source) {
+        return None;
+      }
+      seq_sources_unmodified_before_drop(std::iter::once(callee.as_ref()).chain(args.iter()), target, sources)
+    }
+    PerceusExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      if mentions_any_source(trait_ref) || mentions_any_source(receiver) || args.iter().any(mentions_any_source) {
+        return None;
+      }
+      seq_sources_unmodified_before_drop(
+        [trait_ref.as_ref(), receiver.as_ref()].into_iter().chain(args.iter()),
+        target,
+        sources,
+      )
+    }
+    PerceusExprKind::Recur(args) => {
+      // `Recur` evaluates all arguments left-to-right into temporaries before updating loop
+      // parameters, so forwarding a bare or dup'd source local as a recur argument does not
+      // drop or mutate it before `Drop(target)` completes in a sibling argument.
+      let mut dropped = false;
+      for arg in args {
+        if dropped {
+          break;
+        }
+        if matches!(&arg.kind, PerceusExprKind::Local { sym, idx } if sources.iter().any(|s| s.idx == *idx && s.sym == *sym))
+          || extract_live_local_expr(arg, true).is_some()
+        {
+          continue;
+        }
+        if expr_sources_unmodified_before_drop(arg, target, sources)? {
+          dropped = true;
+        }
+      }
+      Some(dropped)
+    }
+    PerceusExprKind::ResetRef { .. } | PerceusExprKind::Lambda { .. } => None,
+    _ => {
+      if mentions_any_source(expr) {
+        None
+      } else {
+        Some(false)
+      }
+    }
+  }
+}
+
+fn seq_sources_unmodified_before_drop<'e>(
+  iter: impl Iterator<Item = &'e PerceusExpr>,
+  target: &PerceusLocal,
+  sources: &[PerceusLocal],
+) -> Option<bool> {
+  for e in iter {
+    if expr_sources_unmodified_before_drop(e, target, sources)? {
+      return Some(true);
+    }
+  }
+  Some(false)
 }
 
 /// Clones `expr` while removing `PerceusExprKind::Drop` nodes for locals in `elided`,

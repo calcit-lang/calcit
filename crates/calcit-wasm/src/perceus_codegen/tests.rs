@@ -5335,8 +5335,8 @@ fn list_get_or_lazy_heap_default_zero_rc_on_inbounds() {
         j += 1;
       }
       assert_eq!(
-        dups_in_then, 1,
-        "in-bounds Then branch should only dup the loaded element, not zero-body"
+        dups_in_then, 0,
+        "in-bounds Then branch should elide element rc_dup via borrowed Let elision"
       );
       assert_eq!(drops_in_then, 0, "in-bounds Then branch must not rc_drop zero-body");
       checked_inbounds_branches += 1;
@@ -5913,5 +5913,357 @@ fn inline_const_bucket_freelist_struct_and_enum_construct() {
   assert!(
     heap_growth < 512,
     "expected O(1) heap growth via inline free-list reuse across 1000 iterations, got {heap_growth} bytes"
+  );
+}
+
+#[test]
+fn flat_struct_enum_inline_drop_and_scalar_list_direct_free_zero_leaks() {
+  let snapshot_cirru = r#"
+{} (:about "|Type-directed flat struct/enum inline drop, scalar list direct $free, and empty $rc_drop_children") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.flat_drop/main!) (:mode :native) (:reload-fn 'demo.flat_drop/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.flat_drop $ %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'Color $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Color (:rgb Number Number Number) (:gray Number)
+          :examples $ []
+          :schema nil
+        'use-flat $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-flat (x)
+            let
+                p $ Point :x x :y (+ x 1)
+                p-shared p
+                c $ if (= (&number:rem x 2) 0)
+                  Color :rgb x (+ x 1) (+ x 2)
+                  Color :gray (* x 3)
+                c-shared c
+                cv1 $ match c
+                  (:rgb r g b) (+ r (+ g b))
+                  (:gray v) v
+                cv2 $ match c-shared
+                  (:rgb r g b) (+ r (+ g b))
+                  (:gray v) v
+                xs $ [] x (+ x 1) (+ x 2)
+                s $ + (.unwrap-or (.get xs 0) 0) (.unwrap-or (.get xs 2) 0)
+              + (+ (:x p) (:y p-shared)) (+ (+ cv1 cv2) s)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'churn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn churn (i n acc)
+            if (>= i n) acc
+              recur (+ i 1) n (+ acc (use-flat i))
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            churn 0 200 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.flat_drop
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(snapshot_cirru, "demo.flat_drop", &["Point", "Color", "use-flat", "churn", "main!"]);
+
+  let mut use_flat_idx: Option<u32> = None;
+  let mut fn_bodies: Vec<(u32, Vec<wasmparser::Operator<'_>>)> = Vec::new();
+  let mut next_defined_idx: u32 = 0;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    match payload.expect("wasm payload") {
+      wasmparser::Payload::ImportSection(reader) => {
+        for imp in reader.into_imports() {
+          if matches!(imp.expect("imp").ty, wasmparser::TypeRef::Func(_)) {
+            next_defined_idx += 1;
+          }
+        }
+      }
+      wasmparser::Payload::CodeSectionEntry(body) => {
+        let mut ops = Vec::new();
+        let mut reader = body.get_operators_reader().expect("ops");
+        while !reader.eof() {
+          ops.push(reader.read().expect("op"));
+        }
+        fn_bodies.push((next_defined_idx, ops));
+        next_defined_idx += 1;
+      }
+      wasmparser::Payload::CustomSection(sec) if sec.name() == "name" => {
+        let reader = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(sec.data(), sec.data_offset()));
+        for name in reader {
+          if let Ok(wasmparser::Name::Function(map)) = name {
+            for naming in map {
+              let naming = naming.expect("naming");
+              if naming.name == "demo.flat_drop/use-flat" {
+                use_flat_idx = Some(naming.index);
+              }
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // Because no heap-child types or CirruQuote exist in this module, `$rc_drop_children` must be a 1-op no-op (`End`).
+  let (_, drop_children_ops) = fn_bodies
+    .iter()
+    .find(|(i, _)| *i == FN_RC_DROP_CHILDREN)
+    .expect("$rc_drop_children body");
+  assert_eq!(
+    drop_children_ops.len(),
+    1,
+    "module without heap children or CirruQuote must emit an empty no-op $rc_drop_children"
+  );
+
+  let idx = use_flat_idx.expect("use-flat in NameSection");
+  let (_, ops) = fn_bodies.iter().find(|(i, _)| *i == idx).expect("use-flat body");
+  // Flat Point & Color drops push directly to free-list (zero `$rc_drop` calls), and `List<Number>` calls `$free` directly.
+  assert!(
+    !ops
+      .iter()
+      .any(|op| matches!(op, wasmparser::Operator::Call { function_index } if *function_index == FN_RC_DROP)),
+    "use-flat must emit zero $rc_drop calls (flat struct/enum inline free-list push + scalar list direct $free)"
+  );
+  assert!(
+    !ops
+      .iter()
+      .any(|op| matches!(op, wasmparser::Operator::Call { function_index } if *function_index == FN_RC_DUP)),
+    "use-flat must inline rc_dup without calling $rc_dup"
+  );
+  assert!(
+    ops
+      .iter()
+      .any(|op| matches!(op, wasmparser::Operator::Call { function_index } if *function_index == FN_FREE)),
+    "use-flat must call $free directly for childless List<Number>"
+  );
+  let table_end = FREE_LIST_TABLE_BASE + FREE_LIST_BUCKETS * 4;
+  let has_inline_freelist_push = ops.windows(3).any(|w| {
+    matches!(
+      w,
+      [
+        wasmparser::Operator::I32Const { value },
+        wasmparser::Operator::LocalGet { .. },
+        wasmparser::Operator::I32Store { .. }
+      ] if *value >= FREE_LIST_TABLE_BASE && *value < table_end
+    )
+  });
+  assert!(
+    has_inline_freelist_push,
+    "use-flat must emit inline constant-bucket free-list head push for flat Point/Color drops"
+  );
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // For each i in 0..200:
+  // p.x + p.y = 2*i + 1
+  // s = i + (i + 2) = 2*i + 2
+  // cv1 + cv2 = if i even { 2*(3*i + 3) = 6*i + 6 } else { 2*(3*i) = 6*i }
+  // total per i: 10*i + 3 + (if even { 6 } else { 0 })
+  // sum_{i=0}^{199} (10*i + 3) + 100 * 6 = 10 * (199*200/2) + 600 + 600 = 199000 + 1200 = 200200
+  assert_eq!(metrics.result, 200200.0);
+  assert_eq!(metrics.live_allocs, 0, "flat struct/enum + scalar list churn must have zero leaks");
+}
+
+#[test]
+fn borrowed_let_elision_nbody_list_heap_read_and_oob_zero_leaks() {
+  let snapshot_cirru = r#"
+{} (:about "|Borrowed Let elision for nbody-style List<Body> indexed reads, .assoc updates, .unwrap, and OOB fallback") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.nbody_borrow/main!) (:mode :native) (:reload-fn 'demo.nbody_borrow/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.nbody_borrow $ %{} 'FileEntry
+      :defs $ {}
+        'Body $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Body (:x Number) (:y Number) (:vx Number) (:vy Number) (:mass Number)
+          :examples $ []
+          :schema nil
+        'advance-pair-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn advance-pair-loop (bodies zero-body i j n dt)
+            if (>= i n) bodies
+              if (>= j n)
+                recur bodies zero-body (+ i 1) (+ i 2) n dt
+                let
+                    bi $ .unwrap-or (.get bodies i) zero-body
+                    bj $ .unwrap-or (.get bodies j) zero-body
+                    dx $ - (:x bi) (:x bj)
+                    dy $ - (:y bi) (:y bj)
+                    mag $ * dt (+ (* dx dx) (* dy dy))
+                    bi2 $ Body :x (:x bi) :y (:y bi) :vx (- (:vx bi) (* dx (* (:mass bj) mag))) :vy (- (:vy bi) (* dy (* (:mass bj) mag))) :mass (:mass bi)
+                    bj2 $ Body :x (:x bj) :y (:y bj) :vx (+ (:vx bj) (* dx (* (:mass bi) mag))) :vy (+ (:vy bj) (* dy (* (:mass bi) mag))) :mass (:mass bj)
+                    bodies1 $ assoc bodies i bi2
+                    bodies2 $ assoc bodies1 j bj2
+                  recur bodies2 zero-body i (+ j 1) n dt
+          :examples $ []
+          :schema $ quote $ Fn (List Body) Body Number Number Number Number (-> (List Body))
+        'sum-unwrap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-unwrap (bodies i n acc)
+            if (>= i n) acc
+              let
+                  b $ .unwrap (.get bodies i)
+                recur bodies (+ i 1) n (+ acc (+ (:vx b) (:vy b)))
+          :examples $ []
+          :schema $ quote $ Fn (List Body) Number Number Number (-> Number)
+        'oob-fallback $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn oob-fallback (bodies zero-body idx)
+            let
+                b $ .unwrap-or (.get bodies idx) zero-body
+              + (:x b) (:mass zero-body)
+          :examples $ []
+          :schema $ quote $ Fn (List Body) Body Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                b0 $ []
+                  Body :x 0 :y 0 :vx 1 :vy 2 :mass 3
+                  Body :x 1 :y 2 :vx 4 :vy 5 :mass 6
+                  Body :x 3 :y 1 :vx 7 :vy 8 :mass 9
+                zero $ Body :x 100 :y 200 :vx 0 :vy 0 :mass 50
+                b1 $ advance-pair-loop b0 zero 0 1 3 0.5
+                s $ sum-unwrap b1 0 3 0
+                oob $ oob-fallback b1 zero 99
+              + s oob
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.nbody_borrow
+"#;
+
+  let wasm = compile_snapshot_to_full_perceus_wasm(
+    snapshot_cirru,
+    "demo.nbody_borrow",
+    &["Body", "advance-pair-loop", "sum-unwrap", "oob-fallback", "main!"],
+  );
+
+  let mut pair_idx: Option<u32> = None;
+  let mut unwrap_idx: Option<u32> = None;
+  let mut fn_bodies: Vec<(u32, Vec<wasmparser::Operator<'_>>)> = Vec::new();
+  let mut next_defined_idx: u32 = 0;
+  for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+    match payload.expect("wasm payload") {
+      wasmparser::Payload::ImportSection(reader) => {
+        for imp in reader.into_imports() {
+          if matches!(imp.expect("imp").ty, wasmparser::TypeRef::Func(_)) {
+            next_defined_idx += 1;
+          }
+        }
+      }
+      wasmparser::Payload::CodeSectionEntry(body) => {
+        let mut ops = Vec::new();
+        let mut reader = body.get_operators_reader().expect("ops");
+        while !reader.eof() {
+          ops.push(reader.read().expect("op"));
+        }
+        fn_bodies.push((next_defined_idx, ops));
+        next_defined_idx += 1;
+      }
+      wasmparser::Payload::CustomSection(sec) if sec.name() == "name" => {
+        let reader = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(sec.data(), sec.data_offset()));
+        for name in reader {
+          if let Ok(wasmparser::Name::Function(map)) = name {
+            for naming in map {
+              let naming = naming.expect("naming");
+              if naming.name == "demo.nbody_borrow/advance-pair-loop" {
+                pair_idx = Some(naming.index);
+              } else if naming.name == "demo.nbody_borrow/sum-unwrap" {
+                unwrap_idx = Some(naming.index);
+              }
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // Verify both `advance-pair-loop` (`bi` `.unwrap-or` lookup; `bj` uses `DropReuse` for `bj2` and must
+  // remain owned) and `sum-unwrap` (`.unwrap` lookup) emit zero RC ops in their borrowed `I64LtU` `If` branches.
+  for (label, idx_opt, min_lookups) in [("advance-pair-loop", pair_idx, 1usize), ("sum-unwrap", unwrap_idx, 1usize)] {
+    let idx = idx_opt.unwrap_or_else(|| panic!("{label} in NameSection"));
+    let (_, ops) = fn_bodies.iter().find(|(i, _)| *i == idx).expect("fn body");
+    let mut i = 0;
+    let mut checked_lookups = 0usize;
+    while i + 1 < ops.len() {
+      if matches!(ops[i], wasmparser::Operator::I64LtU) && matches!(ops[i + 1], wasmparser::Operator::If { .. }) {
+        let mut depth = 1usize;
+        let mut rc_calls_in_then = 0usize;
+        let mut stores_in_then = 0usize;
+        let mut j = i + 2;
+        while j < ops.len() && depth > 0 {
+          match ops[j] {
+            wasmparser::Operator::If { .. } | wasmparser::Operator::Block { .. } | wasmparser::Operator::Loop { .. } => {
+              depth += 1;
+            }
+            wasmparser::Operator::Else if depth == 1 => break,
+            wasmparser::Operator::End => depth -= 1,
+            wasmparser::Operator::Call { function_index } if function_index == FN_RC_DUP || function_index == FN_RC_DROP => {
+              rc_calls_in_then += 1;
+            }
+            wasmparser::Operator::I32Store { .. } => stores_in_then += 1,
+            _ => {}
+          }
+          j += 1;
+        }
+        assert_eq!(
+          rc_calls_in_then, 0,
+          "{label}: borrowed lookup must emit zero $rc_dup/$rc_drop calls"
+        );
+        assert_eq!(
+          stores_in_then, 0,
+          "{label}: borrowed lookup must emit zero inline rc_dup memory stores"
+        );
+        checked_lookups += 1;
+      }
+      i += 1;
+    }
+    assert!(
+      checked_lookups >= min_lookups,
+      "{label}: expected at least {min_lookups} borrowed lookups, found {checked_lookups}"
+    );
+  }
+
+  // Also verify `advance-pair-loop` uses inline free-list push for flat `Body` drop in unique `assoc`.
+  let (_, pair_ops) = fn_bodies.iter().find(|(i, _)| *i == pair_idx.unwrap()).expect("pair body");
+  let table_end = FREE_LIST_TABLE_BASE + FREE_LIST_BUCKETS * 4;
+  let has_inline_freelist_push = pair_ops.windows(3).any(|w| {
+    matches!(
+      w,
+      [
+        wasmparser::Operator::I32Const { value },
+        wasmparser::Operator::LocalGet { .. },
+        wasmparser::Operator::I32Store { .. }
+      ] if *value >= FREE_LIST_TABLE_BASE && *value < table_end
+    )
+  });
+  assert!(
+    has_inline_freelist_push,
+    "advance-pair-loop must emit inline free-list push for flat Body drop in unique assoc"
+  );
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // Pair (0,1): dx=-1, dy=-2, mag=0.5*5=2.5
+  //   b0.vx = 1 - (-1)*6*2.5 = 16, b0.vy = 2 - (-2)*6*2.5 = 32
+  //   b1.vx = 4 + (-1)*3*2.5 = -3.5, b1.vy = 5 + (-2)*3*2.5 = -10
+  // Pair (0,2): dx=-3, dy=-1, mag=0.5*10=5
+  //   b0.vx = 16 - (-3)*9*5 = 151, b0.vy = 32 - (-1)*9*5 = 77
+  //   b2.vx = 7 + (-3)*3*5 = -38, b2.vy = 8 + (-1)*3*5 = -7
+  // Pair (1,2): dx=-2, dy=1, mag=0.5*5=2.5
+  //   b1.vx = -3.5 - (-2)*9*2.5 = 41.5, b1.vy = -10 - (1)*9*2.5 = -32.5
+  //   b2.vx = -38 + (-2)*6*2.5 = -68, b2.vy = -7 + (1)*6*2.5 = 8
+  // sum(vx + vy) = (151+77) + (41.5-32.5) + (-68+8) = 228 + 9 - 60 = 177
+  // oob = 100 + 50 = 150
+  // total = 327
+  assert_eq!(metrics.result, 327.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "borrowed Let nbody loop + OOB fallback must have zero RC leaks"
   );
 }

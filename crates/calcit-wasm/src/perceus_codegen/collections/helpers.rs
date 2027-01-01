@@ -3,10 +3,9 @@
 use super::*;
 
 impl<'a> FnCodegen<'a> {
-  /// Emits `rc_dup(ptr_local)`.
+  /// Emits `rc_dup(ptr_local)` (inlined when under per-function cap).
   pub(in crate::perceus_codegen) fn emit_rc_dup(&mut self, ptr_local: u32) {
-    self.emit(Instruction::LocalGet(ptr_local));
-    self.emit(Instruction::Call(FN_RC_DUP));
+    self.emit_dup_ptr(ptr_local);
   }
 
   /// Emits `rc_drop(ptr_local)`.

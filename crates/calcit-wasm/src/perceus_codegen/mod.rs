@@ -1086,6 +1086,8 @@ pub(crate) struct FnCodegen<'a> {
   instrs: Vec<Instruction<'static>>,
   pub(crate) block_depth: u32,
   recur_loop_depth: Option<u32>,
+  pub(super) inline_dup_sites: u32,
+  pub(super) inline_drop_sites: u32,
 }
 
 impl<'a> FnCodegen<'a> {
@@ -1149,6 +1151,8 @@ impl<'a> FnCodegen<'a> {
       instrs: Vec::new(),
       block_depth: 0,
       recur_loop_depth: None,
+      inline_dup_sites: 0,
+      inline_drop_sites: 0,
     }
   }
 

@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn is_pure_scalar_proc(proc: CalcitProc) -> bool {
+pub(in crate::perceus_codegen) fn is_pure_scalar_proc(proc: CalcitProc) -> bool {
   matches!(
     proc,
     CalcitProc::NativeAdd
@@ -32,7 +32,7 @@ fn is_pure_scalar_proc(proc: CalcitProc) -> bool {
 }
 
 /// Conservative check that evaluating `expr` cannot drop or consume `local`.
-fn expr_cannot_drop_local(expr: &PerceusExpr, local: &PerceusLocal) -> bool {
+pub(in crate::perceus_codegen) fn expr_cannot_drop_local(expr: &PerceusExpr, local: &PerceusLocal) -> bool {
   match &expr.kind {
     PerceusExprKind::Literal(_) => true,
     PerceusExprKind::Local { sym, idx } => *idx != local.idx || sym != &local.sym,
@@ -65,6 +65,14 @@ fn expr_cannot_drop_local(expr: &PerceusExpr, local: &PerceusLocal) -> bool {
 }
 
 impl<'a> FnCodegen<'a> {
+  pub(in crate::perceus_codegen) fn is_pure_scalar_proc(proc: CalcitProc) -> bool {
+    is_pure_scalar_proc(proc)
+  }
+
+  pub(in crate::perceus_codegen) fn expr_cannot_drop_local(expr: &PerceusExpr, local: &PerceusLocal) -> bool {
+    expr_cannot_drop_local(expr, local)
+  }
+
   /// Elides a redundant `FN_RC_DUP` + `FN_RC_DROP` pair when a read-only collection operation
   /// receives `Dup(local, Local(local))` and none of `other_exprs` can drop `local` before the
   /// collection read completes.
@@ -731,19 +739,19 @@ impl<'a> FnCodegen<'a> {
         self.emit_rc_dup(val_tmp);
       }
       if needs_coll_drop {
-        self.emit_rc_drop(xs_tmp);
+        self.emit_drop_ptr_typed(xs_tmp, xs_eff.as_ref());
       }
       if let Some(def_tmp) = eager_def_tmp
         && def_is_heap
       {
-        self.emit_rc_drop(def_tmp);
+        self.emit_drop_ptr_typed(def_tmp, def_eff.as_ref());
       }
       self.emit(Instruction::LocalGet(val_tmp));
     }
     self.emit(Instruction::Else);
     {
       if needs_coll_drop {
-        self.emit_rc_drop(xs_tmp);
+        self.emit_drop_ptr_typed(xs_tmp, xs_eff.as_ref());
       }
       if let Some(def_tmp) = eager_def_tmp {
         self.emit(Instruction::LocalGet(def_tmp));
@@ -835,9 +843,146 @@ impl<'a> FnCodegen<'a> {
         self.emit_rc_dup(val_tmp);
       }
       if needs_coll_drop {
-        self.emit_rc_drop(xs_tmp);
+        self.emit_drop_ptr_typed(xs_tmp, xs_eff.as_ref());
       }
       self.emit(Instruction::LocalGet(val_tmp));
+    }
+    self.emit(Instruction::Else);
+    self.emit(Instruction::Unreachable);
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    Ok(())
+  }
+
+  /// Zero-allocation, zero-RC borrowed `List<HeapT>` indexed read with live-local default.
+  /// Caller guarantees `xs_wasm_idx` and `def_wasm_idx` remain live and unmodified until
+  /// the borrowed result's last use, and elides `Drop` on the bound result.
+  pub(in crate::perceus_codegen) fn emit_list_get_or_borrowed(
+    &mut self,
+    xs_wasm_idx: u32,
+    idx_expr: &PerceusExpr,
+    def_wasm_idx: u32,
+  ) -> Result<(), PerceusCodegenError> {
+    let native_idx = self.try_emit_native_int_index(idx_expr)?;
+    let idx_f64 = if native_idx.is_none() {
+      self.emit_expr(idx_expr)?;
+      let tmp = self.alloc_local(ValType::F64);
+      self.emit(Instruction::LocalSet(tmp));
+      Some(tmp)
+    } else {
+      None
+    };
+
+    let len_tmp = self.emit_load_collection_len(xs_wasm_idx);
+
+    if let Some(idx_i64) = native_idx {
+      self.emit(Instruction::LocalGet(idx_i64));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I64ExtendI32U);
+      self.emit(Instruction::I64LtU);
+    } else {
+      let idx_tmp = idx_f64.expect("f64 index local");
+      self.emit(Instruction::LocalGet(idx_tmp));
+      self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+      self.emit(Instruction::F64Ge);
+
+      self.emit(Instruction::LocalGet(idx_tmp));
+      self.emit(Instruction::LocalGet(idx_tmp));
+      self.emit(Instruction::F64Trunc);
+      self.emit(Instruction::F64Eq);
+      self.emit(Instruction::I32And);
+
+      self.emit(Instruction::LocalGet(idx_tmp));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::F64ConvertI32U);
+      self.emit(Instruction::F64Lt);
+      self.emit(Instruction::I32And);
+    }
+
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    {
+      self.emit(Instruction::LocalGet(xs_wasm_idx));
+      if let Some(idx_i64) = native_idx {
+        self.emit(Instruction::LocalGet(idx_i64));
+        self.emit(Instruction::I32WrapI64);
+      } else {
+        self.emit(Instruction::LocalGet(idx_f64.expect("f64 index local")));
+        self.emit(Instruction::I32TruncF64U);
+      }
+      self.emit(Instruction::I32Const(3));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Add);
+      self.emit_load_slot(16, ValType::I32);
+    }
+    self.emit(Instruction::Else);
+    {
+      self.emit(Instruction::LocalGet(def_wasm_idx));
+    }
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    Ok(())
+  }
+
+  /// Zero-allocation, zero-RC borrowed `List<HeapT>` indexed read with unwrap.
+  /// Caller guarantees `xs_wasm_idx` remains live and unmodified until the borrowed
+  /// result's last use, and elides `Drop` on the bound result.
+  pub(in crate::perceus_codegen) fn emit_list_get_unwrap_borrowed(
+    &mut self,
+    xs_wasm_idx: u32,
+    idx_expr: &PerceusExpr,
+  ) -> Result<(), PerceusCodegenError> {
+    let native_idx = self.try_emit_native_int_index(idx_expr)?;
+    let idx_f64 = if native_idx.is_none() {
+      self.emit_expr(idx_expr)?;
+      let tmp = self.alloc_local(ValType::F64);
+      self.emit(Instruction::LocalSet(tmp));
+      Some(tmp)
+    } else {
+      None
+    };
+
+    let len_tmp = self.emit_load_collection_len(xs_wasm_idx);
+
+    if let Some(idx_i64) = native_idx {
+      self.emit(Instruction::LocalGet(idx_i64));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I64ExtendI32U);
+      self.emit(Instruction::I64LtU);
+    } else {
+      let idx_tmp = idx_f64.expect("f64 index local");
+      self.emit(Instruction::LocalGet(idx_tmp));
+      self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+      self.emit(Instruction::F64Ge);
+
+      self.emit(Instruction::LocalGet(idx_tmp));
+      self.emit(Instruction::LocalGet(idx_tmp));
+      self.emit(Instruction::F64Trunc);
+      self.emit(Instruction::F64Eq);
+      self.emit(Instruction::I32And);
+
+      self.emit(Instruction::LocalGet(idx_tmp));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::F64ConvertI32U);
+      self.emit(Instruction::F64Lt);
+      self.emit(Instruction::I32And);
+    }
+
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    {
+      self.emit(Instruction::LocalGet(xs_wasm_idx));
+      if let Some(idx_i64) = native_idx {
+        self.emit(Instruction::LocalGet(idx_i64));
+        self.emit(Instruction::I32WrapI64);
+      } else {
+        self.emit(Instruction::LocalGet(idx_f64.expect("f64 index local")));
+        self.emit(Instruction::I32TruncF64U);
+      }
+      self.emit(Instruction::I32Const(3));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Add);
+      self.emit_load_slot(16, ValType::I32);
     }
     self.emit(Instruction::Else);
     self.emit(Instruction::Unreachable);
@@ -1047,9 +1192,11 @@ impl<'a> FnCodegen<'a> {
     self.block_depth += 1;
     {
       if elem_is_heap {
+        let old_elem = self.alloc_local(ValType::I32);
         self.emit_slot_addr(xs_tmp, idx_tmp, 3);
         self.emit(Instruction::I32Load(mem_i32(16)));
-        self.emit(Instruction::Call(FN_RC_DROP));
+        self.emit(Instruction::LocalSet(old_elem));
+        self.emit_drop_ptr_typed(old_elem, elem_ty.as_ref());
       }
       self.emit_slot_addr(xs_tmp, idx_tmp, 3);
       self.emit(Instruction::LocalGet(val_tmp));
