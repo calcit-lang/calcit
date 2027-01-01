@@ -47,13 +47,13 @@ let
 defstruct User (:id String) (:age Number)
 
 let
-    find-adult-age $ fn (users target-id)
-      fn-type $ Fn (List User) String $ -> (Result Number String)
-      let?
-          :some u (find users $ fn (item) (= (:id item) target-id)) |user-not-found
-          :when (>= (:age u) 18) |underage
-          _ $ ensure (< (:age u) 150) |invalid-age
-        Result :ok $ :age u
+    find-adult-age $ the (Fn (List User) String $ -> (Result Number String))
+      fn (users target-id)
+        let?
+            :some u (find users $ fn (item) (= (:id item) target-id)) |user-not-found
+            :when (>= (:age u) 18) |underage
+            _ $ ensure (< (:age u) 150) |invalid-age
+          Result :ok $ :age u
     roster $ [] (User :id |u1 :age 24) (User :id |u2 :age 15)
   assert= (Result :ok 24) (find-adult-age roster |u1)
   assert= (Result :err |underage) (find-adult-age roster |u2)
@@ -108,11 +108,11 @@ let
 let
     counter $ ref 0
     history $ ref $ assert-type ([]) (List Number)
-    update-counter! $ fn (next)
-      fn-type $ Fn Number (-> Unit)
-      reset! counter next
-      swap! history $ fn (xs) (xs .append next)
-      , &unit
+    update-counter! $ the (Fn Number (-> Unit))
+      fn (next)
+        reset! counter next
+        swap! history $ fn (xs) (xs .append next)
+        , &unit
   update-counter! $ inc (deref counter)
   update-counter! 10
   swap! counter inc
@@ -124,16 +124,16 @@ let
 
 ```cirru
 let
-    fib $ fn (n)
-      fn-type $ Fn Number $ -> Number
-      loop
-          a 0
-          b 1
-          rem n
-        if (<= rem 0) a $ recur b (&+ a b) (&- rem 1)
-    clamp $ fn (x lo hi)
-      fn-type $ Fn Number Number Number $ -> Number
-      -> x (&max lo) (&min hi)
+    fib $ the (Fn Number $ -> Number)
+      fn (n)
+        loop
+            a 0
+            b 1
+            rem n
+          if (<= rem 0) a $ recur b (&+ a b) (&- rem 1)
+    clamp $ the (Fn Number Number Number $ -> Number)
+      fn (x lo hi)
+        -> x (&max lo) (&min hi)
   assert= 55 $ fib 10
   assert= 100 $ clamp 240 0 100
 ```
@@ -242,12 +242,10 @@ let
 
 ```cirru
 let
-    inc-fn $ fn (n)
-      fn-type $ Fn Number (-> Number)
-      &+ n 1
-    inc-fn-2 $ fn (n)
-      fn-type $ Fn Number (-> Number)
-      &+ n 2
+    inc-fn $ the (Fn Number (-> Number))
+      fn (n) (&+ n 1)
+    inc-fn-2 $ the (Fn Number (-> Number))
+      fn (n) (&+ n 2)
     cache $ assert-type
       {}
         :count $ any:box 42
@@ -287,10 +285,9 @@ defmacro cache-get (cache k target-type)
 
 ```cirru
 let
-    restore-number $ fn (raw)
-      fn-type $ Fn Dynamic (-> Number) (:features :erased-cache)
-      unsafe-coerce raw Number
-  assert= 42 (restore-number (assert-type 42 Dynamic))
+    restore-number $ the (Fn Dynamic (-> Number) (:features :erased-cache))
+      fn (raw) (unsafe-coerce raw Number)
+  assert= 42 (restore-number (the Dynamic 42))
 ```
 
 ## 限制

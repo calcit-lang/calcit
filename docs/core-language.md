@@ -56,19 +56,18 @@ related:
 
 ## 2. 函数、词法绑定与尾递归
 
-顶层函数通过 `:schema` 声明精简类型表达式，局部匿名函数按上下文推导或用 `fn-type` 标注（`fn-type` 支持直接展开 `deftype` 定义的函数类型别名）；期望类型会自动向 `match` 分支与集合字面量传播，循环统一使用 `loop` + `recur`。用户侧 `defn`/`fn` 的变长参数 `& args`（`E_REMOVED_SYNTAX`）与动态 `apply`（`E_REMOVED_CORE_FUNCTION`）已于 `0.65.0` 移除，统一改用显式 `List<T>` 参数或尾部 `Option<T>` 可选参数省略（`defmacro` 的 `& args` 不受影响）：
+顶层函数通过 `:schema` 声明精简类型表达式，高阶回调通过双向类型推断自动省略冗余标注，独立局部闭包或异步函数使用 `(the (Fn ...) $ fn (x) ...)` / `(the Async $ fn () ...)`（底层 `fn-type` 仍兼容，两者均支持直接展开 `deftype` 定义的函数类型别名）；期望类型会自动向 `match` 分支与集合字面量传播，循环统一使用 `loop` + `recur`。用户侧 `defn`/`fn` 的变长参数 `& args`（`E_REMOVED_SYNTAX`）与动态 `apply`（`E_REMOVED_CORE_FUNCTION`）已于 `0.65.0` 移除，统一改用显式 `List<T>` 参数或尾部 `Option<T>` 可选参数省略（`defmacro` 的 `& args` 不受影响）：
 
 ```cirru
 let
-    add $ fn (a b)
-      fn-type $ Fn Number Number $ -> Number
-      &+ a b
-    sum-to $ fn (limit)
-      fn-type $ Fn Number $ -> Number
-      loop
-          i 1
-          acc 0
-        if (> i limit) acc $ recur (&+ i 1) (&+ acc i)
+    add $ the (Fn Number Number $ -> Number)
+      fn (a b) (&+ a b)
+    sum-to $ the (Fn Number $ -> Number)
+      fn (limit)
+        loop
+            i 1
+            acc 0
+          if (> i limit) acc $ recur (&+ i 1) (&+ acc i)
   assert= 7 $ add 3 4
   assert= 55 $ sum-to 10
 ```
@@ -79,14 +78,14 @@ let
 
 ```cirru
 let
-    classify $ fn (score)
-      fn-type $ Fn Number $ -> Tag
-      cond
-          >= score 90
-          , :excellent
-        (and (>= score 60) (< score 90))
-          , :pass
-        true :retry
+    classify $ the (Fn Number $ -> Tag)
+      fn (score)
+        cond
+            >= score 90
+            , :excellent
+          (and (>= score 60) (< score 90))
+            , :pass
+          true :retry
   assert= :excellent $ classify 95
   assert= :pass $ classify 72
   assert= :retry $ classify 40
@@ -104,13 +103,13 @@ defenum OrderState (:created Number) (:paid Number String) (:cancelled String)
 let
     u1 $ User :id 1 :name |Ada
     u2 $ User :id 2 :name |Lin :nickname |lin-dev :active? false
-    pair $ assert-type ([] :id 1) (Tuple Tag Number)
-    describe-order $ fn (state)
-      fn-type $ Fn OrderState $ -> String
-      match state
-        (:created amount) (str |created: amount)
-        (:paid amount tx) (str |paid: amount |@ tx)
-        (:cancelled reason) (str |cancelled: reason)
+    pair $ the (Tuple Tag Number) ([] :id 1)
+    describe-order $ the (Fn OrderState $ -> String)
+      fn (state)
+        match state
+          (:created amount) (str |created: amount)
+          (:paid amount tx) (str |paid: amount |@ tx)
+          (:cancelled reason) (str |cancelled: reason)
   let{} (id name nickname active?) u1 (assert= 1 id) (assert= |Ada name) (assert= None nickname) (assert= true active?)
   assert= (Some |lin-dev) (:nickname u2)
   let[] (k v) pair (assert= :id k) (assert= 1 v)
@@ -122,8 +121,8 @@ let
 ```cirru.no-check
 defunion MetricValue Number String
 
+; :schema -> quote $ Fn MetricValue $ -> String
 defn format-metric (v)
-  fn-type $ Fn MetricValue $ -> String
   match v
     (Number n) (.to-string n)
     (String s) s
@@ -143,16 +142,16 @@ let
     default-port $ match (number->uint16 8080)
       (:ok p) p
       (:err msg) (raise msg)
-    parse-port $ fn (raw)
-      fn-type $ Fn String $ -> (Result UInt16 String)
-      .and-then (.parse-float raw)
-        fn (n) (number->uint16 n)
-    resolve-port $ fn (env-vars)
-      fn-type $ Fn (Map Tag String) (-> UInt16)
-      match (env-vars .get :port)
-        (:some text)
-          .unwrap-or (parse-port text) default-port
-        (:none) default-port
+    parse-port $ the (Fn String $ -> (Result UInt16 String))
+      fn (raw)
+        .and-then (.parse-float raw)
+          fn (n) (number->uint16 n)
+    resolve-port $ the (Fn (Map Tag String) (-> UInt16))
+      fn (env-vars)
+        match (env-vars .get :port)
+          (:some text)
+            .unwrap-or (parse-port text) default-port
+          (:none) default-port
   assert= (Result :ok 3000) (parse-port |3000)
   assert= true $ .err? $ parse-port |70000
   assert= 9000 $ resolve-port $ {} (:port |9000)
@@ -166,19 +165,19 @@ let
 
 ```cirru
 let
-    parse-sum $ fn (a b)
-      fn-type $ Fn String String $ -> (Result Number String)
-      let?
-          x $ parse-float a
-          _ $ if (> x 0) (Result :ok true) (Result :err |non-positive)
-          y $ parse-float b
-        Result :ok $ &+ x y
-    lookup-sum $ fn (cfg)
-      fn-type $ Fn (Map Tag Number) $ -> (Option Number)
-      let-some?
-          x $ cfg .get :x
-          y $ cfg .get :y
-        Some $ &+ x y
+    parse-sum $ the (Fn String String $ -> (Result Number String))
+      fn (a b)
+        let?
+            x $ parse-float a
+            _ $ if (> x 0) (Result :ok true) (Result :err |non-positive)
+            y $ parse-float b
+          Result :ok $ &+ x y
+    lookup-sum $ the (Fn (Map Tag Number) $ -> (Option Number))
+      fn (cfg)
+        let-some?
+            x $ cfg .get :x
+            y $ cfg .get :y
+          Some $ &+ x y
   assert= (Result :ok 7) (parse-sum |3 |4)
   assert= (Result :err |non-positive) (parse-sum |-1 "|not-evaluated")
   assert= (Some 30)
@@ -199,11 +198,8 @@ defstruct Badge (:label String) (:impls RenderText)
 defimpl Badge RenderText $ .render $ fn (self)
   str |# $ :label self
 
+; :schema -> quote $ Fn (List T) (-> (List String)) (:generics T) (:where (T RenderText))
 defn render-all (items)
-  fn-type $ Fn (List T)
-    -> $ List String
-    :generics T
-    :where $ T RenderText
   map items $ fn (x) (.render x)
 ```
 

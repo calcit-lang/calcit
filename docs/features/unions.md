@@ -21,7 +21,7 @@ parent: core/features
 ## 快速示例
 
 - **定义**：`defunion CssValue String Number`
-- **标注**：`fn-type $ Fn CssValue (-> String)`
+- **标注**：`:schema $ quote $ Fn CssValue (-> String)` 或 `(the (Fn CssValue (-> String)) $ fn (v) ...)`
 - **拆解**：`match v ((String s) s) ((Number n) (str n |px))`
 
 ## 定义
@@ -78,8 +78,8 @@ defunion Json String Number Bool
   List Json
   Map String Json
 
+; :schema -> quote $ Fn Tree (-> Number)
 defn tree-total (t)
-  fn-type $ Fn Tree (-> Number)
   match t
     (Number n) n
     (List xs) $ foldl xs 0 $ fn (acc x) (&+ acc (tree-total x))
@@ -98,14 +98,14 @@ struct 字段同样可以引用自己所在的 struct，例如 `defstruct Node (
 `match` 的类型模式写成 `(成员名 绑定名)`，最后一个分支可以是 `_`：
 
 ```cirru.no-check
+; :schema -> quote $ Fn CssValue (-> String)
 defn css-text (v)
-  fn-type $ Fn CssValue (-> String)
   match v
     (String s) s
     (Number n) (str n |px)
 
+; :schema -> quote $ Fn Geo (-> String)
 defn describe (g)
-  fn-type $ Fn Geo (-> String)
   match g
     (Point p) (str |point: (:x p))
     (Shape s) (str |shape: s)
@@ -128,8 +128,8 @@ defn describe (g)
 defunion Node Element Component
 defunion Child Node (Option Node)
 
+; :schema -> quote $ Fn Child (-> String)
 defn child-text (c)
-  fn-type $ Fn Child (-> String)
   match c
     (Option o) $ .unwrap-or (.map o node-text) |
     _ |present
@@ -156,8 +156,8 @@ defn child-text (c)
 ```cirru.no-check
 defunion Scale Number (List Number)
 
+; :schema -> quote $ Fn (Map Tag Dynamic) (-> Scale)
 defn read-scale (props)
-  fn-type $ Fn (Map Tag Dynamic) (-> Scale)
   decode-map-as (.unwrap-or (get props :scale) 1) Scale
 ```
 

@@ -40,7 +40,7 @@ entry_for:
   - "js-get"
   - "js-set"
   - "js-present?"
-  - "fn-type"
+  - "the"
   - ".!"
   - ".-"
 ---
@@ -84,8 +84,8 @@ defexternal DomCanvasElementHost (:target :browser) (requires DomElementHost)
   :width Number
   .get-context $ Fn DomCanvasElementHost String $ -> (JsNullish JsObject)
 
+; :schema -> quote $ Fn JsObject String (-> Bool) (:features :js-ffi)
 defn update-banner! (raw-root label)
-  fn-type $ Fn JsObject String (-> Bool) (:features :js-ffi)
   let
       root $ js-cast raw-root DomElementHost
     match
@@ -94,8 +94,8 @@ defn update-banner! (raw-root label)
         do (js-set el :text-content label) (el .set-attr! |data-ready |true) true
       (:none) false
 
+; :schema -> quote $ Fn DomElementHost (-> (Option Number)) (:features :js-ffi)
 defn canvas-width (el)
-  fn-type $ Fn DomElementHost (-> (Option Number)) (:features :js-ffi)
   match (try-js-cast el DomCanvasElementHost)
     (:some canvas) (Some (canvas :width))
     (:none) None
@@ -139,8 +139,8 @@ defexternal GpuQueueHost (:target :browser)
 - **Node `Buffer` 受检 UTF-8 解码**：`js-cast` 拒绝 `Uint8Array`（含 Node `Buffer`），以保持 Calcit `Buffer` 与外部宿主对象隔离。在 `:js-ffi` 适配器中用 `try-decode-map-as ... Buffer` 校验并隔离为独立 `Buffer` 后，再调用 `.to-utf8`（非法字节返回 `Result :err` 而非静默替换）：
 
 ```cirru.no-check
+; :schema -> quote $ Fn String (-> (Result String String)) (:features :js-ffi)
 defn decode-base64-utf8 (content)
-  fn-type $ Fn String (-> (Result String String)) (:features :js-ffi)
   .and-then
     try-decode-map-as (js/Buffer.from content |base64) Buffer
     fn (buf) (.to-utf8 buf)
@@ -158,14 +158,14 @@ do
   - 迁移依赖旧 `charCodeAt` 越界 `NaN` 行为的代码时，在 `:js-ffi` 适配层通过 `match` 或 `.unwrap-or` 将 `Option :none` 显式映射为业务默认值或错误分支。
 
 ```cirru.no-check
+; :schema -> quote $ Fn String (-> String) (:features :js-ffi)
 defn kebab->camel (text)
-  fn-type $ Fn String (-> String) (:features :js-ffi)
   .replace-regex (js-string text) (new js/RegExp |-[a-z] |g)
     fn (m)
       .to-upper-case $ js-string $ &str:rest m
 
+; :schema -> quote $ Fn String (-> (Option Number)) (:features :js-ffi)
 defn first-upper-utf16-code (text)
-  fn-type $ Fn String (-> (Option Number)) (:features :js-ffi)
   let
       upper $ .to-upper-case (js-string text)
     .char-code-at (js-string upper) 0
@@ -180,8 +180,8 @@ defexternal DayjsFactoryHost (:target :browser)
   :names $ {} (:extend! |extend)
   .extend! $ Fn DayjsFactoryHost JsCallable (-> Unit)
 
+; :schema -> quote $ Fn JsObject JsObject (-> Unit) (:features :js-ffi)
 defn install-dayjs-plugin! (raw-dayjs raw-plugin)
-  fn-type $ Fn JsObject JsObject (-> Unit) (:features :js-ffi)
   let
       factory $ js-cast raw-dayjs DayjsFactoryHost
       plugin $ js-callable raw-plugin
@@ -195,8 +195,8 @@ defn install-dayjs-plugin! (raw-dayjs raw-plugin)
   - 签名的参数和返回值只能是闭合的 JS FFI 类型：`Bool`、`Number`、`String`、`Unit`、`JsObject`、`JsNullish`、`JsPromise`、`JsValue`、`JsCallable`、`defexternal` 宿主 trait，以及同样闭合的嵌套 `Fn`。
 
 ```cirru.no-check
+; :schema -> quote $ Fn JsObject (-> Number) (:features :js-ffi)
 defn call-hud! (raw-hud)
-  fn-type $ Fn JsObject (-> Number) (:features :js-ffi)
   let
       hud $ js-cast raw-hud (Fn String Number (-> Number))
     hud |ok~ 4
@@ -222,8 +222,8 @@ defexternal MetricsHost (:target :browser)
 ; :schema $ quote $ Fn JsObject (-> Number) (:features :js-ffi)
 ; :ffi $ {} (:target :browser) (:js $ {} (:inline "|(arr) => arr.length"))
 
+; :schema -> quote $ Fn JsValue (-> (Result Number String)) (:features :js-ffi)
 defn decode-host-score (raw)
-  fn-type $ Fn JsValue (-> (Result Number String)) (:features :js-ffi)
   if (js-value:nullish? raw)
     Result :err |nullish-payload
     match (js-value:as-number raw)
@@ -256,16 +256,16 @@ defexternal WebStorageHost (:target :browser)
 defexternal BlobTextHost (:target :browser)
   .text $ Fn BlobTextHost (-> String) (:async)
 
+; :schema -> quote $ Fn String (-> (Result (Option String) String)) (:features :js-ffi)
 defn read-local-storage (key)
-  fn-type $ Fn String (-> (Result (Option String) String)) (:features :js-ffi)
   try-js
     let
         win $ js-cast js/window BrowserWindowStorageHost
         store $ js-cast (:localStorage win) WebStorageHost
       js-nullish->option (.get-item store key)
 
+; :schema -> quote $ Fn JsObject (-> (Result String String)) (:async) (:features :js-ffi)
 defn read-blob-text (blob)
-  fn-type $ Fn JsObject (-> (Result String String)) (:async) (:features :js-ffi)
   try-js
     let
         readable $ js-cast blob BlobTextHost
@@ -287,14 +287,11 @@ defn read-blob-text (blob)
 ```cirru.no-check
 defstruct TextureUsage (:impls JsDictScalar) (:bits Number)
 defimpl TextureUsage JsDictScalar
-  .to-js-scalar $ fn (self)
-    fn-type $ Fn TextureUsage (-> Number)
-    :bits self
+  .to-js-scalar $ fn (self) (:bits self)
 
 defenum TextureFormat (:impls JsDictScalar) (:rgba8unorm) (:bgra8unorm)
 defimpl TextureFormat JsDictScalar
   .to-js-scalar $ fn (self)
-    fn-type $ Fn TextureFormat (-> String)
     match self
       (:rgba8unorm) |rgba8unorm
       (:bgra8unorm) |bgra8unorm
@@ -309,14 +306,14 @@ defstruct TextureDesc
   :usage TextureUsage
   :view-formats $ List TextureFormat
 
+; :schema -> quote $ Fn TextureDesc (-> JsObject) (:features :js-ffi)
 defn create-texture-descriptor (desc)
-  fn-type $ Fn TextureDesc (-> JsObject) (:features :js-ffi)
   to-js-dict desc
 ```
 
 ## 4. `Promise` 异步互操作（`JsPromise<T>` / `:async` / `js-await` / `js-for-await`）
 
-异步函数在签名中标注 `:async`（局部函数用 `fn-type Async` 或完整带 `:async` 的 `Fn`），返回类型直接写 `await` 解包后的类型 `T`；未通过 `js-await` 消费异步返回值会报 `E_ASYNC_INVOCATION_REQUIRES_AWAIT`。
+异步函数在顶层 `:schema` 中标注 `(:async)`，局部异步闭包使用 `(the Async $ fn () ...)` 或 `(the (Fn ... (:async)) $ fn (...) ...)`（底层 `fn-type Async` 仍兼容），返回类型直接写 `await` 解包后的类型 `T`；未通过 `js-await` 消费异步返回值会报 `E_ASYNC_INVOCATION_REQUIRES_AWAIT`。
 
 对于返回原生 `Promise` 的外部宿主接口（如 WebGPU 的 `requestAdapter` / `requestDevice` / `mapAsync`），在 `defexternal`、`:ffi :js` 或 `:features :js-ffi` 签名中声明参数化宿主类型 `JsPromise T`（支持与 `JsNullish` 等嵌套，如 `JsPromise (JsNullish AdapterHost)`、`JsPromise Unit`、`JsPromise Number`）。使用 `calcit.js/js-await` 等待 `JsPromise T` 时，类型推导与 Typed Core IR 精确保留结果类型 `T`，可直接衔接 `js-nullish->option` 与 `match`（对旧版 `JsObject` 的 `js-await` 保持向后兼容）：
 
@@ -328,23 +325,20 @@ defexternal GpuHost (:target :browser)
   :names $ {} (:request-adapter |requestAdapter)
   .request-adapter $ Fn GpuHost (-> (JsPromise (JsNullish AdapterHost)))
 
+; :schema -> quote $ Fn GpuHost (-> String) (:async) (:features :js-ffi)
 defn read-adapter-name (gpu)
-  fn-type $ Fn GpuHost (-> String) (:async) (:features :js-ffi)
   let
       raw $ calcit.js/js-await $ .request-adapter gpu
     match (js-nullish->option raw)
       (:some adapter) (adapter :name)
       (:none) |missing
 
+; :schema -> quote $ Fn Number (-> (JsPromise Unit)) (:features :js-ffi)
 defn sleep-ms (ms)
-  fn-type $ Fn Number (-> (JsPromise Unit)) (:features :js-ffi)
   new js/Promise $ fn (resolve _reject) (js/setTimeout resolve ms)
 
+; :schema -> quote $ Fn String (-> (Result JsonValue String)) (:async) (:features :js-ffi)
 defn poll-once (url)
-  fn-type $ Fn String
-    -> $ Result JsonValue String
-    :async
-    :features :js-ffi
   calcit.js/js-await $ sleep-ms 50
   json:parse "|{\"ok\":true}"
 ```

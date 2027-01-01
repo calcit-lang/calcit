@@ -34,16 +34,18 @@ Calcit 不采用类继承，而是按**集合是否封闭**与**编译期是否�
 
 ```cirru
 let
-    format-pair $ fn (a b)
-      fn-type $ Fn T U (-> String) (:generics T U)
+    format-pair $ the
+      Fn T U (-> String) (:generics T U)
         :where (T Debug) (U Debug)
-      str (a .debug) "| -> " $ b .debug
-    keep-max $ fn (left right)
-      fn-type $ Fn T T (-> T) (:generics T)
+      fn (a b)
+        str (a .debug) "| -> " $ b .debug
+    keep-max $ the
+      Fn T T (-> T) (:generics T)
         :where $ T Compare
-      if
-        >= (compare left right) 0
-        , left right
+      fn (left right)
+        if
+          >= (compare left right) 0
+          , left right
   assert= "|:id -> 42" $ format-pair :id 42
   assert= 99 $ keep-max 12 99
   assert= |zoo $ keep-max |ant |zoo
@@ -76,10 +78,11 @@ let
 
 ```cirru
 let
-    count-items $ fn (coll)
-      fn-type $ Fn T (-> Number) (:generics T)
+    count-items $ the
+      Fn T (-> Number) (:generics T)
         :where $ T Foldable
-      coll .foldl 0 $ fn (acc _item) (&+ acc 1)
+      fn (coll)
+        coll .foldl 0 $ fn (acc _item) (&+ acc 1)
     total $ -> ([] 1 2 3 4)
       .filter $ fn (n) (> n 1)
       .foldl 0 $ fn (acc x) (&+ acc x)
@@ -106,15 +109,12 @@ let
 
 ```cirru
 let
-    double $ fn (x)
-      fn-type $ Fn Number $ -> Number
-      &* x 2
-    inc1 $ fn (x)
-      fn-type $ Fn Number $ -> Number
-      &+ x 1
-    sub $ fn (a b)
-      fn-type $ Fn Number Number $ -> Number
-      &- a b
+    double $ the (Fn Number $ -> Number)
+      fn (x) (&* x 2)
+    inc1 $ the (Fn Number $ -> Number)
+      fn (x) (&+ x 1)
+    sub $ the (Fn Number Number $ -> Number)
+      fn (a b) (&- a b)
     composed $ double .map inc1
     bound $ double .bind sub
     applied $ double .apply sub

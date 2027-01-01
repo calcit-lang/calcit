@@ -40,8 +40,8 @@ Calcit 在 WASI 路径（由 Perceus RC 唯一后端直接编译）将底层 `wa
 配置 Snapshot `:entries` 中的服务入口函数签名为 `Fn HttpRequest (-> (Result HttpResponse String))`，执行 `calcit wasi --world http` 生成 `wasi:http/incoming-handler@0.2.12` 组件：
 
 ```cirru.no-check
+; :schema -> quote $ Fn HttpRequest (-> (Result HttpResponse String))
 defn handle-request (req)
-  fn-type $ Fn HttpRequest $ -> (Result HttpResponse String)
   match (:path req)
     |/health $ Result :ok $ HttpResponse (:status 200)
       :headers $ []
@@ -80,8 +80,8 @@ wasmtime serve --addr 127.0.0.1:8080 out/program.wasm
 `--world http` 处理器可直接调用 `get-env`（返回 `Option String`）读取宿主注入的只读环境变量；编译器按可达性仅在入口实际调用 `get-env` 时导入 `wasi:cli/environment@0.2.12`，未调用 `get-env` 的服务不会引入环境接口导入：
 
 ```cirru.no-check
+; :schema -> quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io)
 defn handle-request (req)
-  fn-type $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io)
   let
       mode $ .unwrap-or (get-env |APP_MODE) |dev
     Result :ok $ HttpResponse (:status 200)
@@ -101,8 +101,8 @@ wasmtime serve -Scli=y --env APP_MODE=prod --addr 127.0.0.1:8080 out/program.was
 当服务需要处理超过 4 MiB 预缓冲上限的大体积上传时，可将 `--world http` 入口签名声明为 `Fn HttpRequest ReadableByteStream (-> (Result HttpResponse String))`。流式模式下，`HttpRequest` 的 `:body` 传入 `HttpBody :empty`，处理器通过 `consume-readable-byte-stream` 以恒定内存 `O(max-chunk-bytes)` 分块消费请求体，支持总量上限拦截（`StreamConsumeError :total-limit`）、回调返回 `false` 提前终止，并在 epilogue 自动释放未消费的底层流资源：
 
 ```cirru.no-check
+; :schema -> quote $ Fn HttpRequest ReadableByteStream (-> (Result HttpResponse String))
 defn handle-upload (req body-stream)
-  fn-type $ Fn HttpRequest ReadableByteStream $ -> (Result HttpResponse String)
   match (consume-readable-byte-stream body-stream 8388608 65536 (fn (_chunk) true))
     (:ok _)
       Result :ok $ HttpResponse (:status 200)
@@ -124,18 +124,17 @@ defn handle-upload (req body-stream)
 
 ```cirru
 let
-    handle-sse $ fn (req)
-      fn-type $ Fn HttpRequest $ -> (Result HttpResponse String)
-      http-stream-response! 200
-        []
-          HttpHeader :name |content-type :value "|text/event-stream; charset=utf-8"
-          HttpHeader :name |cache-control :value |no-cache
-        fn (writer)
-          fn-type $ Fn HttpStreamWriter $ -> (Result Unit String)
-          match (http-stream-write! writer "|event: ready\ndata: {\"step\":1}\n\n")
-            (:ok _)
-              http-stream-write! writer $ str "|event: path\ndata: " (:path req) "|\n\n"
-            (:err err) (Result :err err)
+    handle-sse $ the (Fn HttpRequest $ -> (Result HttpResponse String))
+      fn (req)
+        http-stream-response! 200
+          []
+            HttpHeader :name |content-type :value "|text/event-stream; charset=utf-8"
+            HttpHeader :name |cache-control :value |no-cache
+          fn (writer)
+            match (http-stream-write! writer "|event: ready\ndata: {\"step\":1}\n\n")
+              (:ok _)
+                http-stream-write! writer $ str "|event: path\ndata: " (:path req) "|\n\n"
+              (:err err) (Result :err err)
     res $ handle-sse $ HttpRequest :method (HttpMethod :get) :path |/events :headers ([]) :body (HttpBody :empty)
   match res
     (:ok resp)

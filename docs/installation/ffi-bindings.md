@@ -78,8 +78,8 @@ pub unsafe extern "C" fn sha256_hex_calcit_ffi_v1(
 Calcit 侧调用（动态库实例按路径自动缓存）：
 
 ```cirru.no-check
+; :schema -> quote $ Fn String (-> String) (:features :ffi)
 defn hash-text (payload)
-  fn-type $ Fn String (-> String) (:features :ffi)
   let
       raw $ &call-dylib-edn (get-dylib-path |/dylibs/libcrypto_ext) |sha256_hex payload
     if (string? raw) raw $ raise |invalid-dylib-response

@@ -61,9 +61,8 @@ defstruct Boxed (:generics T)
   :version Number 1
 
 let
-    unbox $ fn (b)
-      fn-type $ Fn (Boxed T) (-> T) (:generics T)
-      :value b
+    unbox $ the (Fn (Boxed T) (-> T) (:generics T))
+      fn (b) (:value b)
     b1 $ Boxed :value :ready
   assert-type b1 $ Boxed Tag
   assert= :ready $ unbox b1
@@ -91,14 +90,14 @@ let
 
 ```cirru
 let
-    extract-path $ fn (v)
-      fn-type $ Fn Struct $ -> String
-      struct-match v
-        FsPath p $ :value p
-        _ _ |unknown
-    read-checked $ fn (v)
-      fn-type $ Fn Struct $ -> String
-      if (&struct:matches? v FsPath) (:value v) (raise |not-FsPath)
+    extract-path $ the (Fn Struct $ -> String)
+      fn (v)
+        struct-match v
+          FsPath p $ :value p
+          _ _ |unknown
+    read-checked $ the (Fn Struct $ -> String)
+      fn (v)
+        if (&struct:matches? v FsPath) (:value v) (raise |not-FsPath)
     sample $ FsPath :value |calcit.cirru
   assert= |calcit.cirru $ extract-path sample
   assert= |calcit.cirru $ read-checked sample
@@ -115,8 +114,8 @@ defstruct Point (:x Number) (:y Number) (:impls Show)
 defimpl Point Show $ .show $ fn (self)
   str "|(" (:x self) "|, " (:y self) "|)"
 
+; :schema -> quote $ Fn Point (-> Number)
 defn manhattan (p)
-  fn-type $ Fn Point $ -> Number
   &+ (:x p) (:y p)
 
 ; "自动改写为" $ Point :x 3 :y 4

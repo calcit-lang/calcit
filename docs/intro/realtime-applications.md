@@ -26,26 +26,26 @@ defstruct Store (:revision Number 0)
 defenum Op (:add String String) (:toggle String) (:clear-done)
 
 let
-    updater $ fn (store op)
-      fn-type $ Fn Store Op $ -> Store
-      let
-          next-rev $ &+ (:revision store) 1
-          todos $ :todos store
-        match op
-          (:add id title)
-            struct-with store (:revision next-rev)
-              :todos $ assoc todos id $ Todo :id id :title title
-          (:toggle id)
-            match (todos .get id)
-              (:some item)
-                struct-with store (:revision next-rev)
-                  :todos $ assoc todos id $ assoc item :done?
-                    not $ :done? item
-              (:none) store
-          (:clear-done)
-            struct-with store (:revision next-rev)
-              :todos $ filter-map-kv todos $ fn (k item)
-                if (:done? item) (MapEntryDecision :drop) (MapEntryDecision :keep k item)
+    updater $ the (Fn Store Op $ -> Store)
+      fn (store op)
+        let
+            next-rev $ &+ (:revision store) 1
+            todos $ :todos store
+          match op
+            (:add id title)
+              struct-with store (:revision next-rev)
+                :todos $ assoc todos id $ Todo :id id :title title
+            (:toggle id)
+              match (todos .get id)
+                (:some item)
+                  struct-with store (:revision next-rev)
+                    :todos $ assoc todos id $ assoc item :done?
+                      not $ :done? item
+                (:none) store
+            (:clear-done)
+              struct-with store (:revision next-rev)
+                :todos $ filter-map-kv todos $ fn (k item)
+                  if (:done? item) (MapEntryDecision :drop) (MapEntryDecision :keep k item)
     s0 $ Store
     s1 $ updater s0 $ Op :add |t1 "|Write Core Docs"
     s2 $ updater s1 $ Op :toggle |t1

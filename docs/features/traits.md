@@ -34,10 +34,10 @@ Calcit 通过名义 `Trait` 描述跨类型共享的行为能力：编译期用 
 let
     tags $ sort $ [] :c :a :b
     uniq $ distinct $ [] 3 1 3 2
-    empty-keep $ fn (xs)
-      fn-type $ Fn T (-> T) (:generics T)
+    empty-keep $ the
+      Fn T (-> T) (:generics T)
         :where $ T Emptyable
-      xs .empty
+      fn (xs) (xs .empty)
   assert= ([] :a :b :c) tags
   assert= ([] 3 1 2) uniq
   assert= -1 $ compare |alpha |beta
@@ -117,13 +117,10 @@ defstruct IntBox (:value Number) (:impls Container)
 
 defimpl IntBox Container
   :types (Item Number)
-  .first-item $ fn (self)
-    fn-type $ Fn IntBox (-> Number)
-    :value self
+  .first-item $ fn (self) (:value self)
 
+; :schema -> quote $ Fn T (-> T::Item) (:generics T) (:where (T Container))
 defn take-first (c)
-  fn-type $ Fn T (-> T::Item) (:generics T)
-    :where $ T Container
   .first-item c
 ```
 
@@ -143,14 +140,14 @@ defn take-first (c)
 
 ```cirru
 let
-    head-of $ fn (seq)
-      fn-type $ Fn T (-> (Option T::Item)) (:generics T)
+    head-of $ the
+      Fn T (-> (Option T::Item)) (:generics T)
         :where $ T Sequence
-      first seq
-    fetch $ fn (coll k)
-      fn-type $ Fn T T::Key (-> (Option T::Value)) (:generics T)
+      fn (seq) (first seq)
+    fetch $ the
+      Fn T T::Key (-> (Option T::Value)) (:generics T)
         :where $ T Lookup
-      .get coll k
+      fn (coll k) (.get coll k)
   assert= (Some 10) (head-of ([] 10 20 30))
   assert= (Some |h) (head-of |hello)
   assert= (Some 42) (fetch ({} (:a 42)) :a)

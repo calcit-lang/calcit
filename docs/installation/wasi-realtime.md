@@ -116,10 +116,8 @@ world root {
   :code $ quote $ defref *store initial-store
   :schema $ quote $ Ref app.wasi-model/Store
 
+; :schema -> quote $ Fn String (-> (Result Unit EngineError)) (:features :state)
 defwasm-export init-state (snapshot-text)
-  fn-type $ Fn String
-    -> $ Result Unit EngineError
-    :features :state
   if (.blank? snapshot-text) (Result :ok &unit)
     match (decode-snapshot snapshot-text)
       (:ok store)
@@ -127,18 +125,14 @@ defwasm-export init-state (snapshot-text)
       (:err msg)
         Result :err $ EngineError :invalid-snapshot msg
 
+; :schema -> quote $ Fn UInt32 UInt64 (-> (Result StepResult EngineError)) (:features :state)
 defwasm-export on-connect (sid now-ms)
-  fn-type $ Fn UInt32 UInt64
-    -> $ Result StepResult EngineError
-    :features :state
   let
       frame $ OutboundFrame :sid sid :payload $ encode-snapshot @*store
     Result :ok $ StepResult :frames ([] frame) :dirty false :reel-length $ assert-type 0 UInt32
 
+; :schema -> quote $ Fn UInt32 String String UInt64 (-> (Result StepResult EngineError)) (:features :state)
 defwasm-export on-message (sid payload op-id now-ms)
-  fn-type $ Fn UInt32 String String UInt64
-    -> $ Result StepResult EngineError
-    :features :state
   match (decode-op payload)
     (:err msg)
       Result :err $ EngineError :invalid-wire msg
@@ -149,12 +143,12 @@ defwasm-export on-message (sid payload op-id now-ms)
           frame $ OutboundFrame :sid sid :payload $ encode-snapshot next-store
         Result :ok $ StepResult :frames ([] frame) :dirty true :reel-length $ assert-type 0 UInt32
 
+; :schema -> quote $ Fn UInt32 UInt64 (-> (Result StepResult EngineError))
 defwasm-export on-disconnect (sid now-ms)
-  fn-type $ Fn UInt32 UInt64 $ -> (Result StepResult EngineError)
   Result :ok $ StepResult :frames ([]) :dirty false :reel-length $ assert-type 0 UInt32
 
+; :schema -> quote $ Fn (-> String) (:features :state)
 defwasm-export export-snapshot ()
-  fn-type $ Fn (-> String) (:features :state)
   encode-snapshot @*store
 ```
 
@@ -167,16 +161,16 @@ defref *host-task $ assert-type None $ Option FfiTask
 
 defref *ctrl-c-task $ assert-type None $ Option FfiTask
 
+; :schema -> quote $ Fn (-> Unit) (:features :state :io)
 defn main! ()
-  fn-type $ Fn (-> Unit) (:features :state :io)
   let
       config $ wss.wasi/RealtimeHostConfig :component-path |.calcit/wasi-out/program.wasm :storage-path (Some |storage/calcit.cirru) :host |127.0.0.1 :port 5021 :max-memory-bytes 67108864
-      on-event $ fn (ev)
-        fn-type $ Fn wss.wasi/RealtimeHostEvent (-> Unit) (:features :io)
-        match ev
-          (:listening addr health) (println |listening: addr health)
-          (:snapshot-saved reel-length) (println "|snapshot saved, reel length:" reel-length)
-          (:error msg) (eprintln "|host error:" msg)
+      on-event $ the (Fn wss.wasi/RealtimeHostEvent (-> Unit) (:features :io))
+        fn (ev)
+          match ev
+            (:listening addr health) (println |listening: addr health)
+            (:snapshot-saved reel-length) (println "|snapshot saved, reel length:" reel-length)
+            (:error msg) (eprintln "|host error:" msg)
     reset! *host-task $ Some $ wss.wasi/wss-serve-realtime-component! config on-event
     reset! *ctrl-c-task $ Some $ calcit.std.process/on-ctrl-c! on-exit!
 ```

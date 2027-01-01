@@ -53,22 +53,21 @@ calcit docs check-md docs/core-language.md
 
 ```cirru
 let
-    double $ fn (x)
-      fn-type $ Fn Number $ -> Number
-      &* x 2
-    sum-even $ fn (n)
-      fn-type $ Fn Number $ -> Number
-      -> (range n)
-        .filter $ fn (x)
-          = 0 $ &number:rem x 2
-        .map double
-        .fold 0 &+
-    fact $ fn (n)
-      fn-type $ Fn Number $ -> Number
-      loop
-          k n
-          acc 1
-        if (<= k 1) acc $ recur (&- k 1) (&* acc k)
+    double $ the (Fn Number $ -> Number)
+      fn (x) (&* x 2)
+    sum-even $ the (Fn Number $ -> Number)
+      fn (n)
+        -> (range n)
+          .filter $ fn (x)
+            = 0 $ &number:rem x 2
+          .map double
+          .fold 0 &+
+    fact $ the (Fn Number $ -> Number)
+      fn (n)
+        loop
+            k n
+            acc 1
+          if (<= k 1) acc $ recur (&- k 1) (&* acc k)
   assert= 12 $ sum-even 6
   assert= 120 $ fact 5
 ```
@@ -85,10 +84,9 @@ let
 
 ```cirru
 let
-    id-fn $ fn (x)
-      fn-type $ Fn T (-> T) (:generics T)
-      , x
-    pair $ assert-type ([] :port 8080) (Tuple Tag Number)
+    id-fn $ the (Fn T (-> T) (:generics T))
+      fn (x) (, x)
+    pair $ the (Tuple Tag Number) ([] :port 8080)
   assert= |calcit $ id-fn |calcit
   let[] (k v) pair (assert= :port k) (assert= 8080 v)
 ```
@@ -104,11 +102,11 @@ defenum Health (:up Number) (:down String)
 let
     ep $ Endpoint :host |127.0.0.1 :token |secret
     ep2 $ struct-with ep (:port 443) (:tls? true)
-    check $ fn (h)
-      fn-type $ Fn Health $ -> (Result Number String)
-      match h
-        (:up latency) (Result :ok latency)
-        (:down reason) (Result :err reason)
+    check $ the (Fn Health $ -> (Result Number String))
+      fn (h)
+        match h
+          (:up latency) (Result :ok latency)
+          (:down reason) (Result :err reason)
   assert= 443 $ :port ep2
   assert= (Some |secret) (:token ep2)
   assert= 15 $ .unwrap-or
@@ -118,7 +116,7 @@ let
 
 - **早返回组合与桥接**：`let?` 串联 `Result<T, E>`、`let-some?` 串联 `Option<T>`；`Option` 提供 `.filter` / `.or` / `.or-else` / `.zip` / `.flatten` / `.ok-or` / `.ok-or-else` / `.unwrap-or-else` / `.fold`，`Result` 提供 `.ok` / `.err` / `.unwrap` / `.unwrap-err` / `.unwrap-or-else` / `.or` / `.or-else` / `.fold` / `.flatten`。
 
-- **Trait 与顶层名义声明**：`defstruct`、`defenum`、`defunion` 必须声明在命名空间顶层，通过 `(:impls TraitA TraitB)` 配对顶层 `defimpl`；`deftype` 声明零开销类型别名且可直接用于 `fn-type`。
+- **Trait 与顶层名义声明**：`defstruct`、`defenum`、`defunion` 必须声明在命名空间顶层，通过 `(:impls TraitA TraitB)` 配对顶层 `defimpl`；`deftype` 声明零开销类型别名且可直接用于 `:schema` 与 `the`（以及底层 `fn-type`）。
 
 ## 5. 不可变集合与字符串常用 API
 

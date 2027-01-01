@@ -22,13 +22,13 @@ Calcit 使用 2 空格缩进的 Cirru 语法直接表达语法树，项目源码
 
 ```cirru
 let
-    fibo $ fn (n)
-      fn-type $ Fn Number $ -> Number
-      loop
-          i n
-          a 0
-          b 1
-        if (<= i 0) a $ recur (&- i 1) b $ &+ a b
+    fibo $ the (Fn Number $ -> Number)
+      fn (n)
+        loop
+            i n
+            a 0
+            b 1
+          if (<= i 0) a $ recur (&- i 1) b $ &+ a b
   assert= 55 $ fibo 10
 ```
 

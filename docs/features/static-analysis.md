@@ -27,11 +27,10 @@ Calcit includes a built-in static type analysis system that performs compile-tim
 
 ## Quick Recipes
 
-- **Assert Type**: `assert-type total Number`
-- **Local `fn` Hint**: `fn-type $ Fn Number (-> Number)`
+- **Type Annotation / Local `fn`**: `(the Number total)`、`(the (Fn Number (-> Number)) $ fn (x) (+ x 1))`、`(the Async $ fn () ...)`（底层 `assert-type` / `fn-type` 仍兼容）
 - **Top-level `defn` Schema**: `calcit edit schema app.main/add --code "quote $ Fn Number Number (-> Number)"`
 - **Top-level value Schema**: `calcit edit schema 'app.main/*enabled?' --code "quote $ Ref Bool"`
-- **Return Type**: the `(-> T)` clause, e.g. `fn-type $ Fn Number (-> String)`
+- **Return Type**: the `(-> T)` clause in `:schema` or `the`, e.g. `Fn Number (-> String)`
 - **Compact Hint**: `defn my-fn (x) 'String ...`
 - **Check Traits**: `assert-traits x MyTrait`
 - **Ignore Warning**: `&core:ignore-type-warning`
@@ -219,8 +218,8 @@ An explicit function schema feature such as `:features $ #{} :js-ffi` classifies
 把开放数据检查成具体类型的函数，参数必须是 Dynamic，例如：
 
 ```cirru.no-check
+; :schema -> quote $ Fn Dynamic (-> CoordKey) (:features :decode-boundary)
 defn read-coord-key (x)
-  fn-type $ Fn Dynamic (-> CoordKey) (:features :decode-boundary)
   decode-map-as x CoordKey
 ```
 
@@ -414,8 +413,9 @@ Types are written as compact type expressions: `quote String`, `quote $ List Num
 
 Function parameters should be annotated with function schema:
 
-- top-level `defn` / `defmacro`: prefer `:schema`
-- local `fn`: use `fn-type` with compact `Fn` signature（也支持直接展开 `deftype` 定义的函数类型别名，例如 `deftype Handler $ Fn Number (-> String)` 后在局部 `fn` 中写 `fn-type Handler`）
+- top-level `defn` / `defmacro`: prefer `:schema` (`calcit edit schema`)
+- callbacks in typed call sites (`.map`, `.filter`, `.fold`, etc.): omit redundant annotations via bidirectional inference
+- standalone local `fn` / async lambda: prefer `(the (Fn ...) $ fn (x) ...)` or `(the Async $ fn () ...)`（也支持直接展开 `deftype` 定义的函数类型别名，例如 `deftype Handler $ Fn Number (-> String)` 后写 `(the Handler $ fn (x) ...)`；底层内联 `fn-type` 仍兼容）
 
 For namespace-level definitions, `:schema` is stored on the definition entry and is typically edited with `calcit edit schema`, rather than written inline in the function body.
 
@@ -443,18 +443,16 @@ Runnable Example:
 
 ```cirru
 let
-    calculate-total $ fn (items)
-      fn-type $ Fn (List Number) (-> Number)
-      .fold items 0 $ fn (acc item)
-        fn-type $ Fn Number Number (-> Number)
-        + acc item
+    calculate-total $ the (Fn (List Number) (-> Number))
+      fn (items)
+        .fold items 0 $ fn (acc item) (+ acc item)
   calculate-total $ [] 1 2 3
 ```
 
 ### 方法回调的上下文推断
 
 当 receiver 已有完整容器类型时，前缀和后缀方法都将相同的元素类型传入回调。
-例如下面的 `x` 来自 `List<Number>`，无需重复写 `fn-type` 或 `assert-type`，
+例如下面的 `x` 来自 `List<Number>`，无需重复写 `the`、`assert-type` 或 `fn-type`，
 回调内可直接使用普通 Number 方法：
 
 ```cirru
@@ -484,17 +482,16 @@ assert= ([] 2 3 4)
 
 内置函数的返回模板仍由实际参数和对应的 intrinsic 推断规则解析。例如目录读取的元素类型由传入的 Struct 构造器决定，不能用调用处的返回声明替换；将内置函数存入局部别名也保留这一约束。
 
-局部函数的 Map 形式 `fn-type` 若重新声明 `:generics`，会建立独立的词法绑定；它不会因为也叫 `T` 就继承外层 `T` 的身份。例如下面的回调返回自己的参数，因此允许外层接收 String、内层接收 Number：
+局部函数的签名标注（`the` 或底层 `fn-type`）若重新声明 `:generics`，会建立独立的词法绑定；它不会因为也叫 `T` 就继承外层 `T` 的身份。例如下面的回调返回自己的参数，因此允许外层接收 String、内层接收 Number：
 
 ```cirru
 let
-    choose $ fn (value)
-      fn-type $ Fn T (-> Number) (:generics T)
-      let
-          callback $ fn (other)
-            fn-type $ Fn T (-> T) (:generics T)
-            , other
-        callback 1
+    choose $ the (Fn T (-> Number) (:generics T))
+      fn (value)
+        let
+            callback $ the (Fn T (-> T) (:generics T))
+              fn (other) (, other)
+          callback 1
   assert= 1 $ choose |outer
 ```
 
@@ -508,33 +505,20 @@ let
 
 There are two ways to specify return types:
 
-#### 1. Local `fn` Hint (`fn-type`)
+#### 1. Local `fn` Annotation (`the` / legacy `fn-type`)
 
-Use `fn-type` with schema map at the start of a local function body:
-
-局部实现的签名优先写在函数体开头的 Map 注解中：
+对于独立的局部闭包与异步匿名函数，优先使用 `(the (Fn ...) $ fn (x) ...)` 或 `(the Async $ fn () ...)`，由预处理器通过双向推断向参数与函数体传播签名；当闭包作为已知高阶函数（如 `.map`、`.filter`、`.fold`）的回调传入时，通常可直接省略标注：
 
 ```cirru
 let
-    add-one $ fn (x)
-      fn-type $ Fn Number (-> Number)
-      + x 1
+    add-one $ the (Fn Number (-> Number))
+      fn (x) (+ x 1)
   assert-type (add-one 1) 'Number
 ```
 
-两参数形式 `fn-type f schema` 已在 0.32.0 删除，写出时在目标位置报 `E_LEGACY_SYNTAX`。注解应放进函数体，让参数和返回值在实现所在位置接受检查。
+底层/遗留的局部内联 `fn-type`（在 `fn` 函数体开头写 `fn-type $ Fn …` 或 `fn-type Async`）仍然保持兼容，并与 CodeEntry `:schema $ quote $ Fn …` 使用同一种精简类型表达式（不需要外层 `quote`）。两参数形式 `fn-type f schema` 已在 0.32.0 删除（报 `E_LEGACY_SYNTAX`）；`fn-type` 自身返回 `Unit` 而不是包装函数，因此不要写成 `(fn-type schema (fn ...))`。旧子句写法 `(fn-type (return-type ...))`、`(generics ...)` 与 `(type-vars ...)` 已不再支持。当 `defimpl` 中的多态方法 lambda 需要表达方法级 `:generics` 且无法由外层上下文推导时，仍可使用 `fn-type`。
 
-`fn-type` 表达式自身返回 `Nil`，不会包装或返回函数。传递回调时直接传递已绑定的函数，或将注解写在 `fn` 的函数体内；不要使用 `(fn-type schema (fn ...))` 作为回调值。把注解表达式传入具体函数参数会在预处理阶段报告类型不匹配，而不是等到 JavaScript 执行时才失败。
-
-函数体内直接写 `fn-type $ Fn …`，与 CodeEntry `:schema $ quote $ Fn …` 是同一种类型表达式，只是不需要外层 quote。
-已声明的 Fn 类型别名沿用同一合同；可能缺失的函数值不能仅靠元数据获得可调用性。
-错误的 schema 或参数数量会在预处理时拒绝，不再静默忽略。合法注解仍返回 Nil，泛型、async 和实际函数调用行为不变。
-
-A body hint may declare only part of the signature. Omitted `:args` slots are aligned with the function's real parameters and remain `:dynamic`; they are not interpreted as a zero-argument function. This lets a return-only hint improve downstream inference without inventing parameter constraints.
-
-Legacy clause syntax such as `(fn-type (return-type ...))`, `(generics ...)`, and `(type-vars ...)` is no longer supported and now fails during preprocessing.
-
-Generic trait bounds use the same schema map. Follow the Rust-style split: declare variables in `:generics`, then put trait constraints in `:where`.
+Generic trait bounds use the same compact `Fn` syntax. Follow the Rust-style split: declare variables in `:generics`, then put trait constraints in `:where`.
 
 `T: Sliceable` 表示 `T` 具备切片能力，参数及结果仍是原来的 `T`，不是 trait 描述符。合法恒等返回、转发和高阶回调会保留这层关系；两个变量即使实现同一 trait，也不能相互替代。内层重新声明同名变量不会继承外层约束，闭包也不能通过给捕获的变量补写 `:where` 来制造能力。
 
@@ -542,19 +526,18 @@ Generic trait bounds use the same schema map. Follow the Rust-style split: decla
 
 ```cirru
 let
-    get-name $ fn (user)
-      fn-type $ Fn String (-> String)
-      str "|user " user
+    get-name $ the (Fn String (-> String))
+      fn (user) (str "|user " user)
   get-name |Ada
 ```
 
 ```cirru
 let
-    debug-it $ fn (x)
-      fn-type $ Fn T (-> String)
+    debug-it $ the
+      Fn T (-> String)
         :generics T
         :where $ T Debug
-      x .debug
+      fn (x) (x .debug)
   debug-it 1
 ```
 
@@ -576,12 +559,12 @@ For namespace-level `defn` / `defmacro`, parameter and return metadata should st
 
 ```cirru
 let
-    add $ fn (a b) 'Number
-      fn-type $ Fn Number Number (-> Number)
-      let
-          total $ + a b
-        assert-type total Number
-        , total
+    add $ the (Fn Number Number (-> Number))
+      fn (a b)
+        let
+            total $ + a b
+          assert-type total Number
+          , total
   assert= 3 $ add 1 2
 ```
 
@@ -636,9 +619,9 @@ Model absence with `Option<T>`; the caller handles both variants explicitly:
 
 ```cirru
 let
-    greet $ fn (name)
-      fn-type $ Fn (Option String) (-> String)
-      str "|Hello " $ .unwrap-or name |Guest
+    greet $ the (Fn (Option String) (-> String))
+      fn (name)
+        str "|Hello " $ .unwrap-or name |Guest
   greet $ Option :none
 ```
 
@@ -650,9 +633,9 @@ Represent variable arguments in `&` parameters:
 
 ```cirru
 let
-    sum $ fn (& xs)
-      fn-type $ Fn (& Number) (-> Number)
-      .fold xs 0 &+
+    sum $ the (Fn (& Number) (-> Number))
+      fn (& xs)
+        .fold xs 0 &+
   sum 1 2 3
 ```
 
@@ -702,9 +685,8 @@ Use the name defined by `defstruct` or `defenum`:
 defstruct User $ :name String
 
 let
-    get-name $ fn (u)
-      fn-type $ Fn User (-> String)
-      :name u
+    get-name $ the (Fn User (-> String))
+      fn (u) (:name u)
   get-name $ User :name |Alice
 ```
 
@@ -712,7 +694,7 @@ let
 
 ### 类型名必须解析到定义
 
-definition 的 `:schema`、`fn-type` 和 `assert-type` 里的类型名，要么是内置类型（`Number`、`String`、`List` 等），要么能解析到一个定义：本命名空间的定义、`:refer` 引入的名字、`alias/Def` 或 `namespace/Def` 全名、`calcit.core` 的定义。都不是时报 `E_UNKNOWN_TYPE_NAME`，并按编辑距离给出最多三个候选名：
+definition 的 `:schema`、`the`、`assert-type` 和 `fn-type` 里的类型名，要么是内置类型（`Number`、`String`、`List` 等），要么能解析到一个定义：本命名空间的定义、`:refer` 引入的名字、`alias/Def` 或 `namespace/Def` 全名、`calcit.core` 的定义。都不是时报 `E_UNKNOWN_TYPE_NAME`，并按编辑距离给出最多三个候选名：
 
 ```text
 ; schema: Fn (List Nubmer) (-> Number)
@@ -724,7 +706,7 @@ defn f (xs) (count xs)
 
 ### trait 不能当类型
 
-schema、`fn-type` 和 `assert-type` 里的类型名解析到普通 trait（`deftrait` 且没有 `:ffi`）时报 `E_INVALID_TRAIT_SCHEMA`。trait 描述能力而不是值类型，需要能力时写成泛型参数加约束：`Fn T (-> String) (:generics T) (:where $ T Labeled)`；运行期检查用 `assert-traits`。external-object trait 是宿主句柄的类型，不受此规则限制。
+`:schema`、`the`、`assert-type` 和 `fn-type` 里的类型名解析到普通 trait（`deftrait` 且没有 `:ffi`）时报 `E_INVALID_TRAIT_SCHEMA`。trait 描述能力而不是值类型，需要能力时写成泛型参数加约束：`Fn T (-> String) (:generics T) (:where $ T Labeled)`；运行期检查用 `assert-traits`。external-object trait 是宿主句柄的类型，不受此规则限制。
 
 ### Struct 构造完整性
 
@@ -873,16 +855,14 @@ Use `assert-type` to explicitly check local values during preprocessing:
 
 ```cirru
 let
-    transform-fn $ fn (x)
-      fn-type $ Fn Number (-> Number)
-      * x 2
-    process-data $ fn (data)
-      fn-type $ Fn (List Number)
-        -> $ List Number
-      let
-          xs data
-        assert-type xs $ List Number
-        &list:map xs transform-fn
+    transform-fn $ the (Fn Number (-> Number))
+      fn (x) (* x 2)
+    process-data $ the (Fn (List Number) (-> (List Number)))
+      fn (data)
+        let
+            xs data
+          assert-type xs $ List Number
+          &list:map xs transform-fn
   process-data $ [] 1 2 3
 ```
 
@@ -1012,7 +992,7 @@ When `if` conditions are literal `true`, `false`, or `nil`:
 
 ### How to Benefit
 
-These rewrites are automatic. Provide type annotations (`fn-type`, `:schema`, `assert-type`) so the preprocessor can resolve types at compile time. Use `--warn-dyn-method` to find places where type information is missing.
+These rewrites are automatic. Provide type annotations (`:schema`, `the`, `assert-type`, or legacy `fn-type`) so the preprocessor can resolve types at compile time.
 
 ## Best Practices
 
@@ -1021,12 +1001,12 @@ These rewrites are automatic. Provide type annotations (`fn-type`, `:schema`, `a
 ```cirru
 let
     process-input $ fn (input) (assoc input :processed true)
-    public-api-function $ fn (input)
-      fn-type $ Fn Map (-> String)
-      let
-          processed $ process-input input
-        assert-type processed Map
-        str processed
+    public-api-function $ the (Fn Map (-> String))
+      fn (input)
+        let
+            processed $ process-input input
+          assert-type processed Map
+          str processed
   public-api-function $ {} $ :data |hello
 ```
 
@@ -1042,16 +1022,16 @@ defn calculate-area (width height) (; Types inferred from arithmetic operations)
 
 ```cirru
 let
-    dangerous-operation $ fn (data)
-      fn-type $ Fn (List Number) (-> (List Number))
-      map data $ fn (x) (* x 2)
-    critical-operation $ fn (data)
-      fn-type $ Fn (List Number) (-> (List Number))
-      let
-          checked data
-        assert-type checked $ List Number
-        ; Ensure the local value is still what we expect before processing
-        dangerous-operation checked
+    dangerous-operation $ the (Fn (List Number) (-> (List Number)))
+      fn (data)
+        map data $ fn (x) (* x 2)
+    critical-operation $ the (Fn (List Number) (-> (List Number)))
+      fn (data)
+        let
+            checked data
+          assert-type checked $ List Number
+          ; Ensure the local value is still what we expect before processing
+          dangerous-operation checked
   critical-operation $ [] 1 2 3
 ```
 
@@ -1085,7 +1065,7 @@ deftype-slot :dispatch-op
 
 Then reference the slot in type annotations with the `*name` syntax:
 
-精简类型表达式里直接写 `*dispatch-op`，`edit schema`、CodeEntry `:schema`、`fn-type` 和
+精简类型表达式里直接写 `*dispatch-op`，`edit schema`、CodeEntry `:schema`、`the`、`fn-type` 和
 `defstruct` 字段使用同一种写法：
 
 ```cirru.no-check

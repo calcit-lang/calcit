@@ -41,12 +41,12 @@ defenum LoadState (:idle)
   :failed String
 
 let
-    render-count $ fn (state)
-      fn-type $ Fn LoadState $ -> Number
-      match state
-        (:idle) 0
-        (:ready items) (.len items)
-        (:failed _msg) -1
+    render-count $ the (Fn LoadState $ -> Number)
+      fn (state)
+        match state
+          (:idle) 0
+          (:ready items) (.len items)
+          (:failed _msg) -1
   assert= 2 $ render-count $ LoadState :ready ([] |a |b)
 ```
 
@@ -56,11 +56,12 @@ let
 
 ```cirru
 let
-    sum-lengths $ fn (xs)
-      fn-type $ Fn (List T) (-> Number) (:generics T)
+    sum-lengths $ the
+      Fn (List T) (-> Number) (:generics T)
         :where $ T Len
-      .fold xs 0 $ fn (acc item)
-        &+ acc $ .len item
+      fn (xs)
+        .fold xs 0 $ fn (acc item)
+          &+ acc $ .len item
   assert= 5 $ sum-lengths $ [] |ab |cde
 ```
 

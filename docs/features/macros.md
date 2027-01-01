@@ -77,22 +77,22 @@ defmacro unless-zero (num-expr & body)
 
 ```cirru
 let
-    build-greeting $ fn (cfg)
-      fn-type $ Fn (Map Tag String) $ -> (Result String String)
-      let?
-          :some name (cfg .get :name) |missing-name
-          :when (> (.len name) 1) |too-short
-          :some raw-score (cfg .get :score) |missing-score
-          score $ parse-float raw-score
-          :let label $ str name |: score
-        Result :ok label
-    pick-pair $ fn (m)
-      fn-type $ Fn (Map Tag Number) $ -> (Option Number)
-      let-some?
-          a $ m .get :a
-          _ $ m .get :ok
-          b $ m .get :b
-        Some $ &+ a b
+    build-greeting $ the (Fn (Map Tag String) $ -> (Result String String))
+      fn (cfg)
+        let?
+            :some name (cfg .get :name) |missing-name
+            :when (> (.len name) 1) |too-short
+            :some raw-score (cfg .get :score) |missing-score
+            score $ parse-float raw-score
+            :let label $ str name |: score
+          Result :ok label
+    pick-pair $ the (Fn (Map Tag Number) $ -> (Option Number))
+      fn (m)
+        let-some?
+            a $ m .get :a
+            _ $ m .get :ok
+            b $ m .get :b
+          Some $ &+ a b
   assert= (Result :ok |Ada:95)
     build-greeting $ {} (:name |Ada) (:score |95)
   assert= (Result :err |too-short)

@@ -33,16 +33,16 @@ Calcit 将错误明确分为两层：**可恢复的业务/解析/IO 失败使用
 
 ```cirru
 let
-    safe-div $ fn (a b)
-      fn-type $ Fn Number Number $ -> (Result Number String)
-      if (= b 0)
-        Result :err |division-by-zero
-        Result :ok (/ a b)
-    render $ fn (res)
-      fn-type $ Fn (Result Number String) $ -> String
-      match res
-        (:ok value) (str "|ok: " value)
-        (:err message) (str "|err: " message)
+    safe-div $ the (Fn Number Number $ -> (Result Number String))
+      fn (a b)
+        if (= b 0)
+          Result :err |division-by-zero
+          Result :ok (/ a b)
+    render $ the (Fn (Result Number String) $ -> String)
+      fn (res)
+        match res
+          (:ok value) (str "|ok: " value)
+          (:err message) (str "|err: " message)
   assert= "|ok: 5" $ render (safe-div 10 2)
   assert= "|err: division-by-zero" $ render (safe-div 10 0)
 ```
@@ -51,16 +51,16 @@ let
 
 ```cirru
 let
-    parse-positive-int $ fn (text)
-      fn-type $ Fn String $ -> (Result Number String)
-      -> text
-        .parse-float
-        .and-then $ fn (value)
-          if (and (> value 0) (= value (floor value)))
-            Result :ok value
-            Result :err |expected-positive-integer
-        .map $ fn (n) (* n 10)
-        .map-err $ fn (err) (str "|invalid: " err)
+    parse-positive-int $ the (Fn String $ -> (Result Number String))
+      fn (text)
+        -> text
+          .parse-float
+          .and-then $ fn (value)
+            if (and (> value 0) (= value (floor value)))
+              Result :ok value
+              Result :err |expected-positive-integer
+          .map $ fn (n) (* n 10)
+          .map-err $ fn (err) (str "|invalid: " err)
   assert= (Result :ok 40) (parse-positive-int |4)
   assert= true $ .err? (parse-positive-int |-2)
   assert= 0 $ .unwrap-or (parse-positive-int |bad) 0
@@ -70,21 +70,21 @@ let
 
 ```cirru
 let
-    lookup-port $ fn (cfg)
-      fn-type $ Fn (Map Tag String) $ -> (Result Number String)
-      let?
-          :some raw (cfg .get :port) |missing-port
-          parsed $ parse-float raw
-          :when (> parsed 0) |non-positive-port
-          _ $ ensure (< parsed 65536) |port-out-of-range
-          :let port parsed
-        Result :ok port
-    extract-port $ fn (cfg)
-      fn-type $ Fn (Map Tag String) $ -> (Option Number)
-      let-some?
-          p $ (lookup-port cfg) .ok
-          _ $ if (< p 65536) (Some true) None
-        Some p
+    lookup-port $ the (Fn (Map Tag String) $ -> (Result Number String))
+      fn (cfg)
+        let?
+            :some raw (cfg .get :port) |missing-port
+            parsed $ parse-float raw
+            :when (> parsed 0) |non-positive-port
+            _ $ ensure (< parsed 65536) |port-out-of-range
+            :let port parsed
+          Result :ok port
+    extract-port $ the (Fn (Map Tag String) $ -> (Option Number))
+      fn (cfg)
+        let-some?
+            p $ (lookup-port cfg) .ok
+            _ $ if (< p 65536) (Some true) None
+          Some p
   assert= (Result :ok 8080)
     lookup-port $ {} (:port |8080)
   assert= (Result :err |missing-port)
@@ -113,16 +113,16 @@ defenum ParseError
   :syntax String
 
 let
-    parse-port $ fn (raw)
-      fn-type $ Fn String $ -> (Result Number ParseError)
-      if (blank? raw)
-        Result :err (ParseError :empty)
-        match (.parse-float raw)
-          (:err msg) (Result :err (ParseError :syntax msg))
-          (:ok n)
-            if (<= n 0)
-              Result :err (ParseError :negative n)
-              Result :ok n
+    parse-port $ the (Fn String $ -> (Result Number ParseError))
+      fn (raw)
+        if (blank? raw)
+          Result :err (ParseError :empty)
+          match (.parse-float raw)
+            (:err msg) (Result :err (ParseError :syntax msg))
+            (:ok n)
+              if (<= n 0)
+                Result :err (ParseError :negative n)
+                Result :ok n
   assert= (Result :ok 8080) (parse-port |8080)
   assert= (Result :err (ParseError :empty)) (parse-port "|  ")
 ```
@@ -179,12 +179,12 @@ defn shape-area (shape)
 
 ```cirru
 let
-    safe-wrap $ fn (a b)
-      fn-type $ Fn Number Number $ -> (Result Number String)
-      try
-        Result :ok
-          if (= b 0) (raise |division-by-zero) (/ a b)
-        fn (message) (Result :err message)
+    safe-wrap $ the (Fn Number Number $ -> (Result Number String))
+      fn (a b)
+        try
+          Result :ok
+            if (= b 0) (raise |division-by-zero) (/ a b)
+          fn (message) (Result :err message)
   assert= (Result :ok 5) (safe-wrap 10 2)
   assert= (Result :err |division-by-zero) (safe-wrap 10 0)
 ```

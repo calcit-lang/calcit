@@ -41,12 +41,12 @@ defenum CheckResult (:pass String) (:warn String Number)
 
 let
     m $ Metric :name |latency :value 12.5 :unit |ms
-    evaluate $ fn (item limit)
-      fn-type $ Fn Metric Number $ -> CheckResult
-      if
-        <= (:value item) limit
-        CheckResult :pass $ :name item
-        CheckResult :warn (:name item) (:value item)
+    evaluate $ the (Fn Metric Number $ -> CheckResult)
+      fn (item limit)
+        if
+          <= (:value item) limit
+          CheckResult :pass $ :name item
+          CheckResult :warn (:name item) (:value item)
     badge $ match (evaluate m 20)
       (:pass name) (str |ok: name)
       (:warn name v) (str |slow: name |= v)

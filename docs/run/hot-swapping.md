@@ -59,14 +59,14 @@ Calcit 侧 `reload!` 典型写法（无编译错误时保留 `@*store` 状态并
 ```cirru.no-check
 ns app.main $ :require (|./calcit.build-errors :default build-errors) (|bottom-tip :default raw-hud!)
 
+; :schema -> quote $ Fn AppOp (-> Unit) (:features :state :js-ffi)
 defn dispatch! (op)
-  fn-type $ Fn AppOp (-> Unit) (:features :state :js-ffi)
   swap! *store updater op
   render-app!
   , &unit
 
+; :schema -> quote $ Fn (-> Unit) (:features :state :js-ffi)
 defn reload! ()
-  fn-type $ Fn (-> Unit) (:features :state :js-ffi)
   let
       hud! $ js-cast raw-hud! (Fn String String (-> Unit))
     if (js-nullish? build-errors)

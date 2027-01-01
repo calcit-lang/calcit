@@ -338,9 +338,9 @@ let
 
 ```cirru
 let
-    pick $ fn (flag n)
-      fn-type $ Fn Bool Number (-> $ Option Number)
-      if flag (Some n) None
+    pick $ the (Fn Bool Number (-> $ Option Number))
+      fn (flag n)
+        if flag (Some n) None
   assert= (Option :some 2) (pick true 2)
   assert= (Option :none) (pick false 2)
   assert= 5 $ match (Some 5)
@@ -415,12 +415,12 @@ When a function parameter is typed as an enum, the preprocessor can rewrite an a
 defenum Result0 (:err String) (:ok)
 
 let
-    takes-result $ fn (r)
-      fn-type $ Fn Result0 (-> Tag)
-      match r
-        (:ok) :ok
-        (:err msg) :err
-        _ :unknown
+    takes-result $ the (Fn Result0 (-> Tag))
+      fn (r)
+        match r
+          (:ok) :ok
+          (:err msg) :err
+          _ :unknown
   ; The anonymous enum is rewritten to the expected named enum:
   assert= :ok $ takes-result (:: :ok)
   ; Equivalent to:
@@ -443,13 +443,13 @@ The constructed variant's payload arity and types are checked. If no unique targ
 defenum Filter (:all) (:active) (:done) (:tagged String)
 
 let
-    show-filter $ fn (f)
-      fn-type $ Fn Filter (-> String)
-      match f
-        (:all) |all
-        (:active) |active
-        (:done) |done
-        (:tagged t) t
+    show-filter $ the (Fn Filter (-> String))
+      fn (f)
+        match f
+          (:all) |all
+          (:active) |active
+          (:done) |done
+          (:tagged t) t
   ; `:active` 被改写成 `Filter :active`
   assert= |active $ show-filter :active
 ```
@@ -458,8 +458,8 @@ let
 defstruct View (:filter Filter) (:title String)
 
 %{} View (:filter :done) (:title |todo)   ; 字段：Filter :done
+; :schema -> quote $ Fn (-> Filter)
 defn default-filter () :all               ; 返回值声明为 Filter：Filter :all
-  fn-type $ Fn (-> Filter)
 ```
 
 规则：

@@ -218,16 +218,15 @@ let
 defstruct AppState (:version Number)
   :states $ Map Tag EdnValue
 
-defn restore-app-state (raw-text)
-  fn-type $ Fn String (-> (Result AppState String))
-  match (try-parse-cirru-edn-as raw-text AppState)
-    (:ok state) (Result :ok state)
-    (:err primary-err)
-      match (edn:parse raw-text)
-        (:ok doc) (try-decode-map-as doc AppState)
-        (:err _) (Result :err primary-err)
-
 let
+    restore-app-state $ the (Fn String (-> (Result AppState String)))
+      fn (raw-text)
+        match (try-parse-cirru-edn-as raw-text AppState)
+          (:ok state) (Result :ok state)
+          (:err primary-err)
+            match (edn:parse raw-text)
+              (:ok doc) (try-decode-map-as doc AppState)
+              (:err _) (Result :err primary-err)
     current $ AppState :version 2 :states
       {}
         :theme $ EdnValue :tag |dark
@@ -251,20 +250,16 @@ let
 defstruct OrderItem (:sku String) (:qty Number)
   :note $ Option String
 
+; :schema -> quote $ Fn Dynamic (-> (Result OrderItem String)) (:open :decode)
 defn decode-order (raw)
-  fn-type $ Fn Dynamic
-    -> $ Result OrderItem String
-    :open :decode
   try-decode-map-as raw OrderItem
 ```
 
 若历史开放输入可能同时出现名义 Struct 或普通 Map，可在 `(:open :decode)` 边界用 `try-struct->map`（返回 `Option (Map Tag Dynamic)`，替代已于 `0.62.0` 移除的 `struct?`）配合 `try-decode-map-as` 统一恢复；需要对运行时 Struct 执行受检字段更新时使用 `try-struct-assoc`（返回 `Result Struct String`）：
 
 ```cirru.no-check
+; :schema -> quote $ Fn Dynamic (-> (Result Store String)) (:open :decode)
 defn restore-store (raw)
-  fn-type $ Fn Dynamic
-    -> $ Result Store String
-    :open :decode
   match (try-struct->map raw)
     (:some fields) (try-decode-map-as fields Store)
     (:none) (try-decode-map-as raw Store)

@@ -59,17 +59,17 @@ Use a file or stdin for a multiline expression. As with other AST edit commands,
 ### 测试中的显式宿主能力
 
 测试共享所属 namespace 的名字解析，但不继承所属定义 schema 的 `:features`。
-直接读取宿主字段、调用宿主方法或执行 `js-cast` 的测试，把这些操作放进现有
-`fn-type` 显式标注的局部函数，再调用它；普通断言不需要增加 feature。
+直接读取宿主字段、调用宿主方法或执行 `js-cast` 的测试，把这些操作放进通过
+`(the (Fn (-> Unit) (:features :js-ffi)) $ fn () ...)` 显式标注的局部函数再调用（底层 `fn-type` 仍兼容）；普通断言不需要增加 feature。
 
 ```cirru.no-check
 let
-    check-host! $ fn ()
-      fn-type $ Fn (-> Unit) (:features :js-ffi)
-      let
-          host $ checked-counter-host $ make-counter-host 3
-        assert= 3 $ host :total
-      , &unit
+    check-host! $ the (Fn (-> Unit) (:features :js-ffi))
+      fn ()
+        let
+            host $ checked-counter-host $ make-counter-host 3
+          assert= 3 $ host :total
+        , &unit
   check-host!
 ```
 
