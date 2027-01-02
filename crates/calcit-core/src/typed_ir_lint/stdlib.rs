@@ -32,7 +32,7 @@ pub(super) static CORE_STDLIB_INDEX: LazyLock<CoreStdlibIndex> = LazyLock::new(C
 impl CoreStdlibIndex {
   fn build() -> Self {
     let mut idx = Self::default();
-    let Ok(snapshot) = crate::core_snapshot() else { return idx };
+    let Ok(snapshot) = crate::core_runtime_snapshot() else { return idx };
 
     for (ns, file) in &snapshot.files {
       let ns_arc: Arc<str> = Arc::from(ns.as_str());

@@ -654,13 +654,23 @@ pub fn display_stack_with_docs(
       ),
     ];
 
-    // Add documentation if available from program data
-    if let Some(doc) = crate::program::lookup_def_doc(&s.ns, &s.def) {
+    // Add documentation if available from program data (falling back lazily to bundled core metadata)
+    let doc_opt = crate::program::lookup_def_doc(&s.ns, &s.def).or_else(|| {
+      (crate::program::has_def_code(&s.ns, &s.def) && crate::program::has_bundled_core_source())
+        .then(|| crate::lookup_bundled_core_def_doc(&s.ns, &s.def))
+        .flatten()
+    });
+    if let Some(doc) = doc_opt {
       info_map.push((Edn::tag("doc"), doc.into()));
     }
 
-    // Add examples if available from program data
-    if let Some(examples) = crate::program::lookup_def_examples(&s.ns, &s.def) {
+    // Add examples if available from program data (falling back lazily to bundled core metadata)
+    let examples_opt = crate::program::lookup_def_examples(&s.ns, &s.def).or_else(|| {
+      (crate::program::has_def_code(&s.ns, &s.def) && crate::program::has_bundled_core_source())
+        .then(|| crate::lookup_bundled_core_def_examples(&s.ns, &s.def))
+        .flatten()
+    });
+    if let Some(examples) = examples_opt {
       let mut examples_list = EdnListView::default();
       for example in examples {
         examples_list.push(example.into());

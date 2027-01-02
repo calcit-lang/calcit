@@ -41,7 +41,7 @@ pub(super) static CORE_METADATA_INDEX: LazyLock<CoreMetadataIndex> = LazyLock::n
   let mut type_ref_layers = HashMap::new();
   let mut forbidden_static_core = HashSet::new();
 
-  if let Ok(snapshot) = crate::core_snapshot()
+  if let Ok(snapshot) = crate::core_runtime_snapshot()
     && let Some(core_file) = snapshot.files.get(calcit::CORE_NS)
   {
     for (def_name, entry) in &core_file.defs {

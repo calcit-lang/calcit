@@ -314,12 +314,110 @@ mod module_manifest_version_tests {
   }
 }
 
-pub fn core_snapshot() -> Result<&'static snapshot::Snapshot, String> {
-  static CORE_SNAPSHOT: std::sync::LazyLock<Result<snapshot::Snapshot, String>> = std::sync::LazyLock::new(|| {
-    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/calcit-core.rmp"));
-    let mut snapshot = snapshot::decode_binary_snapshot(bytes).map_err(|e| {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CoreSnapshotLoadOptions {
+  pub include_docs: bool,
+  pub include_examples: bool,
+  pub include_tests: bool,
+}
+
+impl CoreSnapshotLoadOptions {
+  pub const fn runtime_only() -> Self {
+    Self {
+      include_docs: false,
+      include_examples: false,
+      include_tests: false,
+    }
+  }
+
+  pub const fn with_docs() -> Self {
+    Self {
+      include_docs: true,
+      include_examples: false,
+      include_tests: false,
+    }
+  }
+
+  pub const fn with_tests() -> Self {
+    Self {
+      include_docs: false,
+      include_examples: false,
+      include_tests: true,
+    }
+  }
+
+  pub const fn full() -> Self {
+    Self {
+      include_docs: true,
+      include_examples: true,
+      include_tests: true,
+    }
+  }
+
+  const fn needs_meta(self) -> bool {
+    self.include_docs || self.include_examples || self.include_tests
+  }
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct RawCoreTestEntry {
+  name: String,
+  code: cirru_parser::Cirru,
+  #[serde(default)]
+  tags: Vec<String>,
+  #[serde(default, rename = "expect-trap")]
+  expect_trap: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct RawCoreDefMeta {
+  #[serde(default)]
+  doc: String,
+  #[serde(default)]
+  examples: Vec<cirru_parser::Cirru>,
+  #[serde(default)]
+  tests: Vec<RawCoreTestEntry>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct RawCoreFileMeta {
+  #[serde(default)]
+  ns_doc: String,
+  #[serde(default)]
+  defs: HashMap<String, RawCoreDefMeta>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct RawCoreSnapshotMeta {
+  files: HashMap<String, RawCoreFileMeta>,
+}
+
+#[derive(Debug, Clone)]
+struct CoreDefMeta {
+  doc: String,
+  examples: Vec<cirru_parser::Cirru>,
+  tests: Vec<snapshot::TestEntry>,
+}
+
+#[derive(Debug, Clone)]
+struct CoreFileMeta {
+  ns_doc: String,
+  defs: HashMap<String, CoreDefMeta>,
+}
+
+#[derive(Debug, Clone)]
+struct CoreSnapshotMeta {
+  files: HashMap<String, CoreFileMeta>,
+}
+
+const CORE_RUNTIME_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/calcit-core-runtime.rmp"));
+const CORE_META_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/calcit-core-meta.rmp"));
+
+pub(crate) fn core_runtime_snapshot() -> Result<&'static snapshot::Snapshot, String> {
+  static CORE_RUNTIME_SNAPSHOT: std::sync::LazyLock<Result<snapshot::Snapshot, String>> = std::sync::LazyLock::new(|| {
+    let mut snapshot = snapshot::decode_binary_snapshot(CORE_RUNTIME_BYTES).map_err(|e| {
       eprintln!("\n{e}");
-      "Failed to deserialize core snapshot".to_string()
+      "Failed to deserialize core runtime snapshot".to_string()
     })?;
     let path = "calcit-internal://calcit-core.cirru";
     let meta_ns = format!("{}.$meta", snapshot.package);
@@ -327,6 +425,112 @@ pub fn core_snapshot() -> Result<&'static snapshot::Snapshot, String> {
     snapshot.files.insert(meta_ns, meta_file);
     Ok(snapshot)
   });
+
+  CORE_RUNTIME_SNAPSHOT.as_ref().map_err(Clone::clone)
+}
+
+fn core_snapshot_meta() -> Result<&'static CoreSnapshotMeta, String> {
+  static CORE_META: std::sync::LazyLock<Result<CoreSnapshotMeta, String>> = std::sync::LazyLock::new(|| {
+    let raw: RawCoreSnapshotMeta = rmp_serde::from_slice(CORE_META_BYTES).map_err(|e| {
+      eprintln!("\n{e}");
+      "Failed to deserialize core snapshot metadata".to_string()
+    })?;
+    let mut files = HashMap::with_capacity(raw.files.len());
+    for (file_name, raw_file) in raw.files {
+      let mut defs = HashMap::with_capacity(raw_file.defs.len());
+      for (def_name, raw_def) in raw_file.defs {
+        let owner = format!("{file_name}/{def_name}");
+        let tests = raw_def
+          .tests
+          .into_iter()
+          .map(|test| snapshot::TestEntry {
+            name: test.name,
+            code: test.code,
+            tags: test
+              .tags
+              .into_iter()
+              .map(|tag| cirru_edn::EdnTag::new(tag.trim_start_matches(':')))
+              .collect(),
+            expect_trap: test.expect_trap,
+          })
+          .collect::<Vec<_>>();
+        snapshot::validate_test_names(tests.iter().map(|test| test.name.as_str()), &owner)?;
+        defs.insert(
+          def_name,
+          CoreDefMeta {
+            doc: raw_def.doc,
+            examples: raw_def.examples,
+            tests,
+          },
+        );
+      }
+      files.insert(
+        file_name,
+        CoreFileMeta {
+          ns_doc: raw_file.ns_doc,
+          defs,
+        },
+      );
+    }
+    Ok(CoreSnapshotMeta { files })
+  });
+
+  CORE_META.as_ref().map_err(Clone::clone)
+}
+
+pub(crate) fn lookup_bundled_core_def_doc(ns: &str, def: &str) -> Option<String> {
+  let meta = core_snapshot_meta().ok()?;
+  let doc = &meta.files.get(ns)?.defs.get(def)?.doc;
+  (!doc.is_empty()).then(|| doc.clone())
+}
+
+pub(crate) fn lookup_bundled_core_def_examples(ns: &str, def: &str) -> Option<Vec<cirru_parser::Cirru>> {
+  let meta = core_snapshot_meta().ok()?;
+  let examples = &meta.files.get(ns)?.defs.get(def)?.examples;
+  (!examples.is_empty()).then(|| examples.clone())
+}
+
+fn build_core_snapshot_with_options(opts: CoreSnapshotLoadOptions) -> Result<snapshot::Snapshot, String> {
+  let mut snapshot = core_runtime_snapshot()?.clone();
+  if !opts.needs_meta() {
+    return Ok(snapshot);
+  }
+  let meta = core_snapshot_meta()?;
+  for (file_name, meta_file) in &meta.files {
+    let Some(file) = snapshot.files.get_mut(file_name) else {
+      continue;
+    };
+    if opts.include_docs {
+      file.ns.doc.clone_from(&meta_file.ns_doc);
+    }
+    for (def_name, meta_def) in &meta_file.defs {
+      let Some(entry) = file.defs.get_mut(def_name) else {
+        continue;
+      };
+      if opts.include_docs {
+        entry.doc.clone_from(&meta_def.doc);
+      }
+      if opts.include_examples {
+        entry.examples.clone_from(&meta_def.examples);
+      }
+      if opts.include_tests {
+        entry.tests.clone_from(&meta_def.tests);
+      }
+    }
+  }
+  Ok(snapshot)
+}
+
+pub fn core_snapshot_with_options(opts: CoreSnapshotLoadOptions) -> Result<snapshot::Snapshot, String> {
+  if opts == CoreSnapshotLoadOptions::full() {
+    return core_snapshot().cloned();
+  }
+  build_core_snapshot_with_options(opts)
+}
+
+pub fn core_snapshot() -> Result<&'static snapshot::Snapshot, String> {
+  static CORE_SNAPSHOT: std::sync::LazyLock<Result<snapshot::Snapshot, String>> =
+    std::sync::LazyLock::new(|| build_core_snapshot_with_options(CoreSnapshotLoadOptions::full()));
 
   CORE_SNAPSHOT.as_ref().map_err(Clone::clone)
 }
@@ -337,9 +541,9 @@ pub fn load_core_snapshot() -> Result<snapshot::Snapshot, String> {
 
 pub fn core_snapshot_revision() -> String {
   static CORE_REVISION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/calcit-core.rmp"));
     let mut hasher = Md5::new();
-    hasher.update(bytes);
+    hasher.update(CORE_RUNTIME_BYTES);
+    hasher.update(CORE_META_BYTES);
     format!("md5:{}", hex::encode(hasher.finalize()))
   });
 
@@ -552,6 +756,73 @@ mod core_snapshot_tests {
     assert!(signature.optional_inputs.is_empty());
     assert!(signature.rest_input.is_some());
     assert!(signature.capabilities.is_empty());
+  }
+
+  #[test]
+  fn core_snapshot_split_load_options_preserve_code_and_selective_metadata() {
+    let runtime = core_snapshot_with_options(CoreSnapshotLoadOptions::runtime_only()).expect("load runtime-only core snapshot");
+    let with_docs = core_snapshot_with_options(CoreSnapshotLoadOptions::with_docs()).expect("load core snapshot with docs");
+    let with_tests = core_snapshot_with_options(CoreSnapshotLoadOptions::with_tests()).expect("load core snapshot with tests");
+    let full = core_snapshot_with_options(CoreSnapshotLoadOptions::full()).expect("load full core snapshot");
+
+    assert_eq!(full, load_core_snapshot().expect("load_core_snapshot matches full"));
+    assert_eq!(runtime.files.len(), full.files.len());
+
+    let mut saw_doc = false;
+    let mut saw_example = false;
+    let mut saw_test = false;
+
+    for (ns, full_file) in &full.files {
+      let rt_file = runtime.files.get(ns).expect("runtime snapshot contains namespace");
+      let docs_file = with_docs.files.get(ns).expect("docs snapshot contains namespace");
+      let tests_file = with_tests.files.get(ns).expect("tests snapshot contains namespace");
+
+      assert!(rt_file.ns.doc.is_empty(), "runtime-only ns doc should be empty for {ns}");
+      assert_eq!(rt_file.ns.code, full_file.ns.code, "runtime-only ns code should match for {ns}");
+      assert_eq!(docs_file.ns.doc, full_file.ns.doc, "with_docs ns doc should match for {ns}");
+      assert!(tests_file.ns.doc.is_empty(), "with_tests ns doc should be empty for {ns}");
+
+      assert_eq!(rt_file.defs.len(), full_file.defs.len(), "def count should match for {ns}");
+      for (def_name, full_def) in &full_file.defs {
+        let rt_def = rt_file.defs.get(def_name).expect("runtime snapshot contains def");
+        let docs_def = docs_file.defs.get(def_name).expect("docs snapshot contains def");
+        let tests_def = tests_file.defs.get(def_name).expect("tests snapshot contains def");
+
+        assert!(rt_def.doc.is_empty(), "runtime-only doc should be empty for {ns}/{def_name}");
+        assert!(
+          rt_def.examples.is_empty(),
+          "runtime-only examples should be empty for {ns}/{def_name}"
+        );
+        assert!(rt_def.tests.is_empty(), "runtime-only tests should be empty for {ns}/{def_name}");
+
+        assert_eq!(rt_def.code, full_def.code, "code should match for {ns}/{def_name}");
+        assert_eq!(rt_def.schema, full_def.schema, "schema should match for {ns}/{def_name}");
+        assert_eq!(rt_def.ffi, full_def.ffi, "ffi should match for {ns}/{def_name}");
+        assert_eq!(rt_def.tags, full_def.tags, "tags should match for {ns}/{def_name}");
+
+        assert_eq!(docs_def.doc, full_def.doc, "with_docs doc should match for {ns}/{def_name}");
+        assert!(
+          docs_def.examples.is_empty(),
+          "with_docs examples should be empty for {ns}/{def_name}"
+        );
+        assert!(docs_def.tests.is_empty(), "with_docs tests should be empty for {ns}/{def_name}");
+
+        assert!(tests_def.doc.is_empty(), "with_tests doc should be empty for {ns}/{def_name}");
+        assert!(
+          tests_def.examples.is_empty(),
+          "with_tests examples should be empty for {ns}/{def_name}"
+        );
+        assert_eq!(tests_def.tests, full_def.tests, "with_tests tests should match for {ns}/{def_name}");
+
+        saw_doc |= !full_def.doc.is_empty();
+        saw_example |= !full_def.examples.is_empty();
+        saw_test |= !full_def.tests.is_empty();
+      }
+    }
+
+    assert!(saw_doc, "full core snapshot should include non-empty docs");
+    assert!(saw_example, "full core snapshot should include non-empty examples");
+    assert!(saw_test, "full core snapshot should include non-empty tests");
   }
 }
 

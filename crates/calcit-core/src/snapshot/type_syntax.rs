@@ -683,7 +683,7 @@ pub(super) fn binding_names(node: &Cirru) -> HashSet<String> {
 /// declares its own, so only the quoted spelling names the local one.
 pub(super) fn core_def_names() -> &'static HashSet<String> {
   static NAMES: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(|| {
-    crate::core_snapshot()
+    crate::core_runtime_snapshot()
       .ok()
       .and_then(|core| {
         core

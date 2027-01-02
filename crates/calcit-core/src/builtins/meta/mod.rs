@@ -285,7 +285,13 @@ pub fn get_def_doc(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
     return CalcitErr::err_nodes(CalcitErrKind::Arity, "&get-def-doc expected 1 argument, but received:", xs);
   }
   let (ns, def) = parse_ns_def_arg(&xs[0])?;
-  let doc = program::lookup_def_doc(&ns, &def).unwrap_or_default();
+  let doc = program::lookup_def_doc(&ns, &def)
+    .or_else(|| {
+      (program::has_def_code(&ns, &def) && program::has_bundled_core_source())
+        .then(|| crate::lookup_bundled_core_def_doc(&ns, &def))
+        .flatten()
+    })
+    .unwrap_or_default();
   Ok(Calcit::Str(doc.into()))
 }
 

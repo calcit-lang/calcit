@@ -193,6 +193,7 @@ const TOP_LEVEL_VALUE_OPTIONS: &[&str] = &[
   "--timeout",
   "--tips-level",
   "--cursor-after",
+  "--core-metadata",
 ];
 
 /// Finds the subcommand path the way argh reads it: skip top-level options (and the

@@ -164,6 +164,19 @@ Disables detailed stack traces in error messages, useful for cleaner output:
 calcit --disable-stack
 ```
 
+### 内置 Core 元数据加载 (`--core-metadata`)
+
+控制启动时从内嵌 `calcit.core` 快照中加载哪些元数据，可选值：`auto`（默认）、`none`、`docs`、`tests`、`full`。
+
+- `auto`（默认）：普通运行、`eval`、`--check-only` 与 `js`/`wasm`/`wasi` 代码生成仅加载运行期必需的 core 定义与 schema（跳过文档、示例与测试元数据以降低冷启动开销）；`query`、`docs`、`analyze check-examples` 与 `ir --sources-only` 自动加载完整元数据；`test` 按需加载测试元数据（测试 `calcit-core.cirru` 时加载完整元数据）。
+- `none`：仅加载运行期定义与 schema，不加载任何文档、示例或测试元数据。
+- `docs` / `tests` / `full`：显式覆盖默认行为，分别额外加载文档与示例、挂载测试，或全部内置元数据。
+
+```bash
+calcit --core-metadata none eval 'range 3'
+calcit --core-metadata full query def calcit.core/map
+```
+
 ### JS Codegen Options
 
 `calcit <entry> js`（以及 `:mode :js` 入口）直接从统一 Typed Core IR 按命名空间生成 ES Module `.mjs` 文件及 `main.mjs` 入口运行器，并对入口可达定义执行 Typed Core JS 静态核心与 `:js-ffi` 边界校验。
@@ -196,9 +209,12 @@ calcit calcit.cirru js --emit-path dist/
 calcit calcit.cirru analyze typed-ir
 calcit calcit.cirru analyze typed-ir --ns app.main --strict --format edn
 calcit calcit.cirru analyze typed-ir --strict --format json
+calcit calcit.cirru analyze typed-ir --def app.main/step --emit-js
+calcit calcit.cirru analyze typed-ir --def app.main/step --emit-js --format edn
 ```
 
 - 默认输出 Markdown 兼容的人类可读报告；`--format edn` 与 `--format json` 输出语义等价的单文档结构化报告。
+- 传入 `--def <ns/def>`（或配合 `--ns <ns> --def <def>`）可将审计范围限定到单个定义；配合 `--emit-js` 时，额外输出该定义经 Typed Core JS 代码生成与优化后的 JS 代码及已应用的 JS 优化摘要（human 模式输出 `## Optimized JS Inspection` 代码块，EDN/JSON 模式输出 `:js-inspections` / `js_inspections` 与 `:js-inspection-errors` / `js_inspection_errors`），便于排查 JS 产物与优化命中情况。
 - 传入 `--strict` 时，若存在任何静态核心 IR 审计发现或 Perceus 校验错误则返回非零退出码，同时仍在 stdout 输出完整报告。
 - 在 Native 执行与测试（`calcit <entry>`、`calcit eval`、`calcit test`）中，通过 Static-Core 审计与 `CoreLint` 的程序默认通过统一的 `TypedProgram`（Native Typed Core IR）求值器执行；包含开放 `Dynamic` 或宿主边界的程序会在任何副作用执行前透明回退到遗留 AST 解释器。
 - 可通过顶层开关 `--strict-typed-ir`（或环境变量 `CALCIT_NATIVE_TYPED_IR=1`）启用严格模式，在检查、执行与测试中直接拒绝无法对齐 Static Core Typed IR 的边界；调试或二分对比时可设置 `CALCIT_NATIVE_TYPED_IR=0` 显式回退到遗留 AST 解释器（传 `--verbose` 可在 stderr 查看本次选中的 Native 执行路径）：
@@ -405,7 +421,7 @@ implicitly:
   声明为 `Option<T>`；省略实参时由 Calcit 插入 `Option :none`，显式调用则写
   `Option :some value` 或 `Option :none`。
 - `E_NIL_LITERAL_FORBIDDEN`：`%{}?` / `&%{}?` 已退役，所有模式都拒绝隐式
-  `nil` 填充。改用 `%{}` 明确提供字段；可缺失字段应声明为 `Option<T>` 并使用 `Option :none`。
+  `nil` 填充。改用直接构造器（如 `Person :name |Ada`）明确提供字段；可缺失字段应声明为 `Option<T>` 并使用 `Option :none`。
 - `E_NIL_LITERAL_FORBIDDEN`: a function declared to return `Unit` actually returns the
   distinct `Nil` value. Replace returned `nil` / `;nil` with `&unit`, or end the
   body with an effect that already returns Unit. Intermediate nil expressions

@@ -32,6 +32,7 @@ mod data_shape;
 mod entry;
 mod evaluator;
 mod fallback_lowering;
+mod last_use;
 #[cfg(test)]
 mod tests;
 

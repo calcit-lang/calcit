@@ -23,6 +23,33 @@ use argh::FromArgs;
 
 pub const CALCIT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CoreMetadataMode {
+  #[default]
+  Auto,
+  None,
+  Docs,
+  Tests,
+  Full,
+}
+
+impl std::str::FromStr for CoreMetadataMode {
+  type Err = String;
+
+  fn from_str(s: &str) -> Result<Self, Self::Err> {
+    match s {
+      "auto" => Ok(Self::Auto),
+      "none" => Ok(Self::None),
+      "docs" => Ok(Self::Docs),
+      "tests" => Ok(Self::Tests),
+      "full" => Ok(Self::Full),
+      other => Err(format!(
+        "invalid --core-metadata `{other}`; expected one of: auto, none, docs, tests, full"
+      )),
+    }
+  }
+}
+
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 /// Top-level command.
 pub struct ToplevelCalcit {
@@ -136,6 +163,9 @@ pub struct ToplevelCalcit {
   /// cursor feedback after mutating edit/tree commands: none, summary (default), focus
   #[argh(option, default = "String::from(\"summary\")")]
   pub cursor_after: String,
+  /// embedded calcit.core metadata to load: auto (default), none, docs, tests, or full
+  #[argh(option, long = "core-metadata", default = "CoreMetadataMode::Auto")]
+  pub core_metadata: CoreMetadataMode,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]

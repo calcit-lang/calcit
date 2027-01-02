@@ -312,7 +312,22 @@ fn run_loaded_task(
           .then(|| analysis_cache::InputCacheStats::bypassed("schema-evidence-requires-preprocessing")),
       ),
       AnalyzeSubcommand::Verify(options) => verification::run(options, &cli_args.input),
-      AnalyzeSubcommand::TypedIr(options) => calcit_cli::typed_ir_audit::run(options, snapshot, project_namespaces),
+      AnalyzeSubcommand::TypedIr(options) => calcit_cli::typed_ir_audit::run_with_js_inspector(
+        options,
+        snapshot,
+        project_namespaces,
+        Some(&|prog, ns, def| {
+          calcit::codegen::typed_ir_codegen::inspect_typed_js_def(prog, ns, def).map(|insp| {
+            calcit_cli::typed_ir_audit::JsDefInspectionView {
+              ns: insp.ns,
+              def: insp.def,
+              js_ident: insp.js_ident,
+              optimizations: insp.optimizations,
+              js_code: insp.js_code,
+            }
+          })
+        }),
+      ),
     }
   } else {
     if !cli_args.watch {
@@ -352,7 +367,42 @@ fn is_toplevel_value_option(arg: &str) -> bool {
       | "--timeout"
       | "--tips-level"
       | "--cursor-after"
+      | "--core-metadata"
   )
+}
+
+fn resolve_core_snapshot_load_options(cli_args: &ToplevelCalcit) -> calcit_core::CoreSnapshotLoadOptions {
+  use calcit::cli_args::CoreMetadataMode;
+  use calcit_core::CoreSnapshotLoadOptions;
+
+  match cli_args.core_metadata {
+    CoreMetadataMode::None => CoreSnapshotLoadOptions::runtime_only(),
+    CoreMetadataMode::Docs => CoreSnapshotLoadOptions::with_docs(),
+    CoreMetadataMode::Tests => CoreSnapshotLoadOptions::with_tests(),
+    CoreMetadataMode::Full => CoreSnapshotLoadOptions::full(),
+    CoreMetadataMode::Auto => {
+      if cli_args.check_only {
+        return CoreSnapshotLoadOptions::runtime_only();
+      }
+      match &cli_args.subcommand {
+        Some(CalcitCommand::Query(_)) | Some(CalcitCommand::Docs(_)) => CoreSnapshotLoadOptions::full(),
+        Some(CalcitCommand::Analyze(analyze_cmd)) if matches!(analyze_cmd.subcommand, AnalyzeSubcommand::CheckExamples(_)) => {
+          CoreSnapshotLoadOptions::full()
+        }
+        Some(CalcitCommand::EmitIr(ir_opts)) if ir_opts.sources_only => CoreSnapshotLoadOptions::full(),
+        Some(CalcitCommand::Test(_)) => {
+          let input_is_core =
+            std::path::Path::new(&cli_args.input).file_name().and_then(|name| name.to_str()) == Some("calcit-core.cirru");
+          if input_is_core {
+            CoreSnapshotLoadOptions::full()
+          } else {
+            CoreSnapshotLoadOptions::with_tests()
+          }
+        }
+        _ => CoreSnapshotLoadOptions::runtime_only(),
+      }
+    }
+  }
 }
 
 fn is_known_subcommand(arg: &str) -> bool {
@@ -584,7 +634,7 @@ pub(crate) fn run_cli() -> Result<(), String> {
   #[cfg(not(target_arch = "wasm32"))]
   injection::set_trace_ffi(cli_args.trace_ffi);
 
-  let core_snapshot = calcit::load_core_snapshot()?;
+  let core_snapshot = calcit_core::core_snapshot_with_options(resolve_core_snapshot_load_options(&cli_args))?;
 
   if cli_args.disable_stack {
     call_stack::set_using_stack(false);
@@ -720,5 +770,75 @@ pub(crate) fn run_cli() -> Result<(), String> {
   {
     runner::track::exit_when_cleared();
     task_result
+  }
+}
+
+#[cfg(test)]
+mod core_metadata_dispatch_tests {
+  use super::*;
+  use calcit_core::CoreSnapshotLoadOptions;
+
+  fn parse(args: &[&str]) -> ToplevelCalcit {
+    ToplevelCalcit::from_args(&["calcit"], args).unwrap_or_else(|e| panic!("failed to parse {args:?}: {e:?}"))
+  }
+
+  #[test]
+  fn auto_core_metadata_matches_command_scene() {
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["eval", ", 1"])),
+      CoreSnapshotLoadOptions::runtime_only()
+    );
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["calcit.cirru"])),
+      CoreSnapshotLoadOptions::runtime_only()
+    );
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["--check-only", "calcit.cirru"])),
+      CoreSnapshotLoadOptions::runtime_only()
+    );
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["js"])),
+      CoreSnapshotLoadOptions::runtime_only()
+    );
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["query", "ns"])),
+      CoreSnapshotLoadOptions::full()
+    );
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["docs", "agents"])),
+      CoreSnapshotLoadOptions::full()
+    );
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["analyze", "check-examples", "--ns", "calcit.core"])),
+      CoreSnapshotLoadOptions::full()
+    );
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["test"])),
+      CoreSnapshotLoadOptions::with_tests()
+    );
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["crates/calcit-core/cirru/calcit-core.cirru", "test"])),
+      CoreSnapshotLoadOptions::full()
+    );
+  }
+
+  #[test]
+  fn explicit_core_metadata_overrides_auto() {
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["--core-metadata", "none", "query", "ns"])),
+      CoreSnapshotLoadOptions::runtime_only()
+    );
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["--core-metadata", "docs", "eval", ", 1"])),
+      CoreSnapshotLoadOptions::with_docs()
+    );
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["--core-metadata", "tests", "eval", ", 1"])),
+      CoreSnapshotLoadOptions::with_tests()
+    );
+    assert_eq!(
+      resolve_core_snapshot_load_options(&parse(&["--core-metadata", "full", "eval", ", 1"])),
+      CoreSnapshotLoadOptions::full()
+    );
   }
 }

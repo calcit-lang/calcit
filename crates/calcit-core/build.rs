@@ -641,11 +641,91 @@ fn parse_files(edn: Edn) -> Result<HashMap<String, FileInSnapShot>, String> {
   }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreDefMeta {
+  #[serde(default)]
+  pub doc: String,
+  #[serde(default)]
+  pub examples: Vec<Cirru>,
+  #[serde(default)]
+  pub tests: Vec<TestEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreFileMeta {
+  #[serde(default)]
+  pub ns_doc: String,
+  #[serde(default)]
+  pub defs: HashMap<String, CoreDefMeta>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreSnapshotMeta {
+  pub files: HashMap<String, CoreFileMeta>,
+}
+
+fn split_files_for_embedded_core(
+  files: HashMap<String, FileInSnapShot>,
+) -> (HashMap<String, FileInSnapShot>, HashMap<String, CoreFileMeta>) {
+  let mut runtime_files = HashMap::with_capacity(files.len());
+  let mut meta_files = HashMap::with_capacity(files.len());
+
+  for (file_name, file) in files {
+    let ns_doc = file.ns.doc;
+    let runtime_ns = NsEntry {
+      doc: String::new(),
+      code: file.ns.code,
+    };
+
+    let mut runtime_defs = HashMap::with_capacity(file.defs.len());
+    let mut meta_defs = HashMap::new();
+
+    for (def_name, entry) in file.defs {
+      if !entry.doc.is_empty() || !entry.examples.is_empty() || !entry.tests.is_empty() {
+        meta_defs.insert(
+          def_name.clone(),
+          CoreDefMeta {
+            doc: entry.doc,
+            examples: entry.examples,
+            tests: entry.tests,
+          },
+        );
+      }
+      runtime_defs.insert(
+        def_name,
+        CodeEntry {
+          doc: String::new(),
+          examples: Vec::new(),
+          tests: Vec::new(),
+          tags: entry.tags,
+          code: entry.code,
+          schema: entry.schema,
+          ffi: entry.ffi,
+        },
+      );
+    }
+
+    runtime_files.insert(
+      file_name.clone(),
+      FileInSnapShot {
+        ns: runtime_ns,
+        defs: runtime_defs,
+      },
+    );
+    if !ns_doc.is_empty() || !meta_defs.is_empty() {
+      meta_files.insert(file_name, CoreFileMeta { ns_doc, defs: meta_defs });
+    }
+  }
+
+  (runtime_files, meta_files)
+}
+
 fn main() {
   println!("cargo::rerun-if-changed=cirru/calcit-core.cirru");
 
   let out_dir = env::var_os("OUT_DIR").unwrap();
-  let dest_path = Path::new(&out_dir).join("calcit-core.rmp");
+  let runtime_dest_path = Path::new(&out_dir).join("calcit-core-runtime.rmp");
+  let meta_dest_path = Path::new(&out_dir).join("calcit-core-meta.rmp");
 
   let core_content =
     fs::read_to_string("cirru/calcit-core.cirru").unwrap_or_else(|e| panic!("failed to read cirru/calcit-core.cirru: {e}"));
@@ -676,16 +756,25 @@ fn main() {
     value => from_edn(value).unwrap_or_else(|e| panic!("failed to parse calcit-core `:version`: {e}")),
   };
 
-  let snapshot = Snapshot {
+  let (runtime_files, meta_files) = split_files_for_embedded_core(files);
+
+  let runtime_snapshot = Snapshot {
     package: pkg,
     about,
     version,
     targets: Vec::new(),
     entries,
-    files,
+    files: runtime_files,
     verification: VerificationConfig::default(),
   };
 
-  let buf = rmp_serde::to_vec_named(&snapshot).unwrap_or_else(|e| panic!("failed to serialize embedded calcit-core snapshot: {e}"));
-  fs::write(dest_path, buf).unwrap_or_else(|e| panic!("failed to write embedded calcit-core snapshot: {e}"));
+  let meta_snapshot = CoreSnapshotMeta { files: meta_files };
+
+  let runtime_buf = rmp_serde::to_vec_named(&runtime_snapshot)
+    .unwrap_or_else(|e| panic!("failed to serialize embedded calcit-core runtime snapshot: {e}"));
+  fs::write(runtime_dest_path, runtime_buf).unwrap_or_else(|e| panic!("failed to write embedded calcit-core runtime snapshot: {e}"));
+
+  let meta_buf = rmp_serde::to_vec_named(&meta_snapshot)
+    .unwrap_or_else(|e| panic!("failed to serialize embedded calcit-core metadata snapshot: {e}"));
+  fs::write(meta_dest_path, meta_buf).unwrap_or_else(|e| panic!("failed to write embedded calcit-core metadata snapshot: {e}"));
 }

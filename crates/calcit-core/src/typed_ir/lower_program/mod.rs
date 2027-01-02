@@ -148,7 +148,10 @@ pub fn lower_compiled_program(
         continue;
       }
     } else if crate::calcit::is_bundled_core_ns(ns.as_ref()) {
-      let bundled_defs = crate::core_snapshot().ok().and_then(|s| s.files.get(ns.as_ref())).map(|f| &f.defs);
+      let bundled_defs = crate::core_runtime_snapshot()
+        .ok()
+        .and_then(|s| s.files.get(ns.as_ref()))
+        .map(|f| &f.defs);
       let mut synthetic_defs = BTreeMap::new();
       for (def_name, entry) in file_info.defs.iter() {
         if is_compile_time_only_def(ns, def_name, entry) {

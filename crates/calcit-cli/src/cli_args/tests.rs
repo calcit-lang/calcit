@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn parses_core_metadata_modes() {
+  let default_args = ToplevelCalcit::from_args(&["calcit"], &["eval", ", 1"]).expect("parse default core-metadata");
+  assert_eq!(default_args.core_metadata, CoreMetadataMode::Auto);
+
+  for (raw, expected) in [
+    ("auto", CoreMetadataMode::Auto),
+    ("none", CoreMetadataMode::None),
+    ("docs", CoreMetadataMode::Docs),
+    ("tests", CoreMetadataMode::Tests),
+    ("full", CoreMetadataMode::Full),
+  ] {
+    let parsed = ToplevelCalcit::from_args(&["calcit"], &["--core-metadata", raw, "eval", ", 1"])
+      .unwrap_or_else(|e| panic!("failed to parse --core-metadata {raw}: {e:?}"));
+    assert_eq!(parsed.core_metadata, expected, "mode {raw}");
+  }
+
+  assert!(
+    ToplevelCalcit::from_args(&["calcit"], &["--core-metadata", "invalid", "eval", ", 1"]).is_err(),
+    "invalid --core-metadata value must be rejected"
+  );
+}
+
+#[test]
 fn parses_check_only_include_tests_flags() {
   let top = ToplevelCalcit::from_args(&["calcit"], &["--check-only", "--all-defs", "--include-tests"])
     .expect("parse top-level --include-tests");

@@ -3,21 +3,28 @@
 //! Operates directly on lowered [`TypedProgram`] IR while preserving every
 //! [`crate::typed_ir_lint`] type, scope, exhaustiveness, and `Never` invariant:
 //!
-//! 1. **Pure constant folding**: folds pure scalar arithmetic, comparison,
-//!    boolean, and string operations when all operands are compile-time
-//!    literals (never folding division by zero, non-finite results, or values
-//!    violating a refined numeric type).
+//! 1. **Pure constant folding & propagation**: folds pure scalar arithmetic,
+//!    remainder (safe integers with non-zero divisor), comparison, boolean, and
+//!    string operations when all operands are compile-time literals (never
+//!    folding division/remainder by zero, NaN, non-finite results, or values
+//!    violating a refined numeric type), and propagates immutable `let`-bound
+//!    literals into non-mutated body uses.
 //! 2. **Dead-branch elimination**: simplifies `If` expressions whose condition
 //!    is a statically-known boolean literal to the live branch without altering
 //!    `Never` or branch typing.
-//! 3. **Pure unused `let` binding DCE**: drops unused `let` bindings strictly
-//!    when the initializer is provably pure and total (no `:state`, `:io`,
-//!    `:js-ffi`, host FFI, `ResetRef`, `Recur`, `raise`, `quit!`, or
-//!    potentially-throwing / non-terminating operations).
-//! 4. **Collection pipeline stream fusion**: fuses adjacent `List<T>` `map`,
+//! 3. **Redundant `let` elimination**: drops unused `let` bindings strictly
+//!    when the initializer is provably pure and total, eliminates trivial
+//!    identity `let`s (`let ((x e)) x`), and copy-propagates trivial
+//!    `Local`-bound `let`s while respecting shadowing and `ResetRef`.
+//! 4. **Conservative small pure helper inlining**: inlines small (`<= 16` AST
+//!    nodes), non-recursive, zero-effect, non-variadic, non-async, same-module
+//!    `CallDirect` helpers at call sites while preserving strict LTR evaluation
+//!    order, zero duplicate evaluation, and all top-level definitions.
+//! 5. **Collection pipeline stream fusion**: fuses adjacent `List<T>` `map`,
 //!    `filter`, and `foldl` stages with inline `Lambda` callbacks bottom-up to
 //!    a fixpoint so JS, Native, and WASM backends share single-pass loops.
 
+mod inline;
 mod stream_fusion;
 
 use std::collections::{HashMap, HashSet};
@@ -35,16 +42,20 @@ use crate::typed_ir::{
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct TypedIrOptStats {
   pub folded_constants: usize,
+  pub propagated_constants: usize,
   pub eliminated_branches: usize,
   pub eliminated_pure_lets: usize,
+  pub inlined_calls: usize,
   pub fused_pipelines: usize,
 }
 
 impl TypedIrOptStats {
   pub fn merge(&mut self, other: Self) {
     self.folded_constants += other.folded_constants;
+    self.propagated_constants += other.propagated_constants;
     self.eliminated_branches += other.eliminated_branches;
     self.eliminated_pure_lets += other.eliminated_pure_lets;
+    self.inlined_calls += other.inlined_calls;
     self.fused_pipelines += other.fused_pipelines;
   }
 }
@@ -54,8 +65,9 @@ pub(super) struct OptPurityContext {
   pub(super) impure_consts: HashSet<(Arc<str>, Arc<str>)>,
 }
 
-/// Run effect-aware constant folding, dead-branch elimination, and pure unused
-/// `let` DCE across every definition in `program`.
+/// Run effect-aware constant folding & propagation, dead-branch elimination,
+/// redundant `let` elimination, conservative small pure helper inlining, and
+/// collection pipeline stream fusion across every definition in `program`.
 pub fn optimize_typed_program(program: &mut TypedProgram) -> TypedIrOptStats {
   let pure_fns = compute_provably_pure_defs(program);
   let mut impure_consts: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
@@ -69,24 +81,52 @@ pub fn optimize_typed_program(program: &mut TypedProgram) -> TypedIrOptStats {
   let ctx = OptPurityContext { pure_fns, impure_consts };
   let mut stats = TypedIrOptStats::default();
 
+  // Pass 1: local constant folding, propagation, dead-branch elimination, and redundant `let` DCE.
+  optimize_all_defs(program, &ctx, &mut stats);
+
+  // Pass 2: conservative small pure helper inlining (at call sites only; never deletes defs).
+  let inlined_before = stats.inlined_calls;
+  inline::inline_small_pure_helpers(program, &ctx, &mut stats);
+
+  // Pass 3: re-run local simplification when inlining exposed new constant/branch/let opportunities.
+  if stats.inlined_calls > inlined_before {
+    optimize_all_defs(program, &ctx, &mut stats);
+  }
+
+  // Pass 4: collection pipeline stream fusion (and clean up any trivial lets/branches exposed by fusion).
   for module in program.modules.values_mut() {
     for def in module.defs.values_mut() {
-      match &mut def.kind {
-        TypedDefKind::Function(func) => optimize_fn(func, &ctx, &mut stats),
-        TypedDefKind::GlobalRef { init, .. } => optimize_expr(init, &ctx, &mut stats),
-        TypedDefKind::ImplDef(impl_def) => {
-          for (_, method_expr) in &mut impl_def.methods {
-            optimize_expr(method_expr, &ctx, &mut stats);
-          }
-        }
-        TypedDefKind::Const(expr) => optimize_expr(expr, &ctx, &mut stats),
-        TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
-      }
+      let fused_before = stats.fused_pipelines;
       stream_fusion::fuse_collection_pipelines_in_def(def, &ctx, &mut stats);
+      if stats.fused_pipelines > fused_before {
+        optimize_def(def, &ctx, &mut stats);
+      }
     }
   }
 
   stats
+}
+
+fn optimize_all_defs(program: &mut TypedProgram, ctx: &OptPurityContext, stats: &mut TypedIrOptStats) {
+  for module in program.modules.values_mut() {
+    for def in module.defs.values_mut() {
+      optimize_def(def, ctx, stats);
+    }
+  }
+}
+
+fn optimize_def(def: &mut crate::typed_ir::TypedDef, ctx: &OptPurityContext, stats: &mut TypedIrOptStats) {
+  match &mut def.kind {
+    TypedDefKind::Function(func) => optimize_fn(func, ctx, stats),
+    TypedDefKind::GlobalRef { init, .. } => optimize_expr(init, ctx, stats),
+    TypedDefKind::ImplDef(impl_def) => {
+      for (_, method_expr) in &mut impl_def.methods {
+        optimize_expr(method_expr, ctx, stats);
+      }
+    }
+    TypedDefKind::Const(expr) => optimize_expr(expr, ctx, stats),
+    TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+  }
 }
 
 fn optimize_fn(func: &mut TypedFn, ctx: &OptPurityContext, stats: &mut TypedIrOptStats) {
@@ -126,8 +166,9 @@ fn optimize_expr(expr: &mut TypedExpr, ctx: &OptPurityContext, stats: &mut Typed
     return;
   }
 
-  // Handle `Let` bottom-up so inner optimizations can make outer bindings unused
-  // or turn initializers into provably pure expressions.
+  // Handle `Let`: optimize `init`, propagate trivial `Literal`/`Local` bindings
+  // into `body` (respecting exact types, shadowing, and `ResetRef`), optimize
+  // `body`, and eliminate identity or unused pure `Let` bindings.
   if matches!(expr.kind, TypedExprKind::Let { .. }) {
     let TypedExprKind::Let {
       binding,
@@ -139,8 +180,48 @@ fn optimize_expr(expr: &mut TypedExpr, ctx: &OptPurityContext, stats: &mut Typed
     };
 
     optimize_expr(&mut init, ctx, stats);
+
+    // Constant propagation for immutable `Let`-bound literals.
+    if let TypedExprKind::Literal(lit) = &init.kind
+      && binding.ty == init.ty
+      && literal_fits_expr_ty(lit, init.ty.as_ref())
+      && !exprs_reset_local(&body, &binding.sym, binding.idx)
+    {
+      let use_count = stream_fusion::count_local_uses_in_exprs(&body, &(binding.idx, binding.sym.clone()));
+      if use_count > 0 && is_propagatable_literal(lit, use_count > 1) {
+        let replaced = propagate_literal_in_exprs(&mut body, &binding.sym, binding.idx, lit, &init.ty);
+        stats.propagated_constants += replaced;
+      }
+    } else if let TypedExprKind::Local {
+      sym: src_sym,
+      idx: src_idx,
+    } = &init.kind
+      && binding.ty == init.ty
+      && !matches!(init.ty.as_ref(), CalcitTypeAnnotation::Ref(..))
+      && !exprs_reset_local(&body, &binding.sym, binding.idx)
+      && !exprs_reset_local(&body, src_sym, *src_idx)
+    {
+      // Copy propagation for trivial `Local`-bound `Let`s (shadowing-safe).
+      propagate_local_copy_in_exprs(&mut body, &binding.sym, binding.idx, src_sym, *src_idx, &init.ty);
+    }
+
     for item in &mut body {
       optimize_expr(item, ctx, stats);
+    }
+
+    // Identity `let`: `let ((x e)) x` -> `e` when types match identically.
+    if body.len() == 1
+      && binding.ty == init.ty
+      && expr.ty == init.ty
+      && body[0].ty == init.ty
+      && matches!(
+        &body[0].kind,
+        TypedExprKind::Local { sym, idx } if *sym == binding.sym && *idx == binding.idx
+      )
+    {
+      stats.eliminated_pure_lets += 1;
+      *expr = *init;
+      return;
     }
 
     if !exprs_use_local(&body, &binding.sym, binding.idx) && is_pure_expr_with_impure_consts(&init, &ctx.pure_fns, &ctx.impure_consts) {
@@ -298,6 +379,24 @@ fn as_finite_number(expr: &TypedExpr) -> Option<f64> {
   }
 }
 
+/// Largest integer represented exactly as an IEEE-754 f64 across all backends (`2^53 - 1`).
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+fn as_safe_int(expr: &TypedExpr) -> Option<i64> {
+  let n = as_finite_number(expr)?;
+  (n.fract() == 0.0 && n.abs() <= MAX_SAFE_INTEGER).then_some(n as i64)
+}
+
+/// Whether a literal is safe and cheap to propagate/substitute into use sites.
+pub(super) fn is_propagatable_literal(lit: &TypedLiteral, multi_use: bool) -> bool {
+  match lit {
+    TypedLiteral::Unit | TypedLiteral::Nil | TypedLiteral::Bool(_) | TypedLiteral::Tag(_) => true,
+    TypedLiteral::Number(n) => n.is_finite(),
+    TypedLiteral::Str(s) => !multi_use || s.len() <= 64,
+    TypedLiteral::Buffer(_) => false,
+  }
+}
+
 fn as_bool(expr: &TypedExpr) -> Option<bool> {
   match &expr.kind {
     TypedExprKind::Literal(TypedLiteral::Bool(b)) => Some(*b),
@@ -362,6 +461,14 @@ fn fold_proc(proc: CalcitProc, args: &[TypedExpr]) -> Option<TypedLiteral> {
       }
       let res = lhs / rhs;
       res.is_finite().then_some(TypedLiteral::Number(res))
+    }
+    (CalcitProc::NativeNumberRem, [a, b]) => {
+      let lhs = as_safe_int(a)?;
+      let rhs = as_safe_int(b)?;
+      if rhs == 0 {
+        return None;
+      }
+      Some(TypedLiteral::Number((lhs % rhs) as f64))
     }
     (CalcitProc::NativeLessThan, [a, b]) => Some(TypedLiteral::Bool(as_finite_number(a)? < as_finite_number(b)?)),
     (CalcitProc::NativeGreaterThan, [a, b]) => Some(TypedLiteral::Bool(as_finite_number(a)? > as_finite_number(b)?)),
@@ -579,6 +686,348 @@ fn expr_uses_local(expr: &TypedExpr, sym: &Arc<str>, idx: u16) -> bool {
       });
       used
     }
+  }
+}
+
+fn exprs_reset_local(exprs: &[TypedExpr], sym: &Arc<str>, idx: u16) -> bool {
+  exprs.iter().any(|e| expr_resets_local(e, sym, idx))
+}
+
+fn expr_resets_local(expr: &TypedExpr, sym: &Arc<str>, idx: u16) -> bool {
+  match &expr.kind {
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_) => false,
+    TypedExprKind::ResetRef { target, value } => {
+      expr_uses_local(target, sym, idx) || expr_resets_local(target, sym, idx) || expr_resets_local(value, sym, idx)
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      if expr_resets_local(init, sym, idx) {
+        return true;
+      }
+      if binding.sym == *sym && binding.idx == idx {
+        return false;
+      }
+      exprs_reset_local(body, sym, idx)
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => expr_resets_local(cond, sym, idx) || expr_resets_local(then_branch, sym, idx) || expr_resets_local(else_branch, sym, idx),
+    TypedExprKind::Recur(items)
+    | TypedExprKind::Do(items)
+    | TypedExprKind::ListLiteral { elements: items, .. }
+    | TypedExprKind::TupleLiteral { elements: items }
+    | TypedExprKind::SetLiteral { elements: items, .. }
+    | TypedExprKind::CallDirect { args: items, .. }
+    | TypedExprKind::CallProc { args: items, .. }
+    | TypedExprKind::EnumConstruct { payloads: items, .. } => exprs_reset_local(items, sym, idx),
+    TypedExprKind::CallDynamic { callee, args } => expr_resets_local(callee, sym, idx) || exprs_reset_local(args, sym, idx),
+    TypedExprKind::CallMethod { receiver, args, .. } => expr_resets_local(receiver, sym, idx) || exprs_reset_local(args, sym, idx),
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => expr_resets_local(trait_ref, sym, idx) || expr_resets_local(receiver, sym, idx) || exprs_reset_local(args, sym, idx),
+    TypedExprKind::StructConstruct { fields, .. } => fields.iter().any(|(_, v)| expr_resets_local(v, sym, idx)),
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => expr_resets_local(target, sym, idx),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      expr_resets_local(target, sym, idx) || updates.iter().any(|u| expr_resets_local(&u.value, sym, idx))
+    }
+    TypedExprKind::MapLiteral { entries, .. } => entries
+      .iter()
+      .any(|(k, v)| expr_resets_local(k, sym, idx) || expr_resets_local(v, sym, idx)),
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      if expr_resets_local(scrutinee, sym, idx) {
+        return true;
+      }
+      arms.iter().any(|arm| {
+        let shadowed = match &arm.pattern {
+          TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| b.sym == *sym && b.idx == idx),
+          TypedMatchPattern::Wildcard => false,
+        };
+        !shadowed && expr_resets_local(&arm.body, sym, idx)
+      })
+    }
+    TypedExprKind::Lambda(func) => {
+      let shadowed = func.params.iter().any(|p| p.sym == *sym && p.idx == idx)
+        || func.rest_param.as_ref().is_some_and(|p| p.sym == *sym && p.idx == idx);
+      !shadowed && exprs_reset_local(&func.body, sym, idx)
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      let mut found = false;
+      op.for_each_child(|child| {
+        if !found && expr_resets_local(child, sym, idx) {
+          found = true;
+        }
+      });
+      found
+    }
+  }
+}
+
+fn propagate_literal_in_exprs(
+  exprs: &mut [TypedExpr],
+  sym: &Arc<str>,
+  idx: u16,
+  lit: &TypedLiteral,
+  expected_ty: &Arc<CalcitTypeAnnotation>,
+) -> usize {
+  exprs
+    .iter_mut()
+    .map(|e| propagate_literal_in_expr(e, sym, idx, lit, expected_ty))
+    .sum()
+}
+
+fn propagate_literal_in_expr(
+  expr: &mut TypedExpr,
+  sym: &Arc<str>,
+  idx: u16,
+  lit: &TypedLiteral,
+  expected_ty: &Arc<CalcitTypeAnnotation>,
+) -> usize {
+  match &mut expr.kind {
+    TypedExprKind::Local { sym: s, idx: i } => {
+      if s == sym && *i == idx && expr.ty == *expected_ty && literal_fits_expr_ty(lit, expr.ty.as_ref()) {
+        expr.kind = TypedExprKind::Literal(lit.clone());
+        return 1;
+      }
+      0
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      let mut count = propagate_literal_in_expr(init, sym, idx, lit, expected_ty);
+      if !(binding.sym == *sym && binding.idx == idx) {
+        count += propagate_literal_in_exprs(body, sym, idx, lit, expected_ty);
+      }
+      count
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      propagate_literal_in_expr(cond, sym, idx, lit, expected_ty)
+        + propagate_literal_in_expr(then_branch, sym, idx, lit, expected_ty)
+        + propagate_literal_in_expr(else_branch, sym, idx, lit, expected_ty)
+    }
+    TypedExprKind::Recur(items)
+    | TypedExprKind::Do(items)
+    | TypedExprKind::ListLiteral { elements: items, .. }
+    | TypedExprKind::TupleLiteral { elements: items }
+    | TypedExprKind::SetLiteral { elements: items, .. }
+    | TypedExprKind::CallDirect { args: items, .. }
+    | TypedExprKind::CallProc { args: items, .. }
+    | TypedExprKind::EnumConstruct { payloads: items, .. } => propagate_literal_in_exprs(items, sym, idx, lit, expected_ty),
+    TypedExprKind::CallDynamic { callee, args } => {
+      propagate_literal_in_expr(callee, sym, idx, lit, expected_ty) + propagate_literal_in_exprs(args, sym, idx, lit, expected_ty)
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      propagate_literal_in_expr(receiver, sym, idx, lit, expected_ty) + propagate_literal_in_exprs(args, sym, idx, lit, expected_ty)
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      propagate_literal_in_expr(trait_ref, sym, idx, lit, expected_ty)
+        + propagate_literal_in_expr(receiver, sym, idx, lit, expected_ty)
+        + propagate_literal_in_exprs(args, sym, idx, lit, expected_ty)
+    }
+    TypedExprKind::StructConstruct { fields, .. } => fields
+      .iter_mut()
+      .map(|(_, v)| propagate_literal_in_expr(v, sym, idx, lit, expected_ty))
+      .sum(),
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => propagate_literal_in_expr(target, sym, idx, lit, expected_ty),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      propagate_literal_in_expr(target, sym, idx, lit, expected_ty)
+        + updates
+          .iter_mut()
+          .map(|u| propagate_literal_in_expr(&mut u.value, sym, idx, lit, expected_ty))
+          .sum::<usize>()
+    }
+    TypedExprKind::MapLiteral { entries, .. } => entries
+      .iter_mut()
+      .map(|(k, v)| propagate_literal_in_expr(k, sym, idx, lit, expected_ty) + propagate_literal_in_expr(v, sym, idx, lit, expected_ty))
+      .sum(),
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      let mut count = propagate_literal_in_expr(scrutinee, sym, idx, lit, expected_ty);
+      for arm in arms {
+        let shadowed = match &arm.pattern {
+          TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| b.sym == *sym && b.idx == idx),
+          TypedMatchPattern::Wildcard => false,
+        };
+        if !shadowed {
+          count += propagate_literal_in_expr(&mut arm.body, sym, idx, lit, expected_ty);
+        }
+      }
+      count
+    }
+    TypedExprKind::Lambda(func) => {
+      let shadowed = func.params.iter().any(|p| p.sym == *sym && p.idx == idx)
+        || func.rest_param.as_ref().is_some_and(|p| p.sym == *sym && p.idx == idx);
+      if shadowed {
+        0
+      } else {
+        propagate_literal_in_exprs(&mut func.body, sym, idx, lit, expected_ty)
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      propagate_literal_in_expr(target, sym, idx, lit, expected_ty) + propagate_literal_in_expr(value, sym, idx, lit, expected_ty)
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      let mut count = 0;
+      op.for_each_child_mut(&mut |child: &mut TypedExpr| {
+        count += propagate_literal_in_expr(child, sym, idx, lit, expected_ty);
+      });
+      count
+    }
+    TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => 0,
+  }
+}
+
+fn binding_shadows_copy(binding: &crate::typed_ir::TypedParam, sym: &Arc<str>, idx: u16, src_sym: &Arc<str>, src_idx: u16) -> bool {
+  (binding.sym == *sym && binding.idx == idx) || binding.idx == src_idx || binding.sym == *src_sym
+}
+
+fn propagate_local_copy_in_exprs(
+  exprs: &mut [TypedExpr],
+  sym: &Arc<str>,
+  idx: u16,
+  src_sym: &Arc<str>,
+  src_idx: u16,
+  expected_ty: &Arc<CalcitTypeAnnotation>,
+) -> usize {
+  exprs
+    .iter_mut()
+    .map(|e| propagate_local_copy_in_expr(e, sym, idx, src_sym, src_idx, expected_ty))
+    .sum()
+}
+
+fn propagate_local_copy_in_expr(
+  expr: &mut TypedExpr,
+  sym: &Arc<str>,
+  idx: u16,
+  src_sym: &Arc<str>,
+  src_idx: u16,
+  expected_ty: &Arc<CalcitTypeAnnotation>,
+) -> usize {
+  match &mut expr.kind {
+    TypedExprKind::Local { sym: s, idx: i } => {
+      if s == sym && *i == idx && expr.ty == *expected_ty {
+        *s = src_sym.clone();
+        *i = src_idx;
+        return 1;
+      }
+      0
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      let mut count = propagate_local_copy_in_expr(init, sym, idx, src_sym, src_idx, expected_ty);
+      if !binding_shadows_copy(binding, sym, idx, src_sym, src_idx) {
+        count += propagate_local_copy_in_exprs(body, sym, idx, src_sym, src_idx, expected_ty);
+      }
+      count
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      propagate_local_copy_in_expr(cond, sym, idx, src_sym, src_idx, expected_ty)
+        + propagate_local_copy_in_expr(then_branch, sym, idx, src_sym, src_idx, expected_ty)
+        + propagate_local_copy_in_expr(else_branch, sym, idx, src_sym, src_idx, expected_ty)
+    }
+    TypedExprKind::Recur(items)
+    | TypedExprKind::Do(items)
+    | TypedExprKind::ListLiteral { elements: items, .. }
+    | TypedExprKind::TupleLiteral { elements: items }
+    | TypedExprKind::SetLiteral { elements: items, .. }
+    | TypedExprKind::CallDirect { args: items, .. }
+    | TypedExprKind::CallProc { args: items, .. }
+    | TypedExprKind::EnumConstruct { payloads: items, .. } => {
+      propagate_local_copy_in_exprs(items, sym, idx, src_sym, src_idx, expected_ty)
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      propagate_local_copy_in_expr(callee, sym, idx, src_sym, src_idx, expected_ty)
+        + propagate_local_copy_in_exprs(args, sym, idx, src_sym, src_idx, expected_ty)
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      propagate_local_copy_in_expr(receiver, sym, idx, src_sym, src_idx, expected_ty)
+        + propagate_local_copy_in_exprs(args, sym, idx, src_sym, src_idx, expected_ty)
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      propagate_local_copy_in_expr(trait_ref, sym, idx, src_sym, src_idx, expected_ty)
+        + propagate_local_copy_in_expr(receiver, sym, idx, src_sym, src_idx, expected_ty)
+        + propagate_local_copy_in_exprs(args, sym, idx, src_sym, src_idx, expected_ty)
+    }
+    TypedExprKind::StructConstruct { fields, .. } => fields
+      .iter_mut()
+      .map(|(_, v)| propagate_local_copy_in_expr(v, sym, idx, src_sym, src_idx, expected_ty))
+      .sum(),
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => propagate_local_copy_in_expr(target, sym, idx, src_sym, src_idx, expected_ty),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      propagate_local_copy_in_expr(target, sym, idx, src_sym, src_idx, expected_ty)
+        + updates
+          .iter_mut()
+          .map(|u| propagate_local_copy_in_expr(&mut u.value, sym, idx, src_sym, src_idx, expected_ty))
+          .sum::<usize>()
+    }
+    TypedExprKind::MapLiteral { entries, .. } => entries
+      .iter_mut()
+      .map(|(k, v)| {
+        propagate_local_copy_in_expr(k, sym, idx, src_sym, src_idx, expected_ty)
+          + propagate_local_copy_in_expr(v, sym, idx, src_sym, src_idx, expected_ty)
+      })
+      .sum(),
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      let mut count = propagate_local_copy_in_expr(scrutinee, sym, idx, src_sym, src_idx, expected_ty);
+      for arm in arms {
+        let shadowed = match &arm.pattern {
+          TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| binding_shadows_copy(b, sym, idx, src_sym, src_idx)),
+          TypedMatchPattern::Wildcard => false,
+        };
+        if !shadowed {
+          count += propagate_local_copy_in_expr(&mut arm.body, sym, idx, src_sym, src_idx, expected_ty);
+        }
+      }
+      count
+    }
+    TypedExprKind::Lambda(func) => {
+      let shadowed = func
+        .params
+        .iter()
+        .chain(func.rest_param.iter())
+        .any(|p| binding_shadows_copy(p, sym, idx, src_sym, src_idx));
+      if shadowed {
+        0
+      } else {
+        propagate_local_copy_in_exprs(&mut func.body, sym, idx, src_sym, src_idx, expected_ty)
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      propagate_local_copy_in_expr(target, sym, idx, src_sym, src_idx, expected_ty)
+        + propagate_local_copy_in_expr(value, sym, idx, src_sym, src_idx, expected_ty)
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      let mut count = 0;
+      op.for_each_child_mut(&mut |child: &mut TypedExpr| {
+        count += propagate_local_copy_in_expr(child, sym, idx, src_sym, src_idx, expected_ty);
+      });
+      count
+    }
+    TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => 0,
   }
 }
 
@@ -826,6 +1275,7 @@ fn is_pure_total_proc(proc: CalcitProc, args: &[TypedExpr]) -> bool {
     | TurnTag
     | TurnSymbol => true,
     NativeDivide => args.len() == 2 && is_nonzero_finite_literal(&args[1]),
+    NativeNumberRem => args.len() == 2 && as_safe_int(&args[0]).is_some() && as_safe_int(&args[1]).is_some_and(|b| b != 0),
     _ => false,
   }
 }
@@ -1459,15 +1909,16 @@ mod tests {
 
     let stats = optimize_typed_program(&mut program);
     assert_eq!(stats.folded_constants, 1);
-    assert_eq!(stats.eliminated_pure_lets, 3);
+    assert_eq!(stats.eliminated_pure_lets, 4);
 
     assert!(matches!(
       fn_body(&program, "demo.dce", "cascade")[0].kind,
       TypedExprKind::Literal(TypedLiteral::Number(n)) if (n - 99.0).abs() < f64::EPSILON
     ));
+    // Outer shadowed `x = 1` is dropped and inner `let ((x 2)) x` propagates to `2.0`.
     assert!(matches!(
       fn_body(&program, "demo.dce", "shadow")[0].kind,
-      TypedExprKind::Let { ref init, .. } if matches!(init.kind, TypedExprKind::Literal(TypedLiteral::Number(n)) if (n - 2.0).abs() < f64::EPSILON)
+      TypedExprKind::Literal(TypedLiteral::Number(n)) if (n - 2.0).abs() < f64::EPSILON
     ));
 
     verify_typed_program(&program).expect("post-opt CoreLint must pass");
@@ -2286,5 +2737,949 @@ mod tests {
 
     let (_report, errors) = crate::typed_ir_lint::lint_typed_program(&lowered);
     assert!(errors.is_empty(), "post-fusion CoreLint failed: {errors:?}");
+  }
+
+  #[test]
+  fn folds_safe_rem_and_never_folds_nan_inf_or_rem_traps() {
+    let safe_rem = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeNumberRem,
+        args: vec![num_lit(-10.0), num_lit(3.0)],
+      },
+    );
+    let rem_by_zero = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeNumberRem,
+        args: vec![num_lit(10.0), num_lit(0.0)],
+      },
+    );
+    let rem_non_int = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeNumberRem,
+        args: vec![num_lit(5.5), num_lit(2.0)],
+      },
+    );
+    let rem_unsafe_int = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeNumberRem,
+        args: vec![num_lit(1e20), num_lit(3.0)],
+      },
+    );
+    let nan_add = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeAdd,
+        args: vec![num_lit(f64::NAN), num_lit(1.0)],
+      },
+    );
+    let nan_eq = TypedExpr::new(
+      bool_ty(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeEquals,
+        args: vec![num_lit(f64::NAN), num_lit(f64::NAN)],
+      },
+    );
+    let inf_lt = TypedExpr::new(
+      bool_ty(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeLessThan,
+        args: vec![num_lit(f64::INFINITY), num_lit(1.0)],
+      },
+    );
+
+    let mut program = single_module_program(
+      "demo.remtrap",
+      vec![
+        make_fn_def(
+          "demo.remtrap",
+          "safe-rem",
+          vec![],
+          num_ty(),
+          TypedEffects::default(),
+          &[],
+          vec![safe_rem],
+        ),
+        make_fn_def(
+          "demo.remtrap",
+          "rem-zero",
+          vec![],
+          num_ty(),
+          TypedEffects::default(),
+          &[],
+          vec![rem_by_zero],
+        ),
+        make_fn_def(
+          "demo.remtrap",
+          "rem-frac",
+          vec![],
+          num_ty(),
+          TypedEffects::default(),
+          &[],
+          vec![rem_non_int],
+        ),
+        make_fn_def(
+          "demo.remtrap",
+          "rem-big",
+          vec![],
+          num_ty(),
+          TypedEffects::default(),
+          &[],
+          vec![rem_unsafe_int],
+        ),
+        make_fn_def(
+          "demo.remtrap",
+          "nan-add",
+          vec![],
+          num_ty(),
+          TypedEffects::default(),
+          &[],
+          vec![nan_add],
+        ),
+        make_fn_def(
+          "demo.remtrap",
+          "nan-eq",
+          vec![],
+          bool_ty(),
+          TypedEffects::default(),
+          &[],
+          vec![nan_eq],
+        ),
+        make_fn_def(
+          "demo.remtrap",
+          "inf-lt",
+          vec![],
+          bool_ty(),
+          TypedEffects::default(),
+          &[],
+          vec![inf_lt],
+        ),
+      ],
+    );
+
+    let stats = optimize_typed_program(&mut program);
+    assert_eq!(stats.folded_constants, 1);
+
+    assert!(matches!(
+      fn_body(&program, "demo.remtrap", "safe-rem")[0].kind,
+      TypedExprKind::Literal(TypedLiteral::Number(n)) if (n - (-1.0)).abs() < f64::EPSILON
+    ));
+    for name in ["rem-zero", "rem-frac", "rem-big", "nan-add", "nan-eq", "inf-lt"] {
+      assert!(
+        matches!(fn_body(&program, "demo.remtrap", name)[0].kind, TypedExprKind::CallProc { .. }),
+        "trap/non-finite op in `{name}` must NOT be folded"
+      );
+    }
+
+    verify_typed_program(&program).expect("post-opt CoreLint must pass");
+  }
+
+  #[test]
+  fn propagates_let_literals_into_branches_and_respects_shadowing() {
+    // let ((flag true)) (let ((base 10)) (if flag (+ base 32) (raise "dead"))) => 42.0
+    let propagate_and_fold = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::Let {
+        binding: TypedParam {
+          sym: Arc::from("flag"),
+          idx: 0,
+          ty: bool_ty(),
+        },
+        init: Box::new(bool_lit(true)),
+        body: vec![TypedExpr::new(
+          num_ty(),
+          TypedExprKind::Let {
+            binding: TypedParam {
+              sym: Arc::from("base"),
+              idx: 1,
+              ty: num_ty(),
+            },
+            init: Box::new(num_lit(10.0)),
+            body: vec![TypedExpr::new(
+              num_ty(),
+              TypedExprKind::If {
+                cond: Box::new(TypedExpr::new(
+                  bool_ty(),
+                  TypedExprKind::Local {
+                    sym: Arc::from("flag"),
+                    idx: 0,
+                  },
+                )),
+                then_branch: Box::new(TypedExpr::new(
+                  num_ty(),
+                  TypedExprKind::CallProc {
+                    proc: CalcitProc::NativeAdd,
+                    args: vec![
+                      TypedExpr::new(
+                        num_ty(),
+                        TypedExprKind::Local {
+                          sym: Arc::from("base"),
+                          idx: 1,
+                        },
+                      ),
+                      num_lit(32.0),
+                    ],
+                  },
+                )),
+                else_branch: Box::new(TypedExpr::new(
+                  never_ty(),
+                  TypedExprKind::CallProc {
+                    proc: CalcitProc::Raise,
+                    args: vec![str_lit("dead")],
+                  },
+                )),
+              },
+            )],
+          },
+        )],
+      },
+    );
+
+    // Shadowing: let ((x 10)) (+ x (let ((x 20)) x)) => 30.0
+    let shadowed_sum = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::Let {
+        binding: TypedParam {
+          sym: Arc::from("x"),
+          idx: 0,
+          ty: num_ty(),
+        },
+        init: Box::new(num_lit(10.0)),
+        body: vec![TypedExpr::new(
+          num_ty(),
+          TypedExprKind::CallProc {
+            proc: CalcitProc::NativeAdd,
+            args: vec![
+              TypedExpr::new(
+                num_ty(),
+                TypedExprKind::Local {
+                  sym: Arc::from("x"),
+                  idx: 0,
+                },
+              ),
+              TypedExpr::new(
+                num_ty(),
+                TypedExprKind::Let {
+                  binding: TypedParam {
+                    sym: Arc::from("x"),
+                    idx: 0,
+                    ty: num_ty(),
+                  },
+                  init: Box::new(num_lit(20.0)),
+                  body: vec![TypedExpr::new(
+                    num_ty(),
+                    TypedExprKind::Local {
+                      sym: Arc::from("x"),
+                      idx: 0,
+                    },
+                  )],
+                },
+              ),
+            ],
+          },
+        )],
+      },
+    );
+
+    let mut program = single_module_program(
+      "demo.constprop",
+      vec![
+        make_fn_def(
+          "demo.constprop",
+          "branch-fold",
+          vec![],
+          num_ty(),
+          TypedEffects::default(),
+          &[],
+          vec![propagate_and_fold],
+        ),
+        make_fn_def(
+          "demo.constprop",
+          "shadow-sum",
+          vec![],
+          num_ty(),
+          TypedEffects::default(),
+          &[],
+          vec![shadowed_sum],
+        ),
+      ],
+    );
+
+    let stats = optimize_typed_program(&mut program);
+    assert!(stats.propagated_constants >= 4, "expected constant propagations, got {stats:?}");
+    assert_eq!(stats.eliminated_branches, 1);
+    assert_eq!(stats.folded_constants, 2);
+    assert_eq!(stats.eliminated_pure_lets, 4);
+
+    assert!(matches!(
+      fn_body(&program, "demo.constprop", "branch-fold")[0].kind,
+      TypedExprKind::Literal(TypedLiteral::Number(n)) if (n - 42.0).abs() < f64::EPSILON
+    ));
+    assert!(matches!(
+      fn_body(&program, "demo.constprop", "shadow-sum")[0].kind,
+      TypedExprKind::Literal(TypedLiteral::Number(n)) if (n - 30.0).abs() < f64::EPSILON
+    ));
+
+    verify_typed_program(&program).expect("post-opt CoreLint must pass");
+  }
+
+  #[test]
+  fn copy_propagates_trivial_local_lets_while_respecting_shadowing_and_reset_ref() {
+    // 1. Copy propagation: fn (a) (let ((b a)) (+ b 1)) => (+ a 1)
+    let trivial_copy = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::Let {
+        binding: TypedParam {
+          sym: Arc::from("b"),
+          idx: 1,
+          ty: num_ty(),
+        },
+        init: Box::new(TypedExpr::new(
+          num_ty(),
+          TypedExprKind::Local {
+            sym: Arc::from("a"),
+            idx: 0,
+          },
+        )),
+        body: vec![TypedExpr::new(
+          num_ty(),
+          TypedExprKind::CallProc {
+            proc: CalcitProc::NativeAdd,
+            args: vec![
+              TypedExpr::new(
+                num_ty(),
+                TypedExprKind::Local {
+                  sym: Arc::from("b"),
+                  idx: 1,
+                },
+              ),
+              num_lit(1.0),
+            ],
+          },
+        )],
+      },
+    );
+
+    // 2. Shadowing guard: fn (a) (let ((b a)) (let ((a 99)) (+ b a)))
+    // Inner `a` shadows outer `a`, so `b` must NOT be replaced by `a` inside inner `let`!
+    let copy_shadowed = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::Let {
+        binding: TypedParam {
+          sym: Arc::from("b"),
+          idx: 1,
+          ty: num_ty(),
+        },
+        init: Box::new(TypedExpr::new(
+          num_ty(),
+          TypedExprKind::Local {
+            sym: Arc::from("a"),
+            idx: 0,
+          },
+        )),
+        body: vec![TypedExpr::new(
+          num_ty(),
+          TypedExprKind::Let {
+            binding: TypedParam {
+              sym: Arc::from("a"),
+              idx: 2,
+              ty: num_ty(),
+            },
+            init: Box::new(num_lit(99.0)),
+            body: vec![TypedExpr::new(
+              num_ty(),
+              TypedExprKind::CallProc {
+                proc: CalcitProc::NativeAdd,
+                args: vec![
+                  TypedExpr::new(
+                    num_ty(),
+                    TypedExprKind::Local {
+                      sym: Arc::from("b"),
+                      idx: 1,
+                    },
+                  ),
+                  TypedExpr::new(
+                    num_ty(),
+                    TypedExprKind::Local {
+                      sym: Arc::from("a"),
+                      idx: 2,
+                    },
+                  ),
+                ],
+              },
+            )],
+          },
+        )],
+      },
+    );
+
+    // 3. ResetRef guard: fn (r: Ref<Number>) (let ((alias r)) (reset! alias 7))
+    let ref_ty = Arc::new(CalcitTypeAnnotation::Ref(num_ty(), Default::default()));
+    let copy_reset_ref = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::Let {
+        binding: TypedParam {
+          sym: Arc::from("alias"),
+          idx: 1,
+          ty: ref_ty.clone(),
+        },
+        init: Box::new(TypedExpr::new(
+          ref_ty.clone(),
+          TypedExprKind::Local {
+            sym: Arc::from("r"),
+            idx: 0,
+          },
+        )),
+        body: vec![TypedExpr::new(
+          num_ty(),
+          TypedExprKind::ResetRef {
+            target: Box::new(TypedExpr::new(
+              ref_ty.clone(),
+              TypedExprKind::Local {
+                sym: Arc::from("alias"),
+                idx: 1,
+              },
+            )),
+            value: Box::new(num_lit(7.0)),
+          },
+        )],
+      },
+    );
+
+    // 4. Identity let with impure init: let ((x (println "hi"))) x => (println "hi")
+    let identity_impure_let = TypedExpr::new(
+      unit_ty(),
+      TypedExprKind::Let {
+        binding: TypedParam {
+          sym: Arc::from("x"),
+          idx: 0,
+          ty: unit_ty(),
+        },
+        init: Box::new(TypedExpr::new(
+          unit_ty(),
+          TypedExprKind::CallDirect {
+            callee_ns: Arc::from(crate::calcit::CORE_NS),
+            callee_def: Arc::from("println"),
+            args: vec![str_lit("hi")],
+          },
+        )),
+        body: vec![TypedExpr::new(
+          unit_ty(),
+          TypedExprKind::Local {
+            sym: Arc::from("x"),
+            idx: 0,
+          },
+        )],
+      },
+    );
+
+    let mut program = single_module_program(
+      "demo.copyprop",
+      vec![
+        make_fn_def(
+          "demo.copyprop",
+          "trivial-copy",
+          vec![TypedParam {
+            sym: Arc::from("a"),
+            idx: 0,
+            ty: num_ty(),
+          }],
+          num_ty(),
+          TypedEffects::default(),
+          &[],
+          vec![trivial_copy],
+        ),
+        make_fn_def(
+          "demo.copyprop",
+          "copy-shadowed",
+          vec![TypedParam {
+            sym: Arc::from("a"),
+            idx: 0,
+            ty: num_ty(),
+          }],
+          num_ty(),
+          TypedEffects::default(),
+          &[],
+          vec![copy_shadowed],
+        ),
+        make_fn_def(
+          "demo.copyprop",
+          "copy-reset-ref",
+          vec![TypedParam {
+            sym: Arc::from("r"),
+            idx: 0,
+            ty: ref_ty,
+          }],
+          num_ty(),
+          TypedEffects {
+            state: true,
+            ..Default::default()
+          },
+          &["state"],
+          vec![copy_reset_ref],
+        ),
+        make_fn_def(
+          "demo.copyprop",
+          "identity-impure",
+          vec![],
+          unit_ty(),
+          TypedEffects {
+            io: true,
+            ..Default::default()
+          },
+          &["io"],
+          vec![identity_impure_let],
+        ),
+      ],
+    );
+
+    let _stats = optimize_typed_program(&mut program);
+
+    // `trivial-copy` becomes `(+ a 1)` directly.
+    assert!(matches!(
+      &fn_body(&program, "demo.copyprop", "trivial-copy")[0].kind,
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeAdd,
+        args,
+      } if matches!(&args[0].kind, TypedExprKind::Local { sym, idx: 0 } if sym.as_ref() == "a")
+    ));
+
+    // `copy-shadowed` must keep `let ((b a)) (+ b 99)` and NEVER capture inner `a`.
+    assert!(matches!(
+      &fn_body(&program, "demo.copyprop", "copy-shadowed")[0].kind,
+      TypedExprKind::Let { binding, body, .. }
+        if binding.sym.as_ref() == "b"
+          && matches!(
+            &body[0].kind,
+            TypedExprKind::CallProc { proc: CalcitProc::NativeAdd, args }
+              if matches!(&args[0].kind, TypedExprKind::Local { sym, idx: 1 } if sym.as_ref() == "b")
+                && matches!(args[1].kind, TypedExprKind::Literal(TypedLiteral::Number(n)) if (n - 99.0).abs() < f64::EPSILON)
+          )
+    ));
+
+    // `copy-reset-ref` must keep `let ((alias r)) (reset! alias 7)`.
+    assert!(matches!(
+      fn_body(&program, "demo.copyprop", "copy-reset-ref")[0].kind,
+      TypedExprKind::Let { .. }
+    ));
+
+    // `identity-impure` collapses to `(println "hi")`.
+    assert!(matches!(
+      &fn_body(&program, "demo.copyprop", "identity-impure")[0].kind,
+      TypedExprKind::CallDirect { callee_def, .. } if callee_def.as_ref() == "println"
+    ));
+
+    verify_typed_program(&program).expect("post-opt CoreLint must pass");
+  }
+
+  #[test]
+  fn inlines_small_pure_helpers_preserving_ltr_side_effects_and_defs() {
+    // Helper 1: `square(x) = (* x x)` (uses `x` twice, 3 AST nodes).
+    let square = make_fn_def(
+      "demo.inline",
+      "square",
+      vec![TypedParam {
+        sym: Arc::from("x"),
+        idx: 0,
+        ty: num_ty(),
+      }],
+      num_ty(),
+      TypedEffects::default(),
+      &[],
+      vec![TypedExpr::new(
+        num_ty(),
+        TypedExprKind::CallProc {
+          proc: CalcitProc::NativeMultiply,
+          args: vec![
+            TypedExpr::new(
+              num_ty(),
+              TypedExprKind::Local {
+                sym: Arc::from("x"),
+                idx: 0,
+              },
+            ),
+            TypedExpr::new(
+              num_ty(),
+              TypedExprKind::Local {
+                sym: Arc::from("x"),
+                idx: 0,
+              },
+            ),
+          ],
+        },
+      )],
+    );
+
+    // Helper 2: `sub-rev(a, b) = (- b a)` (each param used once, reverses param order in body!).
+    let sub_rev = make_fn_def(
+      "demo.inline",
+      "sub-rev",
+      vec![
+        TypedParam {
+          sym: Arc::from("a"),
+          idx: 0,
+          ty: num_ty(),
+        },
+        TypedParam {
+          sym: Arc::from("b"),
+          idx: 1,
+          ty: num_ty(),
+        },
+      ],
+      num_ty(),
+      TypedEffects::default(),
+      &[],
+      vec![TypedExpr::new(
+        num_ty(),
+        TypedExprKind::CallProc {
+          proc: CalcitProc::NativeMinus,
+          args: vec![
+            TypedExpr::new(
+              num_ty(),
+              TypedExprKind::Local {
+                sym: Arc::from("b"),
+                idx: 1,
+              },
+            ),
+            TypedExpr::new(
+              num_ty(),
+              TypedExprKind::Local {
+                sym: Arc::from("a"),
+                idx: 0,
+              },
+            ),
+          ],
+        },
+      )],
+    );
+
+    // Helper 3: `impure-tick()` (:io effect, returns Number).
+    let impure_tick = make_fn_def(
+      "demo.inline",
+      "impure-tick",
+      vec![TypedParam {
+        sym: Arc::from("tag"),
+        idx: 0,
+        ty: str_ty(),
+      }],
+      num_ty(),
+      TypedEffects {
+        io: true,
+        ..Default::default()
+      },
+      &["io"],
+      vec![TypedExpr::new(
+        num_ty(),
+        TypedExprKind::Let {
+          binding: TypedParam {
+            sym: Arc::from("_io"),
+            idx: 1,
+            ty: unit_ty(),
+          },
+          init: Box::new(TypedExpr::new(
+            unit_ty(),
+            TypedExprKind::CallDirect {
+              callee_ns: Arc::from(crate::calcit::CORE_NS),
+              callee_def: Arc::from("println"),
+              args: vec![TypedExpr::new(
+                str_ty(),
+                TypedExprKind::Local {
+                  sym: Arc::from("tag"),
+                  idx: 0,
+                },
+              )],
+            },
+          )),
+          body: vec![num_lit(1.0)],
+        },
+      )],
+    );
+
+    // Helper 4: recursive `countdown(n)` (must NOT be inlined).
+    let countdown = make_fn_def(
+      "demo.inline",
+      "countdown",
+      vec![TypedParam {
+        sym: Arc::from("n"),
+        idx: 0,
+        ty: num_ty(),
+      }],
+      num_ty(),
+      TypedEffects::default(),
+      &[],
+      vec![TypedExpr::new(
+        num_ty(),
+        TypedExprKind::If {
+          cond: Box::new(TypedExpr::new(
+            bool_ty(),
+            TypedExprKind::CallProc {
+              proc: CalcitProc::NativeLessThan,
+              args: vec![
+                TypedExpr::new(
+                  num_ty(),
+                  TypedExprKind::Local {
+                    sym: Arc::from("n"),
+                    idx: 0,
+                  },
+                ),
+                num_lit(1.0),
+              ],
+            },
+          )),
+          then_branch: Box::new(num_lit(0.0)),
+          else_branch: Box::new(TypedExpr::new(
+            num_ty(),
+            TypedExprKind::CallDirect {
+              callee_ns: Arc::from("demo.inline"),
+              callee_def: Arc::from("countdown"),
+              args: vec![TypedExpr::new(
+                num_ty(),
+                TypedExprKind::CallProc {
+                  proc: CalcitProc::NativeMinus,
+                  args: vec![
+                    TypedExpr::new(
+                      num_ty(),
+                      TypedExprKind::Local {
+                        sym: Arc::from("n"),
+                        idx: 0,
+                      },
+                    ),
+                    num_lit(1.0),
+                  ],
+                },
+              )],
+            },
+          )),
+        },
+      )],
+    );
+
+    // Caller A: `square(5)` -> inlines and folds all the way to `25.0`.
+    let call_const_square = make_fn_def(
+      "demo.inline",
+      "call-const-square",
+      vec![],
+      num_ty(),
+      TypedEffects::default(),
+      &[],
+      vec![TypedExpr::new(
+        num_ty(),
+        TypedExprKind::CallDirect {
+          callee_ns: Arc::from("demo.inline"),
+          callee_def: Arc::from("square"),
+          args: vec![num_lit(5.0)],
+        },
+      )],
+    );
+
+    // Caller B: `square((+ y 1))` -> pure compound arg is Let-bound ONCE before `(* x' x')`.
+    let call_compound_square = make_fn_def(
+      "demo.inline",
+      "call-compound-square",
+      vec![TypedParam {
+        sym: Arc::from("y"),
+        idx: 0,
+        ty: num_ty(),
+      }],
+      num_ty(),
+      TypedEffects::default(),
+      &[],
+      vec![TypedExpr::new(
+        num_ty(),
+        TypedExprKind::CallDirect {
+          callee_ns: Arc::from("demo.inline"),
+          callee_def: Arc::from("square"),
+          args: vec![TypedExpr::new(
+            num_ty(),
+            TypedExprKind::CallProc {
+              proc: CalcitProc::NativeAdd,
+              args: vec![
+                TypedExpr::new(
+                  num_ty(),
+                  TypedExprKind::Local {
+                    sym: Arc::from("y"),
+                    idx: 0,
+                  },
+                ),
+                num_lit(1.0),
+              ],
+            },
+          )],
+        },
+      )],
+    );
+
+    // Caller C: `sub-rev((impure-tick "first"), (impure-tick "second"))`
+    // Must inline with LTR `Let` bindings so "first" runs strictly before "second"!
+    let call_ltr_impure = make_fn_def(
+      "demo.inline",
+      "call-ltr-impure",
+      vec![],
+      num_ty(),
+      TypedEffects {
+        io: true,
+        ..Default::default()
+      },
+      &["io"],
+      vec![TypedExpr::new(
+        num_ty(),
+        TypedExprKind::CallDirect {
+          callee_ns: Arc::from("demo.inline"),
+          callee_def: Arc::from("sub-rev"),
+          args: vec![
+            TypedExpr::new(
+              num_ty(),
+              TypedExprKind::CallDirect {
+                callee_ns: Arc::from("demo.inline"),
+                callee_def: Arc::from("impure-tick"),
+                args: vec![str_lit("first")],
+              },
+            ),
+            TypedExpr::new(
+              num_ty(),
+              TypedExprKind::CallDirect {
+                callee_ns: Arc::from("demo.inline"),
+                callee_def: Arc::from("impure-tick"),
+                args: vec![str_lit("second")],
+              },
+            ),
+          ],
+        },
+      )],
+    );
+
+    // Caller D: `square((impure-tick "once"))` -> NOT inlined (impure arg + param used twice).
+    let call_impure_multiuse = make_fn_def(
+      "demo.inline",
+      "call-impure-multiuse",
+      vec![],
+      num_ty(),
+      TypedEffects {
+        io: true,
+        ..Default::default()
+      },
+      &["io"],
+      vec![TypedExpr::new(
+        num_ty(),
+        TypedExprKind::CallDirect {
+          callee_ns: Arc::from("demo.inline"),
+          callee_def: Arc::from("square"),
+          args: vec![TypedExpr::new(
+            num_ty(),
+            TypedExprKind::CallDirect {
+              callee_ns: Arc::from("demo.inline"),
+              callee_def: Arc::from("impure-tick"),
+              args: vec![str_lit("once")],
+            },
+          )],
+        },
+      )],
+    );
+
+    // Caller E: `countdown(3)` -> NOT inlined (recursive helper).
+    let call_recursive = make_fn_def(
+      "demo.inline",
+      "call-recursive",
+      vec![],
+      num_ty(),
+      TypedEffects::default(),
+      &[],
+      vec![TypedExpr::new(
+        num_ty(),
+        TypedExprKind::CallDirect {
+          callee_ns: Arc::from("demo.inline"),
+          callee_def: Arc::from("countdown"),
+          args: vec![num_lit(3.0)],
+        },
+      )],
+    );
+
+    let mut program = single_module_program(
+      "demo.inline",
+      vec![
+        square,
+        sub_rev,
+        impure_tick,
+        countdown,
+        call_const_square,
+        call_compound_square,
+        call_ltr_impure,
+        call_impure_multiuse,
+        call_recursive,
+      ],
+    );
+
+    let stats = optimize_typed_program(&mut program);
+    assert_eq!(stats.inlined_calls, 3, "expected exactly 3 inlined calls, got {stats:?}");
+
+    // Helper definitions must remain preserved in the module.
+    assert!(program.modules["demo.inline"].defs.contains_key("square"));
+    assert!(program.modules["demo.inline"].defs.contains_key("sub-rev"));
+
+    // Caller A: `square(5)` folded completely to `25.0`.
+    assert!(matches!(
+      fn_body(&program, "demo.inline", "call-const-square")[0].kind,
+      TypedExprKind::Literal(TypedLiteral::Number(n)) if (n - 25.0).abs() < f64::EPSILON
+    ));
+
+    // Caller B: `square((+ y 1))` evaluates `(+ y 1)` ONCE in a `Let`, then multiplies.
+    assert!(matches!(
+      &fn_body(&program, "demo.inline", "call-compound-square")[0].kind,
+      TypedExprKind::Let { init, body, .. }
+        if matches!(init.kind, TypedExprKind::CallProc { proc: CalcitProc::NativeAdd, .. })
+          && matches!(body[0].kind, TypedExprKind::CallProc { proc: CalcitProc::NativeMultiply, .. })
+    ));
+
+    // Caller C: outer `Let` evaluates `(impure-tick "first")`, inner `Let` evaluates `(impure-tick "second")`.
+    let TypedExprKind::Let {
+      init: first_init,
+      body: outer_body,
+      ..
+    } = &fn_body(&program, "demo.inline", "call-ltr-impure")[0].kind
+    else {
+      panic!("expected outer Let for LTR evaluation order");
+    };
+    assert!(matches!(
+      &first_init.kind,
+      TypedExprKind::CallDirect { callee_def, args, .. }
+        if callee_def.as_ref() == "impure-tick"
+          && matches!(&args[0].kind, TypedExprKind::Literal(TypedLiteral::Str(s)) if s.as_ref() == "first")
+    ));
+    let TypedExprKind::Let {
+      init: second_init,
+      body: inner_body,
+      ..
+    } = &outer_body[0].kind
+    else {
+      panic!("expected inner Let for LTR evaluation order");
+    };
+    assert!(matches!(
+      &second_init.kind,
+      TypedExprKind::CallDirect { callee_def, args, .. }
+        if callee_def.as_ref() == "impure-tick"
+          && matches!(&args[0].kind, TypedExprKind::Literal(TypedLiteral::Str(s)) if s.as_ref() == "second")
+    ));
+    assert!(matches!(
+      inner_body[0].kind,
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeMinus,
+        ..
+      }
+    ));
+
+    // Caller D & E must remain `CallDirect`.
+    assert!(matches!(
+      &fn_body(&program, "demo.inline", "call-impure-multiuse")[0].kind,
+      TypedExprKind::CallDirect { callee_def, .. } if callee_def.as_ref() == "square"
+    ));
+    assert!(matches!(
+      &fn_body(&program, "demo.inline", "call-recursive")[0].kind,
+      TypedExprKind::CallDirect { callee_def, .. } if callee_def.as_ref() == "countdown"
+    ));
+
+    verify_typed_program(&program).expect("post-opt CoreLint must pass");
   }
 }

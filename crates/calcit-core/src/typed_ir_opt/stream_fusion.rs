@@ -32,7 +32,7 @@ use crate::typed_ir::{
 
 use super::{OptPurityContext, TypedIrOptStats, is_pure_expr_with_impure_consts};
 
-type LocalKey = (u16, Arc<str>);
+pub(super) type LocalKey = (u16, Arc<str>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ListHofKind {
@@ -84,7 +84,7 @@ fn record_max_idx(max: &mut Option<u16>, idx: u16) {
   });
 }
 
-fn max_local_idx_in_def(def: &TypedDef) -> Option<u16> {
+pub(super) fn max_local_idx_in_def(def: &TypedDef) -> Option<u16> {
   let mut max = None;
   match &def.kind {
     TypedDefKind::Function(tf) => max_local_idx_in_fn(tf, &mut max),
@@ -326,7 +326,7 @@ fn fuse_pipelines_in_expr(expr: &mut TypedExpr, ctx: &OptPurityContext, next_idx
   }
 }
 
-fn count_local_uses_in_exprs(exprs: &[TypedExpr], target: &LocalKey) -> usize {
+pub(super) fn count_local_uses_in_exprs(exprs: &[TypedExpr], target: &LocalKey) -> usize {
   exprs.iter().map(|e| count_local_uses_in_expr(e, target)).sum()
 }
 
@@ -1013,7 +1013,7 @@ fn classify_list_hof<'a>(expr: &'a TypedExpr, ctx: &OptPurityContext) -> Option<
   }
 }
 
-fn can_allocate_indices(next_idx: Option<u16>, needed: u16) -> bool {
+pub(super) fn can_allocate_indices(next_idx: Option<u16>, needed: u16) -> bool {
   let Some(start) = next_idx else {
     return false;
   };
@@ -1051,7 +1051,11 @@ fn make_fn_ty_with_features(
   ))))
 }
 
-fn stmts_to_expr(stmts: Vec<TypedExpr>, fallback_ty: Arc<CalcitTypeAnnotation>, loc: Option<Arc<NodeLocation>>) -> TypedExpr {
+pub(super) fn stmts_to_expr(
+  stmts: Vec<TypedExpr>,
+  fallback_ty: Arc<CalcitTypeAnnotation>,
+  loc: Option<Arc<NodeLocation>>,
+) -> TypedExpr {
   if stmts.len() == 1 {
     stmts.into_iter().next().expect("single statement")
   } else {

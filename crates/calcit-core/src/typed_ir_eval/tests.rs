@@ -2261,3 +2261,374 @@ fn fast_paths_for_trait_calls_and_fused_lookup_unwrap_or() {
     .expect_err("OOB &list:nth inside .unwrap-or must still trap");
   assert_eq!(nth_oob.kind, CalcitErrKind::Type);
 }
+
+#[test]
+fn last_use_move_immutability_and_fused_map_list_unwrap_or() {
+  let _guard = program::lock_program_test_state();
+  let core = crate::load_core_snapshot().expect("core snapshot");
+  let app_cirru = r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |demo.p4hot/main!) (:reload-fn |demo.p4hot/main!)
+  :files $ {}
+    |demo.p4hot $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote $ ns demo.p4hot
+      :defs $ {}
+        |Point $ %{} :CodeEntry (:doc |)
+          :schema $ quote StructDef
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+        |grow-list $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (List Number) Number (-> (List Number))
+          :code $ quote $ defn grow-list (base n)
+            loop
+                i 0
+                acc base
+              if (>= i n) acc
+                recur (+ i 1) (.append acc (+ i 100))
+        |update-map $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (Map Number Number) Number (-> (Map Number Number))
+          :code $ quote $ defn update-map (base n)
+            loop
+                i 0
+                acc base
+              if (>= i n) acc
+                recur (+ i 1) (.assoc acc i (* i 10))
+        |step-point $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn Point Number (-> Point)
+          :code $ quote $ defn step-point (p n)
+            loop
+                i 0
+                cur p
+              if (>= i n) cur
+                recur (+ i 1)
+                  assoc (assoc cur :x (+ (:x cur) 1)) :y (+ (:y cur) 2)
+        |test-zero-iter-recur $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-zero-iter-recur ()
+            let
+                orig-xs $ [] 10 20
+                same-xs $ grow-list orig-xs 0
+                grown-xs $ grow-list orig-xs 3
+                orig-m $ {} (0 99)
+                same-m $ update-map orig-m 0
+                updated-m $ update-map orig-m 3
+                orig-p $ Point :x 1 :y 2
+                same-p $ step-point orig-p 0
+                moved-p $ step-point orig-p 4
+              []
+                .len orig-xs
+                .len same-xs
+                .len grown-xs
+                .unwrap-or (.get grown-xs 4) -1
+                .unwrap-or (.get orig-m 0) -1
+                .unwrap-or (.get same-m 0) -1
+                .unwrap-or (.get updated-m 0) -1
+                .unwrap-or (.get updated-m 2) -1
+                :x orig-p
+                :x same-p
+                :x moved-p
+                :y moved-p
+        |test-shared-pair-aliasing $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-shared-pair-aliasing ()
+            let
+                b0 $ [] 1 2 3
+                pair $ [] b0 b0
+                first-list $ .unwrap-or (.get pair 0) ([] 0)
+                second-list $ .unwrap-or (.get pair 1) ([] 0)
+                mutated $ .assoc (.append first-list 4) 0 99
+              []
+                .unwrap-or (.get b0 0) -1
+                .len b0
+                .unwrap-or (.get second-list 0) -1
+                .len second-list
+                .unwrap-or (.get mutated 0) -1
+                .unwrap-or (.get mutated 3) -1
+                .len mutated
+        |test-if-branch-aliasing $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn Bool (-> (List Number))
+          :code $ quote $ defn test-if-branch-aliasing (flag)
+            let
+                xs $ [] 5 6 7
+                branch-res $ if (and flag (> (.len xs) 2))
+                  .assoc xs 0 50
+                  .append xs 8
+              []
+                .unwrap-or (.get xs 0) -1
+                .len xs
+                .unwrap-or (.get branch-res 0) -1
+                .len branch-res
+        |test-closure-capture-immutability $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-closure-capture-immutability ()
+            let
+                xs $ [] 10 20
+                snap $ fn ()
+                  + (.len xs) (.unwrap-or (.get xs 0) -1)
+                grown $ loop
+                    i 0
+                    acc xs
+                  if (>= i 3) acc
+                    recur (+ i 1) (.assoc (.append acc i) 0 (+ 100 i))
+              []
+                snap
+                .len grown
+                .unwrap-or (.get grown 0) -1
+                .unwrap-or (.get grown 4) -1
+        |test-try-catch-preserves-outer-local $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-try-catch-preserves-outer-local ()
+            let
+                xs $ [] 7 8 9
+                recovered $ try
+                  do
+                    let
+                        bad $ .assoc xs 99 0
+                      .len bad
+                  fn (err)
+                    + (.len xs) (.unwrap-or (.get xs 1) -1)
+              [] recovered (.len xs) (.unwrap-or (.get xs 0) -1)
+        |test-lexical-shadowing-slots $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-lexical-shadowing-slots ()
+            let
+                x $ [] 1 2
+                inner $ let
+                    x $ .append x 3
+                  .len x
+              [] inner (.len x) (.unwrap-or (.get x 1) -1)
+        |test-fused-unwrap-or-full-parity $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-fused-unwrap-or-full-parity ()
+            let
+                xs $ [] 10 20 30
+                m $ {} (:a 100) (:b 200)
+                m-num $ {} (7 700)
+                k-hit :a
+                k-miss :z
+                k-num 7
+              []
+                .unwrap-or (.get xs 0) -1
+                .unwrap-or (.get xs 2) -1
+                .unwrap-or (.get xs 3) -2
+                .unwrap-or (.get xs -1) -3
+                .unwrap-or (.get xs -0.5) -4
+                .unwrap-or (.get xs 9.5) -5
+                + (.unwrap-or (.get xs 1) 0) (.unwrap-or (.get xs 99) 5)
+                + (.unwrap-or (.get m k-hit) 0) (.unwrap-or (.get m k-miss) 9)
+                + (.unwrap-or (.get m :b) 0) (.unwrap-or (.get m-num k-num) 0)
+                .unwrap-or (.get m :missing) -6
+                .unwrap-or (&map:get m :b) -7
+                .unwrap-or (&map:get m :nope) -8
+        |test-fused-unwrap-or-frac-inbounds-err $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote $ defn test-fused-unwrap-or-frac-inbounds-err ()
+            let
+                xs $ [] 10 20 30
+              .unwrap-or (.get xs 1.5) -1
+        |test-native-collection-procs-fast-paths $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn test-native-collection-procs-fast-paths ()
+            let
+                xs $ loop
+                    i 0
+                    acc $ []
+                  if (>= i 4) acc
+                    recur (+ i 1) (&list:append acc (* i 10))
+                xs2 $ &list:dissoc (&list:assoc xs 1 99) 3
+                m $ loop
+                    i 0
+                    acc $ {}
+                  if (>= i 3) acc
+                    recur (+ i 1) (&map:assoc acc i (+ i 10))
+                m2 $ &map:dissoc m 1
+                s $ #{} 1 2 3
+              []
+                &list:count xs2
+                &list:nth xs2 1
+                if (&list:empty? xs2) 1 0
+                &map:count m2
+                if (&map:contains? m2 1) 1 0
+                if (&map:contains? m2 2) 1 0
+                .unwrap-or (&map:get m2 2) -1
+                if (&map:empty? m2) 1 0
+                &set:count s
+                if (&set:includes? s 2) 1 0
+                if (&set:empty? s) 1 0
+        |main! $ %{} :CodeEntry (:doc |)
+          :schema $ quote $ Fn (-> (List Number))
+          :code $ quote $ defn main! () (test-zero-iter-recur)
+"#;
+
+  let edn = cirru_edn::parse(app_cirru).expect("parse snapshot");
+  let snap = crate::snapshot::load_snapshot_data(&edn, "<p4hot-test>").expect("load snapshot");
+  let mut data = program::extract_program_data(&core).expect("core program");
+  data.extend(program::extract_program_data(&snap).expect("app program"));
+  *program::PROGRAM_CODE_DATA.write().expect("program lock") = data;
+
+  let warnings = std::cell::RefCell::new(Vec::new());
+  let stack = CallStackList::default();
+  for def in [
+    "Point",
+    "grow-list",
+    "update-map",
+    "step-point",
+    "test-zero-iter-recur",
+    "test-shared-pair-aliasing",
+    "test-if-branch-aliasing",
+    "test-closure-capture-immutability",
+    "test-try-catch-preserves-outer-local",
+    "test-lexical-shadowing-slots",
+    "test-fused-unwrap-or-full-parity",
+    "test-fused-unwrap-or-frac-inbounds-err",
+    "test-native-collection-procs-fast-paths",
+    "main!",
+  ] {
+    crate::runner::preprocess::ensure_ns_def_compiled("demo.p4hot", def, &warnings, &stack)
+      .unwrap_or_else(|e| panic!("preprocess demo.p4hot/{def} failed: {e}"));
+  }
+
+  let compiled = program::clone_reachable_compiled_program_snapshot().expect("compiled program");
+  let target_ns = HashSet::from(["demo.p4hot".to_owned()]);
+  let typed = crate::typed_ir::lower_compiled_program(&compiled, Some(&target_ns)).expect("lower typed program");
+  let (_report, lint_errs) = crate::typed_ir_lint::lint_typed_program(&typed);
+  assert!(lint_errs.is_empty(), "CoreLint failed: {lint_errs:?}");
+
+  let mut evaluator = TypedIrEvaluator::new(&typed);
+
+  // 1. 0-iteration and multi-iteration recur caller immutability (List, Map, Struct)
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.p4hot", "test-zero-iter-recur", &[], &stack)
+      .expect("test-zero-iter-recur"),
+    Calcit::from(vec![
+      Calcit::Number(2.0),
+      Calcit::Number(2.0),
+      Calcit::Number(5.0),
+      Calcit::Number(102.0),
+      Calcit::Number(99.0),
+      Calcit::Number(99.0),
+      Calcit::Number(0.0),
+      Calcit::Number(20.0),
+      Calcit::Number(1.0),
+      Calcit::Number(1.0),
+      Calcit::Number(5.0),
+      Calcit::Number(10.0),
+    ])
+  );
+
+  // 2. Shared [b0, b0] aliasing
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.p4hot", "test-shared-pair-aliasing", &[], &stack)
+      .expect("test-shared-pair-aliasing"),
+    Calcit::from(vec![
+      Calcit::Number(1.0),
+      Calcit::Number(3.0),
+      Calcit::Number(1.0),
+      Calcit::Number(3.0),
+      Calcit::Number(99.0),
+      Calcit::Number(4.0),
+      Calcit::Number(4.0),
+    ])
+  );
+
+  // 3. If-branch aliasing (both true and false branches)
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.p4hot", "test-if-branch-aliasing", &[Calcit::Bool(true)], &stack)
+      .expect("test-if-branch-aliasing true"),
+    Calcit::from(vec![
+      Calcit::Number(5.0),
+      Calcit::Number(3.0),
+      Calcit::Number(50.0),
+      Calcit::Number(3.0),
+    ])
+  );
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.p4hot", "test-if-branch-aliasing", &[Calcit::Bool(false)], &stack)
+      .expect("test-if-branch-aliasing false"),
+    Calcit::from(vec![
+      Calcit::Number(5.0),
+      Calcit::Number(3.0),
+      Calcit::Number(5.0),
+      Calcit::Number(4.0),
+    ])
+  );
+
+  // 4. Escaping closure capture immutability across subsequent recur mutation
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.p4hot", "test-closure-capture-immutability", &[], &stack)
+      .expect("test-closure-capture-immutability"),
+    Calcit::from(vec![
+      Calcit::Number(12.0), // captured xs had len=2, xs[0]=10
+      Calcit::Number(5.0),
+      Calcit::Number(102.0),
+      Calcit::Number(2.0),
+    ])
+  );
+
+  // 5. Try-catch preserves outer local when try body errors
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.p4hot", "test-try-catch-preserves-outer-local", &[], &stack)
+      .expect("test-try-catch-preserves-outer-local"),
+    Calcit::from(vec![Calcit::Number(11.0), Calcit::Number(3.0), Calcit::Number(7.0)])
+  );
+
+  // 6. Lexical shadowing save/restore with O(1) slots
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.p4hot", "test-lexical-shadowing-slots", &[], &stack)
+      .expect("test-lexical-shadowing-slots"),
+    Calcit::from(vec![Calcit::Number(3.0), Calcit::Number(2.0), Calcit::Number(2.0)])
+  );
+
+  // 7. Fused .unwrap-or (.get xs i) fallback parity on List (in-bounds, OOB, negative, fractional) and Map (hit/miss)
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.p4hot", "test-fused-unwrap-or-full-parity", &[], &stack)
+      .expect("test-fused-unwrap-or-full-parity"),
+    Calcit::from(vec![
+      Calcit::Number(10.0),
+      Calcit::Number(30.0),
+      Calcit::Number(-2.0),
+      Calcit::Number(-3.0),
+      Calcit::Number(-4.0),
+      Calcit::Number(-5.0),
+      Calcit::Number(25.0),
+      Calcit::Number(109.0),
+      Calcit::Number(900.0),
+      Calcit::Number(-6.0),
+      Calcit::Number(200.0),
+      Calcit::Number(-8.0),
+    ])
+  );
+  let frac_err = evaluator
+    .eval_entry("demo.p4hot", "test-fused-unwrap-or-frac-inbounds-err", &[], &stack)
+    .expect_err("fractional in-bounds index must still error");
+  assert_eq!(frac_err.kind, CalcitErrKind::Type);
+
+  // 8. Native collection proc fast paths
+  assert_eq!(
+    evaluator
+      .eval_entry("demo.p4hot", "test-native-collection-procs-fast-paths", &[], &stack)
+      .expect("test-native-collection-procs-fast-paths"),
+    Calcit::from(vec![
+      Calcit::Number(3.0),
+      Calcit::Number(99.0),
+      Calcit::Number(0.0),
+      Calcit::Number(2.0),
+      Calcit::Number(0.0),
+      Calcit::Number(1.0),
+      Calcit::Number(12.0),
+      Calcit::Number(0.0),
+      Calcit::Number(3.0),
+      Calcit::Number(1.0),
+      Calcit::Number(0.0),
+    ])
+  );
+}
