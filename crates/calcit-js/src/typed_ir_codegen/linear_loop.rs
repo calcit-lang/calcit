@@ -1120,8 +1120,8 @@ pub(super) fn analyze_cow_companions(
   companions
 }
 
-pub(super) fn emit_own_flag_decls(slots: &[Option<LinearParamSlot>], indent: usize, out: &mut String) {
-  emit_own_flag_decls_with_inits(slots, None, &[], indent, out);
+pub(super) fn emit_own_flag_decls(slots: &[Option<LinearParamSlot>], indent: usize, ctx: &mut EmitContext<'_>, out: &mut String) {
+  emit_own_flag_decls_with_inits(slots, None, &[], indent, ctx, out);
 }
 
 pub(super) fn emit_own_flag_decls_with_inits(
@@ -1129,15 +1129,20 @@ pub(super) fn emit_own_flag_decls_with_inits(
   handoff: Option<(usize, &str)>,
   slot_inits: &[Option<&str>],
   indent: usize,
+  ctx: &mut EmitContext<'_>,
   out: &mut String,
 ) {
   let pad = " ".repeat(indent);
   for (idx, slot_opt) in slots.iter().enumerate() {
     if let Some(slot) = slot_opt {
+      ctx.record_opt(super::JsOptFlag::LinearCowLoop);
       let init_expr = match handoff {
         Some((h_idx, outer_own)) if h_idx == idx => outer_own,
         _ => slot_inits.get(idx).and_then(|o| *o).unwrap_or("false"),
       };
+      if init_expr == "true" {
+        ctx.record_opt(super::JsOptFlag::FreshContainerOwnInit);
+      }
       let _ = writeln!(out, "{pad}let {} = {init_expr};", slot.own_flag_ident);
     }
   }
@@ -1392,6 +1397,7 @@ fn plan_linear_slot_phase1(
     let callee_js = ctx.top_level_ident(callee_ns, callee_def);
     let mut emitted_args: Vec<String> = call_args.iter().map(|a| emit_expr(a, ctx)).collect();
     emitted_args.push(slot.own_flag_ident.clone());
+    ctx.record_opt(super::JsOptFlag::InterproceduralCowHandoff);
     let call_js = format!("{callee_js}$cow({})", emitted_args.join(", "));
     let val_tmp = emit_phase1_tmp("rn", &call_js, &mut hoisted_decls, &pad, ctx, out);
     let own_tmp = emit_phase1_tmp("ro", "$cowState.own", &mut hoisted_decls, &pad, ctx, out);

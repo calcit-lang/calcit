@@ -14,7 +14,7 @@ use super::expr::{emit_body_return, emit_expr};
 use super::init_order::topo_sort_module_value_defs_checked;
 use super::mangle::{is_valid_js_prop_ident, js_obj_literal_key, js_string, mangle_ident, mangle_local};
 use super::nominal::{emit_enum_def_js, emit_struct_def_js, emit_trait_def_js, enum_id, struct_id, trait_cmp_key_js, trait_id};
-use super::{EmitContext, RecurTarget};
+use super::{EmitContext, EmittedDefMetadata, FnSourceMapScope, JsDefSpan, JsOptFlag, RecurTarget};
 
 /// Emit all definitions in a [`TypedModule`] in a declaration-safe order:
 /// traits -> structs/enums -> functions -> impls -> topologically ordered constants & global refs.
@@ -82,9 +82,33 @@ pub(super) fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContex
       continue;
     }
     if is_reachable {
-      let before_len = out.len();
+      let byte_start = out.len();
+      let line_start = ctx.current_generated_line(out);
+      ctx.current_def_name = Some(def.name.clone());
+      ctx.current_def_opts = ctx
+        .sroa_opt_flags
+        .and_then(|flags| flags.get(&(def.ns.clone(), def.name.clone())))
+        .cloned()
+        .unwrap_or_default();
       emit_typed_def(def, ctx, out);
-      if out.len() > before_len {
+      let opts = std::mem::take(&mut ctx.current_def_opts);
+      ctx.current_def_name = None;
+      if out.len() > byte_start {
+        let byte_end = out.len();
+        let line_end = ctx.current_generated_line(out);
+        ctx.def_metadata.insert(
+          def.name.clone(),
+          EmittedDefMetadata {
+            js_ident: mangle_ident(&def.name),
+            span: JsDefSpan {
+              byte_start,
+              byte_end,
+              line_start,
+              line_end,
+            },
+            optimizations: opts,
+          },
+        );
         emitted_defs.insert(def.name.clone());
       }
     } else {
@@ -94,11 +118,20 @@ pub(super) fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContex
       let saved_side_effects = ctx.side_effect_imports.clone();
       let saved_self_aliases = ctx.self_aliases.clone();
       let saved_err_len = ctx.errors.len();
-      let saved_ffi_len = ctx.ffi_line_mappings.len();
+      let saved_sm_len = ctx.source_map.len();
       let saved_tracked_bytes = ctx.tracked_out_bytes;
       let saved_tracked_lines = ctx.tracked_out_lines;
       let saved_out_len = out.len();
+      let line_start = ctx.current_generated_line(out);
+      ctx.current_def_name = Some(def.name.clone());
+      ctx.current_def_opts = ctx
+        .sroa_opt_flags
+        .and_then(|flags| flags.get(&(def.ns.clone(), def.name.clone())))
+        .cloned()
+        .unwrap_or_default();
       emit_typed_def(def, ctx, out);
+      let opts = std::mem::take(&mut ctx.current_def_opts);
+      ctx.current_def_name = None;
       if ctx.errors.len() > saved_err_len {
         ctx.js_module_imports = saved_js_imports;
         ctx.external_imports = saved_ext_imports;
@@ -106,11 +139,26 @@ pub(super) fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContex
         ctx.side_effect_imports = saved_side_effects;
         ctx.self_aliases = saved_self_aliases;
         ctx.errors.truncate(saved_err_len);
-        ctx.ffi_line_mappings.truncate(saved_ffi_len);
+        ctx.source_map.truncate(saved_sm_len);
         ctx.tracked_out_bytes = saved_tracked_bytes;
         ctx.tracked_out_lines = saved_tracked_lines;
         out.truncate(saved_out_len);
       } else if out.len() > saved_out_len {
+        let byte_end = out.len();
+        let line_end = ctx.current_generated_line(out);
+        ctx.def_metadata.insert(
+          def.name.clone(),
+          EmittedDefMetadata {
+            js_ident: mangle_ident(&def.name),
+            span: JsDefSpan {
+              byte_start: saved_out_len,
+              byte_end,
+              line_start,
+              line_end,
+            },
+            optimizations: opts,
+          },
+        );
         emitted_defs.insert(def.name.clone());
       }
     }
@@ -165,6 +213,7 @@ pub(super) fn emit_typed_def(def: &TypedDef, ctx: &mut EmitContext<'_>, out: &mu
       let full_id = enum_id(enum_def, Some(&def.ns), Some(&def.name));
       for variant in enum_def.variants() {
         if variant.arity() == 0 {
+          ctx.record_opt(JsOptFlag::ZeroArityEnumSingleton);
           let v_ident = super::mangle::mangle_ident(variant.tag.ref_str());
           let _ = writeln!(
             out,
@@ -249,14 +298,29 @@ pub(super) fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedF
   if let Some(cow_info) = cow_companion
     && !has_recur
   {
+    ctx.record_opt(JsOptFlag::InterproceduralCowHandoff);
     let cow_params_str = if params_str.is_empty() {
       "$own_in".to_owned()
     } else {
       format!("{params_str}, $own_in")
     };
     let record_defn_map = def.ns.as_ref() != CORE_NS;
-    let generated_line = record_defn_map.then(|| ctx.current_generated_line(out));
-    let fn_start_byte = out.len();
+    let fn_header_line = record_defn_map.then(|| ctx.current_generated_line(out));
+    let prev_fn_map = if record_defn_map {
+      let (source_content, coord_map) = format_calcit_defn_source_with_map(&def.ns, &def.name, typed_fn);
+      let source_name = crate::emit_js::format_calcit_defn_source_uri(&def.ns, &def.name, &source_content);
+      ctx.active_fn_map.replace(FnSourceMapScope::new(
+        def.ns.clone(),
+        def.name.clone(),
+        source_name,
+        source_content,
+        format!("{}/{}", def.ns, def.name),
+        0,
+        coord_map,
+      ))
+    } else {
+      None
+    };
     let _ = writeln!(out, "function {js_name}$cow({cow_params_str}) {{");
     let prev_scope = ctx.in_scope.clone();
     let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
@@ -270,16 +334,30 @@ pub(super) fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedF
     }
     let mut body_out = String::new();
     emit_body_return(&typed_fn.body, 2, &mut bound, ctx, &mut body_out);
+    let finished_fn_map = if record_defn_map {
+      let scope = ctx.active_fn_map.take();
+      ctx.active_fn_map = prev_fn_map;
+      scope
+    } else {
+      None
+    };
     let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
     ctx.hoisted_temps = prev_hoisted;
     ctx.in_scope = prev_scope;
     ctx.local_own_flags = prev_own_flags;
     ctx.cow_return_mode = prev_cow_ret;
     ctx.recur_params = prev_recur;
-    if !hoisted.is_empty() {
+    let hoisted_line = if !hoisted.is_empty() {
+      let hl = ctx.current_generated_line(out);
       let _ = writeln!(out, "  let {};", hoisted.join(", "));
-    }
+      Some(hl)
+    } else {
+      None
+    };
+    let body_start_line = ctx.current_generated_line(out);
     out.push_str(&body_out);
+    let tail_start_line = ctx.current_generated_line(out);
+    let tail_start_byte = out.len();
     out.push_str("}\n");
     let call_args = if param_names.is_empty() {
       "false".to_owned()
@@ -289,28 +367,38 @@ pub(super) fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedF
     let _ = writeln!(out, "export function {js_name}({params_str}) {{");
     let _ = writeln!(out, "  return {js_name}$cow({call_args});");
     out.push_str("}\n");
-    if let Some(generated_line) = generated_line {
-      let emitted_fn_code = out[fn_start_byte..].trim_end_matches('\n').to_owned();
-      let source_content = format_calcit_defn_source(&def.ns, &def.name, typed_fn);
-      let source_name = crate::emit_js::format_calcit_defn_source_uri(&def.ns, &def.name, &source_content);
-      ctx.ffi_line_mappings.push(crate::emit_js::source_map::FfiLineMapping {
-        generated_line,
-        original_line: 0,
-        original_first_column: 0,
-        code: emitted_fn_code,
-        source_name,
-        source_content,
-        symbol_name: Some(format!("{}/{}", def.ns, def.name)),
-        line_only: true,
-      });
+    if let (Some(fn_header_line), Some(fn_map)) = (fn_header_line, finished_fn_map) {
+      let mapping = fn_map.finish(
+        fn_header_line,
+        hoisted_line,
+        body_start_line,
+        &body_out,
+        tail_start_line,
+        &out[tail_start_byte..],
+      );
+      ctx.source_map.push_explicit(mapping);
     }
     return;
   }
 
   let async_kw = if typed_fn.is_async { "async " } else { "" };
   let record_defn_map = def.ns.as_ref() != CORE_NS;
-  let generated_line = record_defn_map.then(|| ctx.current_generated_line(out));
-  let fn_start_byte = out.len();
+  let fn_header_line = record_defn_map.then(|| ctx.current_generated_line(out));
+  let prev_fn_map = if record_defn_map {
+    let (source_content, coord_map) = format_calcit_defn_source_with_map(&def.ns, &def.name, typed_fn);
+    let source_name = crate::emit_js::format_calcit_defn_source_uri(&def.ns, &def.name, &source_content);
+    ctx.active_fn_map.replace(FnSourceMapScope::new(
+      def.ns.clone(),
+      def.name.clone(),
+      source_name,
+      source_content,
+      format!("{}/{}", def.ns, def.name),
+      0,
+      coord_map,
+    ))
+  } else {
+    None
+  };
   let _ = writeln!(out, "export {async_kw}function {js_name}({params_str}) {{");
   let prev_scope = ctx.in_scope.clone();
   let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
@@ -318,59 +406,82 @@ pub(super) fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedF
   ctx.in_scope.extend(bound.iter().cloned());
   let mut body_out = String::new();
   if has_recur {
-    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, &mut body_out);
+    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, ctx, &mut body_out);
     body_out.push_str("  while (true) {\n");
     emit_body_return(&typed_fn.body, 4, &mut bound, ctx, &mut body_out);
     body_out.push_str("  }\n");
   } else {
     emit_body_return(&typed_fn.body, 2, &mut bound, ctx, &mut body_out);
   }
+  let finished_fn_map = if record_defn_map {
+    let scope = ctx.active_fn_map.take();
+    ctx.active_fn_map = prev_fn_map;
+    scope
+  } else {
+    None
+  };
   let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
   ctx.hoisted_temps = prev_hoisted;
-  if !hoisted.is_empty() {
+  let hoisted_line = if !hoisted.is_empty() {
+    let hl = ctx.current_generated_line(out);
     let _ = writeln!(out, "  let {};", hoisted.join(", "));
-  }
+    Some(hl)
+  } else {
+    None
+  };
+  let body_start_line = ctx.current_generated_line(out);
   out.push_str(&body_out);
+  let tail_start_line = ctx.current_generated_line(out);
+  let tail_start_byte = out.len();
   out.push_str("}\n");
 
-  if let Some(generated_line) = generated_line {
-    let emitted_fn_code = out[fn_start_byte..].trim_end_matches('\n').to_owned();
-    let source_content = format_calcit_defn_source(&def.ns, &def.name, typed_fn);
-    let source_name = crate::emit_js::format_calcit_defn_source_uri(&def.ns, &def.name, &source_content);
-    ctx.ffi_line_mappings.push(crate::emit_js::source_map::FfiLineMapping {
-      generated_line,
-      original_line: 0,
-      original_first_column: 0,
-      code: emitted_fn_code,
-      source_name,
-      source_content,
-      symbol_name: Some(format!("{}/{}", def.ns, def.name)),
-      line_only: true,
-    });
+  if let (Some(fn_header_line), Some(fn_map)) = (fn_header_line, finished_fn_map) {
+    let mapping = fn_map.finish(
+      fn_header_line,
+      hoisted_line,
+      body_start_line,
+      &body_out,
+      tail_start_line,
+      &out[tail_start_byte..],
+    );
+    ctx.source_map.push_explicit(mapping);
   }
 
   ctx.in_scope = prev_scope;
   ctx.recur_params = prev_recur;
 }
 
-pub(super) fn lookup_formatted_calcit_def_source(ns: &str, def_name: &str) -> Option<String> {
+pub(super) fn lookup_formatted_calcit_def_source_with_map(
+  ns: &str,
+  def_name: &str,
+) -> Option<(String, crate::emit_js::source_map::CirruCoordLineMap)> {
   if let Some(code) = calcit_core::program::lookup_def_code(ns, def_name)
     && let Ok(cirru_node) = calcit_core::data::cirru::calcit_to_cirru(&code)
   {
-    let wrapped = calcit_core::calcit::Calcit::from(vec![calcit_core::calcit::Calcit::CirruQuote(cirru_node)]);
+    let wrapped = calcit_core::calcit::Calcit::from(vec![calcit_core::calcit::Calcit::CirruQuote(cirru_node.clone())]);
     if let Ok(calcit_core::calcit::Calcit::Str(formatted)) = calcit_core::builtins::meta::format_cirru(&[wrapped]) {
       let trimmed = formatted.trim_matches('\n');
       if !trimmed.is_empty() {
-        return Some(format!("{trimmed}\n"));
+        let source = format!("{trimmed}\n");
+        let coord_map = crate::emit_js::source_map::CirruCoordLineMap::from_cirru_and_source(&cirru_node, &source);
+        return Some((source, coord_map));
       }
     }
   }
   None
 }
 
-pub(super) fn format_calcit_defn_source(ns: &str, def_name: &str, typed_fn: &TypedFn) -> String {
-  if let Some(formatted) = lookup_formatted_calcit_def_source(ns, def_name) {
-    return formatted;
+pub(super) fn lookup_formatted_calcit_def_source(ns: &str, def_name: &str) -> Option<String> {
+  lookup_formatted_calcit_def_source_with_map(ns, def_name).map(|(s, _)| s)
+}
+
+pub(super) fn format_calcit_defn_source_with_map(
+  ns: &str,
+  def_name: &str,
+  typed_fn: &TypedFn,
+) -> (String, Option<crate::emit_js::source_map::CirruCoordLineMap>) {
+  if let Some((formatted, coord_map)) = lookup_formatted_calcit_def_source_with_map(ns, def_name) {
+    return (formatted, Some(coord_map));
   }
   let mut params: Vec<&str> = typed_fn.params.iter().map(|p| p.sym.as_ref()).collect();
   let rest_rendered;
@@ -378,7 +489,7 @@ pub(super) fn format_calcit_defn_source(ns: &str, def_name: &str, typed_fn: &Typ
     rest_rendered = format!("& {}", rest.sym);
     params.push(&rest_rendered);
   }
-  format!("defn {def_name} ({})\n", params.join(" "))
+  (format!("defn {def_name} ({})\n", params.join(" ")), None)
 }
 
 fn record_top_level_def_line_mapping(
@@ -392,7 +503,7 @@ fn record_top_level_def_line_mapping(
   let source_content =
     lookup_formatted_calcit_def_source(&def.ns, &def.name).unwrap_or_else(|| format!("{fallback_head} {}\n", def.name));
   let source_name = crate::emit_js::format_calcit_defn_source_uri(&def.ns, &def.name, &source_content);
-  ctx.ffi_line_mappings.push(crate::emit_js::source_map::FfiLineMapping {
+  ctx.source_map.push_ffi(crate::emit_js::source_map::FfiLineMapping {
     generated_line,
     original_line: 0,
     original_first_column: 0,
@@ -423,34 +534,12 @@ fn emit_impl_lambda_fn(
   }
   let async_kw = if typed_fn.is_async { "async " } else { "" };
   let record_map = def.ns.as_ref() != CORE_NS;
-  let generated_line = record_map.then(|| ctx.current_generated_line(out));
-  let fn_start_byte = out.len();
-  let _ = writeln!(out, "export {async_kw}function {method_fn_ident}({params_str}) {{");
-  let prev_scope = ctx.in_scope.clone();
-  let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
-  let mut bound: HashSet<String> = param_names.into_iter().collect();
-  ctx.in_scope.extend(bound.iter().cloned());
-  let mut body_out = String::new();
-  if has_recur {
-    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, &mut body_out);
-    body_out.push_str("  while (true) {\n");
-    emit_body_return(&typed_fn.body, 4, &mut bound, ctx, &mut body_out);
-    body_out.push_str("  }\n");
-  } else {
-    emit_body_return(&typed_fn.body, 2, &mut bound, ctx, &mut body_out);
-  }
-  let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
-  ctx.hoisted_temps = prev_hoisted;
-  if !hoisted.is_empty() {
-    let _ = writeln!(out, "  let {};", hoisted.join(", "));
-  }
-  out.push_str(&body_out);
-  out.push_str("}\n");
-
-  if let Some(generated_line) = generated_line {
-    let emitted_fn_code = out[fn_start_byte..].trim_end_matches('\n').to_owned();
-    let source_content =
-      lookup_formatted_calcit_def_source(&def.ns, &def.name).unwrap_or_else(|| format!("defimpl {} (.{method_name})\n", def.name));
+  let fn_header_line = record_map.then(|| ctx.current_generated_line(out));
+  let prev_fn_map = if record_map {
+    let (source_content, coord_map) = match lookup_formatted_calcit_def_source_with_map(&def.ns, &def.name) {
+      Some((s, cm)) => (s, Some(cm)),
+      None => (format!("defimpl {} (.{method_name})\n", def.name), None),
+    };
     let method_pat = format!(".{method_name}");
     let original_line = source_content
       .lines()
@@ -460,16 +549,64 @@ fn emit_impl_lambda_fn(
       })
       .unwrap_or(0);
     let source_name = crate::emit_js::format_calcit_defn_source_uri(&def.ns, &def.name, &source_content);
-    ctx.ffi_line_mappings.push(crate::emit_js::source_map::FfiLineMapping {
-      generated_line,
-      original_line,
-      original_first_column: 0,
-      code: emitted_fn_code,
+    ctx.active_fn_map.replace(FnSourceMapScope::new(
+      def.ns.clone(),
+      def.name.clone(),
       source_name,
       source_content,
-      symbol_name: Some(format!("{}/{}#.{method_name}", def.ns, def.name)),
-      line_only: true,
-    });
+      format!("{}/{}#.{method_name}", def.ns, def.name),
+      original_line,
+      coord_map,
+    ))
+  } else {
+    None
+  };
+  let _ = writeln!(out, "export {async_kw}function {method_fn_ident}({params_str}) {{");
+  let prev_scope = ctx.in_scope.clone();
+  let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
+  let mut bound: HashSet<String> = param_names.into_iter().collect();
+  ctx.in_scope.extend(bound.iter().cloned());
+  let mut body_out = String::new();
+  if has_recur {
+    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, ctx, &mut body_out);
+    body_out.push_str("  while (true) {\n");
+    emit_body_return(&typed_fn.body, 4, &mut bound, ctx, &mut body_out);
+    body_out.push_str("  }\n");
+  } else {
+    emit_body_return(&typed_fn.body, 2, &mut bound, ctx, &mut body_out);
+  }
+  let finished_fn_map = if record_map {
+    let scope = ctx.active_fn_map.take();
+    ctx.active_fn_map = prev_fn_map;
+    scope
+  } else {
+    None
+  };
+  let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
+  ctx.hoisted_temps = prev_hoisted;
+  let hoisted_line = if !hoisted.is_empty() {
+    let hl = ctx.current_generated_line(out);
+    let _ = writeln!(out, "  let {};", hoisted.join(", "));
+    Some(hl)
+  } else {
+    None
+  };
+  let body_start_line = ctx.current_generated_line(out);
+  out.push_str(&body_out);
+  let tail_start_line = ctx.current_generated_line(out);
+  let tail_start_byte = out.len();
+  out.push_str("}\n");
+
+  if let (Some(fn_header_line), Some(fn_map)) = (fn_header_line, finished_fn_map) {
+    let mapping = fn_map.finish(
+      fn_header_line,
+      hoisted_line,
+      body_start_line,
+      &body_out,
+      tail_start_line,
+      &out[tail_start_byte..],
+    );
+    ctx.source_map.push_explicit(mapping);
   }
 
   ctx.in_scope = prev_scope;
@@ -888,7 +1025,7 @@ pub(super) fn emit_js_ffi_function_def(def: &TypedDef, js_name: &str, typed_fn: 
     let _ = writeln!(out, "{decl_head} = (({}) => (", aliases.join(", "));
   }
   let generated_line = ctx.current_generated_line(out);
-  ctx.ffi_line_mappings.push(crate::emit_js::source_map::FfiLineMapping {
+  ctx.source_map.push_ffi(crate::emit_js::source_map::FfiLineMapping {
     generated_line,
     original_line: expr.original_start_line,
     original_first_column: expr.original_start_column,

@@ -43,7 +43,8 @@ function $enumAt(e, i) {
   return e.fields[i];
 }
 function $enumFields(e) {
-  if (e._arity === undefined) return e.fields ? e.fields.slice() : [];
+  if (e === null || typeof e !== "object") return [];
+  if (e._arity === undefined) return Array.isArray(e.fields) ? e.fields.slice() : [];
   const n = e._arity;
   if (n === 0) return [];
   if (n === 1) return [e.$0];
@@ -60,6 +61,19 @@ function $makeEnum(e, t, xs) {
   if (n === 3) return new $Enum3(e, t, xs[0], xs[1], xs[2]);
   if (n === 4) return new $Enum4(e, t, xs[0], xs[1], xs[2], xs[3]);
   return new $EnumN(e, t, xs);
+}
+function $createEnum(enumId, tag, ...fields) {
+  const n = fields.length;
+  if (n === 0) return Object.freeze(new $Enum0(enumId, tag));
+  if (n === 1) return new $Enum1(enumId, tag, fields[0]);
+  if (n === 2) return new $Enum2(enumId, tag, fields[0], fields[1]);
+  if (n === 3) return new $Enum3(enumId, tag, fields[0], fields[1], fields[2]);
+  if (n === 4) return new $Enum4(enumId, tag, fields[0], fields[1], fields[2], fields[3]);
+  return new $EnumN(enumId, tag, fields);
+}
+function $isEnum(v, tag) {
+  if (v === null || typeof v !== "object" || typeof v.__enum !== "string") return false;
+  return tag === undefined ? true : v.tag === tag;
 }
 const $none = Object.freeze(new $Enum0("calcit.core/Option", "none"));
 const $some = (v) => new $Enum1("calcit.core/Option", "some", v);
@@ -1274,10 +1288,6 @@ function $listContains(xs, idx) {
 
 function $isStruct(v) {
   return v !== null && typeof v === "object" && "__struct" in v;
-}
-
-function $isEnum(v) {
-  return v !== null && typeof v === "object" && "__enum" in v;
 }
 
 function $strFirst(s) {

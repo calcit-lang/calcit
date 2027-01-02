@@ -12,6 +12,7 @@ repository.workspace = true
 [dependencies]
 base64.workspace = true
 calcit-core.workspace = true
+cirru_parser.workspace = true
 hex.workspace = true
 md-5.workspace = true
 rpds.workspace = true

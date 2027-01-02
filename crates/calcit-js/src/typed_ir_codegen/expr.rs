@@ -233,6 +233,7 @@ fn emit_inline_loop_stmt_with_unboxed(
     active_handoff.as_ref().map(|(idx, outer_own, _)| (*idx, *outer_own)),
     &slot_own_init_refs,
     indent + 2,
+    ctx,
     out,
   );
   if let Some(lbl) = &fresh_loop_lbl {
@@ -293,6 +294,12 @@ pub(super) fn emit_body_to_target(
 
 /// Emit an expression evaluated only for its side effect.
 pub(super) fn emit_stmt_effect(expr: &TypedExpr, indent: usize, ctx: &mut EmitContext<'_>, out: &mut String) {
+  let sm_start = ctx.body_line_before(out);
+  emit_stmt_effect_inner(expr, indent, ctx, out);
+  ctx.record_stmt_location(sm_start, out, expr.location.as_deref());
+}
+
+fn emit_stmt_effect_inner(expr: &TypedExpr, indent: usize, ctx: &mut EmitContext<'_>, out: &mut String) {
   let pad = " ".repeat(indent);
   match &expr.kind {
     TypedExprKind::Do(items) => {
@@ -353,6 +360,19 @@ pub(super) fn emit_stmt_return(
 }
 
 pub(super) fn emit_stmt_to_target(
+  expr: &TypedExpr,
+  target: StmtTarget<'_>,
+  indent: usize,
+  bound: &mut HashSet<String>,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) {
+  let sm_start = ctx.body_line_before(out);
+  emit_stmt_to_target_inner(expr, target, indent, bound, ctx, out);
+  ctx.record_stmt_location(sm_start, out, expr.location.as_deref());
+}
+
+fn emit_stmt_to_target_inner(
   expr: &TypedExpr,
   target: StmtTarget<'_>,
   indent: usize,
@@ -802,6 +822,7 @@ pub(super) fn emit_stmt_to_target(
               let callee_js = ctx.top_level_ident(&c_ns, &c_def);
               let mut emitted_args: Vec<String> = c_args.iter().map(|a| emit_expr(a, ctx)).collect();
               emitted_args.push(own_ident.clone());
+              ctx.record_opt(super::JsOptFlag::InterproceduralCowHandoff);
               let _ = writeln!(out, "{pad}{decl_kw} {bind_name} = {callee_js}$cow({});", emitted_args.join(", "));
               let _ = writeln!(out, "{pad}{own_ident} = $cowState.own;");
             }
@@ -853,6 +874,7 @@ pub(super) fn emit_stmt_to_target(
         let val_js = emit_expr(&fill_args[1], ctx);
         let cnt_tmp = ctx.fresh_tmp("cnt");
         let _ = writeln!(out, "{pad}const {cnt_tmp} = Math.max(0, Math.ceil({n_js}));");
+        ctx.record_opt(super::JsOptFlag::UnboxedTypedArrayBacking);
         let ctor = ub_kind.js_ctor();
         let is_zero_fill = matches!(&fill_args[1].kind, TypedExprKind::Literal(TypedLiteral::Number(v)) if *v == 0.0)
           || matches!(&fill_args[1].kind, TypedExprKind::Literal(TypedLiteral::Bool(false)));
@@ -1760,12 +1782,15 @@ pub(super) fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
           && matches!(&d.kind, calcit_core::typed_ir::TypedDefKind::EnumDef(ed) if ed.find_variant(variant).is_some_and(|v| v.arity() == 0))
           && ctx.is_def_guaranteed_emitted(ns_arc, def_arc)
         {
+          ctx.record_opt(super::JsOptFlag::ZeroArityEnumSingleton);
           let enum_js = ctx.top_level_ident(ns_arc, def_arc);
           let v_ident = super::mangle::mangle_ident(variant.ref_str());
           return format!("{enum_js}$v_{v_ident}");
         }
+        ctx.record_opt(super::JsOptFlag::FlatPrototypeEnum);
         return format!("(new $Enum0({}, {}))", js_string(&id), js_string(variant.ref_str()));
       }
+      ctx.record_opt(super::JsOptFlag::FlatPrototypeEnum);
       let payload_js: Vec<String> = payloads.iter().map(|p| emit_expr(p, ctx)).collect();
       match payload_js.len() {
         1 => format!(
@@ -2691,6 +2716,7 @@ pub(super) fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) ->
   }
 
   let mut body_out = String::new();
+  let prev_fn_map = ctx.active_fn_map.take();
   let prev_scope = ctx.in_scope.clone();
   let prev_int_bounds = ctx.local_int_bounds.clone();
   let prev_struct_field_int_bounds = ctx.local_struct_field_int_bounds.clone();
@@ -2715,13 +2741,14 @@ pub(super) fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) ->
   let mut bound: HashSet<String> = param_names.into_iter().collect();
   ctx.in_scope.extend(bound.iter().cloned());
   if has_recur {
-    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, &mut body_out);
+    super::linear_loop::emit_own_flag_decls(&recur_target.linear_slots, 2, ctx, &mut body_out);
     body_out.push_str("  while (true) {\n");
     emit_body_return(&typed_fn.body, 4, &mut bound, ctx, &mut body_out);
     body_out.push_str("  }\n");
   } else {
     emit_body_return(&typed_fn.body, 2, &mut bound, ctx, &mut body_out);
   }
+  ctx.active_fn_map = prev_fn_map;
   let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
   ctx.hoisted_temps = prev_hoisted;
   ctx.in_scope = prev_scope;
@@ -4478,6 +4505,7 @@ fn try_emit_counted_list_builder_js(
   let elem_invariant =
     super::nominal::is_simple_pure_expr(spec.elem_expr) && !super::linear_loop::expr_mentions_local(spec.elem_expr, spec.i_param);
   if let Some(ub) = unboxed_target {
+    ctx.record_opt(super::JsOptFlag::UnboxedTypedArrayBacking);
     let ctor = ub.js_ctor();
     let _ = writeln!(out, "{pad}const {arr_tmp} = new {ctor}({cnt_tmp});");
     if elem_invariant {

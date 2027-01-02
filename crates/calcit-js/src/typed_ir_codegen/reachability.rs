@@ -6,8 +6,9 @@ use std::sync::Arc;
 use calcit_core::calcit::CORE_NS;
 use calcit_core::typed_ir::{
   TypedDef, TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedLiteral, TypedProgram, TypedTypeValue,
-  audit_typed_js_program_with_lint,
+  audit_typed_def_for_js, audit_typed_js_target_ir, collect_reachable_typed_defs, extract_audit_owner, slice_reachable_typed_program,
 };
+use calcit_core::typed_ir_lint::{CoreLintErrorKind, lint_typed_program_for_js, normalize_core_lint_owner};
 
 use super::TypedJsEmitOptions;
 use super::defs::infer_impl_target_type_id;
@@ -396,6 +397,103 @@ pub(super) fn collect_unreachable_defs_referencing_omitted(
   skipped_unreachable
 }
 
-pub(super) fn check_static_core_audit(program: &TypedProgram) -> Result<(), Vec<String>> {
-  audit_typed_js_program_with_lint(program)
+pub(super) struct PreOptAuditFindings {
+  errors: Vec<String>,
+  dynamic_audit_owners: HashSet<String>,
+}
+
+/// Run the pre-optimization JS target audit (Dynamic / Opaque / unauthorized JsHostBoundary)
+/// on a whole program without running `CoreLint` yet; `CoreLint` runs once after optimization
+/// via [`finish_post_opt_js_lint`].
+pub(super) fn pre_opt_audit_whole_program(program: &TypedProgram) -> PreOptAuditFindings {
+  let audit = audit_typed_js_target_ir(program);
+  let mut errors = Vec::new();
+  let mut dynamic_audit_owners = HashSet::new();
+  for site in audit.dynamic_expressions {
+    dynamic_audit_owners.insert(extract_audit_owner(&site).to_owned());
+    errors.push(format!("{site}: static-core audit rejected expression with Dynamic type"));
+  }
+  for site in audit.opaque_expressions {
+    errors.push(format!("{site}: static-core audit rejected Opaque expression"));
+  }
+  for site in audit.js_host_boundary_expressions {
+    errors.push(format!(
+      "{site}: static-core audit rejected unauthorized :js-ffi JsHostBoundary expression without `:features :js-ffi`"
+    ));
+  }
+  PreOptAuditFindings {
+    errors,
+    dynamic_audit_owners,
+  }
+}
+
+/// Run the pre-optimization JS target audit on all definitions reachable from `entry_roots`
+/// without running `CoreLint` yet; `CoreLint` runs once after optimization via
+/// [`finish_post_opt_reachable_js_lint`].
+pub(super) fn pre_opt_audit_reachable_defs(
+  program: &TypedProgram,
+  entry_roots: &[(&str, &str)],
+) -> Result<PreOptAuditFindings, Vec<String>> {
+  let policy_allows_js_ffi = matches!(
+    calcit_core::program::active_feature_policy("js-ffi"),
+    calcit_core::snapshot::FeaturePolicy::Allow
+  );
+  let mut errors = Vec::new();
+  for (ns, def_name) in entry_roots {
+    let Some(module) = program.modules.get(*ns) else {
+      errors.push(format!("JavaScript entry namespace `{ns}` not found in lowered program"));
+      continue;
+    };
+    if !module.defs.contains_key(*def_name) {
+      errors.push(format!(
+        "JavaScript entry definition `{ns}/{def_name}` not found in lowered program"
+      ));
+    }
+  }
+  if !errors.is_empty() {
+    return Err(errors);
+  }
+  let reachable = collect_reachable_typed_defs(program, entry_roots);
+  let mut dynamic_audit_owners = HashSet::new();
+  for (ns, def_name) in &reachable {
+    if let Some(def) = program.modules.get(ns).and_then(|m| m.defs.get(def_name))
+      && let Err(def_errors) = audit_typed_def_for_js(def, policy_allows_js_ffi)
+    {
+      if def_errors
+        .iter()
+        .any(|msg| msg.contains("static-core audit rejected expression with Dynamic type"))
+      {
+        dynamic_audit_owners.insert(format!("{ns}/{def_name}"));
+      }
+      errors.extend(def_errors);
+    }
+  }
+  Ok(PreOptAuditFindings {
+    errors,
+    dynamic_audit_owners,
+  })
+}
+
+/// Run `lint_typed_program_for_js` once on the post-optimization program and merge with
+/// pre-optimization audit findings without short-circuiting.
+pub(super) fn finish_post_opt_js_lint(program: &TypedProgram, mut findings: PreOptAuditFindings) -> Result<(), Vec<String>> {
+  let (_, lint_errors) = lint_typed_program_for_js(program);
+  for err in lint_errors {
+    if err.kind == CoreLintErrorKind::DynamicLeakage && findings.dynamic_audit_owners.contains(normalize_core_lint_owner(&err.owner)) {
+      continue;
+    }
+    findings.errors.push(err.to_string());
+  }
+  if findings.errors.is_empty() { Ok(()) } else { Err(findings.errors) }
+}
+
+/// Run `lint_typed_program_for_js` once on the post-optimization reachable program slice
+/// and merge with pre-optimization audit findings without short-circuiting.
+pub(super) fn finish_post_opt_reachable_js_lint(
+  program: &TypedProgram,
+  reachable: &BTreeSet<(Arc<str>, Arc<str>)>,
+  findings: PreOptAuditFindings,
+) -> Result<(), Vec<String>> {
+  let reachable_program = slice_reachable_typed_program(program, reachable, true);
+  finish_post_opt_js_lint(&reachable_program, findings)
 }
