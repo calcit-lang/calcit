@@ -119,6 +119,72 @@ fn examples_schema_declares_runner_output_and_js_ffi() {
   assert!(matches!(schema.return_type.as_ref(), CalcitTypeAnnotation::Unit));
   assert!(schema.features.contains(&EdnTag::from("io")));
   assert!(schema.features.contains(&EdnTag::from("js-ffi")));
+  assert!(schema.features.contains(&EdnTag::from("state")));
+}
+
+#[test]
+fn check_examples_js_succeeds_for_state_feature_definition() {
+  let _guard = GLOBAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+  builtins::effects::init_effects_states();
+  injection::inject_platform_apis();
+  let snapshot_source = r#"{} (:about "|check-examples --js with :features :state") (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.state/main!) (:mode :js) (:reload-fn 'demo.state/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.state $ %{} 'FileEntry
+      :defs $ {}
+        'bump! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump! (r)
+            reset! r (+ @r 1)
+            deref r
+          :examples $ []
+            quote $ let
+                r $ ref 1
+              assert= 2 $ bump! r
+          :schema $ quote $ Fn (Ref Number) (-> Number) (:features :state)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.state
+"#;
+  let edn = cirru_edn::parse(snapshot_source).expect("parse snapshot edn");
+  let mut snap = snapshot::load_snapshot_data(&edn, "demo-state-examples.cirru").expect("load snapshot");
+  attach_missing_core_namespaces(&mut snap, cached_core_snapshot().clone());
+  let project_namespaces = HashSet::from(["demo.state".to_owned()]);
+  runner::preprocess::set_project_namespaces(&project_namespaces);
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("open program data");
+    *prgm = program::extract_program_data(&snap).expect("extract program data");
+  }
+  program::register_program_source(&snap);
+  let bootstrap_warnings = std::cell::RefCell::new(Vec::new());
+  runner::preprocess::ensure_ns_def_compiled(
+    calcit::calcit::CORE_NS,
+    calcit::calcit::BUILTIN_IMPLS_ENTRY,
+    &bootstrap_warnings,
+    &calcit::call_stack::CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+
+  let emit_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    .join("target")
+    .join(format!("test-check-examples-state-{}", std::process::id()));
+  fs::create_dir_all(&emit_dir).expect("create temp emit dir");
+  let emit_path = emit_dir.to_string_lossy().into_owned();
+
+  let result = examples::run_check_examples("demo.state", Some("bump!"), true, &emit_path, &snap);
+  let _ = fs::remove_dir_all(&emit_dir);
+
+  assert!(
+    result.is_ok(),
+    "check-examples --js should succeed for :features :state definition, got: {result:?}"
+  );
 }
 
 fn leaf(text: &str) -> Cirru {
