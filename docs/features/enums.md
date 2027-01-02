@@ -101,7 +101,7 @@ let
     (:none) |none
 ```
 
-Each `:where` entry starts with a type variable followed by a trait name. `%::` checks the variant payloads against those bounds at runtime, so invalid type arguments are rejected when the enum value is created.
+Each `:where` entry starts with a type variable followed by a trait name. Enum construction checks the variant payloads against those bounds at runtime, so invalid type arguments are rejected when the enum value is created.
 
 ## Enums with Struct Payloads
 
@@ -127,14 +127,14 @@ defenum Wrapped (:generics T)
   :empty
 
 let
-    value $ Wrapped :box $ %{} Box (:value 1)
+    value $ Wrapped :box $ Box :value 1
   assert-type value $ Wrapped Number
   assert= 1 $ match value
     (:box boxed) (:value boxed)
     (:empty) 0
 ```
 
-When you annotate an enum payload with a struct type, `%::` validates both the variant tag and the payload value at runtime. Applied struct payload types must use the correct generic arity.
+When you annotate an enum payload with a struct type, enum construction validates both the variant tag and the payload value at runtime. Applied struct payload types must use the correct generic arity.
 
 ### Payload 的命名空间
 
@@ -213,7 +213,7 @@ match c
   ; "⚠" Warning: match on "`Shape`" is not exhaustive. Missing variant (s) : [:rect]
 ```
 
-The check fires only when the compiler can infer the enum type of the matched value — for example, when the value is directly constructed with `%::`, or when the function parameter is annotated with an enum type in its schema. When the type cannot be inferred at preprocess time, the match still works at runtime but no compile-time warning is issued.
+The check fires only when the compiler can infer the enum type of the matched value — for example, when the value is directly constructed with `Enum :tag ...`, or when the function parameter is annotated with an enum type in its schema. When the type cannot be inferred at preprocess time, the match still works at runtime but no compile-time warning is issued.
 
 Use `_` as a wildcard to catch remaining variants:
 
@@ -405,7 +405,7 @@ defstruct Point (:x Number) (:y Number)
 defenum Shape2 (:point Point) (:circle Number)
 ```
 
-Runtime type validation is enforced at instance creation — passing the wrong type to `%::` will raise an error.
+Runtime type validation is enforced at instance creation — passing the wrong type to an enum constructor will raise an error.
 
 ## Automatic Anonymous-to-Named Enum Rewrite
 
@@ -457,7 +457,7 @@ let
 ```cirru.no-check
 defstruct View (:filter Filter) (:title String)
 
-%{} View (:filter :done) (:title |todo)   ; 字段：Filter :done
+View :filter :done :title |todo   ; 字段：Filter :done
 ; :schema -> quote $ Fn (-> Filter)
 defn default-filter () :all               ; 返回值声明为 Filter：Filter :all
 ```

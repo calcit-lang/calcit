@@ -137,7 +137,6 @@ fn is_block_head(head: &str) -> bool {
       | "do"
       | "cond"
       | "case"
-      | "case-default"
       | "defstruct"
       | "defenum"
       | "deftrait"

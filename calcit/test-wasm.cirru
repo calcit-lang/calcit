@@ -424,9 +424,9 @@
           :code $ quote $ defwasm-export test-closure-capture-map ()
             let
                 offset 10
-                add-offset $ fn (x)
-                  fn-type $ Fn Number $ -> Number
-                  + x offset
+                add-offset $ the
+                  Fn Number $ -> Number
+                  fn (x) (+ x offset)
               let
                   offset 100
                   values $ map ([] 1 2 3) add-offset
@@ -438,36 +438,36 @@
         'test-closure-lifted-suite $ %{} 'CodeEntry
           :code $ quote $ defwasm-export test-closure-lifted-suite ()
             let
-                make-adder $ fn (k)
-                  fn-type $ Fn Number $ ->
-                    Fn Number $ -> Number
-                  fn (x)
-                    fn-type $ Fn Number $ -> Number
-                    + x k
-                compose $ fn (f g)
-                  fn-type $ Fn
+                make-adder $ the
+                  Fn Number $ -> $ Fn Number (-> Number)
+                  fn (k)
+                    fn (x) (+ x k)
+                compose $ the
+                  Fn
                     Fn Number $ -> Number
                     Fn Number $ -> Number
                     -> $ Fn Number $ -> Number
-                  fn (x)
-                    fn-type $ Fn Number $ -> Number
-                    f $ g x
+                  fn (f g)
+                    fn (x)
+                      f $ g x
                 nested-rec $ let
                     prefix |ok:
-                    step $ defn step (n acc)
-                      fn-type $ Fn Number Number $ -> Number
-                      if (&<= n 0)
-                        + acc $ &str:count prefix
-                        recur (- n 1) (+ acc n)
-                  fn (n)
-                    fn-type $ Fn Number $ -> Number
-                    step n 0
+                    step $ the
+                      Fn Number Number $ -> Number
+                      defn step (n acc)
+                        if (&<= n 0)
+                          + acc $ &str:count prefix
+                          recur (- n 1) (+ acc n)
+                  the
+                    Fn Number $ -> Number
+                    fn (n) (step n 0)
                 recur-lambda $ let
                     base 10
-                  fn (n acc)
-                    fn-type $ Fn Number Number $ -> Number
-                    if (&<= n 0) (+ acc base)
-                      recur (- n 1) (+ acc n)
+                  the
+                    Fn Number Number $ -> Number
+                    fn (n acc)
+                      if (&<= n 0) (+ acc base)
+                        recur (- n 1) (+ acc n)
                 c1 $ compose (make-adder 10) test-closure-static-inc
                 r1 $ c1 5
                 r2 $ nested-rec 4
@@ -490,7 +490,6 @@
             let
                 values $ map-indexed ([] 4 5)
                   fn (idx x)
-                    fn-type $ Fn Number Number $ -> Number
                     + x $ * 10 idx
               if (&list:includes? values 15) 1 0
           :schema $ quote $ Fn (-> Number)
@@ -660,32 +659,23 @@
         'test-defref-heap-promotion $ %{} 'CodeEntry
           :code $ quote $ defwasm-export test-defref-heap-promotion ()
             reset! *wasm-ref-str $ &str:concat |step- $ to-string 1
-            swap! *wasm-ref-str $ fn (s)
-              fn-type $ Fn String $ -> String
-              &str:concat s |-ok
+            swap! *wasm-ref-str $ fn (s) (&str:concat s |-ok)
             reset! *wasm-ref-list $ []
               &str:concat |a- $ to-string 1
               &str:concat |b- $ to-string 2
             swap! *wasm-ref-list $ fn (xs)
-              fn-type $ Fn (List String)
-                -> $ List String
               &list:concat xs $ [] |c-3
             reset! *wasm-ref-map $ &map:assoc ({}) |k1 $ &str:concat |v- (to-string 1)
-            swap! *wasm-ref-map $ fn (m)
-              fn-type $ Fn (Map String String)
-                -> $ Map String String
-              &map:assoc m |k2 |v-2
+            swap! *wasm-ref-map $ fn (m) (&map:assoc m |k2 |v-2)
             reset! *wasm-ref-box $ RefBox :label
               &str:concat |box- $ to-string 7
               , :count 7
             swap! *wasm-ref-box $ fn (b)
-              fn-type $ Fn RefBox $ -> RefBox
               RefBox :label
                 &str:concat (:label b) |!
                 , :count $ &+ (:count b) 1
             reset! *wasm-ref-msg $ RefMsg :tagged 9 $ &str:concat |msg- (to-string 9)
             swap! *wasm-ref-msg $ fn (m)
-              fn-type $ Fn RefMsg $ -> RefMsg
               match m
                 (:empty) (RefMsg :text |was-empty)
                 (:text s) (RefMsg :text s)
@@ -1656,22 +1646,14 @@
                 offset 4
                 option-value $ .unwrap-or
                   .map (Some 3)
-                    fn (x)
-                      fn-type $ Fn Number $ -> Number
-                      + x offset
+                    fn (x) (+ x offset)
                   , 0
                 result-value $ .unwrap-or
                   .map (Result :ok 5)
-                    fn (x)
-                      fn-type $ Fn Number $ -> Number
-                      + x offset
+                    fn (x) (+ x offset)
                   , 0
-                alias-value $ wasm-apply-via-alias 2 $ fn (x)
-                  fn-type $ Fn Number $ -> Number
-                  + x offset
-                shadow-value $ wasm-apply-after-shadow 2 $ fn (x)
-                  fn-type $ Fn Number $ -> Number
-                  + x offset
+                alias-value $ wasm-apply-via-alias 2 $ fn (x) (+ x offset)
+                shadow-value $ wasm-apply-after-shadow 2 $ fn (x) (+ x offset)
               + option-value result-value alias-value shadow-value
           :schema $ quote $ Fn (-> Number)
           :tests $ [] $ %{} 'TestEntry
@@ -2144,9 +2126,7 @@
               , 1 0
           :schema $ quote $ Fn (-> Number) (:open :reflect)
         'wasm-add-four $ %{} 'CodeEntry
-          :code $ quote $ defwasm-export wasm-add-four (x)
-            fn-type $ Fn Number $ -> Number
-            + x 4
+          :code $ quote $ defwasm-export wasm-add-four (x) (+ x 4)
           :schema $ quote $ Fn Number (-> Number)
         'wasm-apply-after-shadow $ %{} 'CodeEntry
           :code $ quote $ defwasm-export wasm-apply-after-shadow (value f)

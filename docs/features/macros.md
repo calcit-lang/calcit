@@ -27,12 +27,13 @@ Calcit 宏在预处理阶段将 Cirru 语法树转换为核心语言表达式，
 - **编译期资源内嵌**：`include-text |assets/hello.txt`（静态 `String`）、`include-bytes |assets/data.bin`（静态 `Buffer`）
 - **展开调试**：`macroexpand`（单步展开）、`macroexpand-all`（完全展开）
 
-## 1. 严格布尔条件与短路求值
+## 1. 严格布尔条件、短路求值与分支选择（`match` vs `cond`）
 
-`if`、`when`、`when-not`、`if-not`、`and`、`or` 在编译期与运行期均强制要求条件类型为 `Bool`（传数字常量或数字条件会报 `E_NON_BOOL_CONDITION` 或 `E_NON_BOOL_CONDITION`，传 `Option` 条件可能报 `Option` nil 检查诊断 `E_NIL_LITERAL_FORBIDDEN`、`E_ENUM_CONTRACT` 或 `E_NON_BOOL_CONDITION`，传字符串、`nil` 或 `Dynamic` 报 `E_NON_BOOL_CONDITION`）：
+`if`、`when`、`when-not`、`if-not`、`cond`、`and`、`or` 在编译期与运行期均强制要求条件类型为 `Bool`（传数字、字符串、`nil` 或 `Dynamic` 报 `E_NON_BOOL_CONDITION`；传 `Option` 条件报 `Option` 相关的 `E_NIL_LITERAL_FORBIDDEN`、`E_ENUM_CONTRACT` 或 `E_NON_BOOL_CONDITION`）：
 
 - 两参数 `if cond then` 当 `cond` 为 `true` 时返回 `then` 分支值，当 `cond` 为 `false` 且缺少 `else` 分支时返回 `&unit`（用在值位置会报 `E_NIL_LITERAL_FORBIDDEN`）；`when` 与 `when-not` 始终返回 `&unit`（`Unit`），需要可选业务值请显式构造并统一分支返回 `Option`。
 - 默认值回退请使用 `Option .unwrap-or` 或 `match`，不要用 `or` 拼接非布尔值。
+- **优先使用 `match`**：`match` 统一支持名义枚举、嵌套模式、守卫条件 `(:when guard)` 与字面量（`:tag`、`|str`、`number`、`bool`、`_`）分派；`cond` 仅用于多谓词或区间类布尔条件（且必须以 `true <fallback>` 结尾），不要用 `cond (= x ...)` 做单值等值分派。
 
 ```cirru
 do
@@ -133,16 +134,24 @@ let
   assert= |ok (id-fn |ok)
 ```
 
-### `for-fold` 与 `for-list`
+### `let` / `fn` 结构化解构与 `for-fold` / `for-list`
 
-`for-fold` 与 `for-list` 在编译期展开为不可变尾递归 `loop`/`recur` 与 `foldl`，支持单/多累加器、`(:range n)` / `(:range start end)` / `(:range start end step)`、序列 `(x xs)`、`(:let ...)`、`(:when pred)`、`(:while pred)` 与多层嵌套：
+`let` 绑定与 `fn` 形参直接支持 `([] a b)`（`Tuple` / `List`）与 `({} field1 field2)`（名义 `Struct`）解构；`for-fold` 与 `for-list` 在编译期展开为不可变尾递归 `loop`/`recur` 与 `foldl`，支持单/多累加器、`(:range n)` / `(:range start end)` / `(:range start end step)`、序列 `(x xs)`、`(:let ...)`、`(:when pred)`、`(:while pred)` 与多层嵌套：
 
 ```cirru
+defstruct Item (:name String) (:price Number)
+
 let
+    ({} name price) (Item :name |book :price 30)
+    sum-pair $ the (Fn (Tuple Number Number) $ -> Number)
+      fn (([] a b)) (&+ a b)
     total $ for-fold ((sum 0) (cnt 0)) ((i (:range 1 6)) (:when (> i 2)))
       [] (&+ sum i) (&+ cnt 1)
     evens $ for-list ((i (:range 0 8)) (:when (= 0 (&number:rem i 2))))
       , i
+  assert= |book name
+  assert= 30 price
+  assert= 7 $ sum-pair $ [] 3 4
   assert= ([] 12 3) total
   assert= ([] 0 2 4 6) evens
 ```
@@ -168,7 +177,7 @@ Calcit 将 `defmacro` 约束为确定性的编译期 AST 改写器，而非任�
 - **禁止编译期副作用（`E_MACRO_CAPABILITY`）**：在非 `calcit.core` / `calcit.internal` 的 `defmacro` 编译期执行体中，调用宿主写入、环境/时钟/随机源、标准输入、进程退出、全局可变状态修改或 JS/Native FFI（`write-file`、`fs-path:write-text!`、`fs-path:write-bytes!`、`quit!`、`get-env`、`unix-time-ms`、`monotonic-time-ms`、`secure-random-bytes`、`read-stdin-text`、`reset!`、`swap!`、`defref` 等）会在预处理期直接报 `E_MACRO_CAPABILITY`。
 - **区分运行期模板与编译期求值**：`quote` 与 `quasiquote` 中的模板代码用于生成运行期 AST，允许包含 `write-file` 等运行期调用；但 `quasiquote` 内部的 `~` / `~@` 反引用表达式会在宏展开期求值，仍受纯度检查约束。
 - **禁止编译期文件读取（`E_MACRO_CAPABILITY`）**：自 `0.65.0` 起，在非 `calcit.core` / `calcit.internal` 的 `defmacro` 编译期执行体中调用 `read-file`、`fs-path:read-text` 或 `fs-path:read-bytes`（含 `.read-text` / `.read-bytes` 方法形式及 `quasiquote` 内的 `~` / `~@` 反引用表达式）会在预处理期直接报编译错误 `E_MACRO_CAPABILITY`（原 `0.64.x` 的非阻断提示 `W_MACRO_IMPURE_READ_FILE` 已升级退役），请迁移至编译期静态资源加载（`include-text` / `include-bytes`）。
-- **宏展开来源诊断**：当用户宏调用不满足 `MacroSignature` 实参数量或 `Syntax` 形状（`E_MACRO_CONTRACT` / `E_MACRO_CONTRACT` / `E_MACRO_CONTRACT`），或在宏展开求值、展开结果契约校验及静态检查阶段产生错误时，诊断会自动定位到调用点并附带来源信息 `expanded from macro \`<ns>/<macro>\` at <call-site>`。
+- **宏展开来源诊断**：当用户宏调用不满足 `MacroSignature` 实参数量或 `Syntax` 形状（`E_MACRO_CONTRACT`），或在宏展开求值、展开结果契约校验及静态检查阶段产生错误时，诊断会自动定位到调用点并附带来源信息 `expanded from macro \`<ns>/<macro>\` at <call-site>`。
 - **确定性调用点宏展开缓存**：`CalcitMacro` 在构造期一次性预算宏体结构摘要、签名摘要与纯度特征；对于未声明 `:capabilities` 且不含非纯调用的 `defmacro`，编译器在 watch 模式下按调用点与实参语法复用展开结果（含 `gensym` 序列位置校验与增量推进），程序定义重载或变更时自动清空缓存。可通过 `calcit --macro-metrics` 观测缓存命中统计。
 
 ## 6. 编译期内容内嵌（`include-text` 与 `include-bytes`）

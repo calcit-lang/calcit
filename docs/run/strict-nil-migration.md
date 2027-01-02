@@ -30,9 +30,9 @@ Calcit 默认开启全量严格缺失值检查（旧 `--compat-types` 与 `--str
 
 ```cirru
 let
-    greet $ fn (name-opt)
-      fn-type $ Fn (Option String) (-> String)
-      str "|Hello, " $ .unwrap-or name-opt |Guest
+    greet $ the (Fn (Option String) (-> String))
+      fn (name-opt)
+        str "|Hello, " $ .unwrap-or name-opt |Guest
   assert= "|Hello, Ada" $ greet $ Some |Ada
   assert= "|Hello, Guest" $ greet None
 ```

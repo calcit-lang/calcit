@@ -114,11 +114,11 @@ defstruct Metric (:name String) (:value Number)
 defenum Sample (:ok Metric) (:skipped String)
 
 let
-    score-sample $ fn (s)
-      fn-type $ Fn Sample $ -> Number
-      match s
-        (:ok m) (:value m)
-        (:skipped _reason) 0
+    score-sample $ the (Fn Sample $ -> Number)
+      fn (s)
+        match s
+          (:ok m) (:value m)
+          (:skipped _reason) 0
     items $ []
       Sample :ok $ Metric :name |latency :value 42
       Sample :skipped |warmup
@@ -129,7 +129,7 @@ let
 
 ## 2. 双向类型检查与两阶段泛型调用推断
 
-前端类型检查采用 Dunfield-Krishnaswami 风格的双向类型判断，使顶层函数仅需声明 `:schema`（局部 `fn-type` 亦支持直接展开 `deftype` 定义的函数类型别名），函数体内的局部 `let` 绑定、高阶匿名回调、`match` 分支（含 `Option<Union>` 统一）、集合字面量（`[]` / `{}` / `#{}`）与泛型构造器即可通过期望类型传播获得确定性单态或受约束多态类型：
+前端类型检查采用 Dunfield-Krishnaswami 风格的双向类型判断，使顶层函数仅需声明 `:schema`，独立局部闭包使用 `the` 标注（两者均支持直接展开 `deftype` 定义的函数类型别名），函数体内的局部 `let` 绑定、高阶匿名回调、`match` 分支（含 `Option<Union>` 统一）、集合字面量（`[]` / `{}` / `#{}`）与泛型构造器即可通过期望类型传播获得确定性单态或受约束多态类型：
 
 - **类型合成（Synthesis）** $\Gamma; \Sigma_{\mathsf{ret}} \vdash e \Rightarrow \tau$：从表达式 $e$ 自底向上唯一推导出类型 $\tau$（其中 $\Sigma_{\mathsf{ret}}$ 为当前尾递归上下文参数向量类型）。
 - **类型检查（Checking）** $\Gamma; \Sigma_{\mathsf{ret}} \vdash e \Leftarrow \tau$：在已知期望类型 $\tau$ 的上下文中验证表达式 $e$。
@@ -257,11 +257,11 @@ $$
 let
     boxed-num $ any:box 2026
     boxed-list $ any:box $ [] |calcit |core
-    read-num $ fn (slot)
-      fn-type $ Fn Any $ -> Number
-      match (any:downcast slot Number)
-        (:some n) n
-        (:none) -1
+    read-num $ the (Fn Any $ -> Number)
+      fn (slot)
+        match (any:downcast slot Number)
+          (:some n) n
+          (:none) -1
   assert= 2026 $ read-num boxed-num
   assert= -1 $ read-num boxed-list
   assert=

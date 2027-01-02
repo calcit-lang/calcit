@@ -84,7 +84,7 @@ let
 
 ## 5. 函数参数保持纯结构，类型写在签名上
 
-参数列表内不内联类型标注；顶层 Snapshot 定义通过 `:schema` 声明签名，受调用上下文约束的高阶回调自动双向推断省略标注，独立局部闭包或异步函数使用 `(the (Fn ...) $ fn (x) ...)` / `(the Async $ fn () ...)`（底层 `fn-type` 仍兼容）：
+参数列表内不内联类型标注；顶层 Snapshot 定义通过 `:schema` 声明签名，受调用上下文约束的高阶回调自动双向推断省略标注，独立局部闭包或异步函数使用 `(the (Fn ...) $ fn (x) ...)` / `(the Async $ fn () ...)`（旧 `fn-type` 仅作兼容保留、计划退役）：
 
 ```cirru
 let
@@ -104,14 +104,36 @@ let
 quote $ Fn Number Number $ -> Number
 ```
 
-## 6. 准引用与宏模板（`quasiquote` / `~` / `~@`）
+## 6. 模式匹配（`match`）、条件分支（`cond`）与解构
+
+- **`match`**：统一处理名义枚举、联合类型、嵌套模式、守卫条件 `(:when guard)` 与单值字面量（`:tag`、`|str`、`number`、`bool`、`_`）分派；单值等值判断一律写 `match`，不要写 `cond (= x ...)`。
+- **`cond`**：仅用于多谓词或区间类布尔条件，且以 `true <fallback>` 结尾。
+- **结构化解构**：`let` 与 `fn` 参数直接支持 `([] a b)`（`Tuple` / `List`）与 `({} field1 field2)`（名义 `Struct`）解构。
+
+```cirru
+defstruct Point (:x Number) (:y Number)
+
+let
+    ({} x y) (Point :x 3 :y 4)
+    label $ match :ok
+      :ok |ready
+      _ |other
+    band $ cond
+        >= (&+ x y) 10
+        , :high
+      true :normal
+  assert= |ready label
+  assert= :normal band
+```
+
+## 7. 准引用与宏模板（`quasiquote` / `~` / `~@`）
 
 ```cirru.no-check
 defmacro unless (cond-expr & body)
   quasiquote $ if ~cond-expr &unit $ do ~@body
 ```
 
-## 7. CLI 编辑与 JSON AST 边界
+## 8. CLI 编辑与 JSON AST 边界
 
 - `calcit edit` / `calcit tree` 的 Cirru 代码输入使用单包裹 `quote` 作为代码与数据边界：
   - 符号叶子：`quote new-name`

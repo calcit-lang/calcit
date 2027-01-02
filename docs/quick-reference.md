@@ -86,9 +86,10 @@ let
 let
     id-fn $ the (Fn T (-> T) (:generics T))
       fn (x) (, x)
-    pair $ the (Tuple Tag Number) ([] :port 8080)
+    ([] k v) (the (Tuple Tag Number) ([] :port 8080))
   assert= |calcit $ id-fn |calcit
-  let[] (k v) pair (assert= :port k) (assert= 8080 v)
+  assert= :port k
+  assert= 8080 v
 ```
 
 ## 4. 名义数据结构（`Struct` / `Enum` / `Option` / `Result`）
@@ -116,7 +117,7 @@ let
 
 - **早返回组合与桥接**：`let?` 串联 `Result<T, E>`、`let-some?` 串联 `Option<T>`；`Option` 提供 `.filter` / `.or` / `.or-else` / `.zip` / `.flatten` / `.ok-or` / `.ok-or-else` / `.unwrap-or-else` / `.fold`，`Result` 提供 `.ok` / `.err` / `.unwrap` / `.unwrap-err` / `.unwrap-or-else` / `.or` / `.or-else` / `.fold` / `.flatten`。
 
-- **Trait 与顶层名义声明**：`defstruct`、`defenum`、`defunion` 必须声明在命名空间顶层，通过 `(:impls TraitA TraitB)` 配对顶层 `defimpl`；`deftype` 声明零开销类型别名且可直接用于 `:schema` 与 `the`（以及底层 `fn-type`）。
+- **Trait 与顶层名义声明**：`defstruct`、`defenum`、`defunion` 必须声明在命名空间顶层，通过 `(:impls TraitA TraitB)` 配对顶层 `defimpl`；`deftype` 声明零开销类型别名且可直接用于 `:schema` 与 `the`。
 
 ## 5. 不可变集合与字符串常用 API
 

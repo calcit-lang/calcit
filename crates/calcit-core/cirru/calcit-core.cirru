@@ -8079,7 +8079,7 @@
                   fn (_err) :failed
               :tags $ #{} :core :unit
         'case $ %{} 'CodeEntry
-          :doc "|Match a value against pattern/result pairs. Raises when no pattern matches instead of returning nil."
+          :doc "|Match a value against pattern/result pairs. Raises when no pattern matches instead of returning nil. Literal patterns (:tag, |str, number, bool) expand directly to native match; prefer match directly for literal, enum, nested, or (:when guard) dispatch."
           :code $ quote $ defmacro case (item & patterns)
             if (&list:empty? patterns) (raise "|case expects at least 1 pattern")
             if
@@ -8433,7 +8433,7 @@
                 concat $ [] 1
             :tags $ #{} :core :unit
         'cond $ %{} 'CodeEntry
-          :doc "|Multi-branch conditional macro. Requires a final true branch so unmatched control flow cannot return nil."
+          :doc "|Multi-branch boolean conditional macro for multi-predicate or range checks. Requires a final true branch so unmatched control flow cannot return nil. For single-value literal/tag/enum dispatch, prefer match."
           :code $ quote $ defmacro cond (& pairs)
             if (&list:empty? pairs) (raise "|cond expects at least 1 (condition branch) pair")
             &let

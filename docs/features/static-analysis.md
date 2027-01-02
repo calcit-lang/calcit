@@ -757,13 +757,13 @@ defenum Result (:Ok :number) (:Error :string)
 
 ; Warning: variant 'Failure' not found in enum Result
 
-%:: Result :Failure "|something went wrong"
+Result :Failure "|something went wrong"
 
 ; Available variants: Ok, Error
 
 ; Warning: variant 'Ok' expects 1 payload but got 2
 
-%:: Result :Ok 42 |extra
+Result :Ok 42 |extra
 ```
 
 ### Method Call Validation
@@ -1163,19 +1163,19 @@ After binding `*dispatch-op` to `Op`, the preprocessor catches mistakes:
 ```cirru.no-check
 ;; "✅" Correct "—" compiles cleanly
 
-d! $ %:: Op :toggle (:id task)
+d! $ Op :toggle (:id task)
 
 ;; "❌" Wrong variant name
 
 ;; Warning: "does not have variant :delete"
 
-d! $ %:: Op :delete (:id task)
+d! $ Op :delete (:id task)
 
 ;; "❌" Wrong payload count
 
 ;; Warning: "expects 0 payload(s), got 1"
 
-d! $ %:: Op :clear 42
+d! $ Op :clear 42
 ```
 
 ### Typed Enum Constructor Sugar

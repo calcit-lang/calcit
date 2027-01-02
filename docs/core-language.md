@@ -56,7 +56,7 @@ related:
 
 ## 2. 函数、词法绑定与尾递归
 
-顶层函数通过 `:schema` 声明精简类型表达式，高阶回调通过双向类型推断自动省略冗余标注，独立局部闭包或异步函数使用 `(the (Fn ...) $ fn (x) ...)` / `(the Async $ fn () ...)`（底层 `fn-type` 仍兼容，两者均支持直接展开 `deftype` 定义的函数类型别名）；期望类型会自动向 `match` 分支与集合字面量传播，循环统一使用 `loop` + `recur`。用户侧 `defn`/`fn` 的变长参数 `& args`（`E_REMOVED_SYNTAX`）与动态 `apply`（`E_REMOVED_CORE_FUNCTION`）已于 `0.65.0` 移除，统一改用显式 `List<T>` 参数或尾部 `Option<T>` 可选参数省略（`defmacro` 的 `& args` 不受影响）：
+顶层函数通过 `:schema` 声明精简类型表达式，高阶回调通过双向类型推断自动省略冗余标注，独立局部闭包或异步函数使用 `(the (Fn ...) $ fn (x) ...)` / `(the Async $ fn () ...)`（两者均支持直接展开 `deftype` 定义的函数类型别名；旧内联 `fn-type` 仅作兼容保留、计划退役）；期望类型会自动向 `match` 分支与集合字面量传播，循环统一使用 `loop` + `recur`。用户侧 `defn`/`fn` 的变长参数 `& args`（`E_REMOVED_SYNTAX`）与动态 `apply`（`E_REMOVED_CORE_FUNCTION`）已于 `0.65.0` 移除，统一改用显式 `List<T>` 参数或尾部 `Option<T>` 可选参数省略（`defmacro` 的 `& args` 不受影响）：
 
 ```cirru
 let
@@ -72,12 +72,21 @@ let
   assert= 55 $ sum-to 10
 ```
 
-## 3. 严格布尔控制流
+## 3. 严格布尔控制流与模式匹配（`match` vs `cond`）
 
-`if`、`when`、`cond`、`and`、`or` 仅接受静态证明为 `Bool` 的条件（拒绝 `nil`、`0`、空字符串或集合充当条件）：
+`if`、`when`、`cond`、`and`、`or` 仅接受静态证明为 `Bool` 的条件（拒绝 `nil`、`0`、空字符串或集合充当条件）。分支选择遵循明确分工：
+
+- **`match`**：统一处理名义枚举（`defenum` / `Option` / `Result`）、联合类型（`defunion`）、嵌套模式、守卫条件 `(:when guard)` 以及单值字面量（`:tag`、`|str`、`number`、`bool`、`_`）分派；不要用 `cond (= x ...)` 做单值等值分派。
+- **`cond`**：仅用于多谓词或区间类布尔条件判断，且必须以 `true <fallback>` 结尾。
 
 ```cirru
 let
+    route $ the (Fn Tag $ -> String)
+      fn (cmd)
+        match cmd
+          :ping |pong
+          :health |ok
+          _ |unknown
     classify $ the (Fn Number $ -> Tag)
       fn (score)
         cond
@@ -86,6 +95,7 @@ let
           (and (>= score 60) (< score 90))
             , :pass
           true :retry
+  assert= |pong $ route :ping
   assert= :excellent $ classify 95
   assert= :pass $ classify 72
   assert= :retry $ classify 40
@@ -104,15 +114,22 @@ let
     u1 $ User :id 1 :name |Ada
     u2 $ User :id 2 :name |Lin :nickname |lin-dev :active? false
     pair $ the (Tuple Tag Number) ([] :id 1)
+    ({} id name nickname active?) u1
+    ([] k v) pair
     describe-order $ the (Fn OrderState $ -> String)
       fn (state)
         match state
-          (:created amount) (str |created: amount)
+          (:created amount) (:when (> amount 0)) (str |created: amount)
+          (:created _amount) |created:0
           (:paid amount tx) (str |paid: amount |@ tx)
           (:cancelled reason) (str |cancelled: reason)
-  let{} (id name nickname active?) u1 (assert= 1 id) (assert= |Ada name) (assert= None nickname) (assert= true active?)
+  assert= 1 id
+  assert= |Ada name
+  assert= None nickname
+  assert= true active?
   assert= (Some |lin-dev) (:nickname u2)
-  let[] (k v) pair (assert= :id k) (assert= 1 v)
+  assert= :id k
+  assert= 1 v
   assert= |paid:99@tx-1 $ describe-order $ OrderState :paid 99 |tx-1
 ```
 
