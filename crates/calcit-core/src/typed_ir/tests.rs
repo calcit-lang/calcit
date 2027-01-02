@@ -4564,7 +4564,7 @@ fn desugar_to_list_on_static_list_and_alias_is_zero_cost_identity() {
     TypedExprKind::CallMethod {
       receiver: Box::new(xs_list),
       method: Arc::from("to-list"),
-      args: vec![TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(1.0)))],
+      args: vec![TypedExpr::new(num_ty, TypedExprKind::Literal(TypedLiteral::Number(1.0)))],
     },
   );
   desugar::desugar_typed_expr(&mut extra_arg_call);
@@ -4600,7 +4600,7 @@ fn desugar_to_list_on_static_list_and_alias_is_zero_cost_identity() {
   }
 
   let mut set_trait_call = TypedExpr::new(
-    list_num_ty.clone(),
+    list_num_ty,
     TypedExprKind::TraitCall {
       trait_ref: Box::new(TypedExpr::new(
         DYNAMIC_TYPE.clone(),
