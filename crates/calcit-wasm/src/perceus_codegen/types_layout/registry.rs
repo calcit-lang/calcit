@@ -128,6 +128,7 @@ pub(crate) struct TypeRegistry {
   pub(crate) tag_ids: BTreeMap<String, i32>,
   pub(crate) rodata: Vec<u8>,
   pub(in crate::perceus_codegen) string_pool: HashMap<Vec<u8>, (i32, i32)>,
+  pub(in crate::perceus_codegen) static_closures: HashMap<u32, i32>,
   pub(crate) uses_heap_list: bool,
   pub(crate) uses_heap_set: bool,
   pub(crate) uses_heap_map: bool,
@@ -233,6 +234,40 @@ impl TypeRegistry {
   /// for a string previously interned via [`Self::intern_string`].
   pub(crate) fn lookup_static_string_obj(&self, bytes: &[u8]) -> Option<i32> {
     self.string_pool.get(bytes).map(|&(src_addr, _)| src_addr - 12)
+  }
+
+  /// Interns a 16-byte-aligned static immortal 0-capture `DESC_CLOSURE_SCALAR` object in
+  /// linear-memory rodata for `table_idx`:
+  ///   `[rc = 0x4000_0000: u32, word1 = (16 << 16) | DESC_CLOSURE_SCALAR: u32, table_idx: u32, 0: u32]`
+  /// Returns its byte offset relative to `rodata_base`.
+  pub(in crate::perceus_codegen) fn intern_static_closure(&mut self, table_idx: u32) -> i32 {
+    if let Some(&offset) = self.static_closures.get(&table_idx) {
+      return offset;
+    }
+    let pad_before = (16 - (self.rodata.len() % 16)) % 16;
+    self.rodata.resize(self.rodata.len() + pad_before, 0);
+
+    let offset = self.rodata.len() as i32;
+    let word1 = ((MIN_ALLOC_BYTES << 16) | (DESC_CLOSURE_SCALAR & 0xFFFF)) as u32;
+    self.rodata.extend_from_slice(&0x4000_0000_u32.to_le_bytes());
+    self.rodata.extend_from_slice(&word1.to_le_bytes());
+    self.rodata.extend_from_slice(&table_idx.to_le_bytes());
+    self.rodata.extend_from_slice(&0_u32.to_le_bytes());
+
+    self.static_closures.insert(table_idx, offset);
+    offset
+  }
+
+  /// Computes the final linear-memory base address of `self.rodata`.
+  /// Matches `mod.rs`: `global_ref_base = rodata_base + ((rodata.len() + 7) & !7)`.
+  pub(in crate::perceus_codegen) fn rodata_base(&self) -> i32 {
+    self.global_ref_base - (((self.rodata.len() as i32) + 7) & !7)
+  }
+
+  /// Looks up the linear-memory address of a static immortal 0-capture `DESC_CLOSURE_SCALAR`
+  /// object previously interned via [`Self::intern_static_closure`].
+  pub(in crate::perceus_codegen) fn lookup_static_closure_addr(&self, table_idx: u32) -> Option<i32> {
+    self.static_closures.get(&table_idx).map(|&offset| self.rodata_base() + offset)
   }
 
   pub(in crate::perceus_codegen) fn intern_struct_def_id(&mut self, base_key: &str) -> i32 {
@@ -623,6 +658,7 @@ impl TypeRegistry {
       table_idx,
     });
     self.global_wrapper_by_target.insert(key, idx);
+    self.intern_static_closure(table_idx);
     Some(table_idx)
   }
 

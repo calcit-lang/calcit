@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -7,8 +7,8 @@ use crate::call_stack::CallStackList;
 use crate::program;
 use crate::runner;
 use crate::typed_ir::{
-  TypedDef, TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedProgram, audit_static_core_ir,
-  format_location_suffix_with_origin, lower_compiled_program,
+  ReachabilityOptions, TypedDefKind, TypedExportKind, TypedProgram, audit_static_core_ir, collect_reachable_typed_defs_with_options,
+  format_location_suffix_with_origin, lower_compiled_program, slice_reachable_typed_program,
 };
 use crate::typed_ir_lint::{CoreLintError, CoreLintReport, lint_typed_program};
 use crate::typed_ir_opt::{TypedIrOptStats, optimize_typed_program};
@@ -24,197 +24,6 @@ pub struct VerifiedNativeTypedProgram {
   pub program: TypedProgram,
   pub lint_report: CoreLintReport,
   pub opt_stats: TypedIrOptStats,
-}
-
-/// Collect the `(ns, def)` pairs reachable from `(init_ns, init_def)` within `program.modules`.
-fn collect_reachable_defs(program: &TypedProgram, init_ns: &str, init_def: &str) -> BTreeSet<(Arc<str>, Arc<str>)> {
-  let mut visited: BTreeSet<(Arc<str>, Arc<str>)> = BTreeSet::new();
-  let mut queue: Vec<(Arc<str>, Arc<str>)> = vec![(Arc::from(init_ns), Arc::from(init_def))];
-
-  while let Some((ns, def_name)) = queue.pop() {
-    if !visited.insert((ns.clone(), def_name.clone())) {
-      continue;
-    }
-    let Some(module) = program.modules.get(ns.as_ref()) else {
-      continue;
-    };
-    let Some(def) = module.defs.get(def_name.as_ref()) else {
-      continue;
-    };
-    collect_refs_in_def(def, program, &mut queue);
-  }
-
-  // Always retain nominal type/trait/impl declarations in reached non-core namespaces so
-  // Core Lint and runtime trait dispatch have complete static metadata without pulling
-  // unrelated bundled core impls into single-definition core tests.
-  let reached_namespaces: HashSet<Arc<str>> = visited
-    .iter()
-    .map(|(ns, _)| ns.clone())
-    .filter(|ns| !is_bundled_core_ns(ns.as_ref()))
-    .collect();
-  let mut extra_impl_queue = Vec::new();
-  for ns in &reached_namespaces {
-    if let Some(module) = program.modules.get(ns.as_ref()) {
-      for (def_name, def) in &module.defs {
-        if matches!(
-          def.kind,
-          TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) | TypedDefKind::ImplDef(_)
-        ) && visited.insert((ns.clone(), def_name.clone()))
-        {
-          collect_refs_in_def(def, program, &mut extra_impl_queue);
-        }
-      }
-    }
-  }
-  while let Some((ns, def_name)) = extra_impl_queue.pop() {
-    if !visited.insert((ns.clone(), def_name.clone())) {
-      continue;
-    }
-    if let Some(def) = program.modules.get(ns.as_ref()).and_then(|m| m.defs.get(def_name.as_ref())) {
-      collect_refs_in_def(def, program, &mut extra_impl_queue);
-    }
-  }
-
-  visited
-}
-
-fn push_ref_if_in_program(program: &TypedProgram, ns: &Arc<str>, def: &Arc<str>, out: &mut Vec<(Arc<str>, Arc<str>)>) {
-  if program.modules.get(ns.as_ref()).is_some_and(|m| m.defs.contains_key(def.as_ref())) {
-    out.push((ns.clone(), def.clone()));
-  }
-}
-
-fn collect_refs_in_def(def: &TypedDef, program: &TypedProgram, out: &mut Vec<(Arc<str>, Arc<str>)>) {
-  match &def.kind {
-    TypedDefKind::Function(func) => {
-      for expr in &func.body {
-        collect_refs_in_expr(expr, program, out);
-      }
-    }
-    TypedDefKind::GlobalRef { init, .. } => collect_refs_in_expr(init, program, out),
-    TypedDefKind::Const(expr) => collect_refs_in_expr(expr, program, out),
-    TypedDefKind::ImplDef(impl_def) => {
-      for (_, method_expr) in &impl_def.methods {
-        collect_refs_in_expr(method_expr, program, out);
-      }
-    }
-    TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
-  }
-}
-
-fn collect_refs_in_expr(expr: &TypedExpr, program: &TypedProgram, out: &mut Vec<(Arc<str>, Arc<str>)>) {
-  match &expr.kind {
-    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
-    TypedExprKind::GlobalRef { ns, def, .. } => push_ref_if_in_program(program, ns, def, out),
-    TypedExprKind::Let { init, body, .. } => {
-      collect_refs_in_expr(init, program, out);
-      for item in body {
-        collect_refs_in_expr(item, program, out);
-      }
-    }
-    TypedExprKind::If {
-      cond,
-      then_branch,
-      else_branch,
-    } => {
-      collect_refs_in_expr(cond, program, out);
-      collect_refs_in_expr(then_branch, program, out);
-      collect_refs_in_expr(else_branch, program, out);
-    }
-    TypedExprKind::Recur(args) | TypedExprKind::TupleLiteral { elements: args } | TypedExprKind::Do(args) => {
-      for arg in args {
-        collect_refs_in_expr(arg, program, out);
-      }
-    }
-    TypedExprKind::CallDirect {
-      callee_ns,
-      callee_def,
-      args,
-    } => {
-      push_ref_if_in_program(program, callee_ns, callee_def, out);
-      for arg in args {
-        collect_refs_in_expr(arg, program, out);
-      }
-    }
-    TypedExprKind::CallProc { args, .. } => {
-      for arg in args {
-        collect_refs_in_expr(arg, program, out);
-      }
-    }
-    TypedExprKind::CallDynamic { callee, args } => {
-      collect_refs_in_expr(callee, program, out);
-      for arg in args {
-        collect_refs_in_expr(arg, program, out);
-      }
-    }
-    TypedExprKind::CallMethod { receiver, args, .. } => {
-      collect_refs_in_expr(receiver, program, out);
-      for arg in args {
-        collect_refs_in_expr(arg, program, out);
-      }
-    }
-    TypedExprKind::TraitCall {
-      trait_ref, receiver, args, ..
-    } => {
-      collect_refs_in_expr(trait_ref, program, out);
-      collect_refs_in_expr(receiver, program, out);
-      for arg in args {
-        collect_refs_in_expr(arg, program, out);
-      }
-    }
-    TypedExprKind::StructConstruct { fields, .. } => {
-      for (_, value) in fields {
-        collect_refs_in_expr(value, program, out);
-      }
-    }
-    TypedExprKind::StructFieldGet { target, .. }
-    | TypedExprKind::TupleNth { tuple: target, .. }
-    | TypedExprKind::DynBox { value: target, .. }
-    | TypedExprKind::AnyBox { value: target, .. }
-    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
-      collect_refs_in_expr(target, program, out);
-    }
-    TypedExprKind::StructFieldUpdate { target, updates } => {
-      collect_refs_in_expr(target, program, out);
-      for upd in updates {
-        collect_refs_in_expr(&upd.value, program, out);
-      }
-    }
-    TypedExprKind::EnumConstruct { payloads, .. } => {
-      for payload in payloads {
-        collect_refs_in_expr(payload, program, out);
-      }
-    }
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      collect_refs_in_expr(scrutinee, program, out);
-      for arm in arms {
-        collect_refs_in_expr(&arm.body, program, out);
-      }
-    }
-    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::SetLiteral { elements, .. } => {
-      for elem in elements {
-        collect_refs_in_expr(elem, program, out);
-      }
-    }
-    TypedExprKind::MapLiteral { entries, .. } => {
-      for (k, v) in entries {
-        collect_refs_in_expr(k, program, out);
-        collect_refs_in_expr(v, program, out);
-      }
-    }
-    TypedExprKind::Lambda(func) => {
-      for item in &func.body {
-        collect_refs_in_expr(item, program, out);
-      }
-    }
-    TypedExprKind::ResetRef { target, value } => {
-      collect_refs_in_expr(target, program, out);
-      collect_refs_in_expr(value, program, out);
-    }
-    TypedExprKind::JsHostBoundary(op) => {
-      op.for_each_child(|child| collect_refs_in_expr(child, program, out));
-    }
-  }
 }
 
 fn format_core_lint_errors(errors: &[CoreLintError]) -> String {
@@ -347,51 +156,14 @@ fn prune_lowered_entry_program(mut typed_program: TypedProgram, init_ns: &str, i
   // unit and move sibling bundled core schemas into `external_schemas`, matching how user
   // namespaces call `calcit.core` definitions without auditing core's internal bodies.
   let is_core_synthetic_test = is_bundled_core_ns(init_ns) && init_def.starts_with("&calcit:test:");
-  let reachable = if is_core_synthetic_test {
-    let mut kept: BTreeSet<(Arc<str>, Arc<str>)> = BTreeSet::new();
-    let mut queue: Vec<(Arc<str>, Arc<str>)> = vec![(Arc::from(init_ns), Arc::from(init_def))];
-    while let Some((ns, def_name)) = queue.pop() {
-      if !kept.insert((ns.clone(), def_name.clone())) {
-        continue;
-      }
-      if let Some(def) = typed_program.modules.get(ns.as_ref()).and_then(|m| m.defs.get(def_name.as_ref())) {
-        let mut refs = Vec::new();
-        collect_refs_in_def(def, &typed_program, &mut refs);
-        for (ref_ns, ref_def) in refs {
-          // Retain synthetic `:impl-` callables generated by method devirtualization
-          // (not present in static `CORE_STDLIB_INDEX`), while moving ordinary bundled
-          // core definitions to `external_schemas`.
-          if !is_bundled_core_ns(ref_ns.as_ref()) || ref_def.contains(":impl-") {
-            queue.push((ref_ns, ref_def));
-          }
-        }
-      }
-    }
-    kept
+  let reachability_options = if is_core_synthetic_test {
+    ReachabilityOptions::core_synthetic_test()
   } else {
-    collect_reachable_defs(&typed_program, init_ns, init_def)
+    ReachabilityOptions::reached_non_core_nominals_and_impls()
   };
+  let reachable = collect_reachable_typed_defs_with_options(&typed_program, &[(init_ns, init_def)], reachability_options);
   if !reachable.is_empty() {
-    for (ns, module) in &mut typed_program.modules {
-      let mut kept = std::collections::BTreeMap::new();
-      for (def_name, def) in std::mem::take(&mut module.defs) {
-        if reachable.contains(&(ns.clone(), def_name.clone())) {
-          kept.insert(def_name, def);
-        } else {
-          let fallback_ty = match &def.kind {
-            TypedDefKind::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
-            TypedDefKind::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
-            TypedDefKind::TraitDef(t) => Arc::new(CalcitTypeAnnotation::trait_bound(t.clone())),
-            _ => def.schema,
-          };
-          if !matches!(fallback_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
-            typed_program.external_schemas.entry((ns.clone(), def_name)).or_insert(fallback_ty);
-          }
-        }
-      }
-      module.defs = kept;
-    }
-    typed_program.modules.retain(|_, module| !module.defs.is_empty());
+    typed_program = slice_reachable_typed_program(&typed_program, &reachable, true);
   }
 
   // `calcit eval` and definition-attached `:tests` (`&calcit:test:<n>`) wrap user expressions

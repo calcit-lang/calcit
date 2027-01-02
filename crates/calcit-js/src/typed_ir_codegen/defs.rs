@@ -321,7 +321,7 @@ pub(super) fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedF
     } else {
       None
     };
-    let _ = writeln!(out, "function {js_name}$cow({cow_params_str}) {{");
+    let _ = writeln!(out, "export function {js_name}$cow({cow_params_str}) {{");
     let prev_scope = ctx.in_scope.clone();
     let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
     let prev_own_flags = ctx.local_own_flags.clone();

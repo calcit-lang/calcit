@@ -21,7 +21,7 @@ Calcit 宏在预处理阶段将 Cirru 语法树转换为核心语言表达式，
 - **准引用模板**：`quasiquote`、`~expr`（单节点插值）、`~@xs`（列表展开插值）
 - **卫生临时变量**：`gensym |tmp`、`with-gensyms (a b) ...`
 - **早返回组合宏**：`let?`（`Result<T, E>`，支持 `:let`/`:some`/`:when`）、`let-some?`（`Option<T>`）
-- **结构化解构与纯归约推导宏**：`let` / `fn` 支持 `([] ...)` 与 `({} ...)` 解构；`for-fold` / `for-list` 支持 `:range`、序列迭代、`:let`/`:when`/`:while` 与嵌套循环
+- **结构化解构与纯归约推导宏**：`let` / `fn` 支持 `([] ...)` 与 `({} ...)` 解构；`for-fold` / `for-list` 支持 `:range`、序列迭代（`List` / `Set` / `Map` / `Tuple`）、`:let`/`:when`/`:while` 与嵌套循环
 - **短类型与闭包标注宏**：`(the Type expr)`（标量、空容器、`Option`/`Result`、闭包 `(Fn ... (:generics ...))` 与异步 `Async`）
 - **编译期深路径更新宏**：`(assoc-path root (s1 s2 ...) v)`、`(update-path root (s1 s2 ...) f)`
 - **编译期资源内嵌**：`include-text |assets/hello.txt`（静态 `String`）、`include-bytes |assets/data.bin`（静态 `Buffer`）
@@ -136,7 +136,7 @@ let
 
 ### `let` / `fn` 结构化解构与 `for-fold` / `for-list`
 
-`let` 绑定与 `fn` 形参直接支持 `([] a b)`（`Tuple` / `List`）与 `({} field1 field2)`（名义 `Struct`）解构；`for-fold` 与 `for-list` 在编译期展开为不可变尾递归 `loop`/`recur` 与 `foldl`，支持单/多累加器、`(:range n)` / `(:range start end)` / `(:range start end step)`、序列 `(x xs)`、`(:let ...)`、`(:when pred)`、`(:while pred)` 与多层嵌套：
+`let` 绑定与 `fn` 形参直接支持 `([] a b)`（`Tuple` / `List`）与 `({} field1 field2)`（名义 `Struct`）解构；`for-fold` 与 `for-list` 在编译期展开为不可变尾递归 `loop`/`recur` 与 `foldl`，支持单/多累加器、`(:range n)` / `(:range start end)` / `(:range start end step)`、序列 `(x xs)`（通过 `.to-list` 统一支持 `List` / `Set` / `Map` / `Tuple`，如在 `Map` 上直接解构 `([] k v)`）、`(:let ...)`、`(:when pred)`、`(:while pred)` 与多层嵌套：
 
 ```cirru
 defstruct Item (:name String) (:price Number)
@@ -147,12 +147,15 @@ let
       fn (([] a b)) (&+ a b)
     total $ for-fold ((sum 0) (cnt 0)) ((i (:range 1 6)) (:when (> i 2)))
       [] (&+ sum i) (&+ cnt 1)
+    map-sum $ for-fold (acc 0) ((([] _k v) ({} (:a 10) (:b 20))))
+      &+ acc v
     evens $ for-list ((i (:range 0 8)) (:when (= 0 (&number:rem i 2))))
       , i
   assert= |book name
   assert= 30 price
   assert= 7 $ sum-pair $ [] 3 4
   assert= ([] 12 3) total
+  assert= 30 map-sum
   assert= ([] 0 2 4 6) evens
 ```
 

@@ -15219,3 +15219,148 @@ defn redundant-caller ()
   );
   clear_redundant_hint_sites();
 }
+
+#[test]
+fn nested_match_hoists_duplicated_nontrivial_bodies_without_allocating_on_hot_paths() {
+  let _guard = lock_preprocess_test_state();
+  let file_ns = "tests.nested_match_dedup";
+  let app_code = r#"
+ns tests.nested_match_dedup
+
+defn guarded-matrix (t flag)
+  fn-type $ Fn (Tuple Number Number Number) Bool (-> Number)
+  match t
+    (&tuple 1 _ _) (:when flag) (&+ 10 (&+ 1 (&+ 2 3)))
+    (&tuple _ 2 _) (:when flag) (&+ 20 (&+ 4 (&+ 5 6)))
+    (&tuple _ _ 3) (:when flag) (&+ 30 (&+ 7 (&+ 8 9)))
+    _ (&+ 100 (&+ 200 (&+ 300 400)))
+
+defn simple-no-dup (t)
+  fn-type $ Fn (Tuple Number Number) (-> Number)
+  match t
+    (&tuple 1 2) (&+ 10 (&+ 20 (&+ 30 40)))
+    _ 0
+
+defn guarded-with-recur (n flag)
+  fn-type $ Fn Number Bool (-> Number)
+  match ([] n flag)
+    (&tuple 0 _) 99
+    (&tuple _ true) (:when (> n 0)) (recur (&- n 1) false)
+    _ (recur (&- n 1) true)
+
+defn run-all ()
+  fn-type $ Fn (-> (List Number))
+  []
+    guarded-matrix ([] 1 2 3) true
+    guarded-matrix ([] 0 2 3) true
+    guarded-matrix ([] 0 0 3) true
+    guarded-matrix ([] 1 2 3) false
+    guarded-matrix ([] 9 9 9) true
+    simple-no-dup ([] 1 2)
+    simple-no-dup ([] 9 9)
+    guarded-with-recur 3 true
+"#;
+
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  let app_file = crate::snapshot::create_file_from_snippet(app_code).expect("snippet parses");
+  snap.files.insert(file_ns.to_owned(), app_file);
+  set_project_namespaces(&HashSet::from([file_ns.to_owned()]));
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program");
+  }
+  program::clear_runtime_caches_for_reload(file_ns.into(), file_ns.into(), true).expect("clear caches");
+
+  let warnings = RefCell::new(vec![]);
+  for def in ["guarded-matrix", "simple-no-dup", "guarded-with-recur", "run-all"] {
+    ensure_ns_def_compiled(file_ns, def, &warnings, &CallStackList::default()).unwrap_or_else(|e| panic!("compile {def} failed: {e}"));
+  }
+  let project_warnings: Vec<_> = warnings
+    .borrow()
+    .iter()
+    .filter(|w| w.location().ns.as_ref() == file_ns)
+    .cloned()
+    .collect();
+  assert!(project_warnings.is_empty(), "unexpected warnings: {project_warnings:?}");
+
+  fn count_number_literal(expr: &Calcit, target: f64) -> usize {
+    match expr {
+      Calcit::Number(n) if (*n - target).abs() < f64::EPSILON => 1,
+      Calcit::List(items) => items.iter().map(|i| count_number_literal(i, target)).sum(),
+      Calcit::Fn { info, .. } => info.body.iter().map(|i| count_number_literal(i, target)).sum(),
+      _ => 0,
+    }
+  }
+
+  fn count_nested_fns(expr: &Calcit) -> usize {
+    match expr {
+      Calcit::Fn { info, .. } => 1 + info.body.iter().map(count_nested_fns).sum::<usize>(),
+      Calcit::List(items) => {
+        let self_is_defn = usize::from(matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))));
+        self_is_defn + items.iter().map(count_nested_fns).sum::<usize>()
+      }
+      _ => 0,
+    }
+  }
+
+  // 1. Multi-column guarded matrix: non-trivial fallback body (marker 400) and duplicated
+  //    guarded arm bodies (markers 6 and 9) must be hoisted once instead of duplicated.
+  let compiled_matrix =
+    runner::evaluate_symbol_from_program("guarded-matrix", file_ns, None, &CallStackList::default()).expect("eval guarded-matrix");
+  let Calcit::Fn { info: matrix_info, .. } = &compiled_matrix else {
+    panic!("expected Fn for guarded-matrix");
+  };
+  let fallback_occurrences: usize = matrix_info.body.iter().map(|e| count_number_literal(e, 400.0)).sum();
+  let arm3_occurrences: usize = matrix_info.body.iter().map(|e| count_number_literal(e, 9.0)).sum();
+  assert_eq!(
+    fallback_occurrences, 1,
+    "duplicated non-trivial fallback body should be hoisted once, found {fallback_occurrences} copies"
+  );
+  assert_eq!(
+    arm3_occurrences, 1,
+    "duplicated non-trivial guarded arm body should be hoisted once, found {arm3_occurrences} copies"
+  );
+
+  // 2. Simple/non-duplicated match with trivial fallback: zero nested thunk closures allocated.
+  let compiled_simple =
+    runner::evaluate_symbol_from_program("simple-no-dup", file_ns, None, &CallStackList::default()).expect("eval simple-no-dup");
+  let Calcit::Fn { info: simple_info, .. } = &compiled_simple else {
+    panic!("expected Fn for simple-no-dup");
+  };
+  let nested_fn_count: usize = simple_info.body.iter().map(count_nested_fns).sum();
+  assert_eq!(
+    nested_fn_count, 0,
+    "simple/non-duplicated nested match must not allocate any thunk closures, found {nested_fn_count}"
+  );
+
+  // 3. `recur` arm must NOT be hoisted into a nested thunk.
+  let compiled_recur = runner::evaluate_symbol_from_program("guarded-with-recur", file_ns, None, &CallStackList::default())
+    .expect("eval guarded-with-recur");
+  let Calcit::Fn { info: recur_info, .. } = &compiled_recur else {
+    panic!("expected Fn for guarded-with-recur");
+  };
+  let recur_nested_fns: usize = recur_info.body.iter().map(count_nested_fns).sum();
+  assert_eq!(
+    recur_nested_fns, 0,
+    "match arm containing `recur` must not be hoisted into a thunk, found {recur_nested_fns}"
+  );
+
+  // 4. Runtime evaluation verifies exact semantics across all branches.
+  let run_all = runner::evaluate_symbol_from_program("run-all", file_ns, None, &CallStackList::default()).expect("eval run-all");
+  let Calcit::Fn { info, .. } = run_all else {
+    panic!("expected Fn for run-all");
+  };
+  assert_eq!(
+    runner::run_fn(&[], &info, &CallStackList::default()).expect("run run-all"),
+    Calcit::from(CalcitList::from(&[
+      Calcit::Number(16.0),
+      Calcit::Number(35.0),
+      Calcit::Number(54.0),
+      Calcit::Number(1000.0),
+      Calcit::Number(1000.0),
+      Calcit::Number(100.0),
+      Calcit::Number(0.0),
+      Calcit::Number(99.0),
+    ] as &[Calcit]))
+  );
+}

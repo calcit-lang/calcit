@@ -5973,7 +5973,8 @@
                 ControlFlow :continue $ + acc x
           :schema $ quote EnumDef
           :tags $ #{} :data
-        'Countable $ %{} 'CodeEntry (:doc "|Core trait: Countable")
+        'Countable $ %{} 'CodeEntry
+          :doc "|Core trait: Countable — 通用可计数兼容特征，提供 .count 方法。面向泛型约束（:where (T Countable)）、存在类型（Dyn Countable）以及兼容含 String / Enum 等可计数类型时使用；对 List / Map / Set 具体接收者请优先使用 Len（.len），具体集合上的 .count 已在 0.31.0 退场。"
           :code $ quote $ deftrait Countable
             .count $ Fn Self $ -> Number
           :schema $ quote Trait
@@ -6736,7 +6737,8 @@
           :code $ quote $ defimpl JsonValue JsonValueOps (.to-json json:stringify) (.to-json-pretty json:pretty)
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
-        'Len $ %{} 'CodeEntry (:doc "|Core trait: Len")
+        'Len $ %{} 'CodeEntry
+          :doc "|Core trait: Len — 容器长度的首选（canonical）特征，提供 .len 方法。List / Map / Set / Buffer 等容器的具体值查询长度统一优先使用 .len。"
           :code $ quote $ deftrait Len
             .len $ Fn Self $ -> Number
           :schema $ quote Trait
@@ -12564,7 +12566,7 @@
                 assert= |n21 result
               :tags $ #{} :core :unit
         'for-fold $ %{} 'CodeEntry
-          :doc "|纯函数式声明式归约宏，展开为不可变 loop/recur。支持单累加器 (acc init) 与多累加器 ((acc1 init1) (acc2 init2))，支持 (:range n)、(:range start end)、(:range start end step)、(x xs) 序列迭代（含解构模式）、(:let ((a expr) ...))、(:when pred)、(:while pred) 以及多层嵌套迭代。"
+          :doc "|纯函数式声明式归约宏，展开为不可变 loop/recur。支持单累加器 (acc init) 与多累加器 ((acc1 init1) (acc2 init2))，支持 (:range n)、(:range start end)、(:range start end step)、(x xs) 序列迭代（通过 .to-list 统一支持 List / Set / Map / Tuple 及解构模式，如 Map 的 ([] k v)）、(:let ((a expr) ...))、(:when pred)、(:while pred) 以及多层嵌套迭代。"
           :code $ quote $ defmacro for-fold (acc-spec clauses & body)
             if
               or
@@ -12676,7 +12678,8 @@
                                 loop-pairs $ append acc-loop-pairs $ [] idx-v 0
                                 next-var $ quasiquote $ &+ ~idx-v 1
                                 inner $ self self rest-cs true next-var
-                              quasiquote $ &let (~seq-v ~seq-expr)
+                              quasiquote $ &let
+                                ~seq-v $ .to-list ~seq-expr
                                 &let
                                   ~len-v $ &list:count ~seq-v
                                   loop ~loop-pairs $ if (>= ~idx-v ~len-v) ~done-expr $ let
@@ -12759,51 +12762,78 @@
             -> $ Expr T
             :generics T
           :tags $ #{} :macro
-          :tests $ [] $ %{} 'TestEntry (:name |pure-reduction-clauses)
-            :code $ quote $ do
-              assert= 10 $ for-fold (sum 0)
-                (i (:range 5))
-                + sum i
-              assert= 14 $ for-fold (sum 0)
-                (i (:range 2 6))
-                + sum i
-              assert= 20 $ for-fold (sum 0)
-                (i (:range 0 10 2))
-                + sum i
-              assert= 30 $ for-fold (sum 0)
-                (i (:range 10 0 -2))
-                + sum i
-              assert= 32 $ for-fold (v 1)
-                (:range 5)
-                * v 2
-              assert= ([] 9 3)
-                for-fold
-                    sum 0
-                    cnt 0
-                  (x ([] 1 2 3 4))
-                    :when $ > x 1
-                  [] (+ sum x) (+ cnt 1)
-              assert= 6 $ for-fold (sum 0)
-                (i (:range 10))
-                  :while $ < i 4
-                + sum i
-              assert= 26 $ for-fold (sum 0)
-                (i (:range 1 4))
-                  :let sq $ * i i
-                  :when $ > sq 1
-                  :let $
-                    doubled $ * sq 2
-                + sum doubled
-              assert= 63 $ for-fold (sum 0)
-                (i (:range 3))
-                  j $ :range 2
-                + sum (* i 10) j
-              assert= 17 $ for-fold (sum 0)
-                (([] a b) ([] ([] 1 2) ([] 3 4) ([] 2 5)))
-                + sum a b
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |pure-reduction-clauses)
+              :code $ quote $ do
+                assert= 10 $ for-fold (sum 0)
+                  (i (:range 5))
+                  + sum i
+                assert= 14 $ for-fold (sum 0)
+                  (i (:range 2 6))
+                  + sum i
+                assert= 20 $ for-fold (sum 0)
+                  (i (:range 0 10 2))
+                  + sum i
+                assert= 30 $ for-fold (sum 0)
+                  (i (:range 10 0 -2))
+                  + sum i
+                assert= 32 $ for-fold (v 1)
+                  (:range 5)
+                  * v 2
+                assert= ([] 9 3)
+                  for-fold
+                      sum 0
+                      cnt 0
+                    (x ([] 1 2 3 4))
+                      :when $ > x 1
+                    [] (+ sum x) (+ cnt 1)
+                assert= 6 $ for-fold (sum 0)
+                  (i (:range 10))
+                    :while $ < i 4
+                  + sum i
+                assert= 26 $ for-fold (sum 0)
+                  (i (:range 1 4))
+                    :let sq $ * i i
+                    :when $ > sq 1
+                    :let $
+                      doubled $ * sq 2
+                  + sum doubled
+                assert= 63 $ for-fold (sum 0)
+                  (i (:range 3))
+                    j $ :range 2
+                  + sum (* i 10) j
+                assert= 17 $ for-fold (sum 0)
+                  (([] a b) ([] ([] 1 2) ([] 3 4) ([] 2 5)))
+                  + sum a b
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |sequence-collections-set-map-tuple)
+              :code $ quote $ do
+                assert= 60 $ for-fold (sum 0)
+                  (x ([] 10 20 30))
+                  + sum x
+                assert= 10 $ for-fold (sum 0)
+                  (x (#{} 1 2 3 4))
+                  + sum x
+                assert= ([] 60 3)
+                  for-fold
+                      vsum 0
+                      cnt 0
+                    (([] _k v) ({} (:a 10) (:b 20) (:c 30)))
+                    [] (+ vsum v) (+ cnt 1)
+                assert= (#{} :b :c)
+                  for-fold
+                    ks $ #{}
+                    (([] k v) ({} (:a 1) (:b 2) (:c 3)))
+                      :when $ > v 1
+                    .include ks k
+                let
+                    pair $ assert-type ([] 7 8) (Tuple Number Number)
+                  assert= 15 $ for-fold (sum 0)
+                    (x pair)
+                    + sum x
+              :tags $ #{} :core :unit
         'for-list $ %{} 'CodeEntry
-          :doc "|纯函数式列表推导宏，基于 for-fold 展开为不可变 loop/recur 并返回 List。支持 (:range n)、(:range start end)、(:range start end step)、(x xs) 序列迭代（含解构模式）、(:let ((a expr) ...))、(:when pred)、(:while pred) 以及多层嵌套迭代。"
+          :doc "|纯函数式列表推导宏，基于 for-fold 展开为不可变 loop/recur 并返回 List。支持 (:range n)、(:range start end)、(:range start end step)、(x xs) 序列迭代（通过 .to-list 统一支持 List / Set / Map / Tuple 及解构模式，如 Map 的 ([] k v)）、(:let ((a expr) ...))、(:when pred)、(:while pred) 以及多层嵌套迭代。"
           :code $ quote $ defmacro for-list (clauses & body)
             if
               not $ list? clauses
@@ -12864,36 +12894,66 @@
             -> $ Expr $ List T
             :generics T
           :tags $ #{} :macro
-          :tests $ [] $ %{} 'TestEntry (:name |pure-list-comprehension)
-            :code $ quote $ do
-              assert= ([] 0 1 2 3 4)
-                for-list
-                    i $ :range 5
-                  , i
-              assert= ([] 0 4 16)
-                for-list
-                    i $ :range 5
-                    :when $ = 0 $ &number:rem i 2
-                  * i i
-              assert= ([] 10 8 6 4 2)
-                for-list
-                    i $ :range 10 0 -2
-                  , i
-              assert=
-                [] ([] 1 0) ([] 2 0) ([] 2 1)
-                for-list
-                    i $ :range 3
-                    j $ :range 5
-                    :while $ < j i
-                  [] i j
-              assert= ([] 3 7 11)
-                for-list
-                      [] a b
-                      [] ([] 1 2) ([] 3 4) ([] 5 6)
-                    :let $
-                      s $ + a b
-                  , s
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |pure-list-comprehension)
+              :code $ quote $ do
+                assert= ([] 0 1 2 3 4)
+                  for-list
+                      i $ :range 5
+                    , i
+                assert= ([] 0 4 16)
+                  for-list
+                      i $ :range 5
+                      :when $ = 0 $ &number:rem i 2
+                    * i i
+                assert= ([] 10 8 6 4 2)
+                  for-list
+                      i $ :range 10 0 -2
+                    , i
+                assert=
+                  [] ([] 1 0) ([] 2 0) ([] 2 1)
+                  for-list
+                      i $ :range 3
+                      j $ :range 5
+                      :while $ < j i
+                    [] i j
+                assert= ([] 3 7 11)
+                  for-list
+                        [] a b
+                        [] ([] 1 2) ([] 3 4) ([] 5 6)
+                      :let $
+                        s $ + a b
+                    , s
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |sequence-collections-set-map-tuple)
+              :code $ quote $ do
+                assert= ([] 10 20 30)
+                  for-list
+                      x $ [] 1 2 3
+                    * x 10
+                assert= ([] 2 4 6)
+                  sort $ for-list
+                      x $ #{} 3 1 2
+                    * x 2
+                assert= ([] |a=2 |b=5)
+                  sort $ for-list
+                        [] k v
+                        {} (|a 2) (|b 5) (|c 1)
+                      :when $ > v 1
+                    str k |= v
+                assert= ([] 11 12 21 22)
+                  sort $ for-list
+                        [] _k base
+                        {} (:a 10) (:b 20)
+                      d $ #{} 1 2
+                    + base d
+                let
+                    pair $ assert-type ([] 4 9) (Tuple Number Number)
+                  assert= ([] 8 18)
+                    for-list
+                        x pair
+                      * x 2
+              :tags $ #{} :core :unit
         'format-cirru $ %{} 'CodeEntry
           :doc "|将由字符串与嵌套 List 组成的 Cirru 程序树格式化为文本。语法：format-cirru data [inline?]，返回 String；可选 Bool 默认 false，true 使用 inline 布局。省略与 false 保持相同输出，和 format-cirru-edn 的默认 true 不同。无效树或非 Bool 参数被拒绝；native 与 JS 支持，WASM/WASI 明确 unsupported。"
           :code $ quote &runtime-implementation

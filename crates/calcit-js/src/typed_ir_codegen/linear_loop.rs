@@ -623,7 +623,6 @@ pub(super) fn match_cow_companion_call<'a>(
   expr: &'a TypedExpr,
   param: &TypedParam,
   kind: LinearCollKind,
-  current_ns: &std::sync::Arc<str>,
   companions: &std::collections::HashMap<(std::sync::Arc<str>, std::sync::Arc<str>), CowCompanionInfo>,
 ) -> Option<CowCompanionCallMatch<'a>> {
   let TypedExprKind::CallDirect {
@@ -634,9 +633,6 @@ pub(super) fn match_cow_companion_call<'a>(
   else {
     return None;
   };
-  if callee_ns != current_ns {
-    return None;
-  }
   let info = companions.get(&(callee_ns.clone(), callee_def.clone()))?;
   if info.kind != kind || info.param_idx >= args.len() {
     return None;
@@ -665,16 +661,14 @@ pub(super) fn match_single_list_assoc_on_param<'a>(expr: &'a TypedExpr, param: &
 /// into one of its own linear COW slots and returns that slot on every exit path.
 /// Returns the inner loop's parameter index receiving `outer_param`.
 pub(super) fn match_linear_inner_loop_handoff(expr: &TypedExpr, outer_param: &TypedParam, kind: LinearCollKind) -> Option<usize> {
-  let empty_ns = std::sync::Arc::from("");
   let empty_comp = std::collections::HashMap::new();
-  match_linear_inner_loop_handoff_with_ctx(expr, outer_param, kind, &empty_ns, &empty_comp)
+  match_linear_inner_loop_handoff_with_ctx(expr, outer_param, kind, &empty_comp)
 }
 
 pub(super) fn match_linear_inner_loop_handoff_with_ctx(
   expr: &TypedExpr,
   outer_param: &TypedParam,
   kind: LinearCollKind,
-  current_ns: &std::sync::Arc<str>,
   companions: &std::collections::HashMap<(std::sync::Arc<str>, std::sync::Arc<str>), CowCompanionInfo>,
 ) -> Option<usize> {
   let (inner_fn, args) = extract_inline_loop_call(expr)?;
@@ -707,16 +701,7 @@ pub(super) fn match_linear_inner_loop_handoff_with_ctx(
     return None;
   }
   let mut inner_saw_update = false;
-  if body_preserves_linear_param(
-    &inner_fn.body,
-    inner_param,
-    inner_idx,
-    kind,
-    current_ns,
-    companions,
-    &mut inner_saw_update,
-  ) && inner_saw_update
-  {
+  if body_preserves_linear_param(&inner_fn.body, inner_param, inner_idx, kind, companions, &mut inner_saw_update) && inner_saw_update {
     Some(inner_idx)
   } else {
     None
@@ -727,18 +712,17 @@ fn slot_arg_preserves_linear_param(
   slot_arg: &TypedExpr,
   param: &TypedParam,
   kind: LinearCollKind,
-  current_ns: &std::sync::Arc<str>,
   companions: &std::collections::HashMap<(std::sync::Arc<str>, std::sync::Arc<str>), CowCompanionInfo>,
   saw_update: &mut bool,
 ) -> bool {
   if is_local_param(slot_arg, param) {
     return true;
   }
-  if match_linear_inner_loop_handoff_with_ctx(slot_arg, param, kind, current_ns, companions).is_some() {
+  if match_linear_inner_loop_handoff_with_ctx(slot_arg, param, kind, companions).is_some() {
     *saw_update = true;
     return true;
   }
-  if match_cow_companion_call(slot_arg, param, kind, current_ns, companions).is_some() {
+  if match_cow_companion_call(slot_arg, param, kind, companions).is_some() {
     *saw_update = true;
     return true;
   }
@@ -765,8 +749,8 @@ fn slot_arg_preserves_linear_param(
   } = &slot_arg.kind
   {
     return expr_non_escaping(cond, param)
-      && slot_arg_preserves_linear_param(then_branch, param, kind, current_ns, companions, saw_update)
-      && slot_arg_preserves_linear_param(else_branch, param, kind, current_ns, companions, saw_update);
+      && slot_arg_preserves_linear_param(then_branch, param, kind, companions, saw_update)
+      && slot_arg_preserves_linear_param(else_branch, param, kind, companions, saw_update);
   }
   expr_non_escaping(slot_arg, param)
 }
@@ -776,7 +760,6 @@ fn body_preserves_linear_param(
   param: &TypedParam,
   param_idx: usize,
   kind: LinearCollKind,
-  current_ns: &std::sync::Arc<str>,
   companions: &std::collections::HashMap<(std::sync::Arc<str>, std::sync::Arc<str>), CowCompanionInfo>,
   saw_update: &mut bool,
 ) -> bool {
@@ -784,7 +767,7 @@ fn body_preserves_linear_param(
     return true;
   };
   prefix.iter().all(|e| expr_non_escaping(e, param))
-    && tail_preserves_linear_param(last, param, param_idx, kind, current_ns, companions, saw_update)
+    && tail_preserves_linear_param(last, param, param_idx, kind, companions, saw_update)
 }
 
 fn tail_preserves_linear_param(
@@ -792,7 +775,6 @@ fn tail_preserves_linear_param(
   param: &TypedParam,
   param_idx: usize,
   kind: LinearCollKind,
-  current_ns: &std::sync::Arc<str>,
   companions: &std::collections::HashMap<(std::sync::Arc<str>, std::sync::Arc<str>), CowCompanionInfo>,
   saw_update: &mut bool,
 ) -> bool {
@@ -803,13 +785,13 @@ fn tail_preserves_linear_param(
       else_branch,
     } => {
       expr_non_escaping(cond, param)
-        && tail_preserves_linear_param(then_branch, param, param_idx, kind, current_ns, companions, saw_update)
-        && tail_preserves_linear_param(else_branch, param, param_idx, kind, current_ns, companions, saw_update)
+        && tail_preserves_linear_param(then_branch, param, param_idx, kind, companions, saw_update)
+        && tail_preserves_linear_param(else_branch, param, param_idx, kind, companions, saw_update)
     }
-    TypedExprKind::Do(items) => body_preserves_linear_param(items, param, param_idx, kind, current_ns, companions, saw_update),
+    TypedExprKind::Do(items) => body_preserves_linear_param(items, param, param_idx, kind, companions, saw_update),
     TypedExprKind::Let { binding, init, body } => {
-      let linear_let_step = match_linear_inner_loop_handoff_with_ctx(init, param, kind, current_ns, companions).is_some()
-        || match_cow_companion_call(init, param, kind, current_ns, companions).is_some()
+      let linear_let_step = match_linear_inner_loop_handoff_with_ctx(init, param, kind, companions).is_some()
+        || match_cow_companion_call(init, param, kind, companions).is_some()
         || (kind == LinearCollKind::List && match_single_list_assoc_on_param(init, param).is_some());
       if binding.sym.as_ref() != "_"
         && !exprs_mutate_local(body, binding)
@@ -817,17 +799,15 @@ fn tail_preserves_linear_param(
         && (is_same_param(binding, param) || !body.iter().any(|e| expr_mentions_local(e, param)))
       {
         *saw_update = true;
-        return body_preserves_linear_param(body, binding, param_idx, kind, current_ns, companions, saw_update);
+        return body_preserves_linear_param(body, binding, param_idx, kind, companions, saw_update);
       }
       expr_non_escaping(init, param)
-        && (is_same_param(binding, param)
-          || body_preserves_linear_param(body, param, param_idx, kind, current_ns, companions, saw_update))
+        && (is_same_param(binding, param) || body_preserves_linear_param(body, param, param_idx, kind, companions, saw_update))
     }
     TypedExprKind::Match { scrutinee, arms, .. } => {
       expr_non_escaping(scrutinee, param)
         && arms.iter().all(|arm| {
-          arm_shadows_param(arm, param)
-            || tail_preserves_linear_param(&arm.body, param, param_idx, kind, current_ns, companions, saw_update)
+          arm_shadows_param(arm, param) || tail_preserves_linear_param(&arm.body, param, param_idx, kind, companions, saw_update)
         })
     }
     TypedExprKind::Recur(args) => {
@@ -839,12 +819,12 @@ fn tail_preserves_linear_param(
       let Some(slot_arg) = args.get(param_idx) else {
         return true;
       };
-      let is_handoff = match_linear_inner_loop_handoff_with_ctx(slot_arg, param, kind, current_ns, companions).is_some()
-        || match_cow_companion_call(slot_arg, param, kind, current_ns, companions).is_some();
+      let is_handoff = match_linear_inner_loop_handoff_with_ctx(slot_arg, param, kind, companions).is_some()
+        || match_cow_companion_call(slot_arg, param, kind, companions).is_some();
       if is_handoff && args[param_idx + 1..].iter().any(|a| expr_mentions_local(a, param)) {
         return false;
       }
-      slot_arg_preserves_linear_param(slot_arg, param, kind, current_ns, companions, saw_update)
+      slot_arg_preserves_linear_param(slot_arg, param, kind, companions, saw_update)
     }
     _ => !expr_has_recur(expr),
   }
@@ -870,16 +850,7 @@ pub(super) fn analyze_linear_loop_params(typed_fn: &TypedFn, ctx: &mut EmitConte
       continue;
     }
     let mut saw_update = false;
-    if body_preserves_linear_param(
-      &typed_fn.body,
-      param,
-      param_idx,
-      kind,
-      &ctx.current_ns,
-      &ctx.cow_companions,
-      &mut saw_update,
-    ) && saw_update
-    {
+    if body_preserves_linear_param(&typed_fn.body, param, param_idx, kind, &ctx.cow_companions, &mut saw_update) && saw_update {
       let own_flag_ident = ctx.fresh_tmp("own");
       any_some = true;
       slots.push(Some(LinearParamSlot {
@@ -900,11 +871,10 @@ fn expr_is_linear_transform_chain(
   expr: &TypedExpr,
   target_param: &TypedParam,
   kind: LinearCollKind,
-  current_ns: &std::sync::Arc<str>,
   companions: &std::collections::HashMap<(std::sync::Arc<str>, std::sync::Arc<str>), CowCompanionInfo>,
   saw_loop: &mut bool,
 ) -> bool {
-  if match_linear_inner_loop_handoff_with_ctx(expr, target_param, kind, current_ns, companions).is_some() {
+  if match_linear_inner_loop_handoff_with_ctx(expr, target_param, kind, companions).is_some() {
     *saw_loop = true;
     return true;
   }
@@ -914,16 +884,16 @@ fn expr_is_linear_transform_chain(
     };
     if binding.sym.as_ref() != "_"
       && !exprs_mutate_local(body, binding)
-      && match_linear_inner_loop_handoff_with_ctx(init, target_param, kind, current_ns, companions).is_some()
+      && match_linear_inner_loop_handoff_with_ctx(init, target_param, kind, companions).is_some()
       && (is_same_param(binding, target_param) || !body.iter().any(|e| expr_mentions_local(e, target_param)))
     {
       *saw_loop = true;
       return prefix.iter().all(|e| expr_non_escaping(e, binding))
-        && (is_local_param(last, binding) || expr_is_linear_transform_chain(last, binding, kind, current_ns, companions, saw_loop));
+        && (is_local_param(last, binding) || expr_is_linear_transform_chain(last, binding, kind, companions, saw_loop));
     }
     if expr_non_escaping(init, target_param) && !is_same_param(binding, target_param) {
       return prefix.iter().all(|e| expr_non_escaping(e, target_param))
-        && expr_is_linear_transform_chain(last, target_param, kind, current_ns, companions, saw_loop);
+        && expr_is_linear_transform_chain(last, target_param, kind, companions, saw_loop);
     }
   }
   false
@@ -972,7 +942,7 @@ pub(super) fn analyze_cow_companions(
             continue;
           }
           let mut saw_loop = false;
-          if expr_is_linear_transform_chain(last, p, ret_kind, ns, &companions, &mut saw_loop) && saw_loop {
+          if expr_is_linear_transform_chain(last, p, ret_kind, &companions, &mut saw_loop) && saw_loop {
             matched = Some(p_idx);
             break;
           }
@@ -988,12 +958,11 @@ pub(super) fn analyze_cow_companions(
     }
   }
 
-  // Only emit `$cow` companions for functions that are actually called inside a `recur` loop
-  // (either top-level `defn` recur or inline `loop` lambda recur) by another function in the
-  // same module (avoiding wrapper indirection for uncalled roots).
-  fn collect_same_module_direct_callees(
+  // Only emit/export `$cow` companions for functions that are actually called inside a `recur`
+  // loop (either top-level `defn` recur or inline `loop` lambda recur) from any module in the
+  // program, same-namespace or cross-namespace (avoiding wrapper indirection for uncalled roots).
+  fn collect_recur_direct_callees(
     expr: &TypedExpr,
-    cur_ns: &std::sync::Arc<str>,
     in_recur_scope: bool,
     out: &mut std::collections::HashSet<(std::sync::Arc<str>, std::sync::Arc<str>)>,
   ) {
@@ -1003,23 +972,23 @@ pub(super) fn analyze_cow_companions(
         callee_def,
         args,
       } => {
-        if in_recur_scope && callee_ns == cur_ns {
+        if in_recur_scope {
           out.insert((callee_ns.clone(), callee_def.clone()));
         }
         for a in args {
-          collect_same_module_direct_callees(a, cur_ns, in_recur_scope, out);
+          collect_recur_direct_callees(a, in_recur_scope, out);
         }
       }
       TypedExprKind::Lambda(f) => {
         let next_recur = in_recur_scope || super::defs::body_has_recur(&f.body);
         for e in &f.body {
-          collect_same_module_direct_callees(e, cur_ns, next_recur, out);
+          collect_recur_direct_callees(e, next_recur, out);
         }
       }
       TypedExprKind::Let { init, body, .. } => {
-        collect_same_module_direct_callees(init, cur_ns, in_recur_scope, out);
+        collect_recur_direct_callees(init, in_recur_scope, out);
         for e in body {
-          collect_same_module_direct_callees(e, cur_ns, in_recur_scope, out);
+          collect_recur_direct_callees(e, in_recur_scope, out);
         }
       }
       TypedExprKind::If {
@@ -1027,9 +996,9 @@ pub(super) fn analyze_cow_companions(
         then_branch,
         else_branch,
       } => {
-        collect_same_module_direct_callees(cond, cur_ns, in_recur_scope, out);
-        collect_same_module_direct_callees(then_branch, cur_ns, in_recur_scope, out);
-        collect_same_module_direct_callees(else_branch, cur_ns, in_recur_scope, out);
+        collect_recur_direct_callees(cond, in_recur_scope, out);
+        collect_recur_direct_callees(then_branch, in_recur_scope, out);
+        collect_recur_direct_callees(else_branch, in_recur_scope, out);
       }
       TypedExprKind::Do(xs)
       | TypedExprKind::Recur(xs)
@@ -1039,61 +1008,61 @@ pub(super) fn analyze_cow_companions(
       | TypedExprKind::SetLiteral { elements: xs, .. }
       | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
         for x in xs {
-          collect_same_module_direct_callees(x, cur_ns, in_recur_scope, out);
+          collect_recur_direct_callees(x, in_recur_scope, out);
         }
       }
       TypedExprKind::CallDynamic { callee, args } => {
-        collect_same_module_direct_callees(callee, cur_ns, in_recur_scope, out);
+        collect_recur_direct_callees(callee, in_recur_scope, out);
         for a in args {
-          collect_same_module_direct_callees(a, cur_ns, in_recur_scope, out);
+          collect_recur_direct_callees(a, in_recur_scope, out);
         }
       }
       TypedExprKind::CallMethod { receiver, args, .. } => {
-        collect_same_module_direct_callees(receiver, cur_ns, in_recur_scope, out);
+        collect_recur_direct_callees(receiver, in_recur_scope, out);
         for a in args {
-          collect_same_module_direct_callees(a, cur_ns, in_recur_scope, out);
+          collect_recur_direct_callees(a, in_recur_scope, out);
         }
       }
       TypedExprKind::TraitCall {
         trait_ref, receiver, args, ..
       } => {
-        collect_same_module_direct_callees(trait_ref, cur_ns, in_recur_scope, out);
-        collect_same_module_direct_callees(receiver, cur_ns, in_recur_scope, out);
+        collect_recur_direct_callees(trait_ref, in_recur_scope, out);
+        collect_recur_direct_callees(receiver, in_recur_scope, out);
         for a in args {
-          collect_same_module_direct_callees(a, cur_ns, in_recur_scope, out);
+          collect_recur_direct_callees(a, in_recur_scope, out);
         }
       }
       TypedExprKind::StructConstruct { fields, .. } => {
         for (_, v) in fields {
-          collect_same_module_direct_callees(v, cur_ns, in_recur_scope, out);
+          collect_recur_direct_callees(v, in_recur_scope, out);
         }
       }
       TypedExprKind::StructFieldGet { target, .. }
       | TypedExprKind::TupleNth { tuple: target, .. }
       | TypedExprKind::DynBox { value: target, .. }
       | TypedExprKind::AnyBox { value: target, .. }
-      | TypedExprKind::AnyDowncast { boxed: target, .. } => collect_same_module_direct_callees(target, cur_ns, in_recur_scope, out),
+      | TypedExprKind::AnyDowncast { boxed: target, .. } => collect_recur_direct_callees(target, in_recur_scope, out),
       TypedExprKind::StructFieldUpdate { target, updates } => {
-        collect_same_module_direct_callees(target, cur_ns, in_recur_scope, out);
+        collect_recur_direct_callees(target, in_recur_scope, out);
         for u in updates {
-          collect_same_module_direct_callees(&u.value, cur_ns, in_recur_scope, out);
+          collect_recur_direct_callees(&u.value, in_recur_scope, out);
         }
       }
       TypedExprKind::Match { scrutinee, arms, .. } => {
-        collect_same_module_direct_callees(scrutinee, cur_ns, in_recur_scope, out);
+        collect_recur_direct_callees(scrutinee, in_recur_scope, out);
         for a in arms {
-          collect_same_module_direct_callees(&a.body, cur_ns, in_recur_scope, out);
+          collect_recur_direct_callees(&a.body, in_recur_scope, out);
         }
       }
       TypedExprKind::MapLiteral { entries, .. } => {
         for (k, v) in entries {
-          collect_same_module_direct_callees(k, cur_ns, in_recur_scope, out);
-          collect_same_module_direct_callees(v, cur_ns, in_recur_scope, out);
+          collect_recur_direct_callees(k, in_recur_scope, out);
+          collect_recur_direct_callees(v, in_recur_scope, out);
         }
       }
       TypedExprKind::ResetRef { target, value } => {
-        collect_same_module_direct_callees(target, cur_ns, in_recur_scope, out);
-        collect_same_module_direct_callees(value, cur_ns, in_recur_scope, out);
+        collect_recur_direct_callees(target, in_recur_scope, out);
+        collect_recur_direct_callees(value, in_recur_scope, out);
       }
       _ => {}
     }
@@ -1102,16 +1071,18 @@ pub(super) fn analyze_cow_companions(
   let mut called = std::collections::HashSet::new();
   for (ns, module) in &program.modules {
     for (def_name, def) in &module.defs {
+      let mut local_calls = std::collections::HashSet::new();
       if let TypedDefKind::Function(tf) = &def.kind {
         let top_recur = super::defs::body_has_recur(&tf.body);
         for e in &tf.body {
-          let mut local_calls = std::collections::HashSet::new();
-          collect_same_module_direct_callees(e, ns, top_recur, &mut local_calls);
-          for callee in local_calls {
-            if callee.1 != *def_name {
-              called.insert(callee);
-            }
-          }
+          collect_recur_direct_callees(e, top_recur, &mut local_calls);
+        }
+      } else {
+        def.for_each_root_expr(|e| collect_recur_direct_callees(e, false, &mut local_calls));
+      }
+      for callee in local_calls {
+        if callee.0 != *ns || callee.1 != *def_name {
+          called.insert(callee);
         }
       }
     }
@@ -1364,7 +1335,7 @@ fn plan_linear_slot_phase1(
       reset_own: None,
     };
   }
-  if let Some(inner_idx) = match_linear_inner_loop_handoff_with_ctx(arg, &slot.param, slot.kind, &ctx.current_ns, &ctx.cow_companions) {
+  if let Some(inner_idx) = match_linear_inner_loop_handoff_with_ctx(arg, &slot.param, slot.kind, &ctx.cow_companions) {
     let tmp = ctx.fresh_tmp("rn");
     if let Some(decls) = hoisted_decls.as_deref_mut() {
       decls.push(tmp.clone());
@@ -1391,14 +1362,12 @@ fn plan_linear_slot_phase1(
       reset_own: None,
     };
   }
-  if let Some((callee_ns, callee_def, call_args, _p_idx)) =
-    match_cow_companion_call(arg, &slot.param, slot.kind, &ctx.current_ns, &ctx.cow_companions)
-  {
-    let callee_js = ctx.top_level_ident(callee_ns, callee_def);
+  if let Some((callee_ns, callee_def, call_args, _p_idx)) = match_cow_companion_call(arg, &slot.param, slot.kind, &ctx.cow_companions) {
+    let callee_cow_js = ctx.cow_companion_ident(callee_ns, callee_def);
     let mut emitted_args: Vec<String> = call_args.iter().map(|a| emit_expr(a, ctx)).collect();
     emitted_args.push(slot.own_flag_ident.clone());
     ctx.record_opt(super::JsOptFlag::InterproceduralCowHandoff);
-    let call_js = format!("{callee_js}$cow({})", emitted_args.join(", "));
+    let call_js = format!("{callee_cow_js}({})", emitted_args.join(", "));
     let val_tmp = emit_phase1_tmp("rn", &call_js, &mut hoisted_decls, &pad, ctx, out);
     let own_tmp = emit_phase1_tmp("ro", "$cowState.own", &mut hoisted_decls, &pad, ctx, out);
     return PlannedSlot::CowCallAssign {

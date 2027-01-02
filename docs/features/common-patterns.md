@@ -122,7 +122,7 @@ let
 
 ## 6. 尾递归循环（`loop` / `recur`）、纯归约推导（`for-fold` / `for-list`）与数值截断（`clamp`）
 
-需要显式控制多累加器状态机时使用 `loop` / `recur`；对区间或序列做声明式纯归约与列表推导时，直接使用 `for-fold`（支持单/多累加器、`:range`、序列迭代、`:let`、`:when`、`:while` 与嵌套循环）与 `for-list`：
+需要显式控制多累加器状态机时使用 `loop` / `recur`；对区间或序列做声明式纯归约与列表推导时，直接使用 `for-fold`（支持单/多累加器、`:range`、`List` / `Set` / `Map` / `Tuple` 序列迭代与解构、`:let`、`:when`、`:while` 与嵌套循环）与 `for-list`：
 
 ```cirru
 let

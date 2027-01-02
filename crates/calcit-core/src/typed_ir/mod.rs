@@ -39,8 +39,9 @@ pub use ast::{
   TypedProgram, TypedStructFieldUpdate, TypedTypeValue, format_location_suffix_with_origin, sanitize_diagnostic_local_name,
 };
 pub use audit::{
-  audit_static_core_ir, audit_typed_def_for_js, audit_typed_js_program_with_lint, audit_typed_js_target_ir,
-  collect_reachable_typed_defs, extract_audit_owner, slice_reachable_typed_program, validate_reachable_typed_js_target,
+  ReachabilityExpansion, ReachabilityOptions, audit_static_core_ir, audit_typed_def_for_js, audit_typed_js_program_with_lint,
+  audit_typed_js_target_ir, collect_reachable_typed_defs, collect_reachable_typed_defs_with_options, extract_audit_owner,
+  slice_reachable_typed_program, validate_reachable_typed_js_target,
 };
 pub use desugar::{desugar_typed_def, desugar_typed_expr, desugar_typed_program};
 pub use lower_program::{lower_compiled_program, lower_definition, resolve_bound_type_slots_in_type};

@@ -248,6 +248,78 @@ fn is_simple_non_block_expr(expr: &TypedExpr) -> bool {
   ) && !expr_has_await_js(expr)
 }
 
+/// Emit `(.get-or xs idx fallback)` / `(list:get-or xs idx fallback)` / `(.unwrap-or (.get xs idx) fallback)`
+/// with bounds-checked inline fast paths and unboxed `TypedArray` support (`Uint8Array` / `Float64Array` / `Int32Array`).
+pub(super) fn emit_list_get_or(xs: &TypedExpr, idx: &TypedExpr, fallback: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
+  let xs_simple = is_simple_pure_expr(xs);
+  let idx_simple = is_simple_pure_expr(idx);
+  let fb_simple = is_simple_pure_expr(fallback);
+  let idx_proven_int = expr_int_abs_bound(idx, ctx).is_some();
+  let xs_unboxed = match &xs.kind {
+    TypedExprKind::Local { sym, idx: lidx } => ctx.unboxed_list_locals.get(&(sym.clone(), *lidx)).copied(),
+    _ => None,
+  };
+  let format_list_access = |xs_ref: &str, idx_ref: &str, fb_js: &str| {
+    let elem_read = if xs_unboxed == Some(super::UnboxedListKind::BoolU8) {
+      format!("(({xs_ref})[{idx_ref}] !== 0)")
+    } else {
+      format!("({xs_ref})[{idx_ref}]")
+    };
+    if idx_proven_int {
+      format!("((({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? {elem_read} : ({fb_js}))")
+    } else if xs_unboxed.is_some() {
+      format!("((Number.isInteger({idx_ref}) && ({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? {elem_read} : ({fb_js}))")
+    } else {
+      format!(
+        "(Number.isInteger({idx_ref}) ? ((({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? {elem_read} : ({fb_js})) : $listGetOr({xs_ref}, {idx_ref}, {fb_js}))"
+      )
+    }
+  };
+  if xs_simple && idx_simple && fb_simple {
+    let r = emit_expr(xs, ctx);
+    let i_js = emit_expr(idx, ctx);
+    let d_js = emit_expr(fallback, ctx);
+    return format_list_access(&r, &i_js, &d_js);
+  }
+  if fb_simple && ctx.hoisted_temps.is_some() {
+    let lx = if xs_simple { None } else { ctx.try_alloc_hoisted_temp("lx") };
+    let li = if idx_simple { None } else { ctx.try_alloc_hoisted_temp("li") };
+    let r = emit_expr(xs, ctx);
+    let i_js = emit_expr(idx, ctx);
+    let d_js = emit_expr(fallback, ctx);
+    let xs_ref = lx.as_deref().unwrap_or(&r);
+    let idx_ref = li.as_deref().unwrap_or(&i_js);
+    let access = format_list_access(xs_ref, idx_ref, &d_js);
+    return match (lx, li) {
+      (Some(tx), Some(ti)) => format!("(({tx} = ({r})), ({ti} = ({i_js})), {access})"),
+      (Some(tx), None) => format!("(({tx} = ({r})), {access})"),
+      (None, Some(ti)) => format!("(({ti} = ({i_js})), {access})"),
+      (None, None) => access,
+    };
+  }
+  let r = emit_expr(xs, ctx);
+  let i_js = emit_expr(idx, ctx);
+  let d_js = emit_expr(fallback, ctx);
+  if xs_unboxed.is_some() {
+    if ctx.hoisted_temps.is_some() {
+      let li = if idx_simple { None } else { ctx.try_alloc_hoisted_temp("li") };
+      let ld = if fb_simple { None } else { ctx.try_alloc_hoisted_temp("ld") };
+      let idx_ref = li.as_deref().unwrap_or(&i_js);
+      let fb_ref = ld.as_deref().unwrap_or(&d_js);
+      let access = format_list_access(&r, idx_ref, fb_ref);
+      return match (li, ld) {
+        (Some(ti), Some(td)) => format!("(({ti} = ({i_js})), ({td} = ({d_js})), {access})"),
+        (Some(ti), None) => format!("(({ti} = ({i_js})), {access})"),
+        (None, Some(td)) => format!("(({td} = ({d_js})), {access})"),
+        (None, None) => access,
+      };
+    }
+    let access = format_list_access("$lx", "$li", "$ld");
+    return format!("((($lx, $li, $ld) => {access})({r}, {i_js}, {d_js}))");
+  }
+  format!("$listGetOr({r}, {i_js}, {d_js})")
+}
+
 /// Emit `(.unwrap-or opt fallback)` / `(option:unwrap-or opt fallback)` with non-escaping fusion.
 pub(super) fn emit_option_unwrap_or(opt: &TypedExpr, fallback: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
   if let Some((m, k)) = extract_prim_map_get_args(opt) {
@@ -271,51 +343,7 @@ pub(super) fn emit_option_unwrap_or(opt: &TypedExpr, fallback: &TypedExpr, ctx: 
   }
   if is_simple_pure_expr(fallback) {
     if let Some((xs, idx)) = extract_list_get_args(opt) {
-      let xs_simple = is_simple_pure_expr(xs);
-      let idx_simple = is_simple_pure_expr(idx);
-      let idx_proven_int = expr_int_abs_bound(idx, ctx).is_some();
-      let xs_unboxed = match &xs.kind {
-        TypedExprKind::Local { sym, idx: lidx } => ctx.unboxed_list_locals.get(&(sym.clone(), *lidx)).copied(),
-        _ => None,
-      };
-      let format_list_access = |xs_ref: &str, idx_ref: &str, fb_js: &str| {
-        let elem_read = if xs_unboxed == Some(super::UnboxedListKind::BoolU8) {
-          format!("(({xs_ref})[{idx_ref}] !== 0)")
-        } else {
-          format!("({xs_ref})[{idx_ref}]")
-        };
-        if idx_proven_int {
-          format!("((({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? {elem_read} : ({fb_js}))")
-        } else if xs_unboxed.is_some() {
-          format!("((Number.isInteger({idx_ref}) && ({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? {elem_read} : ({fb_js}))")
-        } else {
-          format!(
-            "(Number.isInteger({idx_ref}) ? ((({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? {elem_read} : ({fb_js})) : $listGetOr({xs_ref}, {idx_ref}, {fb_js}))"
-          )
-        }
-      };
-      if xs_simple && idx_simple {
-        let r = emit_expr(xs, ctx);
-        let i_js = emit_expr(idx, ctx);
-        let d_js = emit_expr(fallback, ctx);
-        return format_list_access(&r, &i_js, &d_js);
-      }
-      if ctx.hoisted_temps.is_some() {
-        let lx = if xs_simple { None } else { ctx.try_alloc_hoisted_temp("lx") };
-        let li = if idx_simple { None } else { ctx.try_alloc_hoisted_temp("li") };
-        let r = emit_expr(xs, ctx);
-        let i_js = emit_expr(idx, ctx);
-        let d_js = emit_expr(fallback, ctx);
-        let xs_ref = lx.as_deref().unwrap_or(&r);
-        let idx_ref = li.as_deref().unwrap_or(&i_js);
-        let access = format_list_access(xs_ref, idx_ref, &d_js);
-        return match (lx, li) {
-          (Some(tx), Some(ti)) => format!("(({tx} = ({r})), ({ti} = ({i_js})), {access})"),
-          (Some(tx), None) => format!("(({tx} = ({r})), {access})"),
-          (None, Some(ti)) => format!("(({ti} = ({i_js})), {access})"),
-          (None, None) => access,
-        };
-      }
+      return emit_list_get_or(xs, idx, fallback, ctx);
     }
     if let Some((buf, idx)) = extract_buffer_get_args(opt) {
       let buf_simple = is_simple_pure_expr(buf);
@@ -2059,6 +2087,11 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
   let expanded = T::expand_schema_alias(&receiver.ty);
   match expanded.as_ref() {
     T::List(el_ty) => {
+      if method == "get-or"
+        && let [i, d] = args
+      {
+        return Some(emit_list_get_or(receiver, i, d, ctx));
+      }
       let r = emit_expr(receiver, ctx);
       match (method, args) {
         ("len" | "count", []) => Some(format!("({r}).length")),
@@ -2077,21 +2110,6 @@ pub(super) fn try_emit_builtin_primitive_method_fast_path(
         ("append", [a]) => Some(format!("[...({r}), {}]", emit_expr(a, ctx))),
         ("prepend", [a]) => Some(format!("[{}, ...({r})]", emit_expr(a, ctx))),
         ("nth" | "get", [i]) => Some(format!("$nth({r}, {})", emit_expr(i, ctx))),
-        ("get-or", [i, d]) => {
-          let i_js = emit_expr(i, ctx);
-          let d_js = emit_expr(d, ctx);
-          if is_simple_pure_expr(receiver) && is_simple_pure_expr(i) && is_simple_pure_expr(d) {
-            if expr_int_abs_bound(i, ctx).is_some() {
-              Some(format!("((({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js}))"))
-            } else {
-              Some(format!(
-                "(Number.isInteger({i_js}) ? ((({i_js}) >= 0 && ({i_js}) < ({r}).length) ? ({r})[{i_js}] : ({d_js})) : $listGetOr({r}, {i_js}, {d_js}))"
-              ))
-            }
-          } else {
-            Some(format!("$listGetOr({r}, {i_js}, {d_js})"))
-          }
-        }
         ("contains?" | "contains-index?", [i]) => Some(format!("$listContains({r}, {})", emit_expr(i, ctx))),
         ("includes?", [item]) => {
           let item_js = emit_expr(item, ctx);

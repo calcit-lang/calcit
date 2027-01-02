@@ -456,7 +456,9 @@ pub(in crate::perceus_codegen) fn build_rt_list_prepare_push(is_prepend: bool) -
     }
     f.instruction(&Instruction::End);
 
-    // Unique owner grow (rc == 1 && len == cap): new_cap = select(4, cap << 1, cap < 2)
+    // Unique owner grow (rc == 1 && len == cap):
+    // new_cap = select(4, cap << 1, cap < 2), clamped safely to `1 << 24` for hashed Sets
+    // when `len < (1 << 24)` so doubling near the cap limit does not spuriously trap.
     f.instruction(&Instruction::I32Const(4));
     f.instruction(&Instruction::LocalGet(3));
     f.instruction(&Instruction::I32Const(1));
@@ -466,6 +468,19 @@ pub(in crate::perceus_codegen) fn build_rt_list_prepare_push(is_prepend: bool) -
     f.instruction(&Instruction::I32LtU);
     f.instruction(&Instruction::Select);
     f.instruction(&Instruction::LocalSet(4));
+    if !is_prepend {
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::I32Const(1 << 24));
+      f.instruction(&Instruction::I32GtU);
+      f.instruction(&Instruction::LocalGet(2));
+      f.instruction(&Instruction::I32Const(1 << 24));
+      f.instruction(&Instruction::I32LtU);
+      f.instruction(&Instruction::I32And);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::I32Const(1 << 24));
+      f.instruction(&Instruction::LocalSet(4));
+      f.instruction(&Instruction::End);
+    }
 
     if is_prepend {
       f.instruction(&Instruction::LocalGet(4));
@@ -764,7 +779,8 @@ pub(in crate::perceus_codegen) fn build_rt_map_prepare_insert() -> Function {
     }
     f.instruction(&Instruction::End);
 
-    // Unique grow: new_cap = select(4, cap << 1, cap < 2)
+    // Unique grow: new_cap = select(4, cap << 1, cap < 2), clamped safely to `1 << 24`
+    // when `len < (1 << 24)` so doubling near the cap limit does not spuriously trap.
     f.instruction(&Instruction::I32Const(4));
     f.instruction(&Instruction::LocalGet(4));
     f.instruction(&Instruction::I32Const(1));
@@ -774,7 +790,18 @@ pub(in crate::perceus_codegen) fn build_rt_map_prepare_insert() -> Function {
     f.instruction(&Instruction::I32LtU);
     f.instruction(&Instruction::Select);
     f.instruction(&Instruction::LocalTee(5));
+    f.instruction(&Instruction::I32Const(1 << 24));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(1 << 24));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::I32Const(1 << 24));
+    f.instruction(&Instruction::LocalSet(5));
+    f.instruction(&Instruction::End);
 
+    f.instruction(&Instruction::LocalGet(5));
     f.instruction(&Instruction::I32Const(4));
     f.instruction(&Instruction::Call(FN_HASHED_COLL_BYTES));
     f.instruction(&Instruction::LocalTee(6));

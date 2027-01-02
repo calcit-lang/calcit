@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use cirru_edn::EdnTag;
 
-use crate::calcit::{CORE_NS, Calcit, CalcitTypeAnnotation, DYNAMIC_TYPE};
+use crate::calcit::{CORE_NS, Calcit, CalcitTypeAnnotation, DYNAMIC_TYPE, is_bundled_core_ns};
 use crate::program;
 
 use super::ast::{
@@ -581,26 +581,87 @@ pub fn audit_typed_js_program_with_lint(program: &TypedProgram) -> Result<(), Ve
   if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
-fn collect_expr_reachability_edges(expr: &TypedExpr, current_ns: &Arc<str>, out: &mut Vec<(Arc<str>, Arc<str>)>) {
-  collect_nominal_type_edges(&expr.ty, current_ns, out);
+/// Strategy for expanding nominal declarations and `ImplDef`s during [`TypedProgram`]
+/// reachability traversal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReachabilityExpansion {
+  /// Follow nominal type annotations, type aliases, union members, and fixed-point
+  /// `ImplDef` targets (used by static-core / JS / WASM target validation and codegen).
+  NominalAndTargetImpls,
+  /// Follow direct expression references (`GlobalRef` and `CallDirect`) within `program.modules`,
+  /// then retain all `StructDef` / `EnumDef` / `TraitDef` / `ImplDef` declarations in reached
+  /// non-core namespaces together with their transitive call/ref dependencies (used by native
+  /// entry verification).
+  ReachedNonCoreNominalsAndImpls,
+  /// Follow direct expression references (`GlobalRef` and `CallDirect`) within `program.modules`,
+  /// skipping ordinary bundled-core definitions while retaining synthetic `:impl-` callables
+  /// (used by bundled-core synthetic `:tests` wrappers).
+  CoreSyntheticTest,
+}
+
+/// Configuration for [`collect_reachable_typed_defs_with_options`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReachabilityOptions {
+  pub expansion: ReachabilityExpansion,
+}
+
+impl Default for ReachabilityOptions {
+  fn default() -> Self {
+    Self::nominal_and_target_impls()
+  }
+}
+
+impl ReachabilityOptions {
+  /// Default reachability mode for static-core / JS / WASM target validation and codegen.
+  pub const fn nominal_and_target_impls() -> Self {
+    Self {
+      expansion: ReachabilityExpansion::NominalAndTargetImpls,
+    }
+  }
+
+  /// Reachability mode for native entry verification: direct refs plus nominal/impl
+  /// declarations in reached non-core namespaces.
+  pub const fn reached_non_core_nominals_and_impls() -> Self {
+    Self {
+      expansion: ReachabilityExpansion::ReachedNonCoreNominalsAndImpls,
+    }
+  }
+
+  /// Reachability mode for bundled-core synthetic `:tests` wrappers.
+  pub const fn core_synthetic_test() -> Self {
+    Self {
+      expansion: ReachabilityExpansion::CoreSyntheticTest,
+    }
+  }
+}
+
+fn collect_expr_reachability_edges(
+  expr: &TypedExpr,
+  current_ns: &Arc<str>,
+  include_nominal_types: bool,
+  out: &mut Vec<(Arc<str>, Arc<str>)>,
+) {
+  if include_nominal_types {
+    collect_nominal_type_edges(&expr.ty, current_ns, out);
+  }
   match &expr.kind {
     TypedExprKind::GlobalRef { ns, def, .. } => out.push((ns.clone(), def.clone())),
     TypedExprKind::CallDirect { callee_ns, callee_def, .. } => out.push((callee_ns.clone(), callee_def.clone())),
-    TypedExprKind::StructConstruct { struct_def, .. } => {
+    TypedExprKind::StructConstruct { struct_def, .. } if include_nominal_types => {
       if let Some(def_ref) = struct_def.as_ref().and_then(|s| s.definition_ref.as_deref())
         && let Some((t_ns, t_def)) = def_ref.split_once('/')
       {
         out.push((Arc::from(t_ns), Arc::from(t_def)));
       }
     }
-    TypedExprKind::EnumConstruct { enum_def, .. } => {
+    TypedExprKind::EnumConstruct { enum_def, .. } if include_nominal_types => {
       if let Some(def_ref) = enum_def.as_ref().and_then(|e| e.definition_ref()).map(|r| r.to_string())
         && let Some((t_ns, t_def)) = def_ref.split_once('/')
       {
         out.push((Arc::from(t_ns), Arc::from(t_def)));
       }
     }
-    TypedExprKind::Lambda(f) => {
+    TypedExprKind::Lambda(f) if include_nominal_types => {
       for p in &f.params {
         collect_nominal_type_edges(&p.ty, current_ns, out);
       }
@@ -608,95 +669,193 @@ fn collect_expr_reachability_edges(expr: &TypedExpr, current_ns: &Arc<str>, out:
     }
     _ => {}
   }
-  expr.for_each_child(|child| collect_expr_reachability_edges(child, current_ns, out));
+  expr.for_each_child(|child| collect_expr_reachability_edges(child, current_ns, include_nominal_types, out));
+}
+
+fn program_contains_def(program: &TypedProgram, ns: &Arc<str>, def: &Arc<str>) -> bool {
+  program.modules.get(ns.as_ref()).is_some_and(|m| m.defs.contains_key(def.as_ref()))
 }
 
 /// Compute the deterministic transitive closure of `(ns, def)` definitions reachable
 /// from `entry_roots` in `program` (including `ImplDef`s whose target type is either
 /// a non-project/builtin type or a reachable nominal type).
 pub fn collect_reachable_typed_defs(program: &TypedProgram, entry_roots: &[(&str, &str)]) -> BTreeSet<(Arc<str>, Arc<str>)> {
+  collect_reachable_typed_defs_with_options(program, entry_roots, ReachabilityOptions::nominal_and_target_impls())
+}
+
+/// Compute the deterministic transitive closure of `(ns, def)` definitions reachable
+/// from `entry_roots` in `program` according to `options`.
+pub fn collect_reachable_typed_defs_with_options(
+  program: &TypedProgram,
+  entry_roots: &[(&str, &str)],
+  options: ReachabilityOptions,
+) -> BTreeSet<(Arc<str>, Arc<str>)> {
   let mut visited: BTreeSet<(Arc<str>, Arc<str>)> = BTreeSet::new();
   let mut visited_ns: HashSet<Arc<str>> = HashSet::new();
   let mut queue: Vec<(Arc<str>, Arc<str>)> = entry_roots.iter().map(|(ns, def)| (Arc::from(*ns), Arc::from(*def))).collect();
 
-  loop {
-    while let Some((ns, def_name)) = queue.pop() {
-      if !visited.insert((ns.clone(), def_name.clone())) {
-        continue;
-      }
-      visited_ns.insert(ns.clone());
-      let Some(def) = program.modules.get(&ns).and_then(|module| module.defs.get(&def_name)) else {
-        // Compile-time-only `deftype` aliases are omitted from runtime modules, so follow
-        // their stored schema in `external_schemas` / `type_alias_declaration` to keep
-        // referenced nominal types and their attached impls reachable.
-        let mut alias_edges = Vec::new();
-        if let Some(ext_ty) = program.external_schemas.get(&(ns.clone(), def_name.clone())) {
-          collect_nominal_type_edges(ext_ty, &ns, &mut alias_edges);
-        }
-        if let Some(alias) = crate::calcit::type_annotation::type_alias_declaration(&format!("{ns}/{def_name}")) {
-          let dummy_args = vec![DYNAMIC_TYPE.clone(); alias.generics.len()];
-          let expanded = alias.expand(&ns, &dummy_args);
-          collect_nominal_type_edges(&expanded, &ns, &mut alias_edges);
-        }
-        for edge in alias_edges {
-          if !visited.contains(&edge) {
-            queue.push(edge);
+  match options.expansion {
+    ReachabilityExpansion::NominalAndTargetImpls => {
+      loop {
+        while let Some((ns, def_name)) = queue.pop() {
+          if !visited.insert((ns.clone(), def_name.clone())) {
+            continue;
+          }
+          visited_ns.insert(ns.clone());
+          let Some(def) = program.modules.get(&ns).and_then(|module| module.defs.get(&def_name)) else {
+            // Compile-time-only `deftype` aliases are omitted from runtime modules, so follow
+            // their stored schema in `external_schemas` / `type_alias_declaration` to keep
+            // referenced nominal types and their attached impls reachable.
+            let mut alias_edges = Vec::new();
+            if let Some(ext_ty) = program.external_schemas.get(&(ns.clone(), def_name.clone())) {
+              collect_nominal_type_edges(ext_ty, &ns, &mut alias_edges);
+            }
+            if let Some(alias) = crate::calcit::type_annotation::type_alias_declaration(&format!("{ns}/{def_name}")) {
+              let dummy_args = vec![DYNAMIC_TYPE.clone(); alias.generics.len()];
+              let expanded = alias.expand(&ns, &dummy_args);
+              collect_nominal_type_edges(&expanded, &ns, &mut alias_edges);
+            }
+            for edge in alias_edges {
+              if !visited.contains(&edge) {
+                queue.push(edge);
+              }
+            }
+            continue;
+          };
+          let mut edges = Vec::new();
+          collect_nominal_type_edges(&def.schema, &ns, &mut edges);
+          if let Some(alias) = crate::calcit::type_annotation::type_alias_declaration(&format!("{ns}/{def_name}")) {
+            let dummy_args = vec![DYNAMIC_TYPE.clone(); alias.generics.len()];
+            let expanded = alias.expand(&ns, &dummy_args);
+            collect_nominal_type_edges(&expanded, &ns, &mut edges);
+          }
+          if let Some(Calcit::UnionDef(union_def)) =
+            program::lookup_def_code(&ns, &def_name).and_then(|c| crate::calcit::type_annotation::resolve_type_def_from_code(&c))
+          {
+            for member in union_def.members().iter() {
+              collect_nominal_type_edges(member, &ns, &mut edges);
+            }
+          }
+          match &def.kind {
+            TypedDefKind::Function(f) => {
+              for p in &f.params {
+                collect_nominal_type_edges(&p.ty, &ns, &mut edges);
+              }
+              collect_nominal_type_edges(&f.return_ty, &ns, &mut edges);
+            }
+            TypedDefKind::GlobalRef { value_ty, .. } => {
+              collect_nominal_type_edges(value_ty, &ns, &mut edges);
+            }
+            _ => {}
+          }
+          def.for_each_root_expr(|expr| collect_expr_reachability_edges(expr, &ns, true, &mut edges));
+          for (dep_ns, dep_def) in edges {
+            if program.modules.contains_key(&dep_ns) && !visited.contains(&(dep_ns.clone(), dep_def.clone())) {
+              queue.push((dep_ns, dep_def));
+            }
           }
         }
-        continue;
-      };
-      let mut edges = Vec::new();
-      collect_nominal_type_edges(&def.schema, &ns, &mut edges);
-      if let Some(alias) = crate::calcit::type_annotation::type_alias_declaration(&format!("{ns}/{def_name}")) {
-        let dummy_args = vec![DYNAMIC_TYPE.clone(); alias.generics.len()];
-        let expanded = alias.expand(&ns, &dummy_args);
-        collect_nominal_type_edges(&expanded, &ns, &mut edges);
-      }
-      if let Some(Calcit::UnionDef(union_def)) =
-        program::lookup_def_code(&ns, &def_name).and_then(|c| crate::calcit::type_annotation::resolve_type_def_from_code(&c))
-      {
-        for member in union_def.members().iter() {
-          collect_nominal_type_edges(member, &ns, &mut edges);
-        }
-      }
-      match &def.kind {
-        TypedDefKind::Function(f) => {
-          for p in &f.params {
-            collect_nominal_type_edges(&p.ty, &ns, &mut edges);
+
+        let mut added_impl = false;
+        for (ns, module) in &program.modules {
+          for (sib_name, sib_def) in &module.defs {
+            if !matches!(sib_def.kind, TypedDefKind::ImplDef(_)) || visited.contains(&(ns.clone(), sib_name.clone())) {
+              continue;
+            }
+            let target_ok = match resolve_impl_target_project_def(program, ns, sib_name) {
+              Some(target_pair) => visited.contains(&target_pair),
+              None => visited_ns.contains(ns),
+            };
+            if target_ok {
+              queue.push((ns.clone(), sib_name.clone()));
+              added_impl = true;
+            }
           }
-          collect_nominal_type_edges(&f.return_ty, &ns, &mut edges);
         }
-        TypedDefKind::GlobalRef { value_ty, .. } => {
-          collect_nominal_type_edges(value_ty, &ns, &mut edges);
-        }
-        _ => {}
-      }
-      def.for_each_root_expr(|expr| collect_expr_reachability_edges(expr, &ns, &mut edges));
-      for (dep_ns, dep_def) in edges {
-        if program.modules.contains_key(&dep_ns) && !visited.contains(&(dep_ns.clone(), dep_def.clone())) {
-          queue.push((dep_ns, dep_def));
+        if !added_impl {
+          break;
         }
       }
     }
-
-    let mut added_impl = false;
-    for (ns, module) in &program.modules {
-      for (sib_name, sib_def) in &module.defs {
-        if !matches!(sib_def.kind, TypedDefKind::ImplDef(_)) || visited.contains(&(ns.clone(), sib_name.clone())) {
+    ReachabilityExpansion::ReachedNonCoreNominalsAndImpls => {
+      while let Some((ns, def_name)) = queue.pop() {
+        if !visited.insert((ns.clone(), def_name.clone())) {
           continue;
         }
-        let target_ok = match resolve_impl_target_project_def(program, ns, sib_name) {
-          Some(target_pair) => visited.contains(&target_pair),
-          None => visited_ns.contains(ns),
+        let Some(def) = program.modules.get(ns.as_ref()).and_then(|m| m.defs.get(def_name.as_ref())) else {
+          continue;
         };
-        if target_ok {
-          queue.push((ns.clone(), sib_name.clone()));
-          added_impl = true;
+        let mut edges = Vec::new();
+        def.for_each_root_expr(|expr| collect_expr_reachability_edges(expr, &ns, false, &mut edges));
+        for (dep_ns, dep_def) in edges {
+          if program_contains_def(program, &dep_ns, &dep_def) {
+            queue.push((dep_ns, dep_def));
+          }
+        }
+      }
+
+      // Always retain nominal type/trait/impl declarations in reached non-core namespaces so
+      // Core Lint and runtime trait dispatch have complete static metadata without pulling
+      // unrelated bundled core impls into single-definition core tests.
+      let reached_namespaces: HashSet<Arc<str>> = visited
+        .iter()
+        .map(|(ns, _)| ns.clone())
+        .filter(|ns| !is_bundled_core_ns(ns.as_ref()))
+        .collect();
+      let mut extra_impl_queue = Vec::new();
+      for ns in &reached_namespaces {
+        if let Some(module) = program.modules.get(ns.as_ref()) {
+          for (def_name, def) in &module.defs {
+            if matches!(
+              def.kind,
+              TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) | TypedDefKind::ImplDef(_)
+            ) && visited.insert((ns.clone(), def_name.clone()))
+            {
+              let mut edges = Vec::new();
+              def.for_each_root_expr(|expr| collect_expr_reachability_edges(expr, ns, false, &mut edges));
+              for (dep_ns, dep_def) in edges {
+                if program_contains_def(program, &dep_ns, &dep_def) {
+                  extra_impl_queue.push((dep_ns, dep_def));
+                }
+              }
+            }
+          }
+        }
+      }
+      while let Some((ns, def_name)) = extra_impl_queue.pop() {
+        if !visited.insert((ns.clone(), def_name.clone())) {
+          continue;
+        }
+        if let Some(def) = program.modules.get(ns.as_ref()).and_then(|m| m.defs.get(def_name.as_ref())) {
+          let mut edges = Vec::new();
+          def.for_each_root_expr(|expr| collect_expr_reachability_edges(expr, &ns, false, &mut edges));
+          for (dep_ns, dep_def) in edges {
+            if program_contains_def(program, &dep_ns, &dep_def) {
+              extra_impl_queue.push((dep_ns, dep_def));
+            }
+          }
         }
       }
     }
-    if !added_impl {
-      break;
+    ReachabilityExpansion::CoreSyntheticTest => {
+      while let Some((ns, def_name)) = queue.pop() {
+        if !visited.insert((ns.clone(), def_name.clone())) {
+          continue;
+        }
+        let Some(def) = program.modules.get(ns.as_ref()).and_then(|m| m.defs.get(def_name.as_ref())) else {
+          continue;
+        };
+        let mut edges = Vec::new();
+        def.for_each_root_expr(|expr| collect_expr_reachability_edges(expr, &ns, false, &mut edges));
+        for (dep_ns, dep_def) in edges {
+          // Retain synthetic `:impl-` callables generated by method devirtualization
+          // (not present in static `CORE_STDLIB_INDEX`), while moving ordinary bundled
+          // core definitions to `external_schemas`.
+          if program_contains_def(program, &dep_ns, &dep_def) && (!is_bundled_core_ns(dep_ns.as_ref()) || dep_def.contains(":impl-")) {
+            queue.push((dep_ns, dep_def));
+          }
+        }
+      }
     }
   }
   visited

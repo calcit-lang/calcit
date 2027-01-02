@@ -464,13 +464,8 @@ fn emit_stmt_to_target_inner(
             let outer_dead_after = (slot.param.idx == binding.idx && slot.param.sym == binding.sym)
               || !body.iter().any(|e| super::linear_loop::expr_mentions_local(e, &slot.param));
             if outer_dead_after
-              && let Some(inner_idx) = super::linear_loop::match_linear_inner_loop_handoff_with_ctx(
-                init,
-                &slot.param,
-                slot.kind,
-                &ctx.current_ns,
-                &ctx.cow_companions,
-              )
+              && let Some(inner_idx) =
+                super::linear_loop::match_linear_inner_loop_handoff_with_ctx(init, &slot.param, slot.kind, &ctx.cow_companions)
             {
               found = Some((slot_idx, inner_idx, slot.own_flag_ident.clone()));
               break;
@@ -489,13 +484,8 @@ fn emit_stmt_to_target_inner(
               let alias_dead_after = (alias_param.idx == binding.idx && alias_param.sym == binding.sym)
                 || !body.iter().any(|e| super::linear_loop::expr_mentions_local(e, &alias_param));
               if alias_dead_after
-                && let Some(inner_idx) = super::linear_loop::match_linear_inner_loop_handoff_with_ctx(
-                  init,
-                  &alias_param,
-                  slot.kind,
-                  &ctx.current_ns,
-                  &ctx.cow_companions,
-                )
+                && let Some(inner_idx) =
+                  super::linear_loop::match_linear_inner_loop_handoff_with_ctx(init, &alias_param, slot.kind, &ctx.cow_companions)
               {
                 found = Some((slot_idx, inner_idx, slot.own_flag_ident.clone()));
                 break;
@@ -534,7 +524,6 @@ fn emit_stmt_to_target_inner(
                 } else {
                   continue;
                 },
-                &ctx.current_ns,
                 &ctx.cow_companions,
               ) == Some(idx)
             {
@@ -795,7 +784,7 @@ fn emit_stmt_to_target_inner(
             continue;
           }
           if let Some((c_ns, c_def, c_args, _)) =
-            super::linear_loop::match_cow_companion_call(init, &slot.param, slot.kind, &ctx.current_ns, &ctx.cow_companions)
+            super::linear_loop::match_cow_companion_call(init, &slot.param, slot.kind, &ctx.cow_companions)
           {
             linear_let_hit = Some((
               slot_idx,
@@ -819,11 +808,11 @@ fn emit_stmt_to_target_inner(
         if let Some((slot_idx, own_ident, kind)) = linear_let_hit {
           match kind {
             Ok((c_ns, c_def, c_args)) => {
-              let callee_js = ctx.top_level_ident(&c_ns, &c_def);
+              let callee_cow_js = ctx.cow_companion_ident(&c_ns, &c_def);
               let mut emitted_args: Vec<String> = c_args.iter().map(|a| emit_expr(a, ctx)).collect();
               emitted_args.push(own_ident.clone());
               ctx.record_opt(super::JsOptFlag::InterproceduralCowHandoff);
-              let _ = writeln!(out, "{pad}{decl_kw} {bind_name} = {callee_js}$cow({});", emitted_args.join(", "));
+              let _ = writeln!(out, "{pad}{decl_kw} {bind_name} = {callee_cow_js}({});", emitted_args.join(", "));
               let _ = writeln!(out, "{pad}{own_ident} = $cowState.own;");
             }
             Err((lhs_name, idx_e, val_e)) => {
@@ -2324,6 +2313,14 @@ fn try_emit_devirtualized_trait_call(
       DevirtResolution::DynamicFallback => {}
     }
     return None;
+  }
+  if matches!(
+    CalcitTypeAnnotation::expand_schema_alias(&receiver.ty).as_ref(),
+    CalcitTypeAnnotation::List(_)
+  ) && method.trim_start_matches('.').trim_start_matches(':') == "get-or"
+    && args.len() == 2
+  {
+    return Some(super::fast_paths::emit_list_get_or(receiver, &args[0], &args[1], ctx));
   }
   if is_concrete_non_nominal_primitive(&receiver.ty) {
     let (helper, expected_args) = match method {
@@ -4660,6 +4657,9 @@ fn analyze_unboxed_list_family_for_let(
           if matches!(m, "len" | "count" | "empty?") && args.is_empty() {
             return true;
           }
+          if m == "get-or" && args.len() == 2 {
+            return validate_expr(&args[0], family, false) && validate_expr(&args[1], family, false);
+          }
           if m == "assoc" && args.len() == 2 {
             return !in_tail_return && validate_expr(&args[0], family, false) && validate_expr(&args[1], family, false);
           }
@@ -4680,6 +4680,11 @@ fn analyze_unboxed_list_family_for_let(
           let m = method.ref_str().trim_start_matches('.').trim_start_matches(':');
           if matches!(m, "len" | "count" | "empty?") && args.is_empty() {
             return validate_expr(trait_ref, family, false);
+          }
+          if m == "get-or" && args.len() == 2 {
+            return validate_expr(trait_ref, family, false)
+              && validate_expr(&args[0], family, false)
+              && validate_expr(&args[1], family, false);
           }
           if m == "assoc" && args.len() == 2 {
             return !in_tail_return
@@ -4719,6 +4724,13 @@ fn analyze_unboxed_list_family_for_let(
           && matches!(&args[0].kind, TypedExprKind::Local { sym, idx } if family.contains(&(sym.clone(), *idx)))
         {
           return true;
+        }
+        if callee_ns.as_ref() == CORE_NS
+          && callee_def.as_ref() == "list:get-or"
+          && args.len() == 3
+          && matches!(&args[0].kind, TypedExprKind::Local { sym, idx } if family.contains(&(sym.clone(), *idx)))
+        {
+          return validate_expr(&args[1], family, false) && validate_expr(&args[2], family, false);
         }
         // Any other direct call taking a family local escapes it -> reject.
         args.iter().all(|a| {
