@@ -1055,7 +1055,7 @@ pub(super) fn lower_proc_as_lambda(proc: CalcitProc) -> TypedExpr {
   let mut params = Vec::with_capacity(arg_types.len());
   let mut call_args = Vec::with_capacity(arg_types.len());
   for (i, ty) in arg_types.into_iter().enumerate() {
-    let sym: Arc<str> = Arc::from(format!("__proc_arg_{i}"));
+    let sym: Arc<str> = Arc::from(format!("{}{i}", super::PROC_ETA_ARG_PREFIX));
     let idx = (60_000 + i) as u16;
     params.push(TypedParam {
       sym: sym.clone(),

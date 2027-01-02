@@ -236,7 +236,14 @@ pub(in super::super) fn preprocess_assert_type_with_obligation(
     )
   );
   if target_is_lambda && let Some(written_fn) = asserted_type.resolve_to_nonoptional_fn() {
-    let the_site = find_preferred_macro_location(ctx.call_stack);
+    let the_site = find_preferred_macro_location(ctx.call_stack).map(|mut loc| {
+      if loc.coord.last() == Some(&0) && loc.coord.len() > 1 {
+        let mut parent = (*loc.coord).clone();
+        parent.pop();
+        loc.coord = Arc::new(parent);
+      }
+      loc
+    });
     redundant_hint::record_if_redundant_the_fn(&written_fn, outer_expected.as_ref(), the_site.as_ref(), ctx.file_ns);
   }
   let target_form = {

@@ -382,12 +382,19 @@ pub fn foldl(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, Calcit
         Ok(ret)
       }
 
-      (a, b) => Err(CalcitErr::use_msg_stack_location(
-        CalcitErrKind::Type,
-        format!("&list:foldl expected a list and a function, but received: {a} {b}"),
-        call_stack,
-        a.get_location().or_else(|| b.get_location()),
-      )),
+      (a, b) => {
+        if !matches!(a, Calcit::List(_) | Calcit::Set(_) | Calcit::Map(_)) {
+          let method_args = [a.to_owned(), xs[1].to_owned(), b.to_owned()];
+          super::meta::invoke_method("foldl", &method_args, call_stack)
+        } else {
+          Err(CalcitErr::use_msg_stack_location(
+            CalcitErrKind::Type,
+            format!("&list:foldl expected a list and a function, but received: {a} {b}"),
+            call_stack,
+            a.get_location().or_else(|| b.get_location()),
+          ))
+        }
+      }
     }
   } else {
     Err(CalcitErr::use_msg_stack(

@@ -1598,9 +1598,11 @@ pub(super) fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
       }
       let mut block = String::new();
       let mut bound = HashSet::new();
+      let prev_fn_map = ctx.active_fn_map.take();
       let prev_recur = ctx.recur_params.take();
       let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
       emit_stmt_return(expr, 2, &mut bound, ctx, &mut block);
+      ctx.active_fn_map = prev_fn_map;
       let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
       ctx.hoisted_temps = prev_hoisted;
       ctx.recur_params = prev_recur;
@@ -1618,9 +1620,11 @@ pub(super) fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
     TypedExprKind::Let { .. } | TypedExprKind::Do(_) => {
       let mut block = String::new();
       let mut bound = HashSet::new();
+      let prev_fn_map = ctx.active_fn_map.take();
       let prev_recur = ctx.recur_params.take();
       let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
       emit_stmt_return(expr, 2, &mut bound, ctx, &mut block);
+      ctx.active_fn_map = prev_fn_map;
       let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
       ctx.hoisted_temps = prev_hoisted;
       ctx.recur_params = prev_recur;

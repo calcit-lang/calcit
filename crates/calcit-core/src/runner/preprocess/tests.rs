@@ -15084,6 +15084,15 @@ defn bad-non-trailing-catchall (n)
 #[test]
 fn map_mappable_projects_tuple_return_to_typed_map() {
   let _guard = lock_preprocess_test_state();
+  let snap = crate::load_core_snapshot().expect("embedded core");
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program");
+  }
+  program::clear_runtime_caches_for_reload(calcit::CORE_NS.into(), calcit::CORE_NS.into(), true).expect("clear caches");
+  crate::runner::evaluate_symbol_from_program("&core-map-impls", calcit::CORE_NS, None, &CallStackList::default())
+    .expect("evaluate &core-map-impls");
+
   let map_ty = Arc::new(CalcitTypeAnnotation::Map(
     Arc::new(CalcitTypeAnnotation::Tag),
     Arc::new(CalcitTypeAnnotation::Number),
@@ -15092,8 +15101,12 @@ fn map_mappable_projects_tuple_return_to_typed_map() {
     Arc::new(CalcitTypeAnnotation::String),
     Arc::new(CalcitTypeAnnotation::Bool),
   ])));
-  let projected =
-    CalcitTypeAnnotation::project_associated_type_with_args(map_ty, cirru_edn::EdnTag::new("Mapped"), Arc::new(vec![tuple_arg]));
+  let projected = CalcitTypeAnnotation::project_associated_type_for_trait_with_args(
+    map_ty,
+    cirru_edn::EdnTag::new("Mapped"),
+    Arc::new(vec![tuple_arg]),
+    Some("calcit.core/Mappable"),
+  );
   assert_eq!(
     projected,
     Arc::new(CalcitTypeAnnotation::Map(
@@ -15101,6 +15114,66 @@ fn map_mappable_projects_tuple_return_to_typed_map() {
       Arc::new(CalcitTypeAnnotation::Bool),
     ))
   );
+}
+
+#[test]
+fn literal_match_bool_shortcut_requires_proven_bool_scrutinee() {
+  let _guard = lock_preprocess_test_state();
+  let file_ns = "tests.literal_match_bool_scrutinee";
+  let app_code = r#"
+ns tests.literal_match_bool_scrutinee
+
+defn match-nil ()
+  fn-type $ Fn (-> Number) (:open :host)
+  match nil
+    true 1
+    false 2
+
+defn match-dyn (x)
+  fn-type $ Fn Dynamic (-> Number)
+  match x
+    true 1
+    false 2
+
+defn match-bool (b)
+  fn-type $ Fn Bool (-> Number)
+  match b
+    true 1
+    false 2
+"#;
+
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  let app_file = crate::snapshot::create_file_from_snippet(app_code).expect("snippet parses");
+  snap.files.insert(file_ns.to_owned(), app_file);
+  set_project_namespaces(&HashSet::from([file_ns.to_owned()]));
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program");
+  }
+  program::clear_runtime_caches_for_reload(file_ns.into(), file_ns.into(), true).expect("clear caches");
+
+  let eval_call = |def_name: &str, args: &[Calcit]| {
+    let f = crate::runner::evaluate_symbol_from_program(def_name, file_ns, None, &CallStackList::default()).expect("evaluate function");
+    let Calcit::Fn { info, .. } = f else {
+      panic!("expected fn for {def_name}");
+    };
+    crate::runner::run_fn(args, &info, &CallStackList::default())
+  };
+
+  let nil_err = eval_call("match-nil", &[]).expect_err("match nil against true/false must raise");
+  assert!(
+    nil_err.msg.contains("no matching branch"),
+    "expected no matching branch error for nil, got: {nil_err}"
+  );
+
+  let dyn_err = eval_call("match-dyn", &[Calcit::Number(42.0)]).expect_err("match Dynamic(42) against true/false must raise");
+  assert!(
+    dyn_err.msg.contains("no matching branch"),
+    "expected no matching branch error for Dynamic(42), got: {dyn_err}"
+  );
+
+  assert_eq!(eval_call("match-bool", &[Calcit::Bool(true)]).unwrap(), Calcit::Number(1.0));
+  assert_eq!(eval_call("match-bool", &[Calcit::Bool(false)]).unwrap(), Calcit::Number(2.0));
 }
 
 #[test]
@@ -15135,9 +15208,14 @@ defn redundant-caller ()
   let warnings = RefCell::new(vec![]);
   ensure_ns_def_compiled(file_ns, "redundant-caller", &warnings, &CallStackList::default()).expect("compile redundant-caller");
   let sites = redundant_hint_sites();
-  assert!(
-    sites.iter().any(|s| s.ns == file_ns && s.def == "redundant-caller"),
-    "expected redundant `the (Fn ...)` site to be recorded, got: {sites:?}"
+  let matched = sites
+    .iter()
+    .find(|s| s.ns == file_ns && s.def == "redundant-caller")
+    .unwrap_or_else(|| panic!("expected redundant `the (Fn ...)` site to be recorded, got: {sites:?}"));
+  assert_eq!(
+    matched.coord,
+    vec![4, 1],
+    "redundant `the (Fn ...)` site must point to enclosing `(the ...)` list, not inner `the` leaf"
   );
   clear_redundant_hint_sites();
 }

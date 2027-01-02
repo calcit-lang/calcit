@@ -44,6 +44,27 @@ fn desugar_typed_fn(tf: &mut TypedFn) {
   }
 }
 
+/// Returns `true` when `ty` statically resolves to a non-`List`/`Tuple` concrete
+/// `Foldable` receiver (`Set`, `Map`, `Struct`, `Enum`, including symbolic
+/// `TypeRef`s such as `'Option<:number>` and `deftype` aliases) that should
+/// lower `foldl` to `CallMethod(..., "foldl", ...)` instead of `NativeListFoldl`.
+fn is_static_non_list_foldable_receiver(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  let expanded = CalcitTypeAnnotation::expand_value_type_aliases(ty);
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::Set(_)
+    | CalcitTypeAnnotation::Map(_, _)
+    | CalcitTypeAnnotation::Struct(_, _)
+    | CalcitTypeAnnotation::Enum(_, _) => true,
+    CalcitTypeAnnotation::TypeRef(name, _) => {
+      let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+      matches!(stripped, "Option" | "calcit.core/Option" | "Result" | "calcit.core/Result")
+        || expanded.resolve_to_struct_with_ref().is_some()
+        || expanded.resolve_to_enum_with_ref().is_some()
+    }
+    _ => false,
+  }
+}
+
 /// Bottom-up desugaring of a single [`TypedExpr`] into canonical Core IR.
 pub fn desugar_typed_expr(expr: &mut TypedExpr) {
   // Recurse into children first so inner expressions are already desugared.
@@ -141,6 +162,29 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
     | TypedExprKind::Opaque(_) => {}
   }
 
+  // Lower 3-arg `foldl` on concrete non-`List` receivers (Option/Result/Enum, Set,
+  // Map, Tuple, Struct, including symbolic `TypeRef`s such as `'Option<:number>`
+  // and `deftype` aliases) to `CallMethod(..., "foldl", ...)` before
+  // `canonicalize_proc` maps `CalcitProc::Foldl` to `NativeListFoldl`.
+  if let TypedExprKind::CallProc {
+    proc: CalcitProc::Foldl,
+    args,
+  } = &expr.kind
+    && args.len() == 3
+    && is_static_non_list_foldable_receiver(&args[0].ty)
+  {
+    let TypedExprKind::CallProc { mut args, .. } = std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit)) else {
+      unreachable!();
+    };
+    let receiver = args.remove(0);
+    expr.kind = TypedExprKind::CallMethod {
+      receiver: Box::new(receiver),
+      method: Arc::from("foldl"),
+      args,
+    };
+    return;
+  }
+
   // Canonicalize alias CalcitProcs into a single representative proc.
   if let TypedExprKind::CallProc { proc, .. } = &mut expr.kind {
     *proc = canonicalize_proc(*proc);
@@ -169,8 +213,19 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
   }
 
   if let TypedExprKind::TraitCall {
-    receiver, method, args, ..
+    trait_def,
+    trait_ref,
+    receiver,
+    method,
+    args,
   } = &expr.kind
+    && trait_def
+      .as_ref()
+      .is_some_and(|td| td.name.ref_str() == "Foldable" && td.definition_ref.as_deref() == Some("calcit.core/Foldable"))
+    && matches!(
+      trait_ref.kind,
+      TypedExprKind::GlobalRef { .. } | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_)
+    )
     && matches!(receiver.ty.as_ref(), CalcitTypeAnnotation::List(_))
     && args.len() == 2
     && matches!(method.ref_str().trim_start_matches('.').trim_start_matches(':'), "fold" | "foldl")
@@ -240,6 +295,16 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
       let drained = std::mem::take(args);
       expr.kind = TypedExprKind::CallProc {
         proc: CalcitProc::NativeListFoldl,
+        args: drained,
+      };
+      return;
+    }
+    ("foldl" | "reduce", 3) if is_static_non_list_foldable_receiver(&args[0].ty) => {
+      let mut drained = std::mem::take(args);
+      let receiver = drained.remove(0);
+      expr.kind = TypedExprKind::CallMethod {
+        receiver: Box::new(receiver),
+        method: Arc::from("foldl"),
         args: drained,
       };
       return;

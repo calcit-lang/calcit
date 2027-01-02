@@ -8320,3 +8320,60 @@ console.log(JSON.stringify({
     );
   }
 }
+
+#[test]
+fn emit_typed_js_source_map_handles_unicode_literals_before_arg_match_and_let() {
+  let _guard = program::lock_program_test_state();
+
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.smap_utf8/main!) (:mode :js) (:reload-fn 'demo.smap_utf8/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.smap_utf8 $ %{} 'FileEntry
+      :defs $ {}
+        'Choice $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Choice (:a String) (:b String) (:c String)
+          :examples $ []
+          :schema nil
+        'combine $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn combine (prefix a b)
+            &str:concat prefix (&str:concat a b)
+          :examples $ []
+          :schema $ quote $ Fn String String String (-> String)
+        'format-choice $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn format-choice (c)
+            let
+                banner |你好世界🚀中文字符边界测试
+              combine banner
+                match c
+                  (:a v) (&str:concat |甲: v)
+                  (:b v) (&str:concat |乙: v)
+                  (:c v) (&str:concat |丙: v)
+                let
+                    mid |中间结果🎉
+                  &str:concat mid |结束
+          :examples $ []
+          :schema $ quote $ Fn Choice (-> String)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            format-choice (Choice :b |测试)
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.smap_utf8
+"#;
+
+  let prog = compile_and_lower_snapshot(snap, "demo.smap_utf8", &["Choice", "combine", "format-choice", "main!"]);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  super::emit_typed_js_to_dir(&prog, "demo.smap_utf8", "main!", tmp.path(), &TypedJsEmitOptions::default())
+    .expect("emit_typed_js_to_dir with Unicode literals before call-arg match/let must not panic");
+
+  let mjs_content = std::fs::read_to_string(tmp.path().join("demo.smap_utf8.mjs")).expect("read .mjs");
+  let map_content = std::fs::read_to_string(tmp.path().join("demo.smap_utf8.mjs.map")).expect("read .mjs.map");
+  let map_val: serde_json::Value = serde_json::from_str(&map_content).expect("valid v3 source map JSON");
+  assert_eq!(map_val["version"], 3);
+  assert!(mjs_content.contains("你好世界"));
+}

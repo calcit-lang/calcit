@@ -9,7 +9,7 @@ use super::callbacks::{
   collect_pattern_bound_names, extend_unique_callback_coords, extend_unique_callback_effects, merge_outer_callback_coords,
   merge_outer_callback_effects, resolve_local_init_type,
 };
-use super::core_scan::{lambda_declared_effects, lambda_declared_signature, lambda_explicit_fn_type};
+use super::core_scan::{common_source_coord_prefix, lambda_declared_effects, lambda_declared_signature, lambda_explicit_fn_type};
 use super::policies::{
   DBG_PRINT_DEF, Effect, declared_effects, import_trap_reason, is_ref_constructor, method_trap_reason, proc_effect, proc_trap_reason,
   registered_effect,
@@ -423,29 +423,4 @@ impl Checker<'_> {
       }
     }
   }
-}
-
-fn find_source_coord(form: &Calcit, current_ns: &str, current_def: &str) -> Option<Vec<u16>> {
-  if let Some(loc) = form.get_location()
-    && loc.ns.as_ref() == current_ns
-    && loc.def.as_ref() == current_def
-    && !loc.coord.is_empty()
-  {
-    return Some(loc.coord.as_ref().clone());
-  }
-  if let Calcit::List(items) = form {
-    for item in items.iter() {
-      if let Some(found) = find_source_coord(item, current_ns, current_def) {
-        return Some(found);
-      }
-    }
-  }
-  None
-}
-
-fn common_source_coord_prefix(lhs: &Calcit, rhs: &Calcit, current_ns: &str, current_def: &str) -> Option<Vec<u16>> {
-  let left = find_source_coord(lhs, current_ns, current_def)?;
-  let right = find_source_coord(rhs, current_ns, current_def)?;
-  let prefix: Vec<u16> = left.iter().zip(right.iter()).take_while(|(a, b)| a == b).map(|(a, _)| *a).collect();
-  (!prefix.is_empty()).then_some(prefix)
 }

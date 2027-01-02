@@ -807,12 +807,12 @@ fn eval_type_predicate_on_concrete_ty(pred: &str, raw_ty: &CalcitTypeAnnotation)
       CalcitTypeAnnotation::Unit => return None,
       _ => false,
     },
-    "number?" => matches!(ty, CalcitTypeAnnotation::Number),
+    "number?" => matches!(ty, CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)),
     "string?" => matches!(ty, CalcitTypeAnnotation::String),
     "bool?" => matches!(ty, CalcitTypeAnnotation::Bool),
     "tag?" => matches!(ty, CalcitTypeAnnotation::Tag),
     "symbol?" => matches!(ty, CalcitTypeAnnotation::Symbol),
-    "list?" => matches!(ty, CalcitTypeAnnotation::List(_)),
+    "list?" => matches!(ty, CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_)),
     "map?" => matches!(ty, CalcitTypeAnnotation::Map(_, _)),
     "set?" => matches!(ty, CalcitTypeAnnotation::Set(_)),
     "fn?" => matches!(ty, CalcitTypeAnnotation::Fn(_)),
@@ -891,7 +891,7 @@ fn fold_static_type_predicates_in_expr(expr: &mut TypedExpr) {
         };
         let mut chosen = if decision { *then_branch } else { *else_branch };
         fold_static_type_predicates_in_expr(&mut chosen);
-        if matches!(chosen.ty.as_ref(), CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic) {
+        if matches!(chosen.ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
           chosen.ty = orig_ty;
         }
         *expr = chosen;
@@ -2095,5 +2095,113 @@ mod tests {
           && args.is_empty()
           && matches!(receiver.kind, TypedExprKind::CallProc { proc: CalcitProc::NativeMapGet, .. })
     ));
+  }
+
+  #[test]
+  fn folds_static_number_and_list_predicates_for_numeric_and_tuple() {
+    // 1) `(if (number? x) 1 0)` specialized to Numeric(Int32) folds to `1`.
+    let i32_ty = Arc::new(CalcitTypeAnnotation::Numeric(calcit_core::calcit::CalcitNumericRefinement::Int32));
+    let mut num_pred_if = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::If {
+        cond: Box::new(TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::Bool),
+          TypedExprKind::CallProc {
+            proc: CalcitProc::NumberQuestion,
+            args: vec![TypedExpr::new(
+              i32_ty,
+              TypedExprKind::Local {
+                sym: Arc::from("x"),
+                idx: 0,
+              },
+            )],
+          },
+        )),
+        then_branch: Box::new(num_lit(1.0)),
+        else_branch: Box::new(num_lit(0.0)),
+      },
+    );
+    fold_static_type_predicates_in_expr(&mut num_pred_if);
+    assert!(
+      matches!(num_pred_if.kind, TypedExprKind::Literal(TypedLiteral::Number(n)) if n == 1.0),
+      "expected (if (number? i32) 1 0) to fold to 1, got {:?}",
+      num_pred_if.kind
+    );
+
+    // 2) `(if (list? x) 1 0)` specialized to Tuple folds to `1`.
+    let tuple_ty = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![num_ty(), num_ty()])));
+    let mut list_pred_if = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::If {
+        cond: Box::new(TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::Bool),
+          TypedExprKind::CallProc {
+            proc: CalcitProc::ListQuestion,
+            args: vec![TypedExpr::new(
+              tuple_ty,
+              TypedExprKind::Local {
+                sym: Arc::from("x"),
+                idx: 0,
+              },
+            )],
+          },
+        )),
+        then_branch: Box::new(num_lit(1.0)),
+        else_branch: Box::new(num_lit(0.0)),
+      },
+    );
+    fold_static_type_predicates_in_expr(&mut list_pred_if);
+    assert!(
+      matches!(list_pred_if.kind, TypedExprKind::Literal(TypedLiteral::Number(n)) if n == 1.0),
+      "expected (if (list? tuple) 1 0) to fold to 1, got {:?}",
+      list_pred_if.kind
+    );
+  }
+
+  #[test]
+  fn folds_static_type_predicate_preserving_never_on_selected_recur_branch() {
+    // `(if (list? x) (recur x) 0)` specialized to `List<Number>` folds to `Recur(x)`
+    // and MUST keep `CalcitTypeAnnotation::Never` (not overwrite with `Number`).
+    let list_num_ty = Arc::new(CalcitTypeAnnotation::List(num_ty()));
+    let mut loop_if = TypedExpr::new(
+      num_ty(),
+      TypedExprKind::If {
+        cond: Box::new(TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::Bool),
+          TypedExprKind::CallProc {
+            proc: CalcitProc::ListQuestion,
+            args: vec![TypedExpr::new(
+              list_num_ty.clone(),
+              TypedExprKind::Local {
+                sym: Arc::from("x"),
+                idx: 0,
+              },
+            )],
+          },
+        )),
+        then_branch: Box::new(TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::Never),
+          TypedExprKind::Recur(vec![TypedExpr::new(
+            list_num_ty,
+            TypedExprKind::Local {
+              sym: Arc::from("x"),
+              idx: 0,
+            },
+          )]),
+        )),
+        else_branch: Box::new(num_lit(0.0)),
+      },
+    );
+    fold_static_type_predicates_in_expr(&mut loop_if);
+    assert!(
+      matches!(loop_if.kind, TypedExprKind::Recur(_)),
+      "expected (if (list? xs) (recur xs) 0) to fold to Recur, got {:?}",
+      loop_if.kind
+    );
+    assert_eq!(
+      loop_if.ty.as_ref(),
+      &CalcitTypeAnnotation::Never,
+      "selected Recur branch must preserve CalcitTypeAnnotation::Never"
+    );
   }
 }

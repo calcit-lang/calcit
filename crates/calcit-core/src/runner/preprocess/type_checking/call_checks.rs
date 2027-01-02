@@ -292,6 +292,18 @@ pub(crate) fn check_proc_arg_types(
     CalcitProc::Foldl | CalcitProc::NativeListFoldl | CalcitProc::NativeMapFoldKv | CalcitProc::NativeListFoldlShortcut => {
       specialize_collection_fold_expected_types(args, scope_types, &signature.arg_types)
         .map(|specialized| carry_callback_slot_features(&signature.arg_types, specialized))
+        .or_else(|| {
+          if matches!(proc, CalcitProc::Foldl)
+            && let CalcitTypeAnnotation::Fn(schema_fn) = program::lookup_def_schema(calcit::CORE_NS, proc.as_ref()).as_ref()
+            && !schema_fn.cases.is_empty()
+            && let Some(case) = select_fn_case(schema_fn, calcit::CORE_NS, args, scope_types)
+            && let Some(instantiated) = instantiate_fn_case_expected_types(&case, calcit::CORE_NS, args, scope_types)
+          {
+            Some(instantiated)
+          } else {
+            None
+          }
+        })
         .unwrap_or_else(|| {
           let mut fallback = signature.arg_types.clone();
           if matches!(proc, CalcitProc::NativeListFoldlShortcut)

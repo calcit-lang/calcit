@@ -193,19 +193,15 @@ impl CalcitTypeAnnotation {
       None
     }
 
-    fn lookup_in_core_impl_list(
-      symbol: &str,
+    fn project_map_mapped_tuple(
       assoc: &EdnTag,
-      generics: &[Arc<str>],
-      args: &[Arc<CalcitTypeAnnotation>],
       assoc_args: &[Arc<CalcitTypeAnnotation>],
       required_trait: Option<&str>,
     ) -> Option<Arc<CalcitTypeAnnotation>> {
       // `Map`'s `Mappable` callback returns a 2-tuple `(Tuple K2 V2)`; when `Mapped`
       // is applied to a 2-tuple type (including aliases), project `Map<K2, V2>` directly
       // instead of falling back to `Map<Dynamic, Dynamic>`.
-      if symbol == "&core-map-impls"
-        && assoc.ref_str() == "Mapped"
+      if assoc.ref_str() == "Mapped"
         && required_trait.is_none_or(|t| t == "Mappable" || t.ends_with("/Mappable"))
         && let Some(arg) = assoc_args.first()
       {
@@ -215,6 +211,22 @@ impl CalcitTypeAnnotation {
         {
           return Some(Arc::new(CalcitTypeAnnotation::Map(elems[0].clone(), elems[1].clone())));
         }
+      }
+      None
+    }
+
+    fn lookup_in_core_impl_list(
+      symbol: &str,
+      assoc: &EdnTag,
+      generics: &[Arc<str>],
+      args: &[Arc<CalcitTypeAnnotation>],
+      assoc_args: &[Arc<CalcitTypeAnnotation>],
+      required_trait: Option<&str>,
+    ) -> Option<Arc<CalcitTypeAnnotation>> {
+      if symbol == "&core-map-impls"
+        && let Some(projected) = project_map_mapped_tuple(assoc, assoc_args, required_trait)
+      {
+        return Some(projected);
       }
       if let Some(value) = lookup_runtime_ready_registered(CORE_NS, symbol)
         && let Some(impls) = CalcitTypeAnnotation::collect_impls_from_value(&value)
@@ -497,6 +509,9 @@ impl CalcitTypeAnnotation {
         }
       }
       Self::Map(k, v) => {
+        if let Some(projected) = project_map_mapped_tuple(&assoc, &assoc_args, required_trait) {
+          return projected;
+        }
         let generics = [Arc::from("K"), Arc::from("V")];
         let args = [k.clone(), v.clone()];
         let found = resolved_base

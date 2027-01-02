@@ -3999,7 +3999,7 @@ pub(super) fn unwrap_proc_eta_lambda(func: &TypedFn) -> Option<CalcitProc> {
     return None;
   }
   for (param, arg) in func.params.iter().zip(args.iter()) {
-    if !param.sym.starts_with("__proc_arg_") {
+    if !param.sym.starts_with(crate::typed_ir::PROC_ETA_ARG_PREFIX) {
       return None;
     }
     match &arg.kind {

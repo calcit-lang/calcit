@@ -96,7 +96,15 @@ pub(super) fn try_lower_literal_match(
 
   let file_ns = ctx.file_ns;
   let value_sym = generated_path_symbol("match_v", file_ns, ctx.call_stack)?;
-  let is_exhaustive_bool = default_branch.is_none()
+  let scrutinee_is_proven_bool = matches!(&args[0], Calcit::Bool(_))
+    || resolve_type_value(&args[0], ctx.scope_types).is_some_and(|ty| {
+      matches!(
+        CalcitTypeAnnotation::expand_value_type_aliases(&ty).as_ref(),
+        CalcitTypeAnnotation::Bool
+      )
+    });
+  let is_exhaustive_bool = scrutinee_is_proven_bool
+    && default_branch.is_none()
     && literals.iter().all(|(p, _)| matches!(p, Calcit::Bool(_)))
     && literals.iter().any(|(p, _)| matches!(p, Calcit::Bool(true)))
     && literals.iter().any(|(p, _)| matches!(p, Calcit::Bool(false)));

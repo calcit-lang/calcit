@@ -10,8 +10,8 @@ use crate::program;
 
 use super::callbacks::effective_local_type;
 use super::core_scan::{
-  body_hint_signature, core_def_effects, lambda_declared_effects, lambda_declared_signature, lambda_explicit_fn_type,
-  lookup_non_core_import_schema, resolve_fn_in_ns, signature_slot_type,
+  assert_type_lambda_explicit_fn_type, body_hint_signature, core_def_effects, lambda_declared_effects, lambda_declared_signature,
+  lambda_explicit_fn_type, lookup_non_core_import_schema, resolve_fn_in_ns, signature_slot_type,
 };
 use super::policies::{Effect, declared_effects, is_pass_slot, proc_effect, registered_effect, schema_effects};
 use super::{Checker, Scope, ScopeTarget};
@@ -55,11 +55,16 @@ impl Checker<'_> {
         return;
       }
     }
-    if !matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) {
-      return;
-    }
-    let Some((_, Some(coord))) = lambda_explicit_fn_type(items, self.ns, self.def) else {
-      return;
+    let coord = match items.first() {
+      Some(Calcit::Syntax(CalcitSyntax::Defn, _)) => match lambda_explicit_fn_type(items, self.ns, self.def) {
+        Some((_, Some(coord))) => coord,
+        _ => return,
+      },
+      Some(Calcit::Syntax(CalcitSyntax::AssertType, _)) => match assert_type_lambda_explicit_fn_type(items, self.ns, self.def) {
+        Some((_, Some(coord))) => coord,
+        _ => return,
+      },
+      _ => return,
     };
     let slot_fn = resolve_fn_in_ns(self.ns, &Arc::new(slot_type.clone()));
     let Some(slot_fn) = slot_fn else {

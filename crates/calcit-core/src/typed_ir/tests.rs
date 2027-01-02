@@ -4150,13 +4150,16 @@ fn desugars_list_foldable_trait_call_and_direct_foldl_to_native_list_foldl() {
     },
   );
 
-  // 1. TraitCall(.foldl) and TraitCall(.fold) on List<Number> lower to NativeListFoldl.
+  let core_foldable = Arc::new(crate::calcit::CalcitTrait::new_reference("calcit.core/Foldable"));
+  let custom_foldable = Arc::new(crate::calcit::CalcitTrait::new_reference("app.custom/Foldable"));
+
+  // 1. TraitCall(.foldl) and TraitCall(.fold) on List<Number> with resolved calcit.core/Foldable lower to NativeListFoldl.
   for method in ["foldl", "fold"] {
     let mut expr = TypedExpr::new(
       num_ty.clone(),
       TypedExprKind::TraitCall {
         trait_ref: Box::new(trait_ref.clone()),
-        trait_def: None,
+        trait_def: Some(core_foldable.clone()),
         method: EdnTag::new(method),
         receiver: Box::new(xs_list.clone()),
         args: vec![zero.clone(), make_cb()],
@@ -4171,10 +4174,217 @@ fn desugars_list_foldable_trait_call_and_direct_foldl_to_native_list_foldl() {
           args,
         } if args.len() == 3
       ),
-      "TraitCall(.{method}) on List<T> must lower to NativeListFoldl, got: {:?}",
+      "TraitCall(.{method}) on List<T> with calcit.core/Foldable must lower to NativeListFoldl, got: {:?}",
       expr.kind
     );
   }
+
+  // 1b. Missing / custom user trait or computed trait_ref (`trait_def: None` or side-effecting trait_ref) must NOT shortcut.
+  let mut custom_trait_call = TypedExpr::new(
+    num_ty.clone(),
+    TypedExprKind::TraitCall {
+      trait_ref: Box::new(trait_ref.clone()),
+      trait_def: Some(custom_foldable),
+      method: EdnTag::new("foldl"),
+      receiver: Box::new(xs_list.clone()),
+      args: vec![zero.clone(), make_cb()],
+    },
+  );
+  desugar::desugar_typed_expr(&mut custom_trait_call);
+  assert!(
+    matches!(custom_trait_call.kind, TypedExprKind::TraitCall { .. }),
+    "TraitCall(.foldl) on custom non-core trait must remain TraitCall, got: {:?}",
+    custom_trait_call.kind
+  );
+
+  let computed_trait_ref = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::Dynamic),
+    TypedExprKind::CallDirect {
+      callee_ns: Arc::from("app.custom"),
+      callee_def: Arc::from("get-trait-with-effect!"),
+      args: vec![],
+    },
+  );
+  let mut computed_trait_call = TypedExpr::new(
+    num_ty.clone(),
+    TypedExprKind::TraitCall {
+      trait_ref: Box::new(computed_trait_ref.clone()),
+      trait_def: None,
+      method: EdnTag::new("foldl"),
+      receiver: Box::new(xs_list.clone()),
+      args: vec![zero.clone(), make_cb()],
+    },
+  );
+  desugar::desugar_typed_expr(&mut computed_trait_call);
+  assert!(
+    matches!(computed_trait_call.kind, TypedExprKind::TraitCall { .. }),
+    "TraitCall(.foldl) with trait_def: None must remain TraitCall so trait_ref evaluates, got: {:?}",
+    computed_trait_call.kind
+  );
+
+  let mut effectful_core_trait_call = TypedExpr::new(
+    num_ty.clone(),
+    TypedExprKind::TraitCall {
+      trait_ref: Box::new(computed_trait_ref),
+      trait_def: Some(core_foldable),
+      method: EdnTag::new("foldl"),
+      receiver: Box::new(xs_list.clone()),
+      args: vec![zero.clone(), make_cb()],
+    },
+  );
+  desugar::desugar_typed_expr(&mut effectful_core_trait_call);
+  assert!(
+    matches!(effectful_core_trait_call.kind, TypedExprKind::TraitCall { .. }),
+    "TraitCall(.foldl) with side-effecting trait_ref must remain TraitCall, got: {:?}",
+    effectful_core_trait_call.kind
+  );
+
+  // 1c. CallProc(Foldl) on concrete non-List receiver (Option/Enum, Set) lowers to CallMethod(..., "foldl", ...),
+  //     while List<Number> and Dynamic still canonicalize to NativeListFoldl.
+  let opt_enum_def = Arc::new(
+    crate::calcit::CalcitEnumDef::from_struct(crate::calcit::CalcitStructValue::from_values(
+      Arc::new(crate::calcit::CalcitStructDef::from_fields(
+        EdnTag::new("Option"),
+        vec![EdnTag::new("some"), EdnTag::new("none")],
+      )),
+      vec![
+        crate::calcit::Calcit::from(vec![crate::calcit::Calcit::tag("dynamic")]),
+        crate::calcit::Calcit::Nil,
+      ],
+    ))
+    .expect("valid Option enum"),
+  );
+  let opt_val = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::Enum(opt_enum_def, Arc::new(vec![num_ty.clone()]))),
+    TypedExprKind::Local {
+      sym: Arc::from("opt"),
+      idx: 4,
+    },
+  );
+  let mut opt_foldl = TypedExpr::new(
+    num_ty.clone(),
+    TypedExprKind::CallProc {
+      proc: CalcitProc::Foldl,
+      args: vec![opt_val, zero.clone(), make_cb()],
+    },
+  );
+  desugar::desugar_typed_expr(&mut opt_foldl);
+  assert!(
+    matches!(
+      &opt_foldl.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "foldl" && args.len() == 2
+    ),
+    "CallProc(Foldl) on Option<Number> must lower to CallMethod(.foldl), got: {:?}",
+    opt_foldl.kind
+  );
+
+  // Symbolic `TypeRef` such as `'Option<:number>` (produced by `(the (Option Number) None)`)
+  // must also lower `CallProc(Foldl)` and `CallDirect(calcit.core/foldl)` to `CallMethod(.foldl)`.
+  let opt_typeref_val = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("Option"), Arc::new(vec![num_ty.clone()]))),
+    TypedExprKind::Local {
+      sym: Arc::from("opt_none"),
+      idx: 6,
+    },
+  );
+  let mut opt_typeref_foldl = TypedExpr::new(
+    num_ty.clone(),
+    TypedExprKind::CallProc {
+      proc: CalcitProc::Foldl,
+      args: vec![opt_typeref_val.clone(), zero.clone(), make_cb()],
+    },
+  );
+  desugar::desugar_typed_expr(&mut opt_typeref_foldl);
+  assert!(
+    matches!(
+      &opt_typeref_foldl.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "foldl" && args.len() == 2
+    ),
+    "CallProc(Foldl) on TypeRef('Option<:number>) must lower to CallMethod(.foldl), got: {:?}",
+    opt_typeref_foldl.kind
+  );
+
+  let mut opt_direct_foldl = TypedExpr::new(
+    num_ty.clone(),
+    TypedExprKind::CallDirect {
+      callee_ns: Arc::from(CORE_NS),
+      callee_def: Arc::from("foldl"),
+      args: vec![opt_typeref_val, zero.clone(), make_cb()],
+    },
+  );
+  desugar::desugar_typed_expr(&mut opt_direct_foldl);
+  assert!(
+    matches!(
+      &opt_direct_foldl.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "foldl" && args.len() == 2
+    ),
+    "CallDirect(calcit.core/foldl) on TypeRef('Option<:number>) must lower to CallMethod(.foldl), got: {:?}",
+    opt_direct_foldl.kind
+  );
+
+  let mut set_proc_foldl = TypedExpr::new(
+    num_ty.clone(),
+    TypedExprKind::CallProc {
+      proc: CalcitProc::Foldl,
+      args: vec![xs_set.clone(), zero.clone(), make_cb()],
+    },
+  );
+  desugar::desugar_typed_expr(&mut set_proc_foldl);
+  assert!(
+    matches!(
+      &set_proc_foldl.kind,
+      TypedExprKind::CallMethod { method, args, .. } if method.as_ref() == "foldl" && args.len() == 2
+    ),
+    "CallProc(Foldl) on Set<Number> must lower to CallMethod(.foldl), got: {:?}",
+    set_proc_foldl.kind
+  );
+
+  let mut list_proc_foldl = TypedExpr::new(
+    num_ty.clone(),
+    TypedExprKind::CallProc {
+      proc: CalcitProc::Foldl,
+      args: vec![xs_list.clone(), zero.clone(), make_cb()],
+    },
+  );
+  desugar::desugar_typed_expr(&mut list_proc_foldl);
+  assert!(
+    matches!(
+      &list_proc_foldl.kind,
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeListFoldl,
+        args,
+      } if args.len() == 3
+    ),
+    "CallProc(Foldl) on List<Number> must canonicalize to NativeListFoldl, got: {:?}",
+    list_proc_foldl.kind
+  );
+
+  let dyn_val = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::Dynamic),
+    TypedExprKind::Local {
+      sym: Arc::from("dyn_xs"),
+      idx: 5,
+    },
+  );
+  let mut dyn_proc_foldl = TypedExpr::new(
+    num_ty.clone(),
+    TypedExprKind::CallProc {
+      proc: CalcitProc::Foldl,
+      args: vec![dyn_val, zero.clone(), make_cb()],
+    },
+  );
+  desugar::desugar_typed_expr(&mut dyn_proc_foldl);
+  assert!(
+    matches!(
+      &dyn_proc_foldl.kind,
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeListFoldl,
+        args,
+      } if args.len() == 3
+    ),
+    "CallProc(Foldl) on Dynamic must canonicalize to NativeListFoldl, got: {:?}",
+    dyn_proc_foldl.kind
+  );
 
   // 2. CallDirect("calcit.core", "foldl" | "fold", 3) on List<Number> lowers to NativeListFoldl.
   for def_name in ["foldl", "fold"] {

@@ -34,9 +34,9 @@ mod tests;
 
 pub(crate) use ast::visit_shortcut_fold_tails;
 pub use ast::{
-  TypedDef, TypedDefKind, TypedEffects, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedImplDef, TypedIrAudit, TypedJsHostOp,
-  TypedJsImportedBinding, TypedLiteral, TypedMatchArm, TypedMatchPattern, TypedModule, TypedParam, TypedProgram,
-  TypedStructFieldUpdate, TypedTypeValue, format_location_suffix_with_origin, sanitize_diagnostic_local_name,
+  PROC_ETA_ARG_PREFIX, TypedDef, TypedDefKind, TypedEffects, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedImplDef,
+  TypedIrAudit, TypedJsHostOp, TypedJsImportedBinding, TypedLiteral, TypedMatchArm, TypedMatchPattern, TypedModule, TypedParam,
+  TypedProgram, TypedStructFieldUpdate, TypedTypeValue, format_location_suffix_with_origin, sanitize_diagnostic_local_name,
 };
 pub use audit::{
   audit_static_core_ir, audit_typed_def_for_js, audit_typed_js_program_with_lint, audit_typed_js_target_ir,

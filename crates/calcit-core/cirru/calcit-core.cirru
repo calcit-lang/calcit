@@ -12470,6 +12470,10 @@
                           [] _k v
                           , pair
                       + acc v
+                assert= 10 $ foldl (Some 7) 3 $ fn (acc x) (+ acc x)
+                assert= 3 $ foldl
+                  the (Option Number) None
+                  , 3 $ fn (acc x) (+ acc x)
               :tags $ #{} :core :unit
         'foldl-compare $ %{} 'CodeEntry
           :doc "|Helper used by comparison operators to ensure a relation holds across an entire list, short-circuiting on the first failure."

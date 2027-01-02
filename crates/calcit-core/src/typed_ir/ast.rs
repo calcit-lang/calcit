@@ -727,9 +727,21 @@ impl TypedExpr {
   }
 }
 
+/// Unforgeable internal parameter name prefix used exclusively by compiler proc
+/// eta-expansion (`lower_proc_as_lambda` / HOF proc specialization). Cirru
+/// source tokens cannot contain NUL (`\0`), so user lambdas such as
+/// `fn (__proc_arg_0) (not __proc_arg_0)` can never collide with it.
+pub const PROC_ETA_ARG_PREFIX: &str = "\0__proc_arg_";
+
 /// Sanitize a compiler-synthetic or macro-gensym local binding name for user-facing
 /// Typed Core IR and Core Lint diagnostics while preserving ordinary source names.
 pub fn sanitize_diagnostic_local_name(sym: &str) -> Cow<'_, str> {
+  if let Some(idx) = sym.strip_prefix(PROC_ETA_ARG_PREFIX)
+    && !idx.is_empty()
+    && idx.bytes().all(|b| b.is_ascii_digit())
+  {
+    return Cow::Owned(format!("<arg #{idx}>"));
+  }
   if let Some(rest) = sym.strip_prefix("%calcit$hyg$") {
     if rest.is_empty() {
       return Cow::Borrowed("<anonymous>");

@@ -319,7 +319,7 @@ fn dump_fn_code(info: &CalcitFn) -> Edn {
     (Edn::tag("args"), dump_fn_args_code(&info.args)),
     (Edn::tag("arg-types"), dump_type_list(&info.arg_types)),
     (Edn::tag("return-type"), dump_type_annotation_opt(&info.return_type)),
-    (Edn::tag("code"), dump_items_code(&info.body)),
+    (Edn::tag("code"), dump_items_code(info.runtime_body())),
   ])
 }
 

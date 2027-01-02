@@ -518,3 +518,64 @@ fn macro_diagnostic_capture_distinguishes_project_compile_time_logs_and_deduplic
   assert_eq!(summary[2].definition, "app.main/caller-a");
   assert_eq!(summary[2].count, 1);
 }
+
+#[test]
+fn redundant_hint_fn_v1_unwraps_the_fn_wrapper_in_callback_position() {
+  use calcit_core::call_stack::CallStackList;
+  use calcit_core::program;
+  use calcit_core::runner::preprocess::{clear_redundant_hint_sites, ensure_ns_def_compiled, set_project_namespaces};
+  use std::cell::RefCell;
+  use std::collections::HashSet;
+
+  let _lock = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+  let _program_guard = program::lock_program_test_state();
+  clear_redundant_hint_sites();
+
+  let file_ns = "tests.fix_redundant_the_fn";
+  let app_code = r#"
+ns tests.fix_redundant_the_fn
+
+defn apply-num (f x)
+  fn-type $ Fn (Fn Number (-> Number)) Number (-> Number)
+  f x
+
+defn redundant-caller ()
+  fn-type $ Fn (-> Number)
+  apply-num
+    the (Fn Number (-> Number)) $ fn (x) (&+ x 1)
+    , 5
+"#;
+
+  let mut snap = calcit_core::load_core_snapshot().expect("embedded core");
+  let app_file = calcit_core::snapshot::create_file_from_snippet(app_code).expect("snippet parses");
+  snap.files.insert(file_ns.to_owned(), app_file);
+  set_project_namespaces(&HashSet::from([file_ns.to_owned()]));
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program");
+  }
+  program::clear_runtime_caches_for_reload(file_ns.into(), file_ns.into(), true).expect("clear caches");
+
+  let warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(file_ns, "redundant-caller", &warnings, &CallStackList::default()).expect("compile redundant-caller");
+
+  let selected = vec![(file_ns.to_owned(), "redundant-caller".to_owned())];
+  let suggestions = plan_redundant_hint_fn_fixes(&snap, "calcit.cirru", &selected).expect("plan redundant-hint-fn-v1");
+  clear_redundant_hint_sites();
+
+  assert_eq!(suggestions.len(), 1, "expected 1 unwrap suggestion, got: {suggestions:?}");
+  let suggestion = &suggestions[0];
+  assert_eq!(suggestion.rule_id, REDUNDANT_HINT_FN_RULE);
+  assert_eq!(suggestion.definition, format!("{file_ns}/redundant-caller"));
+  assert_eq!(suggestion.target_path, vec![4, 1]);
+  match suggestion.operation.as_ref() {
+    Some(FixOperation::ReplaceNode { original, replacement }) => {
+      assert!(original.contains("the"), "original should be `the` wrapper: {original}");
+      assert!(
+        replacement.contains("fn") && !replacement.contains("the"),
+        "replacement should be unwrapped `fn`: {replacement}"
+      );
+    }
+    other => panic!("expected ReplaceNode operation for `the` unwrap, got: {other:?}"),
+  }
+}

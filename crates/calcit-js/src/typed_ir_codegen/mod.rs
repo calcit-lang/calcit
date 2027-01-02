@@ -1088,7 +1088,7 @@ impl FnSourceMapScope {
   }
 
   fn current_body_line(&mut self, body_out: &str) -> usize {
-    if body_out.len() < self.tracked_body_bytes {
+    if body_out.len() < self.tracked_body_bytes || !body_out.is_char_boundary(self.tracked_body_bytes) {
       self.tracked_body_bytes = 0;
       self.tracked_body_lines = 0;
     }
