@@ -597,15 +597,18 @@ impl<'a> MonoState<'a> {
         {
           let mut inner_bindings = bindings.clone();
           if let Some(sig) = fn_ty.resolve_to_fn() {
+            for g in sig.generics.iter() {
+              inner_bindings.remove(g.as_ref());
+              inner_bindings.remove(clean_type_var_name(g));
+            }
             for (p_ty, a) in sig.arg_types.iter().zip(args.iter()) {
-              unify_poly_pattern(p_ty.as_ref(), &a.ty, &mut inner_bindings);
+              let a_ty = sub_mono_ty(&a.ty, bindings);
+              unify_poly_pattern(p_ty.as_ref(), &a_ty, &mut inner_bindings);
             }
           }
           for (p, a) in tmpl_lfn.params.iter().zip(args.iter()) {
-            unify_poly_pattern(p.ty.as_ref(), &a.ty, &mut inner_bindings);
-          }
-          for (p, a) in tmpl_lfn.params.iter().zip(args.iter()) {
-            unify_poly_pattern(p.ty.as_ref(), &a.ty, &mut inner_bindings);
+            let a_ty = sub_mono_ty(&a.ty, bindings);
+            unify_poly_pattern(p.ty.as_ref(), &a_ty, &mut inner_bindings);
           }
           if let Some(sig) = fn_ty.resolve_to_fn() {
             for g in sig.generics.iter() {
@@ -867,12 +870,18 @@ impl<'a> MonoState<'a> {
     }
     let mut inner_bindings = bindings.clone();
     if let Some(sig) = fn_ty.resolve_to_fn() {
+      for g in sig.generics.iter() {
+        inner_bindings.remove(g.as_ref());
+        inner_bindings.remove(clean_type_var_name(g));
+      }
       for (p_ty, a_ty) in sig.arg_types.iter().zip(expected_arg_tys.iter()) {
-        unify_poly_pattern(p_ty.as_ref(), a_ty, &mut inner_bindings);
+        let concrete_a = sub_mono_ty(a_ty, bindings);
+        unify_poly_pattern(p_ty.as_ref(), &concrete_a, &mut inner_bindings);
       }
     }
     for (p, a_ty) in tmpl_lfn.params.iter().zip(expected_arg_tys.iter()) {
-      unify_poly_pattern(p.ty.as_ref(), a_ty, &mut inner_bindings);
+      let concrete_a = sub_mono_ty(a_ty, bindings);
+      unify_poly_pattern(p.ty.as_ref(), &concrete_a, &mut inner_bindings);
     }
     if let Some(sig) = fn_ty.resolve_to_fn() {
       for g in sig.generics.iter() {

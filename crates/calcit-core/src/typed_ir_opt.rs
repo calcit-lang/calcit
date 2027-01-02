@@ -362,15 +362,24 @@ fn optimize_js_host_op(op: &mut TypedJsHostOp, ctx: &OptPurityContext, stats: &m
 // ---------------------------------------------------------------------------
 
 fn literal_fits_expr_ty(lit: &TypedLiteral, expr_ty: &CalcitTypeAnnotation) -> bool {
-  if let TypedLiteral::Number(n) = lit {
-    if !n.is_finite() {
-      return false;
+  match lit {
+    TypedLiteral::Number(n) => {
+      if !n.is_finite() {
+        return false;
+      }
+      match expr_ty {
+        CalcitTypeAnnotation::Number => true,
+        CalcitTypeAnnotation::Numeric(refinement) => refinement.accepts(*n),
+        _ => false,
+      }
     }
-    if let CalcitTypeAnnotation::Numeric(refinement) = expr_ty {
-      return refinement.accepts(*n);
-    }
+    TypedLiteral::Bool(_) => matches!(expr_ty, CalcitTypeAnnotation::Bool),
+    TypedLiteral::Str(_) => matches!(expr_ty, CalcitTypeAnnotation::String),
+    TypedLiteral::Tag(_) => matches!(expr_ty, CalcitTypeAnnotation::Tag),
+    TypedLiteral::Unit => matches!(expr_ty, CalcitTypeAnnotation::Unit),
+    TypedLiteral::Nil => matches!(expr_ty, CalcitTypeAnnotation::Nil),
+    TypedLiteral::Buffer(_) => matches!(expr_ty, CalcitTypeAnnotation::Buffer),
   }
-  true
 }
 
 fn try_fold_constant(expr: &TypedExpr) -> Option<TypedLiteral> {

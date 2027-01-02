@@ -153,6 +153,9 @@ fn is_expected_perceus_post_prepare_lint_exception(err: &calcit_core::typed_ir_l
     // `encode-map-as` synthesizes `map<:tag,:encoded-data>` which Perceus represents identically
     // to `map<:tag,'calcit.core/EdnValue>`.
     CoreLintErrorKind::TypeMismatch => err.message.contains(":encoded-data") && err.message.contains("EdnValue"),
+    // Pulled-in `calcit.core/` stdlib helpers (e.g. `&list:apply$mono$...`, `filter-not$mono$...`)
+    // rely on Perceus `LocalEffTypeMap` rather than pre-prepare user-module Dynamic prohibition.
+    CoreLintErrorKind::DynamicLeakage => err.owner.starts_with("calcit.core/"),
     _ => false,
   }
 }
