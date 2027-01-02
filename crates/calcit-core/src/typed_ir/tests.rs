@@ -6,7 +6,7 @@ use cirru_edn::EdnTag;
 
 use crate::calcit::data_shape::{DataShapeGraph, DataShapeNode};
 use crate::calcit::{
-  Calcit, CalcitFnTypeAnnotation, CalcitList, CalcitLocal, CalcitStructDef, CalcitSyntax, CalcitTrait, CalcitTypeAnnotation,
+  CORE_NS, Calcit, CalcitFnTypeAnnotation, CalcitList, CalcitLocal, CalcitStructDef, CalcitSyntax, CalcitTrait, CalcitTypeAnnotation,
   DYNAMIC_TYPE,
 };
 use crate::call_stack::CallStackList;
@@ -4499,4 +4499,400 @@ fn fresh_local_alloc_starts_above_max_and_never_wraps() {
   assert!(!exhausted.has_capacity(1));
   assert!(exhausted.has_capacity(0));
   assert_eq!(exhausted.alloc(), None);
+}
+
+#[test]
+fn desugar_to_list_on_static_list_and_alias_is_zero_cost_identity() {
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let list_num_ty = Arc::new(CalcitTypeAnnotation::List(num_ty.clone()));
+  let set_num_ty = Arc::new(CalcitTypeAnnotation::Set(num_ty.clone()));
+  let map_ty = Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), num_ty.clone()));
+  let tuple_ty = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+    num_ty.clone(),
+    Arc::new(CalcitTypeAnnotation::String),
+  ])));
+
+  let xs_list = TypedExpr::new(
+    list_num_ty.clone(),
+    TypedExprKind::Local {
+      sym: Arc::from("xs"),
+      idx: 0,
+    },
+  );
+  let mut method_call = TypedExpr::new(
+    list_num_ty.clone(),
+    TypedExprKind::CallMethod {
+      receiver: Box::new(xs_list.clone()),
+      method: Arc::from("to-list"),
+      args: vec![],
+    },
+  );
+  desugar::desugar_typed_expr(&mut method_call);
+  assert!(
+    matches!(&method_call.kind, TypedExprKind::Local { sym, idx: 0 } if sym.as_ref() == "xs"),
+    "CallMethod(.to-list) on List<T> must lower to *receiver, got: {:?}",
+    method_call.kind
+  );
+
+  let mut trait_call = TypedExpr::new(
+    list_num_ty.clone(),
+    TypedExprKind::TraitCall {
+      trait_ref: Box::new(TypedExpr::new(
+        DYNAMIC_TYPE.clone(),
+        TypedExprKind::GlobalRef {
+          ns: Arc::from(CORE_NS),
+          def: Arc::from("ToList"),
+          def_id: None,
+        },
+      )),
+      trait_def: None,
+      receiver: Box::new(xs_list.clone()),
+      method: EdnTag::new("to-list"),
+      args: vec![],
+    },
+  );
+  desugar::desugar_typed_expr(&mut trait_call);
+  assert!(
+    matches!(&trait_call.kind, TypedExprKind::Local { sym, idx: 0 } if sym.as_ref() == "xs"),
+    "TraitCall(.to-list) on List<T> must lower to *receiver, got: {:?}",
+    trait_call.kind
+  );
+
+  // Extra argument on `.to-list` must NOT be lowered to identity.
+  let mut extra_arg_call = TypedExpr::new(
+    list_num_ty.clone(),
+    TypedExprKind::CallMethod {
+      receiver: Box::new(xs_list),
+      method: Arc::from("to-list"),
+      args: vec![TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(1.0)))],
+    },
+  );
+  desugar::desugar_typed_expr(&mut extra_arg_call);
+  assert!(
+    matches!(extra_arg_call.kind, TypedExprKind::CallMethod { .. }),
+    "CallMethod(.to-list) with extra args must stay CallMethod, got: {:?}",
+    extra_arg_call.kind
+  );
+
+  // Non-list receivers (`Set`, `Map`, `Tuple`, `Dynamic`) must remain CallMethod / TraitCall.
+  for non_list_ty in [set_num_ty.clone(), map_ty, tuple_ty, DYNAMIC_TYPE.clone()] {
+    let recv = TypedExpr::new(
+      non_list_ty.clone(),
+      TypedExprKind::Local {
+        sym: Arc::from("coll"),
+        idx: 1,
+      },
+    );
+    let mut call = TypedExpr::new(
+      list_num_ty.clone(),
+      TypedExprKind::CallMethod {
+        receiver: Box::new(recv),
+        method: Arc::from("to-list"),
+        args: vec![],
+      },
+    );
+    desugar::desugar_typed_expr(&mut call);
+    assert!(
+      matches!(call.kind, TypedExprKind::CallMethod { .. }),
+      "CallMethod(.to-list) on {non_list_ty:?} must remain CallMethod, got: {:?}",
+      call.kind
+    );
+  }
+
+  let mut set_trait_call = TypedExpr::new(
+    list_num_ty.clone(),
+    TypedExprKind::TraitCall {
+      trait_ref: Box::new(TypedExpr::new(
+        DYNAMIC_TYPE.clone(),
+        TypedExprKind::GlobalRef {
+          ns: Arc::from(CORE_NS),
+          def: Arc::from("ToList"),
+          def_id: None,
+        },
+      )),
+      trait_def: None,
+      receiver: Box::new(TypedExpr::new(
+        set_num_ty,
+        TypedExprKind::Local {
+          sym: Arc::from("s"),
+          idx: 2,
+        },
+      )),
+      method: EdnTag::new("to-list"),
+      args: vec![],
+    },
+  );
+  desugar::desugar_typed_expr(&mut set_trait_call);
+  assert!(
+    matches!(set_trait_call.kind, TypedExprKind::TraitCall { .. }),
+    "TraitCall(.to-list) on Set<T> must remain TraitCall, got: {:?}",
+    set_trait_call.kind
+  );
+
+  // Schema alias (`deftype NumList (List Number)`) expanding to `List<Number>` must also lower
+  // `.to-list` to `*receiver` after `expand_schema_alias`.
+  let _guard = program::lock_program_test_state();
+  let alias_snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.to-list/use-alias) (:mode :native) (:reload-fn 'demo.to-list/use-alias)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.to-list
+    %{} 'FileEntry
+      :defs $ {}
+        'NumList $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype NumList $ List Number
+          :examples $ []
+          :schema nil
+        'use-alias $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-alias (xs)
+            .to-list xs
+          :examples $ []
+          :schema $ quote $ Fn NumList (-> (List Number))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.to-list
+"#;
+  let mut alias_prog = compile_and_lower_snapshot(alias_snap, "demo.to-list", &["NumList", "use-alias"]);
+  desugar_typed_program(&mut alias_prog);
+  let use_alias_def = &alias_prog.modules["demo.to-list"].defs["use-alias"];
+  let TypedDefKind::Function(use_alias_fn) = &use_alias_def.kind else {
+    panic!("expected Function for demo.to-list/use-alias");
+  };
+  assert!(
+    !use_alias_fn.body.iter().any(|e| {
+      expr_contains(e, &|node| {
+        matches!(node.kind, TypedExprKind::CallMethod { .. } | TypedExprKind::TraitCall { .. })
+      })
+    }),
+    "desugared `(.to-list xs)` on NumList alias must not retain CallMethod/TraitCall, got: {:?}",
+    use_alias_fn.body
+  );
+  assert!(
+    matches!(
+      use_alias_fn.body.last().map(|e| &e.kind),
+      Some(TypedExprKind::Local { sym, .. }) if sym.as_ref() == "xs"
+    ),
+    "desugared `(.to-list xs)` on NumList alias must lower directly to Local(xs), got: {:?}",
+    use_alias_fn.body
+  );
+}
+
+#[test]
+fn unified_reachability_collector_preserves_mode_semantics() {
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let make_fn_def = |ns: &str, name: &str, body: Vec<TypedExpr>| TypedDef {
+    ns: Arc::from(ns),
+    name: Arc::from(name),
+    schema: num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Function(TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: num_ty.clone(),
+      body,
+      is_async: false,
+      export_kind: TypedExportKind::Normal,
+    }),
+  };
+  let call_direct = |ns: &str, def: &str| {
+    TypedExpr::new(
+      num_ty.clone(),
+      TypedExprKind::CallDirect {
+        callee_ns: Arc::from(ns),
+        callee_def: Arc::from(def),
+        args: vec![],
+      },
+    )
+  };
+
+  let point_struct = Arc::new(CalcitStructDef {
+    name: EdnTag::new("Point"),
+    fields: Arc::new(vec![EdnTag::new("x")]),
+    declaration_fields: None,
+    field_types: Arc::new(vec![num_ty.clone()]),
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    field_defaults: Arc::new(vec![]),
+    impls: vec![],
+    definition_ref: Some(Arc::from("app.main/Point")),
+  });
+
+  let mut app_defs = BTreeMap::new();
+  app_defs.insert(
+    Arc::from("entry"),
+    make_fn_def(
+      "app.main",
+      "entry",
+      vec![
+        TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::Struct(point_struct.clone(), Arc::new(vec![]))),
+          TypedExprKind::StructConstruct {
+            struct_def: Some(point_struct.clone()),
+            fields: vec![(
+              EdnTag::new("x"),
+              TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(1.0))),
+            )],
+          },
+        ),
+        call_direct("app.main", "helper"),
+      ],
+    ),
+  );
+  app_defs.insert(
+    Arc::from("helper"),
+    make_fn_def(
+      "app.main",
+      "helper",
+      vec![call_direct(CORE_NS, "map"), call_direct(CORE_NS, "List:impl-foo")],
+    ),
+  );
+  app_defs.insert(
+    Arc::from("unused"),
+    make_fn_def(
+      "app.main",
+      "unused",
+      vec![TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(0.0)))],
+    ),
+  );
+  app_defs.insert(
+    Arc::from("Point"),
+    TypedDef {
+      ns: Arc::from("app.main"),
+      name: Arc::from("Point"),
+      schema: Arc::new(CalcitTypeAnnotation::StructDef(point_struct.clone())),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::StructDef(point_struct),
+    },
+  );
+  app_defs.insert(
+    Arc::from("PointImpl"),
+    TypedDef {
+      ns: Arc::from("app.main"),
+      name: Arc::from("PointImpl"),
+      schema: DYNAMIC_TYPE.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::ImplDef(TypedImplDef {
+        name: EdnTag::new("PointImpl"),
+        origin: None,
+        methods: vec![(EdnTag::new("run"), call_direct("app.main", "impl-dep"))],
+      }),
+    },
+  );
+  app_defs.insert(
+    Arc::from("impl-dep"),
+    make_fn_def(
+      "app.main",
+      "impl-dep",
+      vec![TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(7.0)))],
+    ),
+  );
+
+  let mut core_defs = BTreeMap::new();
+  core_defs.insert(
+    Arc::from("&calcit:test:0"),
+    make_fn_def(
+      CORE_NS,
+      "&calcit:test:0",
+      vec![
+        call_direct(CORE_NS, "map"),
+        call_direct(CORE_NS, "List:impl-foo"),
+        call_direct("app.main", "helper"),
+      ],
+    ),
+  );
+  core_defs.insert(
+    Arc::from("map"),
+    make_fn_def(
+      CORE_NS,
+      "map",
+      vec![TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(2.0)))],
+    ),
+  );
+  core_defs.insert(
+    Arc::from("List:impl-foo"),
+    make_fn_def(
+      CORE_NS,
+      "List:impl-foo",
+      vec![TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(3.0)))],
+    ),
+  );
+  core_defs.insert(
+    Arc::from("CoreImpl"),
+    TypedDef {
+      ns: Arc::from(CORE_NS),
+      name: Arc::from("CoreImpl"),
+      schema: DYNAMIC_TYPE.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::ImplDef(TypedImplDef {
+        name: EdnTag::new("CoreImpl"),
+        origin: None,
+        methods: vec![],
+      }),
+    },
+  );
+
+  let mut modules = BTreeMap::new();
+  modules.insert(
+    Arc::from("app.main"),
+    TypedModule {
+      namespace: Arc::from("app.main"),
+      defs: app_defs,
+    },
+  );
+  modules.insert(
+    Arc::from(CORE_NS),
+    TypedModule {
+      namespace: Arc::from(CORE_NS),
+      defs: core_defs,
+    },
+  );
+  let program = TypedProgram {
+    modules,
+    external_schemas: BTreeMap::new(),
+  };
+
+  let key = |ns: &str, def: &str| (Arc::<str>::from(ns), Arc::<str>::from(def));
+
+  // 1. NominalAndTargetImpls (default)
+  let nominal = collect_reachable_typed_defs(&program, &[("app.main", "entry")]);
+  assert!(nominal.contains(&key("app.main", "entry")));
+  assert!(nominal.contains(&key("app.main", "helper")));
+  assert!(nominal.contains(&key("app.main", "Point")));
+  assert!(nominal.contains(&key("app.main", "PointImpl")));
+  assert!(nominal.contains(&key("app.main", "impl-dep")));
+  assert!(nominal.contains(&key(CORE_NS, "map")));
+  assert!(nominal.contains(&key(CORE_NS, "List:impl-foo")));
+  assert!(!nominal.contains(&key("app.main", "unused")));
+
+  // 2. ReachedNonCoreNominalsAndImpls (native entry pruning)
+  let native = collect_reachable_typed_defs_with_options(
+    &program,
+    &[("app.main", "entry")],
+    ReachabilityOptions::reached_non_core_nominals_and_impls(),
+  );
+  assert!(native.contains(&key("app.main", "entry")));
+  assert!(native.contains(&key("app.main", "helper")));
+  assert!(native.contains(&key("app.main", "Point")));
+  assert!(native.contains(&key("app.main", "PointImpl")));
+  assert!(native.contains(&key("app.main", "impl-dep")));
+  assert!(native.contains(&key(CORE_NS, "map")));
+  assert!(native.contains(&key(CORE_NS, "List:impl-foo")));
+  assert!(!native.contains(&key("app.main", "unused")));
+  assert!(
+    !native.contains(&key(CORE_NS, "CoreImpl")),
+    "native reachability must not pull unrelated bundled core impls"
+  );
+
+  // 3. CoreSyntheticTest (bundled-core :tests wrapper)
+  let core_test =
+    collect_reachable_typed_defs_with_options(&program, &[(CORE_NS, "&calcit:test:0")], ReachabilityOptions::core_synthetic_test());
+  assert!(core_test.contains(&key(CORE_NS, "&calcit:test:0")));
+  assert!(core_test.contains(&key(CORE_NS, "List:impl-foo")));
+  assert!(core_test.contains(&key("app.main", "helper")));
+  assert!(
+    !core_test.contains(&key(CORE_NS, "map")),
+    "core synthetic test reachability must exclude ordinary bundled core defs"
+  );
+  assert!(!core_test.contains(&key(CORE_NS, "CoreImpl")));
 }

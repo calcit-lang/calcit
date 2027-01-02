@@ -28,10 +28,119 @@ impl Pattern {
 
 #[derive(Clone)]
 struct Arm {
+  arm_id: usize,
   pats: Vec<Pattern>,
   extra_bindings: Vec<(Calcit, Calcit)>,
   guard: Option<Calcit>,
-  body: Calcit,
+}
+
+#[derive(Clone, PartialEq)]
+enum DecisionNode {
+  RaiseNoMatch,
+  Leaf {
+    arm_id: usize,
+    bindings: Vec<(Calcit, Calcit)>,
+  },
+  Let {
+    bindings: Vec<(Calcit, Calcit)>,
+    body: Box<DecisionNode>,
+  },
+  Guard {
+    bindings: Vec<(Calcit, Calcit)>,
+    guard: Calcit,
+    then_node: Box<DecisionNode>,
+    else_node: Box<DecisionNode>,
+  },
+  IfEq {
+    scrutinee: Calcit,
+    lit: Calcit,
+    then_node: Box<DecisionNode>,
+    else_node: Box<DecisionNode>,
+  },
+  EnumMatch {
+    scrutinee: Calcit,
+    branches: Vec<(Vec<Calcit>, DecisionNode)>,
+    default: Option<Box<DecisionNode>>,
+  },
+}
+
+/// Minimum AST node count for an arm body to be considered non-trivial and eligible for
+/// hoisting into a shared zero-arg local thunk when emitted in multiple decision-tree leaves.
+const HOIST_MIN_AST_NODES: usize = 5;
+
+fn arm_is_irrefutable_unguarded(arm: &Arm) -> bool {
+  arm.guard.is_none() && arm.pats.iter().all(Pattern::is_irrefutable_leaf)
+}
+
+fn push_arm_if_reachable(arms: &mut Vec<Arm>, arm: Arm) {
+  if arms.last().is_some_and(arm_is_irrefutable_unguarded) {
+    return;
+  }
+  arms.push(arm);
+}
+
+fn ast_node_count(expr: &Calcit, limit: usize) -> usize {
+  if limit == 0 {
+    return 0;
+  }
+  let mut count = 1;
+  if let Calcit::List(items) = expr {
+    for item in items.iter() {
+      if count >= limit {
+        return count;
+      }
+      count += ast_node_count(item, limit - count);
+    }
+  }
+  count
+}
+
+fn expr_disallows_thunk_hoisting(expr: &Calcit) -> bool {
+  match expr {
+    Calcit::Recur(_) => true,
+    Calcit::Proc(CalcitProc::Recur) => true,
+    Calcit::Symbol { sym, .. } => matches!(sym.as_ref(), "recur" | "js-await" | "await" | "set!" | "calcit.js/set!"),
+    Calcit::Import(imp) => matches!(imp.def.as_ref(), "recur" | "js-await" | "await" | "set!"),
+    Calcit::List(items) => items.iter().any(expr_disallows_thunk_hoisting),
+    _ => false,
+  }
+}
+
+#[derive(Clone)]
+struct ArmLeafUsage {
+  count: usize,
+  /// `Some(bindings)` when every leaf emitting this arm uses the exact same bindings and
+  /// every binding RHS is `top_scrutinee` (so it is in scope at the top of the `match`).
+  shared_top_bindings: Option<Vec<(Calcit, Calcit)>>,
+}
+
+fn collect_arm_leaf_usages(node: &DecisionNode, top_scrutinee: &Calcit, usages: &mut [ArmLeafUsage]) {
+  match node {
+    DecisionNode::RaiseNoMatch => {}
+    DecisionNode::Leaf { arm_id, bindings } => {
+      let usage = &mut usages[*arm_id];
+      let bindings_in_top_scope = bindings.iter().all(|(_, rhs)| rhs == top_scrutinee);
+      if usage.count == 0 {
+        usage.shared_top_bindings = bindings_in_top_scope.then(|| bindings.clone());
+      } else if !bindings_in_top_scope || usage.shared_top_bindings.as_ref() != Some(bindings) {
+        usage.shared_top_bindings = None;
+      }
+      usage.count += 1;
+    }
+    DecisionNode::Let { body, .. } => collect_arm_leaf_usages(body, top_scrutinee, usages),
+    DecisionNode::Guard { then_node, else_node, .. } | DecisionNode::IfEq { then_node, else_node, .. } => {
+      collect_arm_leaf_usages(then_node, top_scrutinee, usages);
+      collect_arm_leaf_usages(else_node, top_scrutinee, usages);
+    }
+    DecisionNode::EnumMatch { branches, default, .. } => {
+      for (_, branch) in branches {
+        collect_arm_leaf_usages(branch, top_scrutinee, usages);
+      }
+      if let Some(def_node) = default {
+        collect_arm_leaf_usages(def_node, top_scrutinee, usages);
+      }
+    }
+  }
 }
 
 fn is_when_clause(node: &Calcit) -> bool {
@@ -186,8 +295,9 @@ fn parse_pattern(node: &Calcit, call_stack: &CallStackList) -> Result<Pattern, C
   }
 }
 
-fn parse_arms(args: &CalcitList, call_stack: &CallStackList) -> Result<Vec<Arm>, CalcitErr> {
+fn parse_arms(args: &CalcitList, call_stack: &CallStackList) -> Result<(Vec<Arm>, Vec<Calcit>), CalcitErr> {
   let mut arms = Vec::with_capacity(args.len() - 1);
+  let mut bodies = Vec::with_capacity(args.len() - 1);
   for branch in args.iter().skip(1) {
     let Calcit::List(items) = branch else {
       return Err(
@@ -232,14 +342,16 @@ fn parse_arms(args: &CalcitList, call_stack: &CallStackList) -> Result<Vec<Arm>,
       }
     };
     let pat = parse_pattern(pattern_node, call_stack)?;
+    let arm_id = bodies.len();
+    bodies.push(body);
     arms.push(Arm {
+      arm_id,
       pats: vec![pat],
       extra_bindings: vec![],
       guard,
-      body,
     });
   }
-  Ok(arms)
+  Ok((arms, bodies))
 }
 
 fn wildcard_symbol(file_ns: &str) -> Calcit {
@@ -280,16 +392,13 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
     }
   }
 
-  fn compile(&mut self, scrutinees: &[Calcit], arms: &[Arm], fallback: Option<Calcit>) -> Result<Calcit, CalcitErr> {
+  fn compile(&mut self, scrutinees: &[Calcit], arms: &[Arm], fallback: Option<DecisionNode>) -> Result<DecisionNode, CalcitErr> {
     let Some(first) = arms.first() else {
       if let Some(fb) = fallback {
         return Ok(fb);
       }
       self.emit_not_exhaustive();
-      return Ok(generated_call(vec![
-        Calcit::Proc(CalcitProc::Raise),
-        Calcit::Str(Arc::from("match: no matching branch")),
-      ]));
+      return Ok(DecisionNode::RaiseNoMatch);
     };
 
     // If the first arm has only wildcard / variable patterns across all columns,
@@ -302,23 +411,21 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
         }
       }
       return match &first.guard {
-        None => Ok(generated_lets(bindings, first.body.clone(), self.file_ns)),
+        None => Ok(DecisionNode::Leaf {
+          arm_id: first.arm_id,
+          bindings,
+        }),
         Some(guard_expr) => {
-          let else_branch = self.compile(scrutinees, &arms[1..], fallback)?;
-          if bindings.is_empty() {
-            Ok(generated_if(guard_expr.clone(), first.body.clone(), else_branch, self.file_ns))
-          } else {
-            // Evaluate the guard in a scoped `&let` so bindings never shadow outer names in `else_branch`.
-            let guard_ok = generated_path_symbol("match_g", self.file_ns, self.call_stack)?;
-            let guard_eval = generated_lets(bindings.clone(), guard_expr.clone(), self.file_ns);
-            let then_eval = generated_lets(bindings, first.body.clone(), self.file_ns);
-            Ok(generated_let(
-              guard_ok.clone(),
-              guard_eval,
-              generated_if(guard_ok, then_eval, else_branch, self.file_ns),
-              self.file_ns,
-            ))
-          }
+          let else_node = self.compile(scrutinees, &arms[1..], fallback)?;
+          Ok(DecisionNode::Guard {
+            bindings: bindings.clone(),
+            guard: guard_expr.clone(),
+            then_node: Box::new(DecisionNode::Leaf {
+              arm_id: first.arm_id,
+              bindings,
+            }),
+            else_node: Box::new(else_node),
+          })
         }
       };
     }
@@ -345,8 +452,8 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
     arms: &[Arm],
     col: usize,
     arity: usize,
-    fallback: Option<Calcit>,
-  ) -> Result<Calcit, CalcitErr> {
+    fallback: Option<DecisionNode>,
+  ) -> Result<DecisionNode, CalcitErr> {
     let mut elem_syms = Vec::with_capacity(arity);
     let mut let_bindings = Vec::with_capacity(arity);
     for idx in 0..arity {
@@ -399,16 +506,22 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
         }
       }
       new_pats.extend_from_slice(&arm.pats[col + 1..]);
-      next_arms.push(Arm {
-        pats: new_pats,
-        extra_bindings,
-        guard: arm.guard.clone(),
-        body: arm.body.clone(),
-      });
+      push_arm_if_reachable(
+        &mut next_arms,
+        Arm {
+          arm_id: arm.arm_id,
+          pats: new_pats,
+          extra_bindings,
+          guard: arm.guard.clone(),
+        },
+      );
     }
 
     let body = self.compile(&next_scrutinees, &next_arms, fallback)?;
-    Ok(generated_lets(let_bindings, body, self.file_ns))
+    Ok(DecisionNode::Let {
+      bindings: let_bindings,
+      body: Box::new(body),
+    })
   }
 
   fn compile_struct_column(
@@ -417,8 +530,8 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
     arms: &[Arm],
     col: usize,
     struct_name: Arc<str>,
-    fallback: Option<Calcit>,
-  ) -> Result<Calcit, CalcitErr> {
+    fallback: Option<DecisionNode>,
+  ) -> Result<DecisionNode, CalcitErr> {
     let mut all_fields: Vec<EdnTag> = vec![];
     for arm in arms {
       if let Pattern::Struct { name, fields } = &arm.pats[col] {
@@ -487,16 +600,22 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
         }
       }
       new_pats.extend_from_slice(&arm.pats[col + 1..]);
-      next_arms.push(Arm {
-        pats: new_pats,
-        extra_bindings,
-        guard: arm.guard.clone(),
-        body: arm.body.clone(),
-      });
+      push_arm_if_reachable(
+        &mut next_arms,
+        Arm {
+          arm_id: arm.arm_id,
+          pats: new_pats,
+          extra_bindings,
+          guard: arm.guard.clone(),
+        },
+      );
     }
 
     let body = self.compile(&next_scrutinees, &next_arms, fallback)?;
-    Ok(generated_lets(let_bindings, body, self.file_ns))
+    Ok(DecisionNode::Let {
+      bindings: let_bindings,
+      body: Box::new(body),
+    })
   }
 
   fn compile_enum_column(
@@ -504,8 +623,8 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
     scrutinees: &[Calcit],
     arms: &[Arm],
     col: usize,
-    fallback: Option<Calcit>,
-  ) -> Result<Calcit, CalcitErr> {
+    fallback: Option<DecisionNode>,
+  ) -> Result<DecisionNode, CalcitErr> {
     let mut variants: Vec<(EdnTag, usize)> = vec![];
     let mut default_arms: Vec<Arm> = vec![];
     for arm in arms {
@@ -520,12 +639,15 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
           let mut new_pats = Vec::with_capacity(arm.pats.len() - 1);
           new_pats.extend_from_slice(&arm.pats[..col]);
           new_pats.extend_from_slice(&arm.pats[col + 1..]);
-          default_arms.push(Arm {
-            pats: new_pats,
-            extra_bindings: arm.extra_bindings.clone(),
-            guard: arm.guard.clone(),
-            body: arm.body.clone(),
-          });
+          push_arm_if_reachable(
+            &mut default_arms,
+            Arm {
+              arm_id: arm.arm_id,
+              pats: new_pats,
+              extra_bindings: arm.extra_bindings.clone(),
+              guard: arm.guard.clone(),
+            },
+          );
         }
         Pattern::Var(sym) => {
           let mut new_pats = Vec::with_capacity(arm.pats.len() - 1);
@@ -533,12 +655,15 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
           new_pats.extend_from_slice(&arm.pats[col + 1..]);
           let mut extra_bindings = arm.extra_bindings.clone();
           extra_bindings.push((sym.clone(), scrutinees[col].clone()));
-          default_arms.push(Arm {
-            pats: new_pats,
-            extra_bindings,
-            guard: arm.guard.clone(),
-            body: arm.body.clone(),
-          });
+          push_arm_if_reachable(
+            &mut default_arms,
+            Arm {
+              arm_id: arm.arm_id,
+              pats: new_pats,
+              extra_bindings,
+              guard: arm.guard.clone(),
+            },
+          );
         }
         _ => {
           return Err(
@@ -553,9 +678,7 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
       }
     }
 
-    let mut match_items: Vec<Calcit> = Vec::with_capacity(2 + variants.len() + 1);
-    match_items.push(Calcit::Syntax(self.head.to_owned(), Arc::from(self.head_ns)));
-    match_items.push(scrutinees[col].clone());
+    let mut branches = Vec::with_capacity(variants.len());
 
     for (tag, arity) in variants {
       let mut payload_syms = Vec::with_capacity(arity);
@@ -580,24 +703,30 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
             new_pats.extend_from_slice(&arm.pats[..col]);
             new_pats.extend(subpats.iter().cloned());
             new_pats.extend_from_slice(&arm.pats[col + 1..]);
-            specialized_arms.push(Arm {
-              pats: new_pats,
-              extra_bindings: arm.extra_bindings.clone(),
-              guard: arm.guard.clone(),
-              body: arm.body.clone(),
-            });
+            push_arm_if_reachable(
+              &mut specialized_arms,
+              Arm {
+                arm_id: arm.arm_id,
+                pats: new_pats,
+                extra_bindings: arm.extra_bindings.clone(),
+                guard: arm.guard.clone(),
+              },
+            );
           }
           Pattern::Wildcard => {
             let mut new_pats = Vec::with_capacity(arm.pats.len() - 1 + arity);
             new_pats.extend_from_slice(&arm.pats[..col]);
             new_pats.extend(std::iter::repeat_n(Pattern::Wildcard, arity));
             new_pats.extend_from_slice(&arm.pats[col + 1..]);
-            specialized_arms.push(Arm {
-              pats: new_pats,
-              extra_bindings: arm.extra_bindings.clone(),
-              guard: arm.guard.clone(),
-              body: arm.body.clone(),
-            });
+            push_arm_if_reachable(
+              &mut specialized_arms,
+              Arm {
+                arm_id: arm.arm_id,
+                pats: new_pats,
+                extra_bindings: arm.extra_bindings.clone(),
+                guard: arm.guard.clone(),
+              },
+            );
           }
           Pattern::Var(sym) => {
             let mut new_pats = Vec::with_capacity(arm.pats.len() - 1 + arity);
@@ -606,35 +735,38 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
             new_pats.extend_from_slice(&arm.pats[col + 1..]);
             let mut extra_bindings = arm.extra_bindings.clone();
             extra_bindings.push((sym.clone(), scrutinees[col].clone()));
-            specialized_arms.push(Arm {
-              pats: new_pats,
-              extra_bindings,
-              guard: arm.guard.clone(),
-              body: arm.body.clone(),
-            });
+            push_arm_if_reachable(
+              &mut specialized_arms,
+              Arm {
+                arm_id: arm.arm_id,
+                pats: new_pats,
+                extra_bindings,
+                guard: arm.guard.clone(),
+              },
+            );
           }
           _ => {}
         }
       }
 
       let branch_body = self.compile(&next_scrutinees, &specialized_arms, fallback.clone())?;
-      match_items.push(Calcit::from(CalcitList::from(&[
-        Calcit::from(CalcitList::from(pat_items.as_slice())),
-        branch_body,
-      ])));
+      branches.push((pat_items, branch_body));
     }
 
-    if !default_arms.is_empty() {
+    let default = if !default_arms.is_empty() {
       let mut default_scrutinees = Vec::with_capacity(scrutinees.len() - 1);
       default_scrutinees.extend_from_slice(&scrutinees[..col]);
       default_scrutinees.extend_from_slice(&scrutinees[col + 1..]);
-      let default_body = self.compile(&default_scrutinees, &default_arms, fallback)?;
-      match_items.push(Calcit::from(CalcitList::from(&[wildcard_symbol(self.file_ns), default_body])));
-    } else if let Some(fb) = fallback {
-      match_items.push(Calcit::from(CalcitList::from(&[wildcard_symbol(self.file_ns), fb])));
-    }
+      Some(Box::new(self.compile(&default_scrutinees, &default_arms, fallback)?))
+    } else {
+      fallback.map(Box::new)
+    };
 
-    Ok(Calcit::from(CalcitList::Vector(match_items)))
+    Ok(DecisionNode::EnumMatch {
+      scrutinee: scrutinees[col].clone(),
+      branches,
+      default,
+    })
   }
 
   fn compile_literal_column(
@@ -643,8 +775,8 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
     arms: &[Arm],
     col: usize,
     lit: Calcit,
-    fallback: Option<Calcit>,
-  ) -> Result<Calcit, CalcitErr> {
+    fallback: Option<DecisionNode>,
+  ) -> Result<DecisionNode, CalcitErr> {
     let mut reduced_scrutinees = Vec::with_capacity(scrutinees.len() - 1);
     reduced_scrutinees.extend_from_slice(&scrutinees[..col]);
     reduced_scrutinees.extend_from_slice(&scrutinees[col + 1..]);
@@ -669,58 +801,63 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
         new_pats.extend_from_slice(&arm.pats[col + 1..]);
         match &arm.pats[col] {
           Pattern::Literal(Calcit::Bool(v)) if *v == b => {
-            matched_arms.push(Arm {
-              pats: new_pats,
-              extra_bindings: arm.extra_bindings.clone(),
-              guard: arm.guard.clone(),
-              body: arm.body.clone(),
-            });
+            push_arm_if_reachable(
+              &mut matched_arms,
+              Arm {
+                arm_id: arm.arm_id,
+                pats: new_pats,
+                extra_bindings: arm.extra_bindings.clone(),
+                guard: arm.guard.clone(),
+              },
+            );
           }
           Pattern::Literal(Calcit::Bool(_)) => {
-            opposite_arms.push(Arm {
-              pats: new_pats,
-              extra_bindings: arm.extra_bindings.clone(),
-              guard: arm.guard.clone(),
-              body: arm.body.clone(),
-            });
+            push_arm_if_reachable(
+              &mut opposite_arms,
+              Arm {
+                arm_id: arm.arm_id,
+                pats: new_pats,
+                extra_bindings: arm.extra_bindings.clone(),
+                guard: arm.guard.clone(),
+              },
+            );
           }
           Pattern::Wildcard => {
             let cloned = Arm {
+              arm_id: arm.arm_id,
               pats: new_pats,
               extra_bindings: arm.extra_bindings.clone(),
               guard: arm.guard.clone(),
-              body: arm.body.clone(),
             };
-            matched_arms.push(cloned.clone());
-            opposite_arms.push(cloned);
+            push_arm_if_reachable(&mut matched_arms, cloned.clone());
+            push_arm_if_reachable(&mut opposite_arms, cloned);
           }
           Pattern::Var(sym) => {
             let mut extra_bindings = arm.extra_bindings.clone();
             extra_bindings.push((sym.clone(), scrutinees[col].clone()));
             let cloned = Arm {
+              arm_id: arm.arm_id,
               pats: new_pats,
               extra_bindings,
               guard: arm.guard.clone(),
-              body: arm.body.clone(),
             };
-            matched_arms.push(cloned.clone());
-            opposite_arms.push(cloned);
+            push_arm_if_reachable(&mut matched_arms, cloned.clone());
+            push_arm_if_reachable(&mut opposite_arms, cloned);
           }
           _ => unreachable!("checked by all_bool_literals"),
         }
       }
-      let then_branch = self.compile(&reduced_scrutinees, &matched_arms, fallback.clone())?;
-      let else_branch = self.compile(&reduced_scrutinees, &opposite_arms, fallback)?;
-      return Ok(generated_if(
-        generated_call(vec![
-          Calcit::Proc(CalcitProc::NativeEquals),
-          scrutinees[col].clone(),
-          Calcit::Bool(b),
-        ]),
-        then_branch,
-        else_branch,
-        self.file_ns,
-      ));
+      let then_node = self.compile(&reduced_scrutinees, &matched_arms, fallback.clone())?;
+      let else_node = self.compile(&reduced_scrutinees, &opposite_arms, fallback)?;
+      if then_node == else_node {
+        return Ok(then_node);
+      }
+      return Ok(DecisionNode::IfEq {
+        scrutinee: scrutinees[col].clone(),
+        lit: Calcit::Bool(b),
+        then_node: Box::new(then_node),
+        else_node: Box::new(else_node),
+      });
     }
 
     let mut matched_arms = vec![];
@@ -731,27 +868,33 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
           let mut new_pats = Vec::with_capacity(arm.pats.len() - 1);
           new_pats.extend_from_slice(&arm.pats[..col]);
           new_pats.extend_from_slice(&arm.pats[col + 1..]);
-          matched_arms.push(Arm {
-            pats: new_pats,
-            extra_bindings: arm.extra_bindings.clone(),
-            guard: arm.guard.clone(),
-            body: arm.body.clone(),
-          });
+          push_arm_if_reachable(
+            &mut matched_arms,
+            Arm {
+              arm_id: arm.arm_id,
+              pats: new_pats,
+              extra_bindings: arm.extra_bindings.clone(),
+              guard: arm.guard.clone(),
+            },
+          );
         }
         Pattern::Literal(_) => {
-          unmatched_arms.push(arm.clone());
+          push_arm_if_reachable(&mut unmatched_arms, arm.clone());
         }
         Pattern::Wildcard => {
           let mut new_pats = Vec::with_capacity(arm.pats.len() - 1);
           new_pats.extend_from_slice(&arm.pats[..col]);
           new_pats.extend_from_slice(&arm.pats[col + 1..]);
-          matched_arms.push(Arm {
-            pats: new_pats,
-            extra_bindings: arm.extra_bindings.clone(),
-            guard: arm.guard.clone(),
-            body: arm.body.clone(),
-          });
-          unmatched_arms.push(arm.clone());
+          push_arm_if_reachable(
+            &mut matched_arms,
+            Arm {
+              arm_id: arm.arm_id,
+              pats: new_pats,
+              extra_bindings: arm.extra_bindings.clone(),
+              guard: arm.guard.clone(),
+            },
+          );
+          push_arm_if_reachable(&mut unmatched_arms, arm.clone());
         }
         Pattern::Var(sym) => {
           let mut new_pats = Vec::with_capacity(arm.pats.len() - 1);
@@ -759,13 +902,16 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
           new_pats.extend_from_slice(&arm.pats[col + 1..]);
           let mut extra_bindings = arm.extra_bindings.clone();
           extra_bindings.push((sym.clone(), scrutinees[col].clone()));
-          matched_arms.push(Arm {
-            pats: new_pats,
-            extra_bindings,
-            guard: arm.guard.clone(),
-            body: arm.body.clone(),
-          });
-          unmatched_arms.push(arm.clone());
+          push_arm_if_reachable(
+            &mut matched_arms,
+            Arm {
+              arm_id: arm.arm_id,
+              pats: new_pats,
+              extra_bindings,
+              guard: arm.guard.clone(),
+            },
+          );
+          push_arm_if_reachable(&mut unmatched_arms, arm.clone());
         }
         _ => {
           return Err(
@@ -780,14 +926,146 @@ impl<'a, 'b> NestedMatchCompiler<'a, 'b> {
       }
     }
 
-    let then_branch = self.compile(&reduced_scrutinees, &matched_arms, fallback.clone())?;
-    let else_branch = self.compile(scrutinees, &unmatched_arms, fallback)?;
-    Ok(generated_if(
-      generated_call(vec![Calcit::Proc(CalcitProc::NativeEquals), scrutinees[col].clone(), lit]),
-      then_branch,
-      else_branch,
-      self.file_ns,
-    ))
+    let then_node = self.compile(&reduced_scrutinees, &matched_arms, fallback.clone())?;
+    let else_node = self.compile(scrutinees, &unmatched_arms, fallback)?;
+    if then_node == else_node {
+      return Ok(then_node);
+    }
+    Ok(DecisionNode::IfEq {
+      scrutinee: scrutinees[col].clone(),
+      lit,
+      then_node: Box::new(then_node),
+      else_node: Box::new(else_node),
+    })
+  }
+
+  fn lower_decision_tree(&mut self, root: DecisionNode, top_scrutinee: &Calcit, arm_bodies: &[Calcit]) -> Result<Calcit, CalcitErr> {
+    let mut usages = vec![
+      ArmLeafUsage {
+        count: 0,
+        shared_top_bindings: None,
+      };
+      arm_bodies.len()
+    ];
+    collect_arm_leaf_usages(&root, top_scrutinee, &mut usages);
+
+    // Only hoist non-trivial arm bodies that are actually emitted in >= 2 decision-tree
+    // leaves and whose bindings are available at the top of the `match`. Single-leaf arms
+    // and trivial bodies remain inline with zero closure allocation overhead.
+    let mut hoisted_syms: Vec<Option<Calcit>> = vec![None; arm_bodies.len()];
+    let mut hoisted_bindings: Vec<(Calcit, Calcit)> = Vec::new();
+    for (arm_id, usage) in usages.into_iter().enumerate() {
+      if usage.count < 2 {
+        continue;
+      }
+      let Some(shared_bindings) = usage.shared_top_bindings else {
+        continue;
+      };
+      let body = &arm_bodies[arm_id];
+      if ast_node_count(body, HOIST_MIN_AST_NODES) < HOIST_MIN_AST_NODES || expr_disallows_thunk_hoisting(body) {
+        continue;
+      }
+      let thunk_sym = generated_path_symbol("match_arm", self.file_ns, self.call_stack)?;
+      let thunk_body = generated_lets(shared_bindings, body.clone(), self.file_ns);
+      let thunk_fn = generated_call(vec![
+        Calcit::Syntax(CalcitSyntax::Defn, Arc::from(self.file_ns)),
+        thunk_sym.clone(),
+        Calcit::from(CalcitList::default()),
+        thunk_body,
+      ]);
+      hoisted_syms[arm_id] = Some(thunk_sym.clone());
+      hoisted_bindings.push((thunk_sym, thunk_fn));
+    }
+
+    let lowered = self.lower_decision_node(root, arm_bodies, &hoisted_syms)?;
+    if hoisted_bindings.is_empty() {
+      Ok(lowered)
+    } else {
+      Ok(generated_lets(hoisted_bindings, lowered, self.file_ns))
+    }
+  }
+
+  fn lower_decision_node(
+    &mut self,
+    node: DecisionNode,
+    arm_bodies: &[Calcit],
+    hoisted_syms: &[Option<Calcit>],
+  ) -> Result<Calcit, CalcitErr> {
+    match node {
+      DecisionNode::RaiseNoMatch => Ok(generated_call(vec![
+        Calcit::Proc(CalcitProc::Raise),
+        Calcit::Str(Arc::from("match: no matching branch")),
+      ])),
+      DecisionNode::Leaf { arm_id, bindings } => {
+        if let Some(thunk_sym) = &hoisted_syms[arm_id] {
+          Ok(generated_call(vec![thunk_sym.clone()]))
+        } else {
+          Ok(generated_lets(bindings, arm_bodies[arm_id].clone(), self.file_ns))
+        }
+      }
+      DecisionNode::Let { bindings, body } => {
+        let lowered_body = self.lower_decision_node(*body, arm_bodies, hoisted_syms)?;
+        Ok(generated_lets(bindings, lowered_body, self.file_ns))
+      }
+      DecisionNode::Guard {
+        bindings,
+        guard,
+        then_node,
+        else_node,
+      } => {
+        let then_eval = self.lower_decision_node(*then_node, arm_bodies, hoisted_syms)?;
+        let else_eval = self.lower_decision_node(*else_node, arm_bodies, hoisted_syms)?;
+        if bindings.is_empty() {
+          Ok(generated_if(guard, then_eval, else_eval, self.file_ns))
+        } else {
+          // Evaluate the guard in a scoped `&let` so bindings never shadow outer names in `else_eval`.
+          let guard_ok = generated_path_symbol("match_g", self.file_ns, self.call_stack)?;
+          let guard_eval = generated_lets(bindings, guard, self.file_ns);
+          Ok(generated_let(
+            guard_ok.clone(),
+            guard_eval,
+            generated_if(guard_ok, then_eval, else_eval, self.file_ns),
+            self.file_ns,
+          ))
+        }
+      }
+      DecisionNode::IfEq {
+        scrutinee,
+        lit,
+        then_node,
+        else_node,
+      } => {
+        let then_branch = self.lower_decision_node(*then_node, arm_bodies, hoisted_syms)?;
+        let else_branch = self.lower_decision_node(*else_node, arm_bodies, hoisted_syms)?;
+        Ok(generated_if(
+          generated_call(vec![Calcit::Proc(CalcitProc::NativeEquals), scrutinee, lit]),
+          then_branch,
+          else_branch,
+          self.file_ns,
+        ))
+      }
+      DecisionNode::EnumMatch {
+        scrutinee,
+        branches,
+        default,
+      } => {
+        let mut match_items: Vec<Calcit> = Vec::with_capacity(2 + branches.len() + usize::from(default.is_some()));
+        match_items.push(Calcit::Syntax(self.head.to_owned(), Arc::from(self.head_ns)));
+        match_items.push(scrutinee);
+        for (pat_items, branch_node) in branches {
+          let branch_body = self.lower_decision_node(branch_node, arm_bodies, hoisted_syms)?;
+          match_items.push(Calcit::from(CalcitList::from(&[
+            Calcit::from(CalcitList::from(pat_items.as_slice())),
+            branch_body,
+          ])));
+        }
+        if let Some(default_node) = default {
+          let default_body = self.lower_decision_node(*default_node, arm_bodies, hoisted_syms)?;
+          match_items.push(Calcit::from(CalcitList::from(&[wildcard_symbol(self.file_ns), default_body])));
+        }
+        Ok(Calcit::from(CalcitList::Vector(match_items)))
+      }
+    }
   }
 }
 
@@ -805,7 +1083,7 @@ pub(super) fn try_desugar_nested_match(
     return Ok(None);
   }
 
-  let arms = parse_arms(args, ctx.call_stack)?;
+  let (arms, arm_bodies) = parse_arms(args, ctx.call_stack)?;
   let scrutinee_raw = &args[0];
   let scrutinee_is_simple = matches!(scrutinee_raw, Calcit::Symbol { .. } | Calcit::Local(_));
   let scrutinee_sym = if scrutinee_is_simple {
@@ -823,7 +1101,8 @@ pub(super) fn try_desugar_nested_match(
     check_warnings: ctx.check_warnings,
     call_stack: ctx.call_stack,
   };
-  let body = compiler.compile(std::slice::from_ref(&scrutinee_sym), &arms, None)?;
+  let tree = compiler.compile(std::slice::from_ref(&scrutinee_sym), &arms, None)?;
+  let body = compiler.lower_decision_tree(tree, &scrutinee_sym, &arm_bodies)?;
   let desugared = if scrutinee_is_simple {
     body
   } else {
