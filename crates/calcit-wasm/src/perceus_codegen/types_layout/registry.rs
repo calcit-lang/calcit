@@ -556,6 +556,7 @@ impl TypeRegistry {
     let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
     let idx = self.structs.len();
+    let field_types: Vec<Arc<CalcitTypeAnnotation>> = fields.iter().map(|f| f.ty.clone()).collect();
     self.structs.push(StructLayout {
       desc_id,
       base_key,
@@ -567,6 +568,11 @@ impl TypeRegistry {
       kind_and_size,
     });
     self.struct_keys.insert(key, idx);
+    for ft in field_types {
+      if !matches!(ft.as_ref(), CalcitTypeAnnotation::TypeVar(_)) {
+        self.collect_type(ft.as_ref());
+      }
+    }
     Some(idx)
   }
 
@@ -587,6 +593,7 @@ impl TypeRegistry {
     let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
     let idx = self.enums.len();
+    let payload_types: Vec<Arc<CalcitTypeAnnotation>> = variants.iter().flat_map(|v| v.payload_types.iter().cloned()).collect();
     self.enums.push(EnumLayout {
       desc_id,
       enum_def_id,
@@ -596,6 +603,11 @@ impl TypeRegistry {
       kind_and_size,
     });
     self.enum_keys.insert(key, idx);
+    for pt in payload_types {
+      if !matches!(pt.as_ref(), CalcitTypeAnnotation::TypeVar(_)) {
+        self.collect_type(pt.as_ref());
+      }
+    }
     Some(idx)
   }
 

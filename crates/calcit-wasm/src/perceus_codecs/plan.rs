@@ -459,20 +459,16 @@ fn prepare_shape_graph_types_with_opts(
         }
       }
       ShapeNode::Set(inner) => {
-        let inner_ty = shape_node_to_type_annotation_with_opts(graph, *inner, registry, 0, allow_ref)
+        let _inner_ty = shape_node_to_type_annotation_with_opts(graph, *inner, registry, 0, allow_ref)
           .map_err(|msg| PerceusCodegenError::new(owner, msg))?;
-        if classify_ownership(inner_ty.as_ref()).is_heap_managed() {
-          registry.uses_heap_set = true;
-        }
+        registry.uses_heap_set = true;
       }
       ShapeNode::Map { key, value } => {
-        let kt = shape_node_to_type_annotation_with_opts(graph, *key, registry, 0, allow_ref)
+        let _kt = shape_node_to_type_annotation_with_opts(graph, *key, registry, 0, allow_ref)
           .map_err(|msg| PerceusCodegenError::new(owner, msg))?;
-        let vt = shape_node_to_type_annotation_with_opts(graph, *value, registry, 0, allow_ref)
+        let _vt = shape_node_to_type_annotation_with_opts(graph, *value, registry, 0, allow_ref)
           .map_err(|msg| PerceusCodegenError::new(owner, msg))?;
-        if classify_ownership(kt.as_ref()).is_heap_managed() || classify_ownership(vt.as_ref()).is_heap_managed() {
-          registry.uses_heap_map = true;
-        }
+        registry.uses_heap_map = true;
       }
       ShapeNode::Struct {
         id,
@@ -679,10 +675,7 @@ fn register_map_shape_decoder_graph(
         let in_map_key = registry.monomorphized_type_key(&CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone()), 0);
         if target_map_key != in_map_key {
           let target_k_ty = &node_types[k_node];
-          let target_v_ty = &node_types[v_node];
-          if classify_ownership(target_k_ty.as_ref()).is_heap_managed() || classify_ownership(target_v_ty.as_ref()).is_heap_managed() {
-            registry.uses_heap_map = true;
-          }
+          registry.uses_heap_map = true;
           scan_type_for_eq(plan, target_k_ty.as_ref());
           if registry.monomorphized_type_key(key_ty.as_ref(), 0) != registry.monomorphized_type_key(target_k_ty.as_ref(), 0)
             && classify_map_decode_input(owner, key_ty.as_ref()).is_ok()
@@ -1104,9 +1097,7 @@ fn collect_map_encode_task(
     ShapeNode::Set(inner) => {
       let out_elem = extract_set_elem_type(out_ty.as_ref())
         .ok_or_else(|| PerceusCodegenError::new(owner, format!("expected Set output for Set shape, got `{out_ty:?}`")))?;
-      if classify_ownership(out_elem.as_ref()).is_heap_managed() {
-        registry.uses_heap_set = true;
-      }
+      registry.uses_heap_set = true;
       scan_type_for_eq(plan, out_elem.as_ref());
       collect_map_encode_task(
         owner,
@@ -1124,9 +1115,7 @@ fn collect_map_encode_task(
     ShapeNode::Map { key, value } => {
       let (out_k, out_v) = extract_map_kv_types(out_ty.as_ref())
         .ok_or_else(|| PerceusCodegenError::new(owner, format!("expected Map output for Map shape, got `{out_ty:?}`")))?;
-      if classify_ownership(out_k.as_ref()).is_heap_managed() || classify_ownership(out_v.as_ref()).is_heap_managed() {
-        registry.uses_heap_map = true;
-      }
+      registry.uses_heap_map = true;
       collect_map_encode_task(
         owner,
         graph,
@@ -1179,9 +1168,7 @@ fn collect_map_encode_task(
           ));
         }
       };
-      if use_str_keys || classify_ownership(out_v.as_ref()).is_heap_managed() {
-        registry.uses_heap_map = true;
-      }
+      registry.uses_heap_map = true;
       for (fname, fnode) in fields {
         if use_str_keys {
           registry.intern_string(fname.as_bytes());

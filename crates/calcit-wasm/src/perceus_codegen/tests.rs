@@ -7607,3 +7607,117 @@ fn hamt_lru_1000_entries_25000_ops_sub_50ms_and_bounded_memory() {
     "expected 1,000-entry x 50,000-step (100,000 HAMT ops) LRU execution < 50 ms, took {elapsed:?}"
   );
 }
+
+#[test]
+fn hamt_scalar_set_and_map_inside_decoded_struct_and_enum_drops_zero_leaks() {
+  // Module 1: Decode and immediately drop a nominal struct & enum containing `Set<Number>`,
+  // `Set<Tag>`, and `Map<Number, Number>` without projecting the Set/Map fields or using any
+  // Set/Map expressions elsewhere in the module.
+  {
+    let _guard = program::lock_program_test_state();
+    let snapshot = r#"{} (:package |wasm-perceus-hamt-scalar-nominal-drop)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hamt_nom_drop/main!) (:mode :native) (:reload-fn 'demo.hamt_nom_drop/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.hamt_nom_drop $ %{} 'FileEntry
+      :defs $ {}
+        'ScalarBag $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct ScalarBag
+            :tags $ Set Number
+            :scores $ Map Number Number
+          :examples $ []
+          :schema $ quote StructDef
+        'ScalarWrap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum ScalarWrap
+            :bag ScalarBag
+            :raw $ Set Number
+          :examples $ []
+          :schema $ quote EnumDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                ok-bag $ match (try-parse-cirru-edn-as "|%{} :ScalarBag (:tags (#{} 1 2 3 4)) (:scores ({} (10 20) (30 40)))" demo.hamt_nom_drop/ScalarBag)
+                  (:ok _s) 1
+                  (:err _) 0
+                ok-wrap $ match (try-parse-cirru-edn-as "|%:: :ScalarWrap :raw (#{} 5 6 7)" demo.hamt_nom_drop/ScalarWrap)
+                  (:ok _w) 2
+                  (:err _) 0
+              &+ ok-bag ok-wrap
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hamt_nom_drop
+"#;
+    let perceus = compile_snapshot_to_perceus(snapshot, "demo.hamt_nom_drop", &["ScalarBag", "ScalarWrap", "main!"]);
+    let wasm = emit_perceus_program_to_wasm(
+      &perceus,
+      &PerceusWasmOptions {
+        entry: Some(("demo.hamt_nom_drop".to_owned(), "main!".to_owned())),
+        ..Default::default()
+      },
+    )
+    .expect("emit decoded scalar Set/Map struct/enum drop Perceus wasm");
+
+    let metrics = run_wasm_main_f64(&wasm);
+    assert_eq!(metrics.result, 3.0);
+    assert_eq!(
+      metrics.live_allocs, 0,
+      "dropping decoded struct/enum containing Set<Scalar> and Map<Scalar, Scalar> must free inner HAMT root_ptr nodes"
+    );
+  }
+
+  // Module 2: `encode-map-as` producing `Map<Tag, Number>` from a flat scalar struct in a module
+  // with no other Map expressions, immediately dropped after encoding.
+  {
+    let _guard = program::lock_program_test_state();
+    let snapshot = r#"{} (:package |wasm-perceus-hamt-scalar-encode-drop)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hamt_enc_drop/main!) (:mode :native) (:reload-fn 'demo.hamt_enc_drop/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.hamt_enc_drop $ %{} 'FileEntry
+      :defs $ {}
+        'FlatScores $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct FlatScores (:a Number) (:b Number) (:c Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'consume-encoded $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn consume-encoded (fs)
+            let
+                _m $ assert-type
+                  encode-map-as fs demo.hamt_enc_drop/FlatScores
+                  Map Tag Number
+              , 42
+          :examples $ []
+          :schema $ quote $ Fn FlatScores (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            consume-encoded (FlatScores :a 1 :b 2 :c 3)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hamt_enc_drop
+"#;
+    let perceus = compile_snapshot_to_perceus(snapshot, "demo.hamt_enc_drop", &["FlatScores", "consume-encoded", "main!"]);
+    let wasm = emit_perceus_program_to_wasm(
+      &perceus,
+      &PerceusWasmOptions {
+        entry: Some(("demo.hamt_enc_drop".to_owned(), "main!".to_owned())),
+        ..Default::default()
+      },
+    )
+    .expect("emit encode-map-as Map<Tag, Number> drop Perceus wasm");
+
+    let metrics = run_wasm_main_f64(&wasm);
+    assert_eq!(metrics.result, 42.0);
+    assert_eq!(
+      metrics.live_allocs, 0,
+      "dropping Map<Tag, Number> produced by encode-map-as must free inner HAMT root_ptr nodes"
+    );
+  }
+}

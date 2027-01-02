@@ -186,7 +186,7 @@ impl TypeRegistry {
       CalcitProc::Set | CalcitProc::NativeInclude | CalcitProc::NativeExclude => {
         self.uses_heap_set = true;
       }
-      CalcitProc::NativeMap | CalcitProc::NativeMapAssoc | CalcitProc::NativeMapDissoc => {
+      CalcitProc::NativeMap | CalcitProc::NativeMapAssoc | CalcitProc::NativeMapDissoc | CalcitProc::NativeEnvMap => {
         self.uses_heap_map = true;
       }
       CalcitProc::NativeMapGet => {
@@ -492,7 +492,7 @@ impl TypeRegistry {
     if matches!(clean_m, "append" | "prepend") && args.first().is_some_and(|a| expr_is_heap_managed(a, local_types)) {
       self.uses_heap_list = true;
     }
-    if clean_m == "include" && extract_set_elem_type(recv_eff.as_ref()).is_some() {
+    if matches!(clean_m, "include" | "exclude") && extract_set_elem_type(recv_eff.as_ref()).is_some() {
       self.uses_heap_set = true;
     }
     if matches!(clean_m, "assoc" | "dissoc") && ty_has_heap_list_elem(recv_eff.as_ref()) {
