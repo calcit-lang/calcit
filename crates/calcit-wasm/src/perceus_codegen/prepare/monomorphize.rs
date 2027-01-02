@@ -13,6 +13,7 @@ pub(in crate::perceus_codegen) struct MonoState<'a> {
   pub(super) local_generic_lambdas: LocalGenericLambdaEnv,
   pub(super) local_core_aliases: LocalCoreAliasEnv,
   pub(super) local_lambda_depth: usize,
+  pub(super) alloc: calcit_core::typed_ir::FreshLocalAlloc,
   pub(super) overflow_error: Option<PerceusCodegenError>,
 }
 
@@ -190,10 +191,13 @@ impl<'a> MonoState<'a> {
     );
 
     self.active_stack.push((callee_ns.clone(), callee_def.clone(), cur_depth));
+    let saved_alloc = self.alloc;
+    self.alloc = calcit_core::typed_ir::FreshLocalAlloc::for_fn(&cloned_fn);
     let self_ctx = (callee_ns.clone(), callee_def.clone(), concrete_param_tys, ret_ty);
     for body_expr in &mut cloned_fn.body {
       self.rewrite_expr(body_expr, &bindings, &mut local_env, Some(&self_ctx));
     }
+    self.alloc = saved_alloc;
     self.active_stack.pop();
     if self.overflow_error.is_some() {
       return None;
@@ -381,7 +385,7 @@ impl<'a> MonoState<'a> {
         self.rewrite_expr(cond, bindings, local_env, self_owner);
         self.rewrite_expr(then_branch, bindings, local_env, self_owner);
         self.rewrite_expr(else_branch, bindings, local_env, self_owner);
-        expr.ty = merge_type_evidence(&expr.ty, &merge_type_evidence(&then_branch.ty, &else_branch.ty));
+        expr.ty = merge_if_expr_ty(&expr.ty, &then_branch.ty, &else_branch.ty);
       }
       TypedExprKind::Do(items) => {
         for it in items.iter_mut() {
@@ -593,15 +597,18 @@ impl<'a> MonoState<'a> {
         {
           let mut inner_bindings = bindings.clone();
           if let Some(sig) = fn_ty.resolve_to_fn() {
+            for g in sig.generics.iter() {
+              inner_bindings.remove(g.as_ref());
+              inner_bindings.remove(clean_type_var_name(g));
+            }
             for (p_ty, a) in sig.arg_types.iter().zip(args.iter()) {
-              unify_poly_pattern(p_ty.as_ref(), &a.ty, &mut inner_bindings);
+              let a_ty = sub_mono_ty(&a.ty, bindings);
+              unify_poly_pattern(p_ty.as_ref(), &a_ty, &mut inner_bindings);
             }
           }
           for (p, a) in tmpl_lfn.params.iter().zip(args.iter()) {
-            unify_poly_pattern(p.ty.as_ref(), &a.ty, &mut inner_bindings);
-          }
-          for (p, a) in tmpl_lfn.params.iter().zip(args.iter()) {
-            unify_poly_pattern(p.ty.as_ref(), &a.ty, &mut inner_bindings);
+            let a_ty = sub_mono_ty(&a.ty, bindings);
+            unify_poly_pattern(p.ty.as_ref(), &a_ty, &mut inner_bindings);
           }
           if let Some(sig) = fn_ty.resolve_to_fn() {
             for g in sig.generics.iter() {
@@ -689,7 +696,9 @@ impl<'a> MonoState<'a> {
             elem_ty.clone()
           };
           let p_sym: Arc<str> = Arc::from(if is_format_cirru { "__fmt_cirru_x" } else { "__plus_unary_x" });
-          let p_idx = if is_format_cirru { 59_501u16 } else { 59_500u16 };
+          let Some(p_idx) = self.alloc.alloc() else {
+            return;
+          };
           args[0] = TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
               generics: Arc::new(Vec::new()),
@@ -861,12 +870,18 @@ impl<'a> MonoState<'a> {
     }
     let mut inner_bindings = bindings.clone();
     if let Some(sig) = fn_ty.resolve_to_fn() {
+      for g in sig.generics.iter() {
+        inner_bindings.remove(g.as_ref());
+        inner_bindings.remove(clean_type_var_name(g));
+      }
       for (p_ty, a_ty) in sig.arg_types.iter().zip(expected_arg_tys.iter()) {
-        unify_poly_pattern(p_ty.as_ref(), a_ty, &mut inner_bindings);
+        let concrete_a = sub_mono_ty(a_ty, bindings);
+        unify_poly_pattern(p_ty.as_ref(), &concrete_a, &mut inner_bindings);
       }
     }
     for (p, a_ty) in tmpl_lfn.params.iter().zip(expected_arg_tys.iter()) {
-      unify_poly_pattern(p.ty.as_ref(), a_ty, &mut inner_bindings);
+      let concrete_a = sub_mono_ty(a_ty, bindings);
+      unify_poly_pattern(p.ty.as_ref(), &concrete_a, &mut inner_bindings);
     }
     if let Some(sig) = fn_ty.resolve_to_fn() {
       for g in sig.generics.iter() {

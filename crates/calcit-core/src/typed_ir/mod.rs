@@ -34,9 +34,9 @@ mod tests;
 
 pub(crate) use ast::visit_shortcut_fold_tails;
 pub use ast::{
-  TypedDef, TypedDefKind, TypedEffects, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedImplDef, TypedIrAudit, TypedJsHostOp,
-  TypedJsImportedBinding, TypedLiteral, TypedMatchArm, TypedMatchPattern, TypedModule, TypedParam, TypedProgram,
-  TypedStructFieldUpdate, TypedTypeValue, format_location_suffix_with_origin, sanitize_diagnostic_local_name,
+  PROC_ETA_ARG_PREFIX, TypedDef, TypedDefKind, TypedEffects, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedImplDef,
+  TypedIrAudit, TypedJsHostOp, TypedJsImportedBinding, TypedLiteral, TypedMatchArm, TypedMatchPattern, TypedModule, TypedParam,
+  TypedProgram, TypedStructFieldUpdate, TypedTypeValue, format_location_suffix_with_origin, sanitize_diagnostic_local_name,
 };
 pub use audit::{
   audit_static_core_ir, audit_typed_def_for_js, audit_typed_js_program_with_lint, audit_typed_js_target_ir,
@@ -268,5 +268,208 @@ pub(crate) fn qualify_schema_type_refs_in_ns(ty: &Arc<CalcitTypeAnnotation>, dec
       Arc::new(args.iter().map(|a| qualify_schema_type_refs_in_ns(a, declaring_ns)).collect()),
     )),
     _ => ty.clone(),
+  }
+}
+
+fn record_max_local_idx(max: &mut Option<u16>, idx: u16) {
+  *max = Some(match *max {
+    Some(cur) => cur.max(idx),
+    None => idx,
+  });
+}
+
+/// Returns the maximum `Local`/`TypedParam` `idx: u16` occurring anywhere inside `def`.
+pub fn max_local_idx_in_def(def: &TypedDef) -> Option<u16> {
+  let mut max = None;
+  match &def.kind {
+    TypedDefKind::Function(tf) => max_local_idx_in_fn(tf, &mut max),
+    TypedDefKind::GlobalRef { init, .. } => max_local_idx_in_expr(init, &mut max),
+    TypedDefKind::Const(init) => max_local_idx_in_expr(init, &mut max),
+    TypedDefKind::ImplDef(impl_def) => {
+      for (_, m_expr) in &impl_def.methods {
+        max_local_idx_in_expr(m_expr, &mut max);
+      }
+    }
+    TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+  }
+  max
+}
+
+/// Records the maximum `Local`/`TypedParam` `idx: u16` occurring anywhere inside `func`.
+pub fn max_local_idx_in_fn(func: &TypedFn, max: &mut Option<u16>) {
+  for p in &func.params {
+    record_max_local_idx(max, p.idx);
+  }
+  if let Some(rest) = &func.rest_param {
+    record_max_local_idx(max, rest.idx);
+  }
+  for e in &func.body {
+    max_local_idx_in_expr(e, max);
+  }
+}
+
+/// Records the maximum `Local`/`TypedParam` `idx: u16` occurring anywhere inside `expr`.
+pub fn max_local_idx_in_expr(expr: &TypedExpr, max: &mut Option<u16>) {
+  match &expr.kind {
+    TypedExprKind::Local { idx, .. } => record_max_local_idx(max, *idx),
+    TypedExprKind::Let { binding, init, body } => {
+      record_max_local_idx(max, binding.idx);
+      max_local_idx_in_expr(init, max);
+      for e in body {
+        max_local_idx_in_expr(e, max);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      max_local_idx_in_expr(cond, max);
+      max_local_idx_in_expr(then_branch, max);
+      max_local_idx_in_expr(else_branch, max);
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
+      for x in xs {
+        max_local_idx_in_expr(x, max);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      max_local_idx_in_expr(callee, max);
+      for a in args {
+        max_local_idx_in_expr(a, max);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      max_local_idx_in_expr(receiver, max);
+      for a in args {
+        max_local_idx_in_expr(a, max);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      max_local_idx_in_expr(trait_ref, max);
+      max_local_idx_in_expr(receiver, max);
+      for a in args {
+        max_local_idx_in_expr(a, max);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        max_local_idx_in_expr(v, max);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
+      max_local_idx_in_expr(target, max);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      max_local_idx_in_expr(target, max);
+      for u in updates {
+        max_local_idx_in_expr(&u.value, max);
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        max_local_idx_in_expr(k, max);
+        max_local_idx_in_expr(v, max);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      max_local_idx_in_expr(scrutinee, max);
+      for arm in arms {
+        if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+          for b in bindings {
+            record_max_local_idx(max, b.idx);
+          }
+        }
+        max_local_idx_in_expr(&arm.body, max);
+      }
+    }
+    TypedExprKind::Lambda(func) => max_local_idx_in_fn(func, max),
+    TypedExprKind::ResetRef { target, value } => {
+      max_local_idx_in_expr(target, max);
+      max_local_idx_in_expr(value, max);
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child(|c| max_local_idx_in_expr(c, max));
+    }
+    TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+  }
+}
+
+/// Per-definition fresh `Local`/`TypedParam` `u16` slot allocator initialized strictly
+/// above the highest existing local index in a [`TypedDef`], [`TypedFn`], or [`TypedExpr`].
+///
+/// Uses checked `u16` arithmetic and resets per definition so independent passes never
+/// wrap or collide across hardcoded magic index ranges.
+#[derive(Clone, Copy, Debug)]
+pub struct FreshLocalAlloc {
+  next: Option<u16>,
+}
+
+impl FreshLocalAlloc {
+  /// Initialize from `max_local_idx_in_def(def) + 1` (or `0` if `def` has no locals).
+  pub fn for_def(def: &TypedDef) -> Self {
+    Self::from_max(max_local_idx_in_def(def))
+  }
+
+  /// Initialize from `max_local_idx_in_fn(func) + 1` (or `0` if `func` has no locals).
+  pub fn for_fn(func: &TypedFn) -> Self {
+    let mut max = None;
+    max_local_idx_in_fn(func, &mut max);
+    Self::from_max(max)
+  }
+
+  /// Initialize from `max_local_idx_in_expr(expr) + 1` (or `0` if `expr` has no locals).
+  pub fn for_expr(expr: &TypedExpr) -> Self {
+    let mut max = None;
+    max_local_idx_in_expr(expr, &mut max);
+    Self::from_max(max)
+  }
+
+  fn from_max(max: Option<u16>) -> Self {
+    Self {
+      next: match max {
+        Some(m) => m.checked_add(1),
+        None => Some(0),
+      },
+    }
+  }
+
+  /// Returns `true` if at least `count` fresh `u16` slots remain without overflowing.
+  pub fn has_capacity(&self, count: usize) -> bool {
+    if count == 0 {
+      return true;
+    }
+    let Some(start) = self.next else {
+      return false;
+    };
+    usize::from(start)
+      .checked_add(count - 1)
+      .is_some_and(|last| last <= usize::from(u16::MAX))
+  }
+
+  /// Allocate the next fresh `u16` slot, returning `None` if `u16::MAX` would overflow.
+  pub fn alloc(&mut self) -> Option<u16> {
+    let idx = self.next?;
+    self.next = idx.checked_add(1);
+    Some(idx)
+  }
+
+  /// Allocate a fresh [`TypedParam`] with the given symbol and type.
+  pub fn alloc_param(&mut self, sym: impl Into<Arc<str>>, ty: Arc<CalcitTypeAnnotation>) -> Option<TypedParam> {
+    let idx = self.alloc()?;
+    Some(TypedParam { sym: sym.into(), idx, ty })
   }
 }

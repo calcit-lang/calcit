@@ -193,24 +193,46 @@ impl TypeRegistry {
     if let Some(&loc) = self.string_pool.get(bytes) {
       return loc;
     }
+    // Align rodata to 8 bytes so each entry starts with a valid 8-byte-aligned
+    // static immortal `DESC_STRING` object:
+    //   [rc = 0x4000_0000: u32, word1 = (size_tag << 16) | DESC_STRING: u32, byte_len: u32, ...bytes, ...pad]
+    // Returning `(obj_addr + 12, byte_len)` preserves raw-bytes lookup for callers
+    // such as buffers/rodata copies while allowing `TypedLiteral::Str` to reference
+    // `obj_addr = src_addr - 12` directly without heap allocation.
+    let pad_before = (8 - (self.rodata.len() % 8)) % 8;
+    self.rodata.resize(self.rodata.len() + pad_before, 0);
+
+    let obj_addr = HEAP_BASE + (self.rodata.len() as i32);
     let byte_len = bytes.len() as i32;
-    if byte_len == 0 {
-      let loc = (HEAP_BASE, 0);
-      self.string_pool.insert(Vec::new(), loc);
-      return loc;
-    }
-    let src_addr = HEAP_BASE + (self.rodata.len() as i32);
+    let aligned_bytes = (byte_len + 19) & !7;
+    let size_tag = compute_header_size_tag(aligned_bytes);
+    let word1 = ((size_tag << 16) | (DESC_STRING & 0xFFFF)) as u32;
+
+    self.rodata.extend_from_slice(&0x4000_0000_u32.to_le_bytes());
+    self.rodata.extend_from_slice(&word1.to_le_bytes());
+    self.rodata.extend_from_slice(&(byte_len as u32).to_le_bytes());
     self.rodata.extend_from_slice(bytes);
+
+    let tail_pad = (aligned_bytes as usize) - (12 + bytes.len());
+    self.rodata.resize(self.rodata.len() + tail_pad, 0);
+
+    let src_addr = obj_addr + 12;
     let loc = (src_addr, byte_len);
     self.string_pool.insert(bytes.to_vec(), loc);
     loc
   }
 
   pub(crate) fn lookup_string(&self, bytes: &[u8]) -> (i32, i32) {
-    if bytes.is_empty() {
-      return (HEAP_BASE, 0);
+    if let Some(&loc) = self.string_pool.get(bytes) {
+      return loc;
     }
-    self.string_pool.get(bytes).copied().unwrap_or((HEAP_BASE, 0))
+    (HEAP_BASE, 0)
+  }
+
+  /// Looks up the 8-byte-aligned static immortal `DESC_STRING` object address in rodata
+  /// for a string previously interned via [`Self::intern_string`].
+  pub(crate) fn lookup_static_string_obj(&self, bytes: &[u8]) -> Option<i32> {
+    self.string_pool.get(bytes).map(|&(src_addr, _)| src_addr - 12)
   }
 
   pub(in crate::perceus_codegen) fn intern_struct_def_id(&mut self, base_key: &str) -> i32 {

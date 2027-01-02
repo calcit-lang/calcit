@@ -7970,3 +7970,410 @@ console.log(JSON.stringify({
     );
   }
 }
+
+#[test]
+fn post_sroa_and_inline_pass_core_lint_cleanly_with_exact_fn_type_and_per_def_local_indices() {
+  let _guard = program::lock_program_test_state();
+
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.sroa_lint/run) (:mode :js) (:reload-fn 'demo.sroa_lint/run)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.sroa_lint $ %{} 'FileEntry
+      :defs $ {}
+        'Acc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Acc (:sum Number) (:count Number)
+          :examples $ []
+          :schema nil
+        'step-val $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn step-val (acc n)
+            Acc :sum (&+ (:sum acc) n) :count (&+ (:count acc) 1)
+          :examples $ []
+          :schema $ quote $ Fn Acc Number (-> Acc)
+        'sum-top-sroa $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-top-sroa (n acc)
+            if (&<= n 0) (:sum acc)
+              recur (&- n 1) (step-val acc n)
+          :examples $ []
+          :schema $ quote $ Fn Number Acc (-> Number)
+        'sum-iife-sroa $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-iife-sroa (n)
+            let
+                loop-fn $ fn (k acc)
+                  if (&<= k 0) (:sum acc)
+                    recur (&- k 1) (Acc :sum (&+ (:sum acc) k) :count (&+ (:count acc) 1))
+              loop-fn n (Acc :sum 0 :count 0)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'run $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run ()
+            &+ (sum-top-sroa 5 (Acc :sum 0 :count 0)) (sum-iife-sroa 5)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.sroa_lint
+"#;
+
+  let mut prog = compile_and_lower_snapshot(snap, "demo.sroa_lint", &["Acc", "step-val", "sum-top-sroa", "sum-iife-sroa", "run"]);
+  let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut prog);
+  let opt_flags = super::opt_sroa::optimize_typed_program_for_js(&mut prog);
+
+  // Post-optimization CoreLint must pass with zero errors.
+  let (_report, lint_errors) = calcit_core::typed_ir_lint::lint_typed_program_for_js(&prog);
+  assert!(
+    lint_errors.is_empty(),
+    "expected post-SROA CoreLint to pass cleanly, got: {lint_errors:?}"
+  );
+
+  // Verify SROA + inlining actually fired on `sum-top-sroa`.
+  let top_flags = opt_flags
+    .get(&(Arc::from("demo.sroa_lint"), Arc::from("sum-top-sroa")))
+    .expect("expected opt flags on sum-top-sroa");
+  assert!(top_flags.contains(&super::JsOptFlag::StructLoopSroa));
+  assert!(top_flags.contains(&super::JsOptFlag::HelperInlining));
+
+  // Verify synthesized SROA Lambda has exact Fn type (not Dynamic) and low per-def local indices (< 10_000).
+  let top_def = prog
+    .modules
+    .get("demo.sroa_lint")
+    .and_then(|m| m.defs.get("sum-top-sroa"))
+    .expect("sum-top-sroa def");
+  let TypedDefKind::Function(top_fn) = &top_def.kind else {
+    panic!("expected Function");
+  };
+  let TypedExprKind::CallDynamic { callee, args } = &top_fn.body[0].kind else {
+    panic!("expected SROA wrapper CallDynamic");
+  };
+  match callee.ty.as_ref() {
+    calcit_core::calcit::CalcitTypeAnnotation::Fn(sig) => {
+      assert_eq!(sig.arg_types.len(), args.len());
+    }
+    other => panic!("expected exact CalcitTypeAnnotation::Fn on SROA lambda, got: {other:?}"),
+  }
+  if let TypedExprKind::Lambda(inner) = &callee.kind {
+    for p in &inner.params {
+      assert!(p.idx < 10_000, "expected per-def local idx < 10_000, got {} for {}", p.idx, p.sym);
+    }
+  } else {
+    panic!("expected inner SROA Lambda");
+  }
+
+  // Full emission with strict_audit: true (running post-opt CoreLint) must succeed and execute correctly.
+  let js = emit_typed_program_to_js(&prog).expect("strict emit with post-opt CoreLint");
+  if let Some(stdout) = run_in_node(&js, "console.log(run());") {
+    assert_eq!(stdout, "30");
+  }
+}
+
+#[test]
+fn structured_inspect_typed_js_def_reports_exact_flags_and_spans_without_substring_heuristics() {
+  let _guard = program::lock_program_test_state();
+
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.meta/decoy) (:mode :js) (:reload-fn 'demo.meta/decoy)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.meta $ %{} 'FileEntry
+      :defs $ {}
+        'decoy $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decoy ()
+            , "|new $Enum $v_ let $own_ = true; $cow( _sroa _inl new Uint8Array("
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+        'Box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Box (:v Number)
+          :examples $ []
+          :schema nil
+        'inc1 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn inc1 (b)
+            Box :v (&+ (:v b) 1)
+          :examples $ []
+          :schema $ quote $ Fn Box (-> Box)
+        'sroa-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sroa-loop (n b)
+            if (&<= n 0) (:v b)
+              recur (&- n 1) (inc1 b)
+          :examples $ []
+          :schema $ quote $ Fn Number Box (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.meta
+"#;
+
+  let prog = compile_and_lower_snapshot(snap, "demo.meta", &["decoy", "Box", "inc1", "sroa-loop"]);
+
+  // Decoy string containing every legacy substring heuristic must report ZERO optimizations.
+  let decoy_insp = super::inspect_typed_js_def(&prog, "demo.meta", "decoy").expect("inspect decoy");
+  assert!(
+    decoy_insp.optimizations.is_empty(),
+    "decoy string literal should not trigger substring-based opt tags, got: {:?}",
+    decoy_insp.optimizations
+  );
+  assert!(decoy_insp.span.byte_start < decoy_insp.span.byte_end);
+  assert!(decoy_insp.span.line_start < decoy_insp.span.line_end);
+
+  // SROA + helper inlining def reports exact structured tags and valid span.
+  let sroa_insp = super::inspect_typed_js_def(&prog, "demo.meta", "sroa-loop").expect("inspect sroa-loop");
+  assert!(sroa_insp.optimizations.contains(&"struct-loop-sroa".to_owned()));
+  assert!(sroa_insp.optimizations.contains(&"helper-inlining".to_owned()));
+  assert!(sroa_insp.js_code.starts_with("export function sroa_loop("));
+  assert!(sroa_insp.span.byte_start < sroa_insp.span.byte_end);
+}
+
+#[test]
+fn emit_typed_js_to_dir_writes_external_source_map_url_and_expression_level_mappings() {
+  let _guard = program::lock_program_test_state();
+
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.smap/main!) (:mode :js) (:reload-fn 'demo.smap/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.smap $ %{} 'FileEntry
+      :defs $ {}
+        'Pair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Pair (:a Number) (:b Number)
+          :examples $ []
+          :schema nil
+        'accumulate $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn accumulate (n p)
+            if (&<= n 0)
+              &+ (:a p) (:b p)
+              let
+                  next-a $ &+ (:a p) n
+                  next-b $ &+ (:b p) 1
+                recur (&- n 1) (Pair :a next-a :b next-b)
+          :examples $ []
+          :schema $ quote $ Fn Number Pair (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            accumulate 5 (Pair :a 0 :b 0)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.smap
+"#;
+
+  let prog = compile_and_lower_snapshot(snap, "demo.smap", &["Pair", "accumulate", "main!"]);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  super::emit_typed_js_to_dir(&prog, "demo.smap", "main!", tmp.path(), &TypedJsEmitOptions::default()).expect("emit_typed_js_to_dir");
+
+  let mjs_path = tmp.path().join("demo.smap.mjs");
+  let map_path = tmp.path().join("demo.smap.mjs.map");
+  let mjs_content = std::fs::read_to_string(&mjs_path).expect("read demo.smap.mjs");
+  let map_content = std::fs::read_to_string(&map_path).expect("read demo.smap.mjs.map");
+
+  // External source map URL is emitted instead of duplicating inline base64.
+  assert!(
+    mjs_content.contains("//# sourceMappingURL=demo.smap.mjs.map"),
+    "expected external sourceMappingURL in demo.smap.mjs"
+  );
+  assert!(
+    !mjs_content.contains("sourceMappingURL=data:application/json;base64,"),
+    "disk-emitted .mjs must not duplicate inline base64 source map"
+  );
+
+  // Parse .mjs.map and verify valid v3 JSON + expression-level mappings for `accumulate`.
+  let map_val: serde_json::Value = serde_json::from_str(&map_content).expect("parse .mjs.map JSON");
+  assert_eq!(map_val["version"], 3);
+  assert_eq!(map_val["file"], "demo.smap.mjs");
+  let names: Vec<&str> = map_val["names"]
+    .as_array()
+    .expect("names")
+    .iter()
+    .filter_map(|v| v.as_str())
+    .collect();
+  assert!(names.contains(&"demo.smap/accumulate"));
+  assert!(names.contains(&"demo.smap/main!"));
+  let mappings = map_val["mappings"].as_str().expect("mappings string");
+  assert!(!mappings.is_empty());
+
+  // Decode VLQ mappings for the `accumulate` source and ensure multiple original lines are mapped
+  // (not clamped solely to line 0 or the final line of the defn).
+  fn decode_vlq_group(segment: &str) -> Vec<i64> {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut vals = Vec::new();
+    let mut acc: u64 = 0;
+    let mut shift = 0;
+    for b in segment.bytes() {
+      let d = DIGITS.iter().position(|&c| c == b).expect("valid base64") as u64;
+      acc |= (d & 31) << shift;
+      if (d & 32) == 0 {
+        let neg = (acc & 1) != 0;
+        let mag = (acc >> 1) as i64;
+        vals.push(if neg { -mag } else { mag });
+        acc = 0;
+        shift = 0;
+      } else {
+        shift += 5;
+      }
+    }
+    vals
+  }
+
+  let acc_src_idx = map_val["sources"]
+    .as_array()
+    .expect("sources")
+    .iter()
+    .position(|s| s.as_str().is_some_and(|u| u.contains("/accumulate/")))
+    .expect("accumulate source entry") as i64;
+  let mut src = 0_i64;
+  let mut orig_line = 0_i64;
+  let mut orig_col = 0_i64;
+  let mut acc_orig_lines = BTreeSet::new();
+  for line_seg in mappings.split(';') {
+    for seg in line_seg.split(',').filter(|s| !s.is_empty()) {
+      let fields = decode_vlq_group(seg);
+      if fields.len() >= 4 {
+        src += fields[1];
+        orig_line += fields[2];
+        orig_col += fields[3];
+        let _ = orig_col;
+        if src == acc_src_idx {
+          acc_orig_lines.insert(orig_line);
+        }
+      }
+    }
+  }
+  assert!(
+    acc_orig_lines.len() >= 3,
+    "expected expression-level mappings across >=3 Cirru lines of `accumulate`, got: {acc_orig_lines:?}"
+  );
+}
+
+#[test]
+fn runtime_host_enum_helpers_create_is_and_fields_without_freezing_payload_enums() {
+  let _guard = program::lock_program_test_state();
+
+  // Verify `$runtime.mjs` exports `$createEnum`, `$isEnum`, and `$enumFields`.
+  let runtime_mjs = super::preamble::shared_runtime_mjs();
+  let export_line = runtime_mjs
+    .lines()
+    .rev()
+    .find(|l| l.starts_with("export {"))
+    .expect("export line in $runtime.mjs");
+  assert!(export_line.contains("$createEnum"), "missing $createEnum export");
+  assert!(export_line.contains("$isEnum"), "missing $isEnum export");
+  assert!(export_line.contains("$enumFields"), "missing $enumFields export");
+
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.host_enum/describe) (:mode :js) (:reload-fn 'demo.host_enum/describe)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.host_enum $ %{} 'FileEntry
+      :defs $ {}
+        'Shape $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Shape (:empty) (:circle Number) (:rect Number Number)
+          :examples $ []
+          :schema nil
+        'describe $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn describe (s)
+            match s
+              (:empty) |empty
+              (:circle r) (str "|circle:" r)
+              (:rect w h) (str "|rect:" w |x h)
+          :examples $ []
+          :schema $ quote $ Fn Shape (-> String)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.host_enum
+"#;
+
+  let prog = compile_and_lower_snapshot(snap, "demo.host_enum", &["Shape", "describe"]);
+  let js = emit_typed_program_to_js(&prog).expect("emit js");
+  let driver = r#"
+const e0 = $createEnum("demo.host_enum/Shape", "empty");
+const e1 = $createEnum("demo.host_enum/Shape", "circle", 5);
+const e2 = $createEnum("demo.host_enum/Shape", "rect", 3, 4);
+const e5 = $createEnum("demo.host_enum/Big", "five", 1, 2, 3, 4, 5);
+console.log(JSON.stringify({
+  e0Frozen: Object.isFrozen(e0),
+  e1Frozen: Object.isFrozen(e1),
+  e2Frozen: Object.isFrozen(e2),
+  e5Frozen: Object.isFrozen(e5),
+  isE0: $isEnum(e0) && $isEnum(e0, "empty") && !$isEnum(e0, "circle"),
+  isE1: $isEnum(e1, "circle"),
+  isNonEnum: $isEnum(null) || $isEnum(undefined) || $isEnum(42) || $isEnum({}),
+  f0: $enumFields(e0),
+  f1: $enumFields(e1),
+  f2: $enumFields(e2),
+  f5: $enumFields(e5),
+  fNull: $enumFields(null),
+  match0: describe(e0),
+  match1: describe(e1),
+  match2: describe(e2),
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(
+      stdout,
+      r#"{"e0Frozen":true,"e1Frozen":false,"e2Frozen":false,"e5Frozen":false,"isE0":true,"isE1":true,"isNonEnum":false,"f0":[],"f1":[5],"f2":[3,4],"f5":[1,2,3,4,5],"fNull":[],"match0":"empty","match1":"circle:5","match2":"rect:3x4"}"#
+    );
+  }
+}
+
+#[test]
+fn emit_typed_js_source_map_handles_unicode_literals_before_arg_match_and_let() {
+  let _guard = program::lock_program_test_state();
+
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.smap_utf8/main!) (:mode :js) (:reload-fn 'demo.smap_utf8/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.smap_utf8 $ %{} 'FileEntry
+      :defs $ {}
+        'Choice $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Choice (:a String) (:b String) (:c String)
+          :examples $ []
+          :schema nil
+        'combine $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn combine (prefix a b)
+            &str:concat prefix (&str:concat a b)
+          :examples $ []
+          :schema $ quote $ Fn String String String (-> String)
+        'format-choice $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn format-choice (c)
+            let
+                banner |你好世界🚀中文字符边界测试
+              combine banner
+                match c
+                  (:a v) (&str:concat |甲: v)
+                  (:b v) (&str:concat |乙: v)
+                  (:c v) (&str:concat |丙: v)
+                let
+                    mid |中间结果🎉
+                  &str:concat mid |结束
+          :examples $ []
+          :schema $ quote $ Fn Choice (-> String)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            format-choice (Choice :b |测试)
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.smap_utf8
+"#;
+
+  let prog = compile_and_lower_snapshot(snap, "demo.smap_utf8", &["Choice", "combine", "format-choice", "main!"]);
+  let tmp = tempfile::tempdir().expect("tempdir");
+  super::emit_typed_js_to_dir(&prog, "demo.smap_utf8", "main!", tmp.path(), &TypedJsEmitOptions::default())
+    .expect("emit_typed_js_to_dir with Unicode literals before call-arg match/let must not panic");
+
+  let mjs_content = std::fs::read_to_string(tmp.path().join("demo.smap_utf8.mjs")).expect("read .mjs");
+  let map_content = std::fs::read_to_string(tmp.path().join("demo.smap_utf8.mjs.map")).expect("read .mjs.map");
+  let map_val: serde_json::Value = serde_json::from_str(&map_content).expect("valid v3 source map JSON");
+  assert_eq!(map_val["version"], 3);
+  assert!(mjs_content.contains("你好世界"));
+}

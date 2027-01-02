@@ -65,6 +65,84 @@ pub(in super::super) fn check_symbol(
   }
 }
 
+/// Returns `true` when `items` is a list/map destructuring parameter pattern (`([] ...)` or `({} ...)`).
+fn is_destructuring_param_list(items: &CalcitList) -> bool {
+  matches!(
+    items.first(),
+    Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "[]" | "{}")
+  ) || matches!(items.first(), Some(Calcit::Proc(CalcitProc::List | CalcitProc::NativeMap)))
+}
+
+/// Desugar `defn` parameter destructuring (`([] a b & rest)` / `({} x y)`) into
+/// fresh positional parameter symbols plus an entry `calcit.core/let` destructuring
+/// wrapper around the body. Returns `Ok(None)` immediately on the fast path when no
+/// parameter uses a destructuring pattern.
+pub(super) fn desugar_destructured_defn_args(
+  head: &CalcitSyntax,
+  args: &CalcitList,
+  ctx: &PreprocessContext,
+) -> Result<Option<CalcitList>, CalcitErr> {
+  if !matches!(head, CalcitSyntax::Defn) {
+    return Ok(None);
+  }
+  let (Some(def_name), Some(Calcit::List(ys))) = (args.first(), args.get(1)) else {
+    return Ok(None);
+  };
+  if !ys.iter().any(|y| matches!(y, Calcit::List(_))) {
+    return Ok(None);
+  }
+
+  let mut new_ys: Vec<Calcit> = Vec::with_capacity(ys.len());
+  let mut destruct_pairs: Vec<Calcit> = vec![];
+  for y in ys.iter() {
+    match y {
+      Calcit::List(pat_items) => {
+        if !is_destructuring_param_list(pat_items) {
+          return Err(
+            CalcitErr::use_msg_stack_location(
+              CalcitErrKind::Type,
+              format!("expected defn destructuring parameter to start with `[]` or `{{}}`, got: {y}"),
+              ctx.call_stack,
+              y.get_location(),
+            )
+            .with_code("E_SYNTAX"),
+          );
+        }
+        let fresh = generated_path_symbol("defn_p", ctx.file_ns, ctx.call_stack)?;
+        new_ys.push(fresh.clone());
+        destruct_pairs.push(Calcit::from(CalcitList::from(&[y.to_owned(), fresh])));
+      }
+      _ => new_ys.push(y.to_owned()),
+    }
+  }
+
+  let mut desugared: Vec<Calcit> = Vec::with_capacity(args.len() + 1);
+  desugared.push(def_name.to_owned());
+  desugared.push(Calcit::from(CalcitList::Vector(new_ys)));
+
+  let mut body_forms: Vec<Calcit> = vec![];
+  let mut in_leading_hints = true;
+  for form in args.iter().skip(2) {
+    if in_leading_hints && is_source_hint_form(form) {
+      desugared.push(form.to_owned());
+    } else {
+      in_leading_hints = false;
+      body_forms.push(form.to_owned());
+    }
+  }
+
+  let mut let_args: Vec<Calcit> = Vec::with_capacity(1 + body_forms.len().max(1));
+  let_args.push(Calcit::from(CalcitList::Vector(destruct_pairs)));
+  if body_forms.is_empty() {
+    let_args.push(core_import("&unit", ctx.file_ns));
+  } else {
+    let_args.extend(body_forms);
+  }
+  desugared.push(generated_core_call("let", let_args, ctx.file_ns));
+
+  Ok(Some(CalcitList::Vector(desugared)))
+}
+
 /// Result of parsing a `defn` / `defmacro` parameter list into lexical locals.
 pub(super) struct ParsedDefnParams {
   pub(super) zs: Vec<Calcit>,

@@ -2632,3 +2632,371 @@ fn last_use_move_immutability_and_fused_map_list_unwrap_or() {
     ])
   );
 }
+
+#[test]
+fn lazy_closure_fallback_defers_lowering_until_legacy_escape_and_proc_eta_uses_prefix() {
+  use crate::calcit::CalcitProc;
+  use crate::typed_ir::{
+    TypedDef, TypedDefKind, TypedEffects, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedModule, TypedParam,
+    TypedProgram,
+  };
+  use std::collections::BTreeMap;
+
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let ns: Arc<str> = Arc::from("demo.lazy");
+
+  // 1. Verify unwrap_proc_eta_lambda recognizes compiler `PROC_ETA_ARG_PREFIX` with arbitrary FreshLocalAlloc indices (not just 60_000+i).
+  let proc_eta = TypedFn {
+    params: vec![
+      TypedParam {
+        sym: Arc::from(format!("{}0", crate::typed_ir::PROC_ETA_ARG_PREFIX)),
+        idx: 7,
+        ty: num_ty.clone(),
+      },
+      TypedParam {
+        sym: Arc::from(format!("{}1", crate::typed_ir::PROC_ETA_ARG_PREFIX)),
+        idx: 8,
+        ty: num_ty.clone(),
+      },
+    ],
+    rest_param: None,
+    return_ty: num_ty.clone(),
+    body: vec![TypedExpr::new(
+      num_ty.clone(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeAdd,
+        args: vec![
+          TypedExpr::new(
+            num_ty.clone(),
+            TypedExprKind::Local {
+              sym: Arc::from(format!("{}0", crate::typed_ir::PROC_ETA_ARG_PREFIX)),
+              idx: 7,
+            },
+          ),
+          TypedExpr::new(
+            num_ty.clone(),
+            TypedExprKind::Local {
+              sym: Arc::from(format!("{}1", crate::typed_ir::PROC_ETA_ARG_PREFIX)),
+              idx: 8,
+            },
+          ),
+        ],
+      },
+    )],
+    is_async: false,
+    export_kind: TypedExportKind::Normal,
+  };
+  assert_eq!(super::evaluator::unwrap_proc_eta_lambda(&proc_eta), Some(CalcitProc::NativeAdd));
+
+  // 2. Build a closure-producing function `make-adder(base) -> fn(x) { base + x }` and verify:
+  //    - Calling it and invoking the returned closure inside `TypedIrEvaluator` works;
+  //    - Returning the closure from `eval_entry` materializes its fallback body lazily so
+  //      legacy `runner::run_fn` executes it accurately.
+  let inner_lambda = TypedFn {
+    params: vec![TypedParam {
+      sym: Arc::from("x"),
+      idx: 1,
+      ty: num_ty.clone(),
+    }],
+    rest_param: None,
+    return_ty: num_ty.clone(),
+    body: vec![TypedExpr::new(
+      num_ty.clone(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeAdd,
+        args: vec![
+          TypedExpr::new(
+            num_ty.clone(),
+            TypedExprKind::Local {
+              sym: Arc::from("base"),
+              idx: 0,
+            },
+          ),
+          TypedExpr::new(
+            num_ty.clone(),
+            TypedExprKind::Local {
+              sym: Arc::from("x"),
+              idx: 1,
+            },
+          ),
+        ],
+      },
+    )],
+    is_async: false,
+    export_kind: TypedExportKind::Normal,
+  };
+  let make_adder_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("make-adder"),
+    schema: Arc::new(CalcitTypeAnnotation::Dynamic),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Function(TypedFn {
+      params: vec![TypedParam {
+        sym: Arc::from("base"),
+        idx: 0,
+        ty: num_ty.clone(),
+      }],
+      rest_param: None,
+      return_ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+      body: vec![TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::Dynamic),
+        TypedExprKind::Lambda(inner_lambda),
+      )],
+      is_async: false,
+      export_kind: TypedExportKind::Normal,
+    }),
+  };
+  let call_inside_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("call-inside"),
+    schema: num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Function(TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: num_ty.clone(),
+      body: vec![TypedExpr::new(
+        num_ty.clone(),
+        TypedExprKind::CallDynamic {
+          callee: Box::new(TypedExpr::new(
+            Arc::new(CalcitTypeAnnotation::Dynamic),
+            TypedExprKind::CallDirect {
+              callee_ns: ns.clone(),
+              callee_def: Arc::from("make-adder"),
+              args: vec![TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(10.0)))],
+            },
+          )),
+          args: vec![TypedExpr::new(num_ty, TypedExprKind::Literal(TypedLiteral::Number(32.0)))],
+        },
+      )],
+      is_async: false,
+      export_kind: TypedExportKind::Normal,
+    }),
+  };
+
+  let mut defs = BTreeMap::new();
+  defs.insert(Arc::from("make-adder"), make_adder_def);
+  defs.insert(Arc::from("call-inside"), call_inside_def);
+  let mut modules = BTreeMap::new();
+  modules.insert(ns.clone(), TypedModule { namespace: ns, defs });
+  let program = TypedProgram {
+    modules,
+    ..Default::default()
+  };
+
+  let stack = CallStackList::default();
+  let mut evaluator = TypedIrEvaluator::new(&program);
+
+  // Purely internal invocation succeeds without escaping.
+  let inside_res = evaluator.eval_entry("demo.lazy", "call-inside", &[], &stack).expect("call-inside");
+  assert_eq!(inside_res, Calcit::Number(42.0));
+
+  // Escaped closure keeps `body` empty (lazy) until invoked via `runner::run_fn`,
+  // preserving `Arc<CalcitFn>` pointer identity (`identical?`).
+  let escaped = evaluator
+    .eval_entry("demo.lazy", "make-adder", &[Calcit::Number(100.0)], &stack)
+    .expect("make-adder");
+  let Calcit::Fn { info, .. } = escaped else {
+    panic!("expected Calcit::Fn from make-adder, got: {escaped}");
+  };
+  assert!(
+    info.body.is_empty(),
+    "lazy closure must keep eager CalcitFn.body empty until legacy execution"
+  );
+  assert!(
+    info.usage.lazy_body.is_some(),
+    "lazy closure must attach LazyTypedFnBody on CalcitFnUsageMeta"
+  );
+  let legacy_res = crate::runner::run_fn(&[Calcit::Number(23.0)], &info, &stack).expect("runner::run_fn");
+  assert_eq!(legacy_res, Calcit::Number(123.0));
+  assert!(
+    !info.runtime_body().is_empty(),
+    "runtime_body() must populate and cache fallback body on legacy execution"
+  );
+}
+
+#[test]
+fn lazy_closure_preserves_display_and_extract_code_into_edn() {
+  use crate::calcit::{CalcitProc, CalcitTypeAnnotation};
+  use crate::typed_ir::{
+    TypedDef, TypedDefKind, TypedEffects, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedModule, TypedParam, TypedProgram,
+  };
+  use std::collections::BTreeMap;
+
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let ns: Arc<str> = Arc::from("demo.lazy_display");
+
+  let inner_lambda = TypedFn {
+    params: vec![TypedParam {
+      sym: Arc::from("x"),
+      idx: 1,
+      ty: num_ty.clone(),
+    }],
+    rest_param: None,
+    return_ty: num_ty.clone(),
+    body: vec![TypedExpr::new(
+      num_ty.clone(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeAdd,
+        args: vec![
+          TypedExpr::new(
+            num_ty.clone(),
+            TypedExprKind::Local {
+              sym: Arc::from("base"),
+              idx: 0,
+            },
+          ),
+          TypedExpr::new(
+            num_ty.clone(),
+            TypedExprKind::Local {
+              sym: Arc::from("x"),
+              idx: 1,
+            },
+          ),
+        ],
+      },
+    )],
+    is_async: false,
+    export_kind: TypedExportKind::Normal,
+  };
+
+  let mut defs = BTreeMap::new();
+  defs.insert(
+    Arc::from("make-adder"),
+    TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("make-adder"),
+      schema: Arc::new(CalcitTypeAnnotation::Dynamic),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![TypedParam {
+          sym: Arc::from("base"),
+          idx: 0,
+          ty: num_ty,
+        }],
+        rest_param: None,
+        return_ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+        body: vec![TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::Dynamic),
+          TypedExprKind::Lambda(inner_lambda),
+        )],
+        is_async: false,
+        export_kind: TypedExportKind::Normal,
+      }),
+    },
+  );
+  let mut modules = BTreeMap::new();
+  modules.insert(ns.clone(), TypedModule { namespace: ns, defs });
+  let program = TypedProgram {
+    modules,
+    ..Default::default()
+  };
+
+  let stack = CallStackList::default();
+  let mut evaluator = TypedIrEvaluator::new(&program);
+  let escaped = evaluator
+    .eval_entry("demo.lazy_display", "make-adder", &[Calcit::Number(5.0)], &stack)
+    .expect("make-adder");
+  let Calcit::Fn { ref info, .. } = escaped else {
+    panic!("expected Calcit::Fn, got: {escaped}");
+  };
+  assert!(info.body.is_empty(), "body should still be lazy before display/dump");
+
+  let displayed = format!("{escaped}");
+  assert!(
+    displayed.contains("&+") && displayed.contains("base") && displayed.contains('x'),
+    "Display for lazy closure must format synthesized body, got: {displayed}"
+  );
+
+  let edn = crate::codegen::gen_ir::dump_code(&escaped);
+  let cirru_edn::Edn::Map(map) = edn else {
+    panic!("expected Edn::Map from dump_code");
+  };
+  let Some(cirru_edn::Edn::List(code_list)) = map.get(&cirru_edn::Edn::tag("code")) else {
+    panic!("expected :code list in dump_code output");
+  };
+  assert!(!code_list.is_empty(), "dump_code (:code) for lazy closure must not be empty");
+}
+
+#[test]
+fn user_lambda_named_proc_arg_is_not_collapsed_into_proc() {
+  use crate::calcit::{CalcitProc, CalcitTypeAnnotation};
+  use crate::typed_ir::{
+    TypedDef, TypedDefKind, TypedEffects, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedModule, TypedParam, TypedProgram,
+  };
+  use std::collections::BTreeMap;
+
+  let bool_ty = Arc::new(CalcitTypeAnnotation::Bool);
+  let ns: Arc<str> = Arc::from("demo.user_proc_arg");
+
+  // User-written lambda: `fn (__proc_arg_0) (not __proc_arg_0)`
+  let user_lambda = TypedFn {
+    params: vec![TypedParam {
+      sym: Arc::from("__proc_arg_0"),
+      idx: 0,
+      ty: bool_ty.clone(),
+    }],
+    rest_param: None,
+    return_ty: bool_ty.clone(),
+    body: vec![TypedExpr::new(
+      bool_ty.clone(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::Not,
+        args: vec![TypedExpr::new(
+          bool_ty,
+          TypedExprKind::Local {
+            sym: Arc::from("__proc_arg_0"),
+            idx: 0,
+          },
+        )],
+      },
+    )],
+    is_async: false,
+    export_kind: TypedExportKind::Normal,
+  };
+  assert_eq!(
+    super::evaluator::unwrap_proc_eta_lambda(&user_lambda),
+    None,
+    "user lambda with parameter named __proc_arg_0 must not be unwrapped as Calcit::Proc"
+  );
+
+  let mut defs = BTreeMap::new();
+  defs.insert(
+    Arc::from("make-not"),
+    TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("make-not"),
+      schema: Arc::new(CalcitTypeAnnotation::Dynamic),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+        body: vec![TypedExpr::new(
+          Arc::new(CalcitTypeAnnotation::Dynamic),
+          TypedExprKind::Lambda(user_lambda),
+        )],
+        is_async: false,
+        export_kind: TypedExportKind::Normal,
+      }),
+    },
+  );
+  let mut modules = BTreeMap::new();
+  modules.insert(ns.clone(), TypedModule { namespace: ns, defs });
+  let program = TypedProgram {
+    modules,
+    ..Default::default()
+  };
+
+  let stack = CallStackList::default();
+  let mut evaluator = TypedIrEvaluator::new(&program);
+  let f1 = evaluator.eval_entry("demo.user_proc_arg", "make-not", &[], &stack).expect("f1");
+  let f2 = evaluator.eval_entry("demo.user_proc_arg", "make-not", &[], &stack).expect("f2");
+  let (Calcit::Fn { info: info1, .. }, Calcit::Fn { info: info2, .. }) = (&f1, &f2) else {
+    panic!("expected two distinct Calcit::Fn values, got {f1} and {f2}");
+  };
+  assert!(
+    !Arc::ptr_eq(info1, info2),
+    "two factory calls returning user `fn (__proc_arg_0) (not __proc_arg_0)` must NOT be identical?"
+  );
+}

@@ -214,6 +214,15 @@ impl Checker<'_> {
         }
       }
       Calcit::List(items) => match items.first() {
+        Some(Calcit::Syntax(CalcitSyntax::AssertType, _)) => {
+          if let Some((_, Some(coord))) = super::core_scan::assert_type_lambda_explicit_fn_type(items, self.ns, self.def) {
+            if !out.contains(&coord) {
+              out.push(coord);
+            }
+          } else if let Some(target) = items.get(1) {
+            self.collect_callback_coords(target, let_coords, out);
+          }
+        }
         Some(Calcit::Syntax(CalcitSyntax::If, _)) => {
           if let Some(then_branch) = items.get(2) {
             self.collect_callback_coords(then_branch, let_coords, out);

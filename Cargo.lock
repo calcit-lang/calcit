@@ -368,6 +368,7 @@ dependencies = [
  "base64",
  "calcit-core",
  "cirru_edn",
+ "cirru_parser",
  "hex",
  "md-5",
  "rpds",

@@ -108,6 +108,55 @@ pub(super) fn lambda_explicit_fn_type(
   })
 }
 
+fn find_source_coord(form: &Calcit, current_ns: &str, current_def: &str) -> Option<Vec<u16>> {
+  if let Some(loc) = form.get_location()
+    && loc.ns.as_ref() == current_ns
+    && loc.def.as_ref() == current_def
+    && !loc.coord.is_empty()
+  {
+    return Some(loc.coord.as_ref().clone());
+  }
+  if let Calcit::List(items) = form {
+    for item in items.iter() {
+      if let Some(found) = find_source_coord(item, current_ns, current_def) {
+        return Some(found);
+      }
+    }
+  }
+  None
+}
+
+pub(super) fn common_source_coord_prefix(lhs: &Calcit, rhs: &Calcit, current_ns: &str, current_def: &str) -> Option<Vec<u16>> {
+  let left = find_source_coord(lhs, current_ns, current_def)?;
+  let right = find_source_coord(rhs, current_ns, current_def)?;
+  let prefix: Vec<u16> = left.iter().zip(right.iter()).take_while(|(a, b)| a == b).map(|(a, _)| *a).collect();
+  (!prefix.is_empty()).then_some(prefix)
+}
+
+/// Returns `(signature, source_wrapper_coord)` when `items` is an editable
+/// `(the (Fn ...) $ fn ...)` `AssertType` wrapper (or inner `fn-type` if present).
+pub(super) fn assert_type_lambda_explicit_fn_type(
+  items: &crate::calcit::CalcitList,
+  current_ns: &str,
+  current_def: &str,
+) -> Option<(Arc<CalcitFnTypeAnnotation>, Option<Vec<u16>>)> {
+  let Calcit::List(lambda_items) = items.get(1)? else {
+    return None;
+  };
+  if !matches!(lambda_items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) {
+    return None;
+  }
+  if let Some(explicit) = lambda_explicit_fn_type(lambda_items, current_ns, current_def) {
+    return Some(explicit);
+  }
+  lambda_declared_signature(lambda_items).map(|sig| {
+    let coord = items
+      .get(2)
+      .and_then(|type_form| common_source_coord_prefix(&items[1], type_form, current_ns, current_def));
+    (sig, coord)
+  })
+}
+
 /// Effects declared by a nested `defn`'s own `hint-fn`, if any.
 pub(super) fn lambda_declared_effects(items: &crate::calcit::CalcitList) -> HashSet<Effect> {
   lambda_declared_signature(items)

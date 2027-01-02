@@ -670,7 +670,7 @@ Some value
 Result :err message
 ```
 
-Calcit 会根据 Enum 定义检查 variant 和 payload，并在预处理阶段生成命名构造。自 `0.64.0` 起，用户命名空间禁止直接调用裸 `::`、`%{}`（含具名与动态形式）与 `?{}`（报 `E_LEGACY_SYNTAX`，Struct 统一使用直接构造器），`foldr-shortcut` 回调也已收敛为具名 `ControlFlow<U>`（`ControlFlow :break v` / `ControlFlow :continue next`）。`%::` 仅保留给显式 prototype、动态跨模块构造和兼容旧代码的边界。
+Calcit 会根据 Enum 定义检查 variant 和 payload，并在预处理阶段生成命名构造。自 `0.64.0` 起，用户命名空间禁止直接调用裸 `::`、`%{}`（含具名与动态形式）与 `?{}`（报 `E_LEGACY_SYNTAX`，Struct 统一使用直接构造器），`foldr-shortcut` 回调也已收敛为具名 `ControlFlow<U>`（`ControlFlow :break v` / `ControlFlow :continue next`）。
 
 ## 封闭 JSON 值（JsonValue）
 
@@ -809,6 +809,7 @@ let
 
 ### 限制
 
+- 旧式 `%::` 构造器已于 `0.48.0` 物理移除（调用报 `E_REMOVED_CORE_FUNCTION`），具名 Enum 统一使用顶层 `defenum` 直接构造器。
 - `json:parse` 在 WASM/WASI 上沿用现有 JSON 解析上限（输入 64 KiB、单数组 4096 项、单对象 2048 项、嵌套深度 32），超限时返回 `Result :err`。
 - `json:stringify` / `.to-json` 对 `JsonValue :number` 中的非有限浮点数沿用 `json-stringify` 的报错语义。
 - `edn:parse` 仅解码上述 9 种核心 Cirru EDN 值（不支持 `%{} `、`%::`、`::`、`quote`、`atom` 等扩展宿主构造）；在 WASM/WASI 上限制输入大小 64 KiB 与嵌套深度 32，超限时返回 `Result :err`。

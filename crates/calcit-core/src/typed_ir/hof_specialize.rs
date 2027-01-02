@@ -1779,7 +1779,7 @@ pub(super) fn specialize_callback_expr_arg_inner(
       let mut params = Vec::with_capacity(expected_params.len());
       let mut call_args = Vec::with_capacity(expected_params.len());
       for (i, exp_ty) in expected_params.iter().enumerate() {
-        let sym: Arc<str> = Arc::from(format!("__proc_arg_{i}"));
+        let sym: Arc<str> = Arc::from(format!("{}{i}", super::PROC_ETA_ARG_PREFIX));
         let idx = (60_000 + i) as u16;
         params.push(TypedParam {
           sym: sym.clone(),

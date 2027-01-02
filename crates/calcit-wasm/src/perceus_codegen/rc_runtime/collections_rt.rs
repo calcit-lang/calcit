@@ -49,8 +49,11 @@ pub(in crate::perceus_codegen) fn build_rt_str_from_rodata() -> Function {
 }
 
 /// `$str_concat(a: i32, b: i32) -> i32`:
-/// Allocates a fresh RC UTF-8 `String` concatenating `a` and `b`, then drops both
-/// consumed operands `a` and `b`.
+/// Concatenates two consumed RC UTF-8 `String` values `a` and `b`:
+/// - Zero-allocation identity fast paths when `len_b == 0` (drop `b`, return `a`)
+///   or `len_a == 0` (drop `a`, return `b`).
+/// - In-place append fast path when `rc(a) == 1` and `aligned_bytes(len_a + len_b) <= usable_block_bytes(a)`.
+/// - Otherwise allocates a fresh RC UTF-8 `String` and drops both `a` and `b`.
 pub(in crate::perceus_codegen) fn build_rt_str_concat() -> Function {
   // Param 0: a (i32)
   // Param 1: b (i32)
@@ -59,7 +62,8 @@ pub(in crate::perceus_codegen) fn build_rt_str_concat() -> Function {
   // Local 4: total_len (i32)
   // Local 5: aligned_bytes (i32)
   // Local 6: dst (i32)
-  let mut f = Function::new([(5, ValType::I32)]);
+  // Local 7: usable_bytes (i32)
+  let mut f = Function::new([(6, ValType::I32)]);
 
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(mem_i32(8)));
@@ -67,19 +71,101 @@ pub(in crate::perceus_codegen) fn build_rt_str_concat() -> Function {
 
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Load(mem_i32(8)));
-  f.instruction(&Instruction::LocalSet(3));
+  f.instruction(&Instruction::LocalTee(3));
 
+  // Identity fast path: len_b == 0 => drop b, return a
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  {
+    emit_fn_rc_drop(&mut f, 1);
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::Return);
+  }
+  f.instruction(&Instruction::End);
+
+  // Identity fast path: len_a == 0 => drop a, return b
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  {
+    emit_fn_rc_drop(&mut f, 0);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::Return);
+  }
+  f.instruction(&Instruction::End);
+
+  // total_len = len_a + len_b
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalTee(4));
 
+  // aligned_bytes = (total_len + 19) & -8
   f.instruction(&Instruction::I32Const(19));
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::I32Const(-8));
   f.instruction(&Instruction::I32And);
-  f.instruction(&Instruction::LocalTee(5));
+  f.instruction(&Instruction::LocalSet(5));
 
+  // In-place append fast path when rc(a) == 1 (never true for static immortal strings or aliased a == b)
+  // and aligned_bytes <= usable_block_bytes(a).
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(mem_i32(0)));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  {
+    // size_tag = load_i32(a + 4) >>> 16
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Load(mem_i32(4)));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32ShrU);
+    f.instruction(&Instruction::LocalTee(7));
+
+    // If size_tag >= FREE_LIST_MAX_BYTES (large block), load usable bytes from prefix at a - 8.
+    f.instruction(&Instruction::I32Const(FREE_LIST_MAX_BYTES));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
+      f.instruction(&Instruction::I32Sub);
+      f.instruction(&Instruction::I32Load(mem_i32(0)));
+      f.instruction(&Instruction::LocalSet(7));
+    }
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::I32LeU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Const(12));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalGet(2));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalGet(1));
+      f.instruction(&Instruction::I32Const(12));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::I32Store(mem_i32(8)));
+
+      emit_inc_global(&mut f, GLOBAL_REUSE_HITS);
+      emit_fn_rc_drop(&mut f, 1);
+
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::Return);
+    }
+    f.instruction(&Instruction::End);
+  }
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::Call(FN_ALLOC));
   f.instruction(&Instruction::LocalTee(6));
   emit_header_word1_const_desc(&mut f, 5, DESC_STRING);
@@ -89,39 +175,26 @@ pub(in crate::perceus_codegen) fn build_rt_str_concat() -> Function {
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::I32Store(mem_i32(8)));
 
+  // Both len_a > 0 and len_b > 0 are guaranteed past the identity fast paths.
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Const(12));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(12));
+  f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::I32GtU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(6));
-    f.instruction(&Instruction::I32Const(12));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::I32Const(12));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
-  }
-  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
 
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::I32Const(12));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(12));
+  f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::I32GtU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(6));
-    f.instruction(&Instruction::I32Const(12));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(12));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
-  }
-  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
 
   emit_fn_rc_drop(&mut f, 0);
   emit_fn_rc_drop(&mut f, 1);

@@ -110,6 +110,42 @@ pub(super) fn same_result(
     && super::resolve_namespace_type_refs_for_body(written.clone(), file_ns) == inferred
 }
 
+/// Records a redundant `(the (Fn ...) $ fn ...)` wrapper when its asserted `Fn`
+/// signature repeats the concrete callback contract already supplied by `outer`.
+pub(super) fn record_if_redundant_the_fn(
+  written: &CalcitFnTypeAnnotation,
+  outer_expected: Option<&super::tail_context::Expected>,
+  location: Option<&NodeLocation>,
+  file_ns: &str,
+) {
+  if is_suppressed() || !super::should_emit_project_source_lint(file_ns) {
+    return;
+  }
+  let Some(location) = location else {
+    return;
+  };
+  if location.ns.as_ref() != file_ns || location.coord.is_empty() {
+    return;
+  }
+  let Some(outer) = outer_expected else {
+    return;
+  };
+  let (expected_sig, callee_owned_generics): (std::sync::Arc<CalcitFnTypeAnnotation>, &[std::sync::Arc<str>]) =
+    if let Some(callback) = outer.callback.as_ref() {
+      (callback.signature.clone(), callback.callee_owned_generics.as_ref())
+    } else if let Some(sig) = outer.annotation.resolve_to_nonoptional_fn() {
+      (sig, &[])
+    } else {
+      return;
+    };
+  if matches!(
+    compare_with_expected(written, &expected_sig, callee_owned_generics, file_ns),
+    HintRepeat::Whole
+  ) {
+    record(location);
+  }
+}
+
 /// Records a redundant hint written directly in project source.
 pub(super) fn record(location: &NodeLocation) {
   if location.coord.is_empty() || is_suppressed() {

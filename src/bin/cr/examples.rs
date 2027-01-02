@@ -255,6 +255,6 @@ pub(crate) fn check_examples_schema() -> Arc<CalcitTypeAnnotation> {
   // The generated runner prints a heading before each definition's examples.
   generated_zero_arg_fn_schema(
     Arc::new(CalcitTypeAnnotation::Unit),
-    HashSet::from([EdnTag::from("io"), EdnTag::from("js-ffi")]),
+    HashSet::from([EdnTag::from("io"), EdnTag::from("js-ffi"), EdnTag::from("state")]),
   )
 }

@@ -184,10 +184,23 @@ impl<'a> FnCodegen<'a> {
           Ok(())
         }
         TypedLiteral::Str(s) => {
-          let (src_addr, byte_len) = self.registry.lookup_string(s.as_bytes());
-          self.emit(Instruction::I32Const(src_addr));
-          self.emit(Instruction::I32Const(byte_len));
-          self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+          if let Some(obj_addr) = self.registry.lookup_static_string_obj(s.as_bytes()) {
+            // Static immortal DESC_STRING object in rodata (rc initialized to 0x4000_0000).
+            // Increment rc inline to balance its matching Perceus drop without heap allocation
+            // or extra branches in $rc_dup / $rc_drop.
+            self.emit(Instruction::I32Const(obj_addr));
+            self.emit(Instruction::I32Const(obj_addr));
+            self.emit(Instruction::I32Load(mem_i32(0)));
+            self.emit(Instruction::I32Const(1));
+            self.emit(Instruction::I32Add);
+            self.emit(Instruction::I32Store(mem_i32(0)));
+            self.emit(Instruction::I32Const(obj_addr));
+          } else {
+            let (src_addr, byte_len) = self.registry.lookup_string(s.as_bytes());
+            self.emit(Instruction::I32Const(src_addr));
+            self.emit(Instruction::I32Const(byte_len));
+            self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+          }
           Ok(())
         }
         TypedLiteral::Buffer(buf) => {

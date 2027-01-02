@@ -185,7 +185,7 @@ impl fmt::Display for Calcit {
           }
         }
         f.write_str(") ")?;
-        for (idx, b) in info.body.iter().enumerate() {
+        for (idx, b) in info.runtime_body().iter().enumerate() {
           if idx > 0 {
             f.write_char(' ')?;
           }

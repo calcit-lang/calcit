@@ -10,8 +10,6 @@ use super::*;
 
 const SROA_MAX_STRUCT_FIELDS: usize = 12;
 const SROA_MAX_TOTAL_LOOP_PARAMS: usize = 20;
-const SROA_SYNTH_IDX_START: u16 = 56_000;
-const SROA_SYNTH_IDX_LIMIT: u16 = 59_500;
 
 type LocalKey = (u16, Arc<str>);
 type PureStructSpec = (Arc<CalcitStructDef>, Vec<(EdnTag, TypedExpr)>);
@@ -20,7 +18,7 @@ type PureStructEnv = HashMap<LocalKey, PureStructSpec>;
 pub(super) fn scalarize_loop_struct_accumulators_in_program(program: &mut TypedProgram) {
   for module in program.modules.values_mut() {
     for def in module.defs.values_mut() {
-      let mut synth_idx = SROA_SYNTH_IDX_START;
+      let mut synth_idx = calcit_core::typed_ir::FreshLocalAlloc::for_def(def);
       let mut pure_structs = PureStructEnv::new();
       match &mut def.kind {
         TypedDefKind::Function(tf) => {
@@ -475,9 +473,8 @@ fn check_exit_expr_sroa(expr: &TypedExpr, target: &LocalKey, struct_def: &Calcit
   }
 }
 
-fn alloc_sroa_param(prefix: &str, ty: Arc<CalcitTypeAnnotation>, synth_idx: &mut u16) -> TypedParam {
-  let idx = *synth_idx;
-  *synth_idx += 1;
+fn alloc_sroa_param(prefix: &str, ty: Arc<CalcitTypeAnnotation>, synth_idx: &mut calcit_core::typed_ir::FreshLocalAlloc) -> TypedParam {
+  let idx = synth_idx.alloc().expect("pre-checked SROA fresh local slot capacity");
   TypedParam {
     sym: Arc::from(format!("__sroa{idx}_{prefix}")),
     idx,
@@ -612,7 +609,7 @@ struct SroaRewriteCtx<'a> {
   struct_def: &'a Arc<CalcitStructDef>,
   struct_ty: &'a Arc<CalcitTypeAnnotation>,
   field_params: &'a [TypedParam],
-  synth_idx: &'a mut u16,
+  synth_idx: &'a mut calcit_core::typed_ir::FreshLocalAlloc,
 }
 
 impl SroaRewriteCtx<'_> {
@@ -932,7 +929,11 @@ impl SroaRewriteCtx<'_> {
   }
 }
 
-fn scalarize_loops_in_expr(expr: &mut TypedExpr, pure_structs: &mut PureStructEnv, synth_idx: &mut u16) {
+fn scalarize_loops_in_expr(
+  expr: &mut TypedExpr,
+  pure_structs: &mut PureStructEnv,
+  synth_idx: &mut calcit_core::typed_ir::FreshLocalAlloc,
+) {
   if matches!(expr.kind, TypedExprKind::Let { .. }) {
     let TypedExprKind::Let {
       binding,
@@ -1103,7 +1104,7 @@ fn scalarize_loops_in_expr(expr: &mut TypedExpr, pure_structs: &mut PureStructEn
 
   let mut outer_init_lets: Vec<(TypedParam, TypedExpr)> = Vec::new();
   loop {
-    if *synth_idx + 128 >= SROA_SYNTH_IDX_LIMIT {
+    if !synth_idx.has_capacity(128) {
       break;
     }
     let candidate: Option<(usize, Arc<CalcitStructDef>)> = if let TypedExprKind::CallDynamic { callee, .. } = &expr.kind

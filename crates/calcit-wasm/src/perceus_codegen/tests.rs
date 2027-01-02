@@ -627,7 +627,12 @@ fn utf8_string_concat_equals_count_empty_and_freelist_loop_zero_leaks() {
   let metrics = run_wasm_main_f64(&wasm);
   // 2000 loop matches + 3 Unicode scalar chars ("A😀𠮷") + 10 + 20 = 2033
   assert_eq!(metrics.result, 2033.0);
-  assert!(metrics.total_allocs > 10_000, "expected dynamic string allocations in loop");
+  // Static string literals live in rodata (0 heap allocations); only dynamic `&str:concat`
+  // results allocate (3 per iteration * 2000 + 1 for `"A😀" + "𠮷"` = 6001).
+  assert_eq!(
+    metrics.total_allocs, 6_001,
+    "static string literals must not heap-allocate; only dynamic concat results allocate"
+  );
   assert!(
     metrics.heap_ptr < metrics.initial_heap_ptr + 512,
     "free-list recycling must keep string bump heap_ptr bounded (< {} bytes), got {}",
@@ -2086,9 +2091,9 @@ fn defref_and_local_ref_reset_swap_deref_execute_with_zero_leaks() {
     .get_typed_func::<(), ()>(&mut store, "__perceus_drop_globals")
     .expect("__perceus_drop_globals");
 
-  // Initial heap defrefs: *label ("seed" = 1) + *box (Boxed + "init" = 2) => 3 live root allocs.
+  // Initial heap defrefs: *label ("seed" = 0, static rodata) + *box (Boxed = 1, "init" = 0) => 1 live root alloc.
   let baseline = live_fn.call(&mut store, ()).expect("baseline live_allocs");
-  assert_eq!(baseline, 3, "initial heap defrefs should hold exactly 3 allocations");
+  assert_eq!(baseline, 1, "initial heap defrefs should hold only the Boxed struct allocation");
 
   // *counter = 10 + 5 + 7 = 22
   // *box.count = 1 + 3 = 4
@@ -2097,9 +2102,10 @@ fn defref_and_local_ref_reset_swap_deref_execute_with_zero_leaks() {
   // total = 22 + 4 + 123 + 25 = 174
   let result = main_fn.call(&mut store, ()).expect("call main");
   assert_eq!(result, 174.0);
+  // After main!: *label holds dynamic "step-2-ok" (1) + *box holds Boxed (1) and dynamic "init!" (1) => 3 live root allocs.
   assert_eq!(
     live_fn.call(&mut store, ()).expect("post-main live_allocs"),
-    baseline,
+    3,
     "all temporary and local Ref<T> allocations must be freed at return"
   );
 
@@ -6589,5 +6595,78 @@ fn perceus_counted_list_builder_and_packed_bool_buffer_sieve() {
     metrics.total_allocs < 20,
     "expected pre-allocated single-shot allocations for make-nums + sieve, got {}",
     metrics.total_allocs
+  );
+}
+
+#[test]
+fn static_immortal_string_literals_and_str_concat_fast_paths() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-static-str)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.static_str/main!) (:mode :native) (:reload-fn 'demo.static_str/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.static_str $ %{} 'FileEntry
+      :defs $ {}
+        'literal-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn literal-loop (n acc)
+            if (&<= n 0) acc
+              let
+                  c $ &str:concat |hello |
+                  d $ &str:concat | |hello
+                  ok $ if (= c |hello) (if (= d |hello) 1 0) 0
+                recur (&- n 1) (&+ acc ok)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'inplace-append-check $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn inplace-append-check ()
+            let
+                s1 $ &str:concat |a |b
+                s2 $ &str:concat s1 |cd
+                s3 $ &str:concat s2 |
+                shared $ &str:concat |x |y
+                branched $ &str:concat shared |z
+                ok1 $ if (= s3 |abcd) 10 0
+                ok2 $ if (= shared |xy) 20 0
+                ok3 $ if (= branched |xyz) 30 0
+              &+ ok1 (&+ ok2 ok3)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                lit-score $ literal-loop 500 0
+                inplace-score $ inplace-append-check
+              &+ lit-score inplace-score
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.static_str
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.static_str", &["literal-loop", "inplace-append-check", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.static_str".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit static string Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // 500 literal-loop + 10 + 20 + 30 = 560
+  assert_eq!(metrics.result, 560.0);
+  assert_eq!(metrics.live_allocs, 0, "all strings must be freed cleanly");
+  // literal-loop: 0 allocs; inplace-append-check: s1 (1) + shared (1) + branched (1) = 3 allocs total!
+  assert_eq!(
+    metrics.total_allocs, 3,
+    "static literals, empty-string concat, and in-place append must avoid heap allocation"
+  );
+  assert!(
+    metrics.reuse_hits >= 1,
+    "expected at least 1 in-place string append reuse hit, got {}",
+    metrics.reuse_hits
   );
 }

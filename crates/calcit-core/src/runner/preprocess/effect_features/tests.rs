@@ -1509,3 +1509,102 @@ fn bidirectional_inline_fn_effect_and_contract_boundaries() {
     "explicit fn-type declaring :state for an :io-only slot must still be rejected strictly"
   );
 }
+
+#[test]
+fn the_fn_wrapper_records_slot_constraints_and_local_deps() {
+  let snapshot = r#"
+{}
+  :package |demo
+  :entries $ {}
+    :default $ {}
+      :description |
+      :init-fn 'demo.the_cb/main!
+      :mode :native
+      :reload-fn 'demo.the_cb/main!
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.the_cb $ %{} 'FileEntry
+      :defs $ {}
+        'counter $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref counter 0
+          :schema $ quote $ Ref Number
+        'run-pure $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn run-pure (f) (f 1)
+          :schema $ quote $ Fn (Fn Number (-> Number)) (-> Number)
+        'with-slot-restricted-the $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn with-slot-restricted-the ()
+            run-pure $ the (Fn Number (-> Number)) $ fn (x) (&+ x (deref counter))
+          :schema $ quote $ Fn (-> Number)
+        'with-local-the-call $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn with-local-the-call ()
+            let
+                cb $ the (Fn Number (-> Number) (:features :io)) $ fn (x) (&+ x (deref counter))
+              cb 1
+          :schema $ quote $ Fn (-> Number)
+        'with-pass-the-cb $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn with-pass-the-cb ()
+            map ([] 1 2) $ the (Fn Number (-> Number) (:features :io)) $ fn (x) (&+ x (deref counter))
+          :schema $ quote $ Fn (-> (List Number))
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.the_cb
+"#;
+  let _guard = load_test_snapshot(snapshot);
+  program::configure_entry_feature_policy(&HashMap::new());
+
+  let summarize = |def: &str| {
+    let warnings = RefCell::new(vec![]);
+    super::super::ensure_ns_def_compiled("demo.the_cb", def, &warnings, &CallStackList::default()).expect("compile def");
+    let compiled = crate::program::lookup_compiled_def("demo.the_cb", def).expect("compiled def");
+    super::start_effect_summaries();
+    let _eff_warnings = check_definition("demo.the_cb", def, &compiled.preprocessed_code);
+    let summaries = super::take_effect_summaries();
+    summaries
+      .get(&(Arc::from("demo.the_cb"), Arc::from(def)))
+      .cloned()
+      .unwrap_or_else(|| panic!("expected effect summary for demo.the_cb/{def}"))
+  };
+
+  let slot_summary = summarize("with-slot-restricted-the");
+  assert_eq!(
+    slot_summary.local_fn_types.len(),
+    1,
+    "expected 1 local_fn_type for `(the (Fn ...) $ fn ...)` wrapper, got: {:?}",
+    slot_summary.local_fn_types
+  );
+  let (_, slot_entry) = slot_summary.local_fn_types.iter().next().unwrap();
+  assert_eq!(slot_entry.slot_allows_state, Some(false), "pure slot must disallow :state");
+  assert_eq!(slot_entry.slot_allows_io, Some(false), "pure slot must disallow :io");
+
+  let local_summary = summarize("with-local-the-call");
+  assert_eq!(
+    local_summary.local_fn_types.len(),
+    1,
+    "expected 1 local_fn_type for let-bound `(the (Fn ...) $ fn ...)`, got: {:?}",
+    local_summary.local_fn_types
+  );
+  let (local_coord, _) = local_summary.local_fn_types.iter().next().unwrap();
+  assert!(
+    local_summary.local_deps.contains(local_coord),
+    "calling let-bound `(the (Fn ...) $ fn ...)` must record local_deps edge to {local_coord:?}, got: {:?}",
+    local_summary.local_deps
+  );
+
+  let pass_summary = summarize("with-pass-the-cb");
+  assert_eq!(
+    pass_summary.local_fn_types.len(),
+    1,
+    "expected 1 local_fn_type for `:pass` `(the (Fn ...) $ fn ...)`, got: {:?}",
+    pass_summary.local_fn_types
+  );
+  let (pass_coord, _) = pass_summary.local_fn_types.iter().next().unwrap();
+  assert!(
+    pass_summary.local_deps.contains(pass_coord),
+    "passing `(the (Fn ...) $ fn ...)` to `:pass` slot must record local_deps edge to {pass_coord:?}, got: {:?}",
+    pass_summary.local_deps
+  );
+}

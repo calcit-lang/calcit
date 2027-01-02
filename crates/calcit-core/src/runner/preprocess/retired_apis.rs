@@ -213,7 +213,7 @@ fn removed_hint_fn_error(source_ns: &str, expr: &Calcit, call_stack: &CallStackL
       "`hint-fn` was retired in 0.69.0; this definition comes from a dependency module (`{source_ns}`); run `caps` or update `deps.cirru` to refresh `.calcit/modules`"
     )
   } else {
-    "`hint-fn` was retired in 0.69.0; migrate to `fn-type` (e.g. `fn-type $ Fn …` or `fn-type Async`), or run `calcit edit format` to rewrite the Snapshot".to_owned()
+    "`hint-fn` was retired in 0.69.0; prefer top-level `:schema` or `(the (Fn …) $ fn …)` (or `the Async $ fn …`), migrate legacy body hints to `fn-type`, or run `calcit edit format` to rewrite the Snapshot".to_owned()
   };
   CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Syntax, msg, "E_REMOVED_SYNTAX", call_stack, expr.get_location())
 }

@@ -834,5 +834,22 @@ pub(super) fn try_desugar_nested_match(
     &desugared,
     PreprocessContext::new(ctx.scope_defs, ctx.scope_types, ctx.file_ns, ctx.check_warnings, ctx.call_stack),
   )?;
+
+  if matches!(phase, MacroSourcePhase::Check) && post_lowering::enabled() {
+    let before_type = infer_type_from_expr(&processed, ctx.scope_types).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
+    post_lowering::record_rewrite_with_expected_type(
+      post_lowering::RewriteOrigin::MatchLowering,
+      || {
+        let mut form = Vec::with_capacity(args.len() + 1);
+        form.push(Calcit::Syntax(head.to_owned(), Arc::from(head_ns)));
+        form.extend(args.iter().cloned());
+        Calcit::from(CalcitList::Vector(form))
+      },
+      before_type,
+      &processed,
+      ctx.scope_types,
+      ctx.call_location.clone(),
+    );
+  }
   Ok(Some(processed))
 }

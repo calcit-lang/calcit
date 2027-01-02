@@ -50,12 +50,12 @@ WASM 相关能力分属四个不同层级，排查或文档引用时不要把它
 | `recur` (尾递归)                       | ✅   | 映射到 WASM loop + br    |
 | 函数调用                               | ✅   | 同模块内函数互调         |
 | Tag / Struct / Enum                    | ✅   | 线性内存 + f64 编码指针  |
-| List / Map / Set                       | ✅   | 线性内存 bump allocator  |
+| List / Map / Set                       | ✅   | 线性内存 Perceus RC 堆对象 |
 | `println` / `echo`                     | ✅   | browser core 使用 `io` host imports；WASI command 使用对应标准流协议，不保证所有 IO 均受支持 |
-| 字符串字面量                           | ✅   | 编译期写入数据段         |
+| 字符串字面量                           | ✅   | 编译期静态不朽 `DESC_STRING` 数据段对象（免堆分配） |
 | `&str:count`                          | ✅   | Unicode 标量数；不是 UTF-8 字节数 |
 | `&str:first` / `&str:rest` / `&str:slice` / `&str:nth` | ✅ | 按 Unicode 标量读取/切片；空串与越界安全，非法索引 trap；共享 Calcit 测试见 `scripts/check-string-unicode.mjs` |
-| `&str:concat`                          | ✅   | bump alloc + `memory.copy` |
+| `&str:concat`                          | ✅   | 空串零分配快路径、唯一所有权原地追加，必要时 RC 堆分配 + `memory.copy` |
 | `&str:compare`                         | ✅   | 逐字节字典序比较         |
 | `&str:contains?`                       | ✅   | Unicode 标量索引范围检查；负数/小数/非有限值 trap |
 | `&str:find-index`                      | ✅   | 子串搜索返回 Unicode 标量索引或 -1；与 `.get/.slice/.len` 使用相同单位，共享 Calcit 测试覆盖中文、emoji、组合字符与求值顺序 |
@@ -184,38 +184,21 @@ defwasm-export add-one (a)
 
 ## 字符串内存布局
 
-字符串在线性内存中以 UTF-8 字节存储，下面的 `byte_len` 是存储字节数。公开 `.len` 与底层 `&str:count` 返回 **Unicode 标量数**，不等于该内存字段，也不表示用户感知的字形簇数；相关跨 backend 语义由 `scripts/check-string-unicode.mjs` 验证：
+字符串在线性内存中以 Perceus RC 堆对象（`DESC_STRING`）或等价格式的静态不朽数据段对象存储，下面的 `byte_len` 是存储的 UTF-8 字节数。公开 `.len` 与底层 `&str:count` 返回 **Unicode 标量数**，不等于该内存字段，也不表示用户感知的字形簇数；相关跨 backend 语义由 `scripts/check-string-unicode.mjs` 验证：
 
 ```
-logical_ptr - 8: HEAP_MAGIC (i32)        — 堆对象标记
-logical_ptr - 4: type_tag_id (i32)       — "string" tag
-logical_ptr + 0: byte_len (f64, 8 bytes) — UTF-8 字节数
-logical_ptr + 8: UTF-8 bytes             — 填充到 8 字节对齐
+ptr + 0:  rc (i32)                           — 引用计数（静态字面量初始为 0x4000_0000）
+ptr + 4:  (size_tag << 16) | DESC_STRING     — 块大小标签与对象描述符
+ptr + 8:  byte_len (i32)                     — UTF-8 字节数
+ptr + 12: UTF-8 bytes                        — 填充到 8 字节对齐
 ```
 
-## JS ↔ WASM 字符串 FFI
+## 线性内存与 Perceus RC 运行时
 
-WASM 模块按双区内存模型组织线性内存（静态常量池 + 存在 `defref` 时的双动态可扩容持久区半空间，初始各 256 KiB + 请求级 Scratch Arena），导出以下接口供 JS 传递字符串与观测水位线：
+自 `0.62.0` 起，WASM 后端统一采用 **Perceus 引用计数（Perceus RC）+ 分级空闲链表分配器** 管理线性内存（不再使用旧版双区半空间拷贝或请求级 Scratch Arena）；完整支持矩阵、边界约束与诊断说明见 [WASM 支持矩阵](../docs/installation/wasm-support.md)。
 
-- `__heap_ptr`: 可读写的 `i32` global，当前 Scratch Arena 分配顶指针（Core 标量返回或每次单调用退出时自动回退 Scratch 临时分配，而 Component `cabi_post_*`/同步导出/async `WAIT` 与完成态满足回收条件时自动回退或复位；Core 新分配的 Scratch 堆返回值会通过根链表跨压缩保活至 `__arena_reset()`）
-- `__arena_base`: `i32` global，Scratch Arena 起始地址（无 `defref` 时只读；存在 `defref` 时随半空间扩容由运行时更新，宿主应在 turn 之间或 `__arena_reset()` 后重新读取）
-- `__persistent_ptr`: 仅当程序含 `defref` 时导出的可读写 `i32` global，指向当前活跃持久区半空间写入位置
-- `__arena_reset()`: Core WASM 导出函数；宿主可在读取完 Core Scratch 返回值或多次直接调用 `__str_new` 后显式调用，且**在捕获任意来自 `defwasm-import` 的 trap 后必须显式调用该函数**，用于清理 `active_turns`/`host_call_depth`/保活 Scratch 根链表、安全回收仍位于 Scratch 顶部的上次失败 forwarding 工作区、执行待定半空间压缩（含 `needs_compact == 2` 溢出恢复）并将 `__heap_ptr` 重置回 `__arena_base`
-- `__str_new(src_ptr: i32, byte_len: i32) → f64`: 将 `byte_len` 字节从 `src_ptr` 复制到堆中，返回字符串逻辑指针
-
-**零拷贝协议**（JS 向 WASM 传字符串）：
-
-```js
-const mem = inst.exports.memory.buffer;
-const top = inst.exports.__heap_ptr.value;
-const bytes = new TextEncoder().encode("hello");
-// 写在 top+16（跳过 8 字节 header + 8 字节 byte_len）
-new Uint8Array(mem, top + 16, bytes.length).set(bytes);
-// __str_new 在 top+16→top+16 是 memory.copy 无操作，直接写 header
-const strPtr = inst.exports.__str_new(top + 16, bytes.length);
-```
-
-也可以写到任意地址再传 `src_ptr`，`__str_new` 会执行一次 `memory.copy`。
+- 静态字符串字面量直接以 8 字节对齐的 `DESC_STRING` 格式写入线性内存数据段（初始 `rc = 0x4000_0000`），避免重复堆分配，同时不给通用 `dup`/`drop` 引入额外分支。
+- 动态分配的对象由 Perceus RC 精确回收并在唯一所有权（`rc == 1`）时原地复用；跨宿主的字符串与结构化值交换按目标边界（Core / WASI / Component Canonical ABI）处理，见 [WASM Component 边界](../docs/installation/wasm-component-boundary.md)。
 
 ## 示例
 
@@ -231,8 +214,8 @@ defn fibo (n)
 
 ## 实现位置
 
-- `crates/calcit-wasm/src/perceus_codegen.rs` — Perceus RC WASM 二进制代码生成与原地内存复用（via wasm-encoder）
-- `crates/calcit-wasm/src/perceus_component.rs` — WASI 0.3 / HTTP / Realtime Component Canonical ABI 打包
+- `crates/calcit-wasm/src/perceus_codegen/` — Perceus RC WASM 二进制代码生成与原地内存复用（via wasm-encoder）
+- `crates/calcit-wasm/src/perceus_component/` — WASI 0.3 / HTTP / Realtime Component Canonical ABI 打包
 - `crates/calcit-wasm/src/wasm_cli.rs` — 两个公开命令与内部回归 harness 共用的加载和编译流程
 - `crates/calcit-cli/src/cli_args.rs` — `EmitWasmCommand` / `EmitWasiCommand` CLI 定义
 - `src/bin/wasi_preprocess_harness.rs` — 仅在 `internal-wasi-preprocess-harness` feature 下构建的内部回归 harness

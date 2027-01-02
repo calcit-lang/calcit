@@ -16,7 +16,7 @@
             :generics T
           :tags $ #{} :builtin :internal
         '%{} $ %{} 'CodeEntry
-          :doc "|Construct a struct value. Use a StructDef for nominal values or `_` for an anonymous struct."
+          :doc "|Deprecated low-level struct constructor macro (forbidden in user code since 0.64.0; reserved for Snapshot storage and internal dynamic prototypes). Use direct nominal constructors (`Struct :field value`) instead."
           :code $ quote $ defmacro %{} (R & xs)
             if
               not $ and (list? xs) (internal/&iter-list-every? xs list?)
@@ -33,7 +33,7 @@
               assert= 1 $ :x rec
           :schema $ quote $ Macro Syntax (& SyntaxList)
             -> $ Expr Struct
-          :tags $ #{} :dynamic :macro
+          :tags $ #{} :deprecated :dynamic :macro
         '& $ %{} 'CodeEntry
           :doc "|internal syntax for spreading in function definition and call\nSyntax: (& rest-args) in params or (f & args) in calls\nParams: varies based on context\nReturns: varies based on context\nMarks rest parameters or argument spreading"
           :code $ quote &runtime-implementation
@@ -8105,7 +8105,7 @@
           :schema $ quote $ Macro (Expr A) (& SyntaxList)
             -> $ Expr T
             :generics A T
-          :tags $ #{} :macro
+          :tags $ #{} :deprecated :macro
           :tests $ []
             %{} 'TestEntry (:name |matches-tag-or-falls-to-expression)
               :code $ quote $ let
@@ -11960,7 +11960,7 @@
                   assert= |abc! $ fmt-header (HttpHeader :name |x-id :value |abc) |!
               :tags $ #{} :core :unit
         'fn-type $ %{} 'CodeEntry
-          :doc "|优先在拥有源码的 fn/defn 函数体内使用 (fn-type schema)，由编译器检查函数实现的参数和返回合同。类型直接写在 fn-type 后面，不需要 quote：`fn-type $ Fn 参数… (-> 返回)`，可带 :generics、:where、:async、:features 子句；只标记异步时写 `fn-type Async`。旧名 `hint-fn` 已于 0.69.0 退役（报 `E_REMOVED_SYNTAX`），可用 `calcit edit format` 自动改写为 `fn-type`。\n表达式本身返回 &unit（Unit），不创建、包装或返回函数；需要传递回调时直接传递函数值，并将 fn-type 写在该函数体中。\n限制：错误 wrapper、参数数量或旧子句写法会在预处理时拒绝；声明合同不替代动态值的可调用性证明。"
+          :doc "|底层/遗留函数体类型标注语法 (fn-type schema)。新代码应优先使用顶层 `:schema`（`calcit edit schema`）、高阶回调双向推断，或独立闭包/异步标注 `(the (Fn 参数… (-> 返回)) $ fn ...)` / `(the Async $ fn ...)`。\n在兼容旧代码时仍可在函数体内写 `fn-type $ Fn 参数… (-> 返回)`（可带 :generics、:where、:async、:features 子句）或 `fn-type Async`；旧名 `hint-fn` 已于 0.69.0 退役（报 `E_REMOVED_SYNTAX`），可用 `calcit edit format` 自动改写。\n表达式本身返回 &unit（Unit），不创建、包装或返回函数。\n限制：错误 wrapper、参数数量或旧子句写法会在预处理时拒绝；声明合同不替代动态值的可调用性证明。"
           :code $ quote &runtime-implementation
           :examples $ []
             quote $ let
@@ -12409,6 +12409,11 @@
             Fn U T (-> U) (:features :pass)
             -> U
             :generics T U
+            :cases $ Fn C U
+              Fn U C::Item (-> U) (:features :pass)
+              -> U
+              :generics C U
+              :where $ C Foldable
           :tags $ #{} :builtin :internal
           :tests $ []
             %{} 'TestEntry (:name |reduces-list-from-left)
@@ -12453,6 +12458,22 @@
                 assert= 10 $ &list:foldl (&{}) 10 $ fn (acc entry)
                   + acc $ &list:count entry
                 assert= 3 $ foldl (#{} 1 2) 0 &+
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |foldable-containers)
+              :code $ quote $ do
+                assert= 6 $ foldl ([] 1 2 3) 0 $ fn (acc x) (+ acc x)
+                assert= 6 $ foldl (#{} 1 2 3) 0 $ fn (acc x) (+ acc x)
+                assert= 3 $ foldl
+                  {} (:a 1) (:b 2)
+                  , 0 $ fn (acc pair)
+                    let
+                          [] _k v
+                          , pair
+                      + acc v
+                assert= 10 $ foldl (Some 7) 3 $ fn (acc x) (+ acc x)
+                assert= 3 $ foldl
+                  the (Option Number) None
+                  , 3 $ fn (acc x) (+ acc x)
               :tags $ #{} :core :unit
         'foldl-compare $ %{} 'CodeEntry
           :doc "|Helper used by comparison operators to ensure a relation holds across an entire list, short-circuiting on the first failure."
@@ -19133,7 +19154,7 @@
           :schema $ quote $ Macro (Expr A) (& SyntaxList)
             -> $ Expr T
             :generics A T
-          :tags $ #{} :dynamic :macro
+          :tags $ #{} :deprecated :dynamic :macro
           :tests $ []
             %{} 'TestEntry
               :name |checked-dynamic-input-preserves-nominal-identity

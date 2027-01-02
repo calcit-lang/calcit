@@ -174,14 +174,17 @@ pub(super) fn run_wasm_backend(
     let first = tests[0];
     let first_home_ns = wasm_test_home_ns(first).to_owned();
     let compiled = program::clone_entry_compiled_program_snapshot()?;
-    calcit_wasm::validate_perceus_target_in_program(
-      &compiled,
-      &reachable_namespaces,
-      Some(&visited_defs),
-      &first_home_ns,
-      &first.synthetic_definition,
-      false,
-    )?;
+    for test in tests {
+      let home_ns = wasm_test_home_ns(test);
+      calcit_wasm::validate_perceus_target_in_program(
+        &compiled,
+        &reachable_namespaces,
+        Some(&visited_defs),
+        home_ns,
+        &test.synthetic_definition,
+        false,
+      )?;
+    }
 
     let mut typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&reachable_namespaces))?;
     let reachability_roots: Vec<(String, String)> = tests

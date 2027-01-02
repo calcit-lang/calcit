@@ -1281,16 +1281,16 @@ fn cli_wasm_perceus_struct_enum_closure_and_list_inplace_reuse_hits() {
   // nums0=[1,2,3,4] -> nums1=[10,20,30,40] (map S->S #1) -> nums2=[20,30,40] (filter S #2)
   // -> nums3=[40,30,20] (reverse S #3) -> nums4=[99,30,20] (assoc S #4)
   // -> strs1=["v99","v30","v20"] (map S->H #5) -> strs2=["v99","v20"] (filter H #6)
-  // -> strs3=["v20","v99"] (reverse H #7) -> strs4=["v20!","v99!"] (map H->H #8, separated by reverse so not stream-fused)
-  // -> strs5=["head!","v99!"] (assoc H #9) -> lens=[5,4] (map H->S #10)
+  // -> strs3=["v20","v99"] (reverse H #7) -> strs4=["v20!","v99!"] (map H->H #8 + 2 `$str_concat` in-place appends on 16-byte blocks #9,#10, separated by reverse so not stream-fused)
+  // -> strs5=["head!","v99!"] (assoc H #11) -> lens=[5,4] (map H->S #12)
   // shared-intact = 3, sum-lens = 9, sum-shared = 5 + 5 = 10, nth(shared-rev, 0) = "keep2" (len 5) => 27
   let r2 = list_ops_fn.call(&mut store, ()).expect("run test-list-ops");
   assert_eq!(r2, 27.0);
   let reuse_after_list = reuse_fn.call(&mut store, ()).expect("read reuse_hits after list ops");
   assert_eq!(
     reuse_after_list - reuse_after_sc,
-    10,
-    "expected 10 in-place List reuse hits across scalar/heap map, filter, reverse, and assoc"
+    12,
+    "expected 12 in-place reuse hits (10 List map/filter/reverse/assoc + 2 $str_concat in-place appends)"
   );
   assert_eq!(live_fn.call(&mut store, ()).expect("live after list ops"), 0);
 }

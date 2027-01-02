@@ -308,14 +308,13 @@ pub(in crate::perceus_codegen) fn wrap_spread_bindings_in_source_order(
   spread_binding: TypedParam,
   spread_init: TypedExpr,
   build_inner: impl FnOnce(SpreadCallTarget, TypedExpr, Vec<TypedExpr>) -> TypedExpr,
-  next_synth_idx: &mut u16,
+  next_synth_idx: &mut calcit_core::typed_ir::FreshLocalAlloc,
 ) -> TypedExprKind {
   let mut bindings: Vec<(TypedParam, TypedExpr)> = Vec::new();
 
   let bound_callee = match target {
     SpreadCallTarget::Dynamic if !is_trivial_spread_operand(&callee_expr) => {
-      let c_idx = *next_synth_idx;
-      *next_synth_idx = next_synth_idx.wrapping_add(1);
+      let c_idx = next_synth_idx.alloc().expect("fresh local slot overflow in variadic spread");
       let c_sym: Arc<str> = Arc::from(format!("__callee_{c_idx}"));
       let c_ty = callee_expr.ty.clone();
       bindings.push((
@@ -340,8 +339,7 @@ pub(in crate::perceus_codegen) fn wrap_spread_bindings_in_source_order(
     if is_trivial_spread_operand(&arg) {
       bound_prefix.push(arg);
     } else {
-      let a_idx = *next_synth_idx;
-      *next_synth_idx = next_synth_idx.wrapping_add(1);
+      let a_idx = next_synth_idx.alloc().expect("fresh local slot overflow in variadic spread");
       let a_sym: Arc<str> = Arc::from(format!("__arg_{a_idx}"));
       let a_ty = arg.ty.clone();
       bindings.push((
@@ -382,14 +380,14 @@ pub(in crate::perceus_codegen) fn rewrite_variadic_calls_in_fn(
   func: &mut TypedFn,
   self_variadic: Option<&VariadicFnSpec>,
   ctx: &VariadicRewriteCtx,
+  alloc: &mut calcit_core::typed_ir::FreshLocalAlloc,
 ) {
-  let mut next_synth_idx: u16 = 60_000;
   let mut local_env = TypedLocalEnv::new();
   for p in &func.params {
     local_env.entry((p.idx, p.sym.clone())).or_default().push(p.ty.clone());
   }
   for expr in &mut func.body {
-    rewrite_variadic_calls_in_expr(expr, self_variadic, ctx, &mut local_env, &mut next_synth_idx);
+    rewrite_variadic_calls_in_expr(expr, self_variadic, ctx, &mut local_env, alloc);
   }
 }
 
@@ -421,7 +419,7 @@ fn adapt_variadic_callback_to_fixed_arity(
   expected_arg_tys: &[Arc<CalcitTypeAnnotation>],
   expected_ret_ty: Option<&Arc<CalcitTypeAnnotation>>,
   ctx: &VariadicRewriteCtx,
-  next_synth_idx: &mut u16,
+  next_synth_idx: &mut calcit_core::typed_ir::FreshLocalAlloc,
 ) {
   let resolve_ret = |cb_ty: &CalcitTypeAnnotation| -> Arc<CalcitTypeAnnotation> {
     if let Some(sig) = cb_ty.resolve_to_fn()
@@ -449,8 +447,7 @@ fn adapt_variadic_callback_to_fixed_arity(
       }
       let mut rest_arg_refs = Vec::with_capacity(expected_arg_tys.len() - fixed_arity);
       for arg_ty in expected_arg_tys.iter().skip(fixed_arity) {
-        let p_idx = *next_synth_idx;
-        *next_synth_idx = next_synth_idx.wrapping_add(1);
+        let p_idx = next_synth_idx.alloc().expect("fresh local slot overflow in variadic adapt");
         let p_sym: Arc<str> = Arc::from(format!("__vadapt_{p_idx}"));
         inner_fn.params.push(calcit_core::typed_ir::TypedParam {
           sym: p_sym.clone(),
@@ -511,8 +508,7 @@ fn adapt_variadic_callback_to_fixed_arity(
       let mut params = Vec::with_capacity(expected_arg_tys.len());
       let mut call_args = Vec::with_capacity(expected_arg_tys.len());
       for arg_ty in expected_arg_tys {
-        let p_idx = *next_synth_idx;
-        *next_synth_idx = next_synth_idx.wrapping_add(1);
+        let p_idx = next_synth_idx.alloc().expect("fresh local slot overflow in variadic adapt");
         let p_sym: Arc<str> = Arc::from(format!("__vadapt_{p_idx}"));
         params.push(calcit_core::typed_ir::TypedParam {
           sym: p_sym.clone(),
@@ -570,7 +566,7 @@ pub(in crate::perceus_codegen) fn rewrite_variadic_calls_in_expr(
   self_variadic: Option<&VariadicFnSpec>,
   ctx: &VariadicRewriteCtx,
   local_env: &mut TypedLocalEnv,
-  next_synth_idx: &mut u16,
+  next_synth_idx: &mut calcit_core::typed_ir::FreshLocalAlloc,
 ) {
   match &mut expr.kind {
     TypedExprKind::Literal(_)
@@ -1023,8 +1019,7 @@ pub(in crate::perceus_codegen) fn rewrite_variadic_calls_in_expr(
                 return;
               } else {
                 let needed = v_spec.fixed_arity - prefix.len();
-                let sp_idx = *next_synth_idx;
-                *next_synth_idx = next_synth_idx.wrapping_add(1);
+                let sp_idx = next_synth_idx.alloc().expect("fresh local slot overflow in variadic spread");
                 let sp_sym: Arc<str> = Arc::from(format!("__spread_{sp_idx}"));
 
                 let mut inferred_sp_elem = elem_ty.clone();
@@ -1121,8 +1116,7 @@ pub(in crate::perceus_codegen) fn rewrite_variadic_calls_in_expr(
               let callee_expr = all.remove(0);
               let prefix = all;
               let needed = param_tys.len() - prefix.len();
-              let sp_idx = *next_synth_idx;
-              *next_synth_idx = next_synth_idx.wrapping_add(1);
+              let sp_idx = next_synth_idx.alloc().expect("fresh local slot overflow in variadic spread");
               let sp_sym: Arc<str> = Arc::from(format!("__spread_{sp_idx}"));
 
               let mut inferred_sp_elem =

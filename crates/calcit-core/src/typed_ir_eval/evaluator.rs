@@ -3771,8 +3771,9 @@ impl<'a> TypedIrEvaluator<'a> {
 
     let id = gen_core_id();
 
-    // Synthesize a matching `Calcit::Fn` body so if this closure is passed to a
-    // `calcit.core` higher-order function, `runner::run_fn` can invoke it accurately.
+    // Defer legacy `Calcit` AST fallback synthesis until the closure is actually
+    // invoked by legacy `runner::run_fn` / `runner::run_fn_owned`, preserving
+    // `Arc<CalcitFn>` pointer identity (`identical?`).
     let mut arg_types: Vec<Arc<CalcitTypeAnnotation>> = func.params.iter().map(|p| p.ty.clone()).collect();
     let fn_args = if let Some(rest) = &func.rest_param {
       let mut marked: Vec<CalcitArgLabel> = func.params.iter().map(|p| CalcitArgLabel::Idx(p.idx)).collect();
@@ -3785,17 +3786,25 @@ impl<'a> TypedIrEvaluator<'a> {
     };
     let rest_type = func.rest_param.as_ref().map(|r| r.ty.clone());
     let call_shape = CalcitFnCallShape::from_parts(&fn_args, &arg_types, rest_type.is_some());
-    let body = func.body.iter().map(|expr| lower_typed_expr_to_calcit_fallback(expr, ns)).collect();
+
+    let lazy_ns = ns.clone();
+    let lazy_body_exprs = func.body.clone();
+    let usage = CalcitFnUsageMeta::with_lazy_body(move || {
+      lazy_body_exprs
+        .iter()
+        .map(|expr| lower_typed_expr_to_calcit_fallback(expr, &lazy_ns))
+        .collect()
+    });
 
     let info = Arc::new(CalcitFn {
       name: name.clone(),
       def_ns: ns.clone(),
       def_ref: None,
-      usage: CalcitFnUsageMeta::default(),
+      usage,
       scope: Arc::new(captured_scope.clone()),
       args: Arc::new(fn_args),
       call_shape,
-      body,
+      body: Vec::new(),
       generics: Arc::new(vec![]),
       where_bounds: Arc::new(vec![]),
       return_type: func.return_ty.clone(),
@@ -3989,8 +3998,8 @@ pub(super) fn unwrap_proc_eta_lambda(func: &TypedFn) -> Option<CalcitProc> {
   if args.len() != func.params.len() {
     return None;
   }
-  for (i, (param, arg)) in func.params.iter().zip(args.iter()).enumerate() {
-    if param.idx != (60_000 + i) as u16 || !param.sym.starts_with("__proc_arg_") {
+  for (param, arg) in func.params.iter().zip(args.iter()) {
+    if !param.sym.starts_with(crate::typed_ir::PROC_ETA_ARG_PREFIX) {
       return None;
     }
     match &arg.kind {

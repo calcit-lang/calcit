@@ -9,7 +9,7 @@ use super::callbacks::{
   collect_pattern_bound_names, extend_unique_callback_coords, extend_unique_callback_effects, merge_outer_callback_coords,
   merge_outer_callback_effects, resolve_local_init_type,
 };
-use super::core_scan::{lambda_declared_effects, lambda_declared_signature, lambda_explicit_fn_type};
+use super::core_scan::{common_source_coord_prefix, lambda_declared_effects, lambda_declared_signature, lambda_explicit_fn_type};
 use super::policies::{
   DBG_PRINT_DEF, Effect, declared_effects, import_trap_reason, is_ref_constructor, method_trap_reason, proc_effect, proc_trap_reason,
   registered_effect,
@@ -66,6 +66,25 @@ impl Checker<'_> {
     match items.first() {
       // Type annotations and quoted code are data, not behaviour.
       Some(Calcit::Syntax(CalcitSyntax::HintFn | CalcitSyntax::Quote, _)) => {}
+      Some(Calcit::Syntax(CalcitSyntax::AssertType, _)) => {
+        if let Some(Calcit::List(lambda_items)) = items.get(1)
+          && matches!(lambda_items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _)))
+        {
+          let explicit_the = if lambda_explicit_fn_type(lambda_items, self.ns, self.def).is_none() {
+            lambda_declared_signature(lambda_items).map(|sig| {
+              let coord = items
+                .get(2)
+                .and_then(|type_form| common_source_coord_prefix(&items[1], type_form, self.ns, self.def));
+              (sig, coord)
+            })
+          } else {
+            None
+          };
+          self.walk_lambda_with_explicit(lambda_items, scope, near, explicit_the);
+        } else if let Some(target) = items.get(1) {
+          self.walk(target, scope, near);
+        }
+      }
       Some(Calcit::Syntax(CalcitSyntax::Defn, _)) => self.walk_lambda(items, scope, near),
       Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => {
         // Local Ref, HOF-alias, callback-effect, and type bindings only belong
@@ -271,9 +290,19 @@ impl Checker<'_> {
   }
 
   /// A nested function keeps the enclosing scope unless it carries an explicit
-  /// source-written `fn-type` signature (or a hint declaring `:state` / `:io`);
-  /// then its body is checked against that declaration.
+  /// source-written `fn-type` signature (or a `(the (Fn ...) $ fn ...)` wrapper
+  /// / hint declaring `:state` / `:io`); then its body is checked against that declaration.
   fn walk_lambda(&mut self, items: &crate::calcit::CalcitList, scope: &Scope, near: Option<&NodeLocation>) {
+    self.walk_lambda_with_explicit(items, scope, near, None);
+  }
+
+  fn walk_lambda_with_explicit(
+    &mut self,
+    items: &crate::calcit::CalcitList,
+    scope: &Scope,
+    near: Option<&NodeLocation>,
+    explicit_override: Option<(Arc<crate::calcit::CalcitFnTypeAnnotation>, Option<Vec<u16>>)>,
+  ) {
     // Parameters shadow outer local Refs and types of the same name inside the body.
     let saved = self.snapshot_lexical_state();
     if let Some(lambda_sig) = lambda_declared_signature(items) {
@@ -295,7 +324,7 @@ impl Checker<'_> {
       }
     }
     let body = items.iter().skip(3);
-    let own_scope = if let Some((sig, hint_coord)) = lambda_explicit_fn_type(items, self.ns, self.def) {
+    let own_scope = if let Some((sig, hint_coord)) = explicit_override.or_else(|| lambda_explicit_fn_type(items, self.ns, self.def)) {
       let declared = declared_effects(&sig.features);
       let slot_expects_effect = hint_coord
         .as_ref()

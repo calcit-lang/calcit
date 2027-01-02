@@ -277,7 +277,7 @@ try {
   assert.match(source, /JS FFI: app\.main\/plus-two/);
   assert.match(source, /JS FFI: app\.main\/plus-one/);
   assert.doesNotMatch(source, /JS FFI: app\.main\/browser-available\?/);
-  assert.match(source, /sourceMappingURL=data:application\/json;base64,/);
+  assert.match(source, /\/\/# sourceMappingURL=app\.main\.mjs\.map\b/);
   assert.match(source, /JS FFI module: calcit:\/\/app@[^\n]+ alias path\nimport \* as [^\n]+ from "node:path"/);
   assert.match(source, /\(value\) => value \+ 2/);
   assert.match(source, /from "node:path"/);
@@ -627,7 +627,7 @@ try {
   assert.notEqual(thrown.status, 0, "a JS FFI exception must propagate through the Calcit wrapper");
   assert.match(thrown.stderr, /ffi-intentional/);
   assert.match(thrown.stderr, /calcit:\/\/app@[^/]*\/app\.main\/plus-two\/file\/js-ffi-assets\/add-two\.js\?hash=[a-f0-9]+:4:9/);
-  assert.match(thrown.stderr, /calcit:\/\/app@[^/]*\/app\.api\/plus-four\/defn\.cirru\?hash=[a-f0-9]+:2:1/);
+  assert.match(thrown.stderr, /calcit:\/\/app@[^/]*\/app\.api\/plus-four\/defn\.cirru\?hash=[a-f0-9]+:2:3/);
   assert.match(await readFile(join(rebuilt, "app.main.mjs"), "utf8"), /JS FFI: app\.main\/plus-two/);
   const moduleSnapshotSource = await readFile(moduleSnapshot, "utf8");
   await writeFile(moduleSnapshot, moduleSnapshotSource.replace("|node:path", "|missing-ffi-package-1362"));
@@ -665,9 +665,8 @@ try {
   rebuild();
   const renamedSource = await readFile(join(rebuilt, "app.main.mjs"), "utf8");
   assert.match(renamedSource, /JS FFI: app\.main\/plus-two \(calcit:\/\/app@[^/]+\/app\.main\/plus-two\/file\/js-ffi-assets\/add-two-renamed\.js\?hash=/);
-  const sourceMapData = renamedSource.match(/sourceMappingURL=data:application\/json;base64,([^\n]+)/)?.[1];
-  assert.ok(sourceMapData, "renamed JS FFI must emit a source map");
-  const renamedMap = JSON.parse(Buffer.from(sourceMapData, "base64").toString("utf8"));
+  assert.match(renamedSource, /\/\/# sourceMappingURL=app\.main\.mjs\.map\b/);
+  const renamedMap = JSON.parse(await readFile(join(rebuilt, "app.main.mjs.map"), "utf8"));
   assert.ok(renamedMap.sources.some((sourceName) => sourceName.includes("/file/js-ffi-assets/add-two-renamed.js?hash=")));
   assert.ok(renamedMap.sources.every((sourceName) => !sourceName.includes("/file/js-ffi-assets/add-two.js?hash=")));
   assert.ok(renamedMap.sourcesContent.includes("(value) => value + 2\n"));

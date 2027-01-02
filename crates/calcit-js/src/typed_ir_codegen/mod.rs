@@ -24,9 +24,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 
 use calcit_core::calcit::CORE_NS;
-use calcit_core::typed_ir::{
-  TypedDef, TypedDefKind, TypedModule, TypedProgram, collect_reachable_typed_defs, validate_reachable_typed_js_target,
-};
+use calcit_core::typed_ir::{TypedDef, TypedDefKind, TypedModule, TypedProgram, collect_reachable_typed_defs};
 
 mod defs;
 mod expr;
@@ -53,9 +51,53 @@ use preamble::{
   CORE_SHIM_EXPORTS, RUNTIME_PREAMBLE, append_filtered_core_shim_exports, collect_used_runtime_helpers, shared_runtime_mjs,
 };
 use reachability::{
-  check_static_core_audit, collect_reachable_modules, collect_unreachable_defs_referencing_omitted, collect_unreached_wasm_imports,
-  resolve_reload_entry,
+  collect_reachable_modules, collect_unreachable_defs_referencing_omitted, collect_unreached_wasm_imports, finish_post_opt_js_lint,
+  finish_post_opt_reachable_js_lint, pre_opt_audit_reachable_defs, pre_opt_audit_whole_program, resolve_reload_entry,
 };
+
+/// Structured optimization tags recorded directly by JS codegen passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum JsOptFlag {
+  FlatPrototypeEnum,
+  ZeroArityEnumSingleton,
+  LinearCowLoop,
+  FreshContainerOwnInit,
+  InterproceduralCowHandoff,
+  StructLoopSroa,
+  HelperInlining,
+  UnboxedTypedArrayBacking,
+}
+
+impl JsOptFlag {
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      Self::FlatPrototypeEnum => "flat-prototype-enum",
+      Self::ZeroArityEnumSingleton => "zero-arity-enum-singleton",
+      Self::LinearCowLoop => "linear-cow-loop",
+      Self::FreshContainerOwnInit => "fresh-container-own-init",
+      Self::InterproceduralCowHandoff => "interprocedural-cow-handoff",
+      Self::StructLoopSroa => "struct-loop-sroa",
+      Self::HelperInlining => "helper-inlining",
+      Self::UnboxedTypedArrayBacking => "unboxed-typed-array-backing",
+    }
+  }
+}
+
+/// Emitted byte and line span for a single definition within its JS module output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JsDefSpan {
+  pub byte_start: usize,
+  pub byte_end: usize,
+  pub line_start: usize,
+  pub line_end: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct EmittedDefMetadata {
+  pub(super) js_ident: String,
+  pub(super) span: JsDefSpan,
+  pub(super) optimizations: BTreeSet<JsOptFlag>,
+}
 
 /// Configuration options for [`emit_typed_program_to_js_with_options`],
 /// [`emit_typed_modules_to_js`], and [`emit_typed_js_to_dir`].
@@ -97,16 +139,18 @@ pub fn emit_typed_program_to_js(program: &TypedProgram) -> Result<String, Vec<St
 
 /// Compile a [`TypedProgram`] into a single ES Module string with explicit options.
 pub fn emit_typed_program_to_js_with_options(program: &TypedProgram, options: &TypedJsEmitOptions) -> Result<String, Vec<String>> {
-  if options.strict_audit {
-    check_static_core_audit(program)?;
-  }
+  let pre_audit = options.strict_audit.then(|| pre_opt_audit_whole_program(program));
   let mut optimized = program.clone();
   let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut optimized);
-  opt_sroa::optimize_typed_program_for_js(&mut optimized);
+  let sroa_opt_flags = opt_sroa::optimize_typed_program_for_js(&mut optimized);
+  if let Some(findings) = pre_audit {
+    finish_post_opt_js_lint(&optimized, findings)?;
+  }
   let program = &optimized;
 
   let multi_module = program.modules.len() > 1;
   let mut ctx = EmitContext::new(program, multi_module, None);
+  ctx.sroa_opt_flags = Some(&sroa_opt_flags);
   let mut body = String::new();
 
   for (ns, module) in &program.modules {
@@ -131,12 +175,8 @@ pub fn emit_typed_program_to_js_with_options(program: &TypedProgram, options: &T
   }
   let prefix_lines = crate::emit_js::source_map::js_line_slices(&out).len() - 1;
   out.push_str(&body);
-  if !ctx.ffi_line_mappings.is_empty() {
-    out.push_str(&crate::emit_js::source_map::source_map_comment(
-      "bundle.mjs",
-      prefix_lines,
-      &ctx.ffi_line_mappings,
-    ));
+  if !ctx.source_map.is_empty() {
+    out.push_str(&ctx.source_map.build_inline_comment("bundle.mjs", prefix_lines));
   }
   Ok(out)
 }
@@ -144,6 +184,7 @@ pub fn emit_typed_program_to_js_with_options(program: &TypedProgram, options: &T
 struct EmittedJsModule {
   js_code: String,
   source_map_json: Option<String>,
+  def_metadata: BTreeMap<Arc<str>, EmittedDefMetadata>,
 }
 
 /// Developer troubleshooting inspection payload for a single definition compiled to JS.
@@ -154,94 +195,41 @@ pub struct JsDefInspection {
   pub js_ident: String,
   pub optimizations: Vec<String>,
   pub js_code: String,
+  pub span: JsDefSpan,
 }
 
 /// Compile `program` with JS optimizations enabled and extract the generated JS code
-/// plus optimization summary for a single `ns/def_name` definition.
+/// plus structured optimization summary for a single `ns/def_name` definition.
 pub fn inspect_typed_js_def(program: &TypedProgram, ns: &str, def_name: &str) -> Result<JsDefInspection, Vec<String>> {
   let options = TypedJsEmitOptions {
     strict_audit: false,
     include_runtime_preamble: false,
     reload_fn: None,
   };
-  let modules = emit_typed_modules_to_js(program, &options)?;
-  let Some(module_js) = modules.get(ns) else {
+  let mut optimized = program.clone();
+  let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut optimized);
+  let sroa_opt_flags = opt_sroa::optimize_typed_program_for_js(&mut optimized);
+  let modules = emit_typed_modules_to_js_internal(&optimized, &options, &sroa_opt_flags, None, None, false)?;
+  let Some(emitted_mod) = modules.get(ns) else {
     return Err(vec![format!("Namespace `{ns}` not found in emitted JS modules.")]);
   };
-  let js_ident = mangle_ident(def_name);
-  let js_code = extract_def_js_block(module_js, &js_ident).ok_or_else(|| {
-    vec![format!(
+  let Some(meta) = emitted_mod.def_metadata.get(def_name) else {
+    let js_ident = mangle_ident(def_name);
+    return Err(vec![format!(
       "Definition `{ns}/{def_name}` (JS ident `{js_ident}`) not found in emitted JS module."
-    )]
-  })?;
-
-  let mut optimizations = Vec::new();
-  if js_code.contains("new $Enum") {
-    optimizations.push("flat-prototype-enum".to_owned());
-  }
-  if js_code.contains("$v_") {
-    optimizations.push("zero-arity-enum-singleton".to_owned());
-  }
-  if js_code.contains("let $own_") {
-    optimizations.push("linear-cow-loop".to_owned());
-  }
-  if js_code.contains(" = true;") && js_code.contains("let $own_") {
-    optimizations.push("fresh-container-own-init".to_owned());
-  }
-  if js_code.contains("$cow(") {
-    optimizations.push("interprocedural-cow-handoff".to_owned());
-  }
-  if js_code.contains("_sroa") {
-    optimizations.push("struct-loop-sroa".to_owned());
-  }
-  if js_code.contains("_inl") {
-    optimizations.push("helper-inlining".to_owned());
-  }
-  if js_code.contains("new Uint8Array(") || js_code.contains("new Float64Array(") || js_code.contains("new Int32Array(") {
-    optimizations.push("unboxed-typed-array-backing".to_owned());
-  }
+    )]);
+  };
+  let js_code = emitted_mod.js_code[meta.span.byte_start..meta.span.byte_end].trim_end().to_owned();
+  let optimizations = meta.optimizations.iter().map(|flag| flag.as_str().to_owned()).collect();
 
   Ok(JsDefInspection {
     ns: ns.to_owned(),
     def: def_name.to_owned(),
-    js_ident,
+    js_ident: meta.js_ident.clone(),
     optimizations,
     js_code,
+    span: meta.span,
   })
-}
-
-fn extract_def_js_block(module_js: &str, js_ident: &str) -> Option<String> {
-  let prefixes = [
-    format!("export function {js_ident}("),
-    format!("export async function {js_ident}("),
-    format!("export const {js_ident} ="),
-    format!("function {js_ident}$cow("),
-  ];
-  let lines: Vec<&str> = module_js.lines().collect();
-  let mut chunks = Vec::new();
-  let mut i = 0;
-  while i < lines.len() {
-    let line = lines[i];
-    if prefixes.iter().any(|p| line.starts_with(p)) {
-      let start = i;
-      i += 1;
-      while i < lines.len() {
-        let next = lines[i];
-        if next.starts_with("export ")
-          || next.starts_with("function ")
-          || next.starts_with("async function ")
-          || next.starts_with("//# sourceMappingURL=")
-        {
-          break;
-        }
-        i += 1;
-      }
-      chunks.push(lines[start..i].join("\n").trim_end().to_owned());
-    } else {
-      i += 1;
-    }
-  }
-  if chunks.is_empty() { None } else { Some(chunks.join("\n")) }
 }
 
 /// Compile each namespace in a [`TypedProgram`] into its own ES Module string,
@@ -250,18 +238,20 @@ pub fn emit_typed_modules_to_js(
   program: &TypedProgram,
   options: &TypedJsEmitOptions,
 ) -> Result<BTreeMap<Arc<str>, String>, Vec<String>> {
-  if options.strict_audit {
-    check_static_core_audit(program)?;
-  }
+  let pre_audit = options.strict_audit.then(|| pre_opt_audit_whole_program(program));
   let mut optimized = program.clone();
   let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut optimized);
-  opt_sroa::optimize_typed_program_for_js(&mut optimized);
-  emit_typed_modules_to_js_internal(&optimized, options, None, None, false)
+  let sroa_opt_flags = opt_sroa::optimize_typed_program_for_js(&mut optimized);
+  if let Some(findings) = pre_audit {
+    finish_post_opt_js_lint(&optimized, findings)?;
+  }
+  emit_typed_modules_to_js_internal(&optimized, options, &sroa_opt_flags, None, None, false)
     .map(|modules| modules.into_iter().map(|(ns, m)| (ns, m.js_code)).collect())
 }
 
 type ExternalImports = BTreeMap<Arc<str>, BTreeSet<Arc<str>>>;
 type ExternalImplMethodImports = BTreeMap<Arc<str>, BTreeSet<(Arc<str>, Arc<str>)>>;
+pub(super) type DefOptFlagsMap = BTreeMap<(Arc<str>, Arc<str>), BTreeSet<JsOptFlag>>;
 
 struct SingleModuleEmitResult {
   emitted_defs: HashSet<Arc<str>>,
@@ -276,12 +266,14 @@ fn emit_single_typed_js_module(
   module: &TypedModule,
   program: &TypedProgram,
   options: &TypedJsEmitOptions,
+  sroa_opt_flags: &DefOptFlagsMap,
   unreached_wasm_imports: Option<&HashSet<(Arc<str>, Arc<str>)>>,
   reachable_defs: Option<&BTreeSet<(Arc<str>, Arc<str>)>>,
   skipped_unreachable_defs: Option<&HashSet<(Arc<str>, Arc<str>)>>,
   shared_runtime: bool,
 ) -> SingleModuleEmitResult {
   let mut ctx = EmitContext::new(program, false, Some(ns.clone()));
+  ctx.sroa_opt_flags = Some(sroa_opt_flags);
   ctx.unreached_wasm_imports = unreached_wasm_imports;
   ctx.reachable_defs = reachable_defs;
   ctx.skipped_unreachable_defs = skipped_unreachable_defs;
@@ -359,13 +351,25 @@ fn emit_single_typed_js_module(
     out.push_str(RUNTIME_PREAMBLE);
     out.push('\n');
   }
+  let prefix_bytes = out.len();
   let prefix_lines = crate::emit_js::source_map::js_line_slices(&out).len() - 1;
   out.push_str(&body);
-  let source_map_json = if !ctx.ffi_line_mappings.is_empty() {
+  let mut def_metadata = ctx.def_metadata;
+  for meta in def_metadata.values_mut() {
+    meta.span.byte_start += prefix_bytes;
+    meta.span.byte_end += prefix_bytes;
+    meta.span.line_start += prefix_lines;
+    meta.span.line_end += prefix_lines;
+  }
+  let source_map_json = if !ctx.source_map.is_empty() {
     let file_name = format!("{}.mjs", mangle_file_stem(ns));
-    let raw_json = crate::emit_js::source_map::source_map_json(&file_name, prefix_lines, &ctx.ffi_line_mappings);
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&raw_json);
-    let _ = writeln!(out, "\n//# sourceMappingURL=data:application/json;base64,{encoded}");
+    let raw_json = ctx.source_map.build_json(&file_name, prefix_lines);
+    if shared_runtime {
+      let _ = writeln!(out, "\n//# sourceMappingURL={file_name}.map");
+    } else {
+      let encoded = base64::engine::general_purpose::STANDARD.encode(&raw_json);
+      let _ = writeln!(out, "\n//# sourceMappingURL=data:application/json;base64,{encoded}");
+    }
     Some(raw_json)
   } else {
     None
@@ -377,6 +381,7 @@ fn emit_single_typed_js_module(
     outcome: Ok(EmittedJsModule {
       js_code: out,
       source_map_json,
+      def_metadata,
     }),
   }
 }
@@ -384,14 +389,11 @@ fn emit_single_typed_js_module(
 fn emit_typed_modules_to_js_internal(
   program: &TypedProgram,
   options: &TypedJsEmitOptions,
+  sroa_opt_flags: &DefOptFlagsMap,
   unreached_wasm_imports: Option<&HashSet<(Arc<str>, Arc<str>)>>,
   reachable_defs: Option<&BTreeSet<(Arc<str>, Arc<str>)>>,
   shared_runtime: bool,
 ) -> Result<BTreeMap<Arc<str>, EmittedJsModule>, Vec<String>> {
-  if options.strict_audit && reachable_defs.is_none() {
-    check_static_core_audit(program)?;
-  }
-
   let mut results = BTreeMap::new();
   let mut module_errors: BTreeMap<Arc<str>, Vec<String>> = BTreeMap::new();
   let mut emitted_by_ns: BTreeMap<Arc<str>, HashSet<Arc<str>>> = BTreeMap::new();
@@ -404,6 +406,7 @@ fn emit_typed_modules_to_js_internal(
       module,
       program,
       options,
+      sroa_opt_flags,
       unreached_wasm_imports,
       reachable_defs,
       None,
@@ -433,6 +436,7 @@ fn emit_typed_modules_to_js_internal(
             module,
             program,
             options,
+            sroa_opt_flags,
             unreached_wasm_imports,
             Some(reachable_defs),
             Some(&skipped_unreachable),
@@ -538,20 +542,31 @@ fn prepare_typed_js_program<'a>(
       .collect(),
     external_schemas: program.external_schemas.clone(),
   };
-  if options.strict_audit {
-    validate_reachable_typed_js_target(&pruned_program, &entry_roots)?;
-  }
+  let pre_audit = if options.strict_audit {
+    Some(pre_opt_audit_reachable_defs(&pruned_program, &entry_roots)?)
+  } else {
+    None
+  };
   let _ = calcit_core::typed_ir_opt::optimize_typed_program(&mut pruned_program);
-  opt_sroa::optimize_typed_program_for_js(&mut pruned_program);
+  let sroa_opt_flags = opt_sroa::optimize_typed_program_for_js(&mut pruned_program);
   let reachable_defs = collect_reachable_typed_defs(&pruned_program, &entry_roots);
+  if let Some(findings) = pre_audit {
+    finish_post_opt_reachable_js_lint(&pruned_program, &reachable_defs, findings)?;
+  }
   let unreached_wasm_imports = collect_unreached_wasm_imports(
     &pruned_program,
     init_ns,
     init_def,
     reload_target.as_ref().map(|(r_ns, r_def, _)| (*r_ns, *r_def)),
   );
-  let modules =
-    emit_typed_modules_to_js_internal(&pruned_program, options, Some(&unreached_wasm_imports), Some(&reachable_defs), true)?;
+  let modules = emit_typed_modules_to_js_internal(
+    &pruned_program,
+    options,
+    &sroa_opt_flags,
+    Some(&unreached_wasm_imports),
+    Some(&reachable_defs),
+    true,
+  )?;
   Ok(PreparedTypedJsProgram {
     entry_def,
     reload_target,
@@ -1025,9 +1040,160 @@ pub(super) struct EmitContext<'a> {
   unreached_wasm_imports: Option<&'a HashSet<(Arc<str>, Arc<str>)>>,
   reachable_defs: Option<&'a BTreeSet<(Arc<str>, Arc<str>)>>,
   skipped_unreachable_defs: Option<&'a HashSet<(Arc<str>, Arc<str>)>>,
-  ffi_line_mappings: Vec<crate::emit_js::source_map::FfiLineMapping>,
+  sroa_opt_flags: Option<&'a DefOptFlagsMap>,
+  current_def_name: Option<Arc<str>>,
+  current_def_opts: BTreeSet<JsOptFlag>,
+  def_metadata: BTreeMap<Arc<str>, EmittedDefMetadata>,
+  source_map: crate::emit_js::source_map::SourceMapBuilder,
+  active_fn_map: Option<FnSourceMapScope>,
   tracked_out_bytes: usize,
   tracked_out_lines: usize,
+}
+
+pub(super) struct FnSourceMapScope {
+  def_ns: Arc<str>,
+  def_name: Arc<str>,
+  source_name: String,
+  source_content: String,
+  symbol_name: String,
+  default_orig_line: usize,
+  coord_map: Option<crate::emit_js::source_map::CirruCoordLineMap>,
+  line_positions: Vec<Option<(usize, usize)>>,
+  tracked_body_bytes: usize,
+  tracked_body_lines: usize,
+}
+
+impl FnSourceMapScope {
+  pub(super) fn new(
+    def_ns: Arc<str>,
+    def_name: Arc<str>,
+    source_name: String,
+    source_content: String,
+    symbol_name: String,
+    default_orig_line: usize,
+    coord_map: Option<crate::emit_js::source_map::CirruCoordLineMap>,
+  ) -> Self {
+    Self {
+      def_ns,
+      def_name,
+      source_name,
+      source_content,
+      symbol_name,
+      default_orig_line,
+      coord_map,
+      line_positions: Vec::new(),
+      tracked_body_bytes: 0,
+      tracked_body_lines: 0,
+    }
+  }
+
+  fn current_body_line(&mut self, body_out: &str) -> usize {
+    if body_out.len() < self.tracked_body_bytes || !body_out.is_char_boundary(self.tracked_body_bytes) {
+      self.tracked_body_bytes = 0;
+      self.tracked_body_lines = 0;
+    }
+    if body_out.len() > self.tracked_body_bytes {
+      let split_crlf = self.tracked_body_bytes > 0
+        && body_out.as_bytes()[self.tracked_body_bytes - 1] == b'\r'
+        && body_out.as_bytes()[self.tracked_body_bytes] == b'\n';
+      let delta = &body_out[self.tracked_body_bytes..];
+      let added = crate::emit_js::source_map::js_line_slices(delta).len() - 1;
+      self.tracked_body_lines += if split_crlf { added.saturating_sub(1) } else { added };
+      self.tracked_body_bytes = body_out.len();
+    }
+    self.tracked_body_lines
+  }
+
+  fn resolve_location(&self, loc: &calcit_core::calcit::NodeLocation) -> Option<(usize, usize)> {
+    if loc.ns != self.def_ns || loc.def != self.def_name {
+      return None;
+    }
+    self.coord_map.as_ref()?.lookup(&loc.coord)
+  }
+
+  fn fill_unmapped_lines(&mut self, start_line: usize, end_line: usize, pos: (usize, usize)) {
+    if end_line > self.line_positions.len() {
+      self.line_positions.resize(end_line, None);
+    }
+    for slot in &mut self.line_positions[start_line..end_line] {
+      if slot.is_none() {
+        *slot = Some(pos);
+      }
+    }
+  }
+
+  pub(super) fn finish(
+    self,
+    fn_header_line: usize,
+    hoisted_line: Option<usize>,
+    body_start_line: usize,
+    body_out: &str,
+    closing_and_wrapper_start: usize,
+    closing_and_wrapper_text: &str,
+  ) -> crate::emit_js::source_map::ExplicitLineMapping {
+    use crate::emit_js::source_map::{ExplicitLineMapping, ExplicitLinePoint, js_line_slices};
+
+    let mut points = Vec::new();
+    points.push(ExplicitLinePoint {
+      generated_line: fn_header_line,
+      generated_indent_utf16: 0,
+      original_line: self.default_orig_line,
+      original_column: 0,
+      symbol_name: Some(self.symbol_name),
+    });
+    if let Some(hl) = hoisted_line {
+      points.push(ExplicitLinePoint {
+        generated_line: hl,
+        generated_indent_utf16: 2,
+        original_line: self.default_orig_line,
+        original_column: 0,
+        symbol_name: None,
+      });
+    }
+    let body_slices = js_line_slices(body_out);
+    let body_line_count = if body_slices.last() == Some(&"") {
+      body_slices.len().saturating_sub(1)
+    } else {
+      body_slices.len()
+    };
+    for (offset, line) in body_slices.iter().take(body_line_count).enumerate() {
+      let (orig_line, orig_col) = self
+        .line_positions
+        .get(offset)
+        .copied()
+        .flatten()
+        .unwrap_or((self.default_orig_line, 0));
+      let indent_utf16 = line[..line.len() - line.trim_start().len()].encode_utf16().count();
+      points.push(ExplicitLinePoint {
+        generated_line: body_start_line + offset,
+        generated_indent_utf16: indent_utf16,
+        original_line: orig_line,
+        original_column: orig_col,
+        symbol_name: None,
+      });
+    }
+    let tail_slices = js_line_slices(closing_and_wrapper_text);
+    let tail_count = if tail_slices.last() == Some(&"") {
+      tail_slices.len().saturating_sub(1)
+    } else {
+      tail_slices.len()
+    };
+    for (offset, line) in tail_slices.iter().take(tail_count).enumerate() {
+      let indent_utf16 = line[..line.len() - line.trim_start().len()].encode_utf16().count();
+      points.push(ExplicitLinePoint {
+        generated_line: closing_and_wrapper_start + offset,
+        generated_indent_utf16: indent_utf16,
+        original_line: self.default_orig_line,
+        original_column: 0,
+        symbol_name: None,
+      });
+    }
+    ExplicitLineMapping {
+      source_name: self.source_name,
+      source_content: self.source_content,
+      points,
+    }
+  }
 }
 
 impl<'a> EmitContext<'a> {
@@ -1072,9 +1238,39 @@ impl<'a> EmitContext<'a> {
       unreached_wasm_imports: None,
       reachable_defs: None,
       skipped_unreachable_defs: None,
-      ffi_line_mappings: Vec::new(),
+      sroa_opt_flags: None,
+      current_def_name: None,
+      current_def_opts: BTreeSet::new(),
+      def_metadata: BTreeMap::new(),
+      source_map: crate::emit_js::source_map::SourceMapBuilder::default(),
+      active_fn_map: None,
       tracked_out_bytes: 0,
       tracked_out_lines: 0,
+    }
+  }
+
+  pub(super) fn record_opt(&mut self, flag: JsOptFlag) {
+    if self.current_def_name.is_some() {
+      self.current_def_opts.insert(flag);
+    }
+  }
+
+  pub(super) fn body_line_before(&mut self, body_out: &str) -> Option<usize> {
+    self.active_fn_map.as_mut().map(|scope| scope.current_body_line(body_out))
+  }
+
+  pub(super) fn record_stmt_location(
+    &mut self,
+    start_line: Option<usize>,
+    body_out: &str,
+    location: Option<&calcit_core::calcit::NodeLocation>,
+  ) {
+    let (Some(start), Some(loc), Some(scope)) = (start_line, location, self.active_fn_map.as_mut()) else {
+      return;
+    };
+    let end = scope.current_body_line(body_out);
+    if let Some(pos) = scope.resolve_location(loc) {
+      scope.fill_unmapped_lines(start, end.max(start + 1), pos);
     }
   }
 

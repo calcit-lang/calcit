@@ -138,29 +138,58 @@ pub(super) fn plan_redundant_hint_fn_fixes(
     let Ok(node) = navigate_to_path(&entry.code, &target_path) else {
       continue;
     };
-    if !list_head(&node).is_some_and(calcit_core::calcit::CalcitSyntax::is_fn_type_head) {
+    let is_fn_type = list_head(&node).is_some_and(calcit_core::calcit::CalcitSyntax::is_fn_type_head);
+    let is_the_wrapper = matches!(&node, Cirru::List(items) if items.len() == 3 && matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "the"));
+    if !is_fn_type && !is_the_wrapper {
       continue;
     }
     let original = node
       .format_one_liner()
       .map_err(|error| format!("Failed to format hint-fn source at {}/{}: {error}", site.ns, site.def))?;
-    suggestions.push(FixSuggestion {
-      rule_id: REDUNDANT_HINT_FN_RULE,
-      diagnostic_code: REDUNDANT_HINT_FN_DIAGNOSTIC,
-      semantic_layer: "surface",
-      source_file: snapshot_file.to_owned(),
-      definition: format!("{}/{}", site.ns, site.def),
-      path: format!("code{}", format_path(&target_path)),
-      fingerprint: node_fingerprint(&node),
-      origin_chain: vec![serde_json::json!({"kind": "compiled-callback-context"})],
-      original: quoted_json(&node),
-      replacement: None,
-      applicability: "machine-applicable",
-      message: "Remove a redundant `fn-type` that repeats the signature the callback already receives from its call context; the checked types are unchanged."
-        .to_owned(),
-      target_path,
-      operation: Some(FixOperation::DeleteNode { original }),
-    });
+    if is_the_wrapper {
+      let Cirru::List(items) = &node else {
+        unreachable!("checked by is_the_wrapper");
+      };
+      let replacement_node = &items[2];
+      let replacement = replacement_node
+        .format_one_liner()
+        .map_err(|error| format!("Failed to format unwrapped `the` target at {}/{}: {error}", site.ns, site.def))?;
+      suggestions.push(FixSuggestion {
+        rule_id: REDUNDANT_HINT_FN_RULE,
+        diagnostic_code: REDUNDANT_HINT_FN_DIAGNOSTIC,
+        semantic_layer: "surface",
+        source_file: snapshot_file.to_owned(),
+        definition: format!("{}/{}", site.ns, site.def),
+        path: format!("code{}", format_path(&target_path)),
+        fingerprint: node_fingerprint(&node),
+        origin_chain: vec![serde_json::json!({"kind": "compiled-callback-context"})],
+        original: quoted_json(&node),
+        replacement: Some(quoted_json(replacement_node)),
+        applicability: "machine-applicable",
+        message: "Unwrap a redundant `the (Fn ...)` that repeats the signature the callback already receives from its call context; the checked types are unchanged."
+          .to_owned(),
+        target_path,
+        operation: Some(FixOperation::ReplaceNode { original, replacement }),
+      });
+    } else {
+      suggestions.push(FixSuggestion {
+        rule_id: REDUNDANT_HINT_FN_RULE,
+        diagnostic_code: REDUNDANT_HINT_FN_DIAGNOSTIC,
+        semantic_layer: "surface",
+        source_file: snapshot_file.to_owned(),
+        definition: format!("{}/{}", site.ns, site.def),
+        path: format!("code{}", format_path(&target_path)),
+        fingerprint: node_fingerprint(&node),
+        origin_chain: vec![serde_json::json!({"kind": "compiled-callback-context"})],
+        original: quoted_json(&node),
+        replacement: None,
+        applicability: "machine-applicable",
+        message: "Remove a redundant `fn-type` that repeats the signature the callback already receives from its call context; the checked types are unchanged."
+          .to_owned(),
+        target_path,
+        operation: Some(FixOperation::DeleteNode { original }),
+      });
+    }
   }
   Ok(suggestions)
 }

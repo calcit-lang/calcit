@@ -83,7 +83,7 @@ export function planRun({ event, ref, headRef = "", title = "", headMessage = ""
     rust: !docsOnly,
     rustTests: docsOnly ? [] : selectIntegrationTests(changed, testSources),
     wasi: matches(WASI),
-    stream: matches([...CI, /^profiling\/wasi-http-stream\//, /^crates\/calcit-wasm\/src\/(?:perceus_(?:codegen|component)|wasm_cli)\.rs$/]),
+    stream: matches([...CI, /^profiling\/wasi-http-stream\//, /^crates\/calcit-wasm\/src\/(?:perceus_(?:codegen|component)|wasm_cli)(?:\.rs|\/.*\.rs)$/]),
     platform: matches(PLATFORM),
     macos,
   };
@@ -101,7 +101,7 @@ export function selectIntegrationTests(changed, testSources) {
   const picked = new Set();
   for (const path of changed) {
     // The HTTP+DB suite runs SQL results through the Component ABI and the typed EDN encoder.
-    if (/^crates\/calcit-wasm\/src\/perceus_(?:codegen|component|codecs|validation)\.rs$/.test(path)) {
+    if (/^crates\/calcit-wasm\/src\/perceus_(?:codegen|component|codecs|validation)(?:\.rs|\/.*\.rs)$/.test(path)) {
       for (const name of ["cli_wasi", "wasi_http_db_cli"]) {
         if (names.includes(name)) picked.add(name);
       }

@@ -215,6 +215,23 @@ pub(in super::super::super) fn specialize_collection_fold_expected_types(
     }
     CalcitTypeAnnotation::Map(_, _) => vec![Arc::new(CalcitTypeAnnotation::List(crate::calcit::DYNAMIC_TYPE.clone()))],
     CalcitTypeAnnotation::Dynamic if !separate_key_value => vec![crate::calcit::DYNAMIC_TYPE.clone()],
+    _ if !separate_key_value && !shortcut => {
+      let foldable_trait = calcit::CalcitTrait::new_reference("calcit.core/Foldable");
+      if receiver_type.satisfies_trait_bound(&foldable_trait) {
+        let item = CalcitTypeAnnotation::project_associated_type_for_trait(
+          receiver_type.clone(),
+          cirru_edn::EdnTag::new("Item"),
+          Some("calcit.core/Foldable"),
+        );
+        if !matches!(item.as_ref(), CalcitTypeAnnotation::AssocType(..)) {
+          vec![item]
+        } else {
+          return None;
+        }
+      } else {
+        return None;
+      }
+    }
     _ => return None,
   };
   let initial = args.get(1)?;

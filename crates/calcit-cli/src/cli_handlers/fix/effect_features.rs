@@ -83,22 +83,26 @@ fn fn_signature(schema: &CalcitTypeAnnotation) -> Option<&CalcitFnTypeAnnotation
   }
 }
 
-/// Rewrite only the `(:features ...)` clause of a source `(fn-type <payload>)` node,
-/// preserving parameter/return spellings and all other clauses verbatim.
-/// Returns `None` (fail-closed) for non-editable payloads such as `fn-type Async` or type aliases.
+/// Rewrite only the `(:features ...)` clause of a source `(fn-type <payload>)` or
+/// `(the <payload> <expr>)` node, preserving parameter/return spellings and all other
+/// clauses verbatim.
+/// Returns `None` (fail-closed) for non-editable payloads such as `fn-type Async`,
+/// `the Async (fn ...)`, or type aliases.
 fn rewrite_fn_type_node(node: &Cirru, added: &[&str]) -> Option<Cirru> {
   let Cirru::List(items) = node else {
     return None;
   };
-  if items.len() != 2 {
-    return None;
+  match items.first() {
+    Some(Cirru::Leaf(name)) if items.len() == 2 && CalcitSyntax::is_fn_type_head(name.as_ref()) => {
+      let updated_payload = rewrite_fn_type_payload(&items[1], added)?;
+      Some(Cirru::List(vec![Cirru::Leaf(name.clone()), updated_payload]))
+    }
+    Some(Cirru::Leaf(name)) if items.len() == 3 && name.as_ref() == "the" => {
+      let updated_payload = rewrite_fn_type_payload(&items[1], added)?;
+      Some(Cirru::List(vec![Cirru::Leaf(name.clone()), updated_payload, items[2].clone()]))
+    }
+    _ => None,
   }
-  let head = match items.first() {
-    Some(Cirru::Leaf(name)) if CalcitSyntax::is_fn_type_head(name.as_ref()) => name.clone(),
-    _ => return None,
-  };
-  let updated_payload = rewrite_fn_type_payload(&items[1], added)?;
-  Some(Cirru::List(vec![Cirru::Leaf(head), updated_payload]))
 }
 
 fn rewrite_fn_type_payload(payload: &Cirru, added: &[&str]) -> Option<Cirru> {
@@ -562,9 +566,32 @@ mod tests {
   }
 
   #[test]
+  fn rewrites_the_fn_type_adding_and_merging_features() {
+    assert_eq!(
+      rewrite("the (Fn String (-> Unit)) $ fn (s) (println s)", &["io"]),
+      Some(parse_one("the (Fn String (-> Unit) (:features :io)) $ fn (s) (println s)"))
+    );
+    assert_eq!(
+      rewrite("the (Fn String (-> Unit) (:features :io)) $ fn (s) (println s)", &["state"]),
+      Some(parse_one("the (Fn String (-> Unit) (:features :io :state)) $ fn (s) (println s)"))
+    );
+    assert_eq!(
+      rewrite(
+        "the (Fn String (-> Unit) (:features :js-ffi) (:async true)) $ fn (s) (println s)",
+        &["io"]
+      ),
+      Some(parse_one(
+        "the (Fn String (-> Unit) (:features :io :js-ffi) (:async true)) $ fn (s) (println s)"
+      ))
+    );
+  }
+
+  #[test]
   fn rewrite_fn_type_fails_closed_for_non_editable_forms() {
     assert_eq!(rewrite("fn-type Async", &["io"]), None);
     assert_eq!(rewrite("fn-type MyCallbackAlias", &["io"]), None);
+    assert_eq!(rewrite("the Async $ fn () (println |hi)", &["io"]), None);
+    assert_eq!(rewrite("the MyCallbackAlias $ fn (x) x", &["io"]), None);
     assert_eq!(rewrite("assert-type x String", &["io"]), None);
     assert_eq!(rewrite("fn-type $ Fn String (-> Unit) (:features not-a-tag)", &["io"]), None);
   }

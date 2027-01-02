@@ -6,15 +6,18 @@
 //!    constructor updates in `recur` with direct scalar operations and reconstructing the
 //!    `{ __struct: ... }` object only on loop exit.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use calcit_core::calcit::{CORE_NS, CalcitProc, CalcitStructDef, CalcitTypeAnnotation};
+use calcit_core::calcit::{
+  CORE_NS, CalcitFnTypeAnnotation, CalcitProc, CalcitStructDef, CalcitTypeAnnotation, FnOpenReasonNote, SchemaKind,
+};
 use calcit_core::typed_ir::{
-  TypedDefKind, TypedEffects, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedMatchArm, TypedMatchPattern,
-  TypedParam, TypedProgram, TypedStructFieldUpdate,
+  TypedDef, TypedDefKind, TypedEffects, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedMatchArm,
+  TypedMatchPattern, TypedParam, TypedProgram, TypedStructFieldUpdate,
 };
 
+use super::JsOptFlag;
 use super::defs::{body_has_recur, expr_has_recur, exprs_mutate_local};
 
 /// Maximum number of compound (non-leaf) IR nodes in a helper function eligible for inlining
@@ -37,16 +40,22 @@ struct OptState {
   inline_counter: usize,
   anf_counter: usize,
   sroa_counter: usize,
-  next_local_idx: u16,
+  next_local_idx: Option<u16>,
 }
 
 impl OptState {
+  fn reset_local_idx_for_def(&mut self, def: &TypedDef) {
+    self.next_local_idx = match max_local_idx_in_def(def) {
+      Some(max_idx) => max_idx.checked_add(1),
+      None => Some(0),
+    };
+  }
+
   fn fresh_idx(&mut self) -> u16 {
-    let idx = self.next_local_idx;
-    self.next_local_idx = self.next_local_idx.wrapping_add(1);
-    if self.next_local_idx < 10_000 {
-      self.next_local_idx = 10_000;
-    }
+    let idx = self
+      .next_local_idx
+      .expect("SROA/inline local index overflowed u16 within definition");
+    self.next_local_idx = idx.checked_add(1);
     idx
   }
 
@@ -116,7 +125,8 @@ impl OptState {
 }
 
 /// Run pre-emit JS helper inlining and tail-loop nominal `Struct` SROA on a cloned [`TypedProgram`].
-pub(super) fn optimize_typed_program_for_js(program: &mut TypedProgram) {
+/// Returns per-definition structured optimization flags recorded during optimization.
+pub(super) fn optimize_typed_program_for_js(program: &mut TypedProgram) -> BTreeMap<DefKey, BTreeSet<JsOptFlag>> {
   let mut struct_defs: BTreeMap<DefKey, Arc<CalcitStructDef>> = BTreeMap::new();
   for (ns, module) in &program.modules {
     for (def_name, def) in &module.defs {
@@ -154,14 +164,18 @@ pub(super) fn optimize_typed_program_for_js(program: &mut TypedProgram) {
     inline_counter: 0,
     anf_counter: 0,
     sroa_counter: 0,
-    next_local_idx: 10_000,
+    next_local_idx: Some(0),
   };
+  let mut recorded_flags: BTreeMap<DefKey, BTreeSet<JsOptFlag>> = BTreeMap::new();
 
   for (ns, module) in &mut program.modules {
     if ns.as_ref() == CORE_NS {
       continue;
     }
     for (def_name, def) in &mut module.defs {
+      state.reset_local_idx_for_def(def);
+      let inline_before = state.inline_counter;
+      let sroa_before = state.sroa_counter;
       let mut stack = HashSet::new();
       stack.insert((ns.clone(), def_name.clone()));
       match &mut def.kind {
@@ -195,8 +209,75 @@ pub(super) fn optimize_typed_program_for_js(program: &mut TypedProgram) {
         }
         TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
       }
+      if state.inline_counter > inline_before || state.sroa_counter > sroa_before {
+        let entry = recorded_flags.entry((ns.clone(), def_name.clone())).or_default();
+        if state.inline_counter > inline_before {
+          entry.insert(JsOptFlag::HelperInlining);
+        }
+        if state.sroa_counter > sroa_before {
+          entry.insert(JsOptFlag::StructLoopSroa);
+        }
+      }
     }
   }
+  recorded_flags
+}
+
+fn update_max_idx(max: &mut Option<u16>, idx: u16) {
+  *max = Some(match *max {
+    Some(prev) => prev.max(idx),
+    None => idx,
+  });
+}
+
+fn max_local_idx_in_expr(expr: &TypedExpr, max: &mut Option<u16>) {
+  match &expr.kind {
+    TypedExprKind::Local { idx, .. } => update_max_idx(max, *idx),
+    TypedExprKind::Let { binding, .. } => update_max_idx(max, binding.idx),
+    TypedExprKind::Match { arms, .. } => {
+      for arm in arms {
+        if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+          for b in bindings {
+            update_max_idx(max, b.idx);
+          }
+        }
+      }
+    }
+    TypedExprKind::Lambda(f) => {
+      for p in f.params.iter().chain(f.rest_param.iter()) {
+        update_max_idx(max, p.idx);
+      }
+    }
+    _ => {}
+  }
+  expr.for_each_child(|child| max_local_idx_in_expr(child, max));
+}
+
+fn max_local_idx_in_def(def: &TypedDef) -> Option<u16> {
+  let mut max = None;
+  if let TypedDefKind::Function(f) = &def.kind {
+    for p in f.params.iter().chain(f.rest_param.iter()) {
+      update_max_idx(&mut max, p.idx);
+    }
+  }
+  def.for_each_root_expr(|expr| max_local_idx_in_expr(expr, &mut max));
+  max
+}
+
+fn typed_fn_type_annotation(f: &TypedFn) -> Arc<CalcitTypeAnnotation> {
+  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    generics: Arc::new(Vec::new()),
+    where_bounds: Arc::new(Vec::new()),
+    arg_types: f.params.iter().map(|p| p.ty.clone()).collect(),
+    return_type: f.return_ty.clone(),
+    fn_kind: SchemaKind::Fn,
+    rest_type: f.rest_param.as_ref().map(|p| p.ty.clone()),
+    features: Arc::new(HashSet::new()),
+    runtime_arity: None,
+    open_reason: FnOpenReasonNote::default(),
+    guard: None,
+    cases: Arc::new(Vec::new()),
+  })))
 }
 
 // ============================================================================
@@ -1638,11 +1719,12 @@ fn try_sroa_inline_loop(expr: &mut TypedExpr, current_ns: &Arc<str>, state: &mut
     }
   }
 
+  let lambda_ty = typed_fn_type_annotation(&f);
   let mut out = TypedExpr {
     ty: expr_ty.clone(),
     kind: TypedExprKind::CallDynamic {
       callee: Box::new(TypedExpr {
-        ty: callee.ty,
+        ty: lambda_ty,
         kind: TypedExprKind::Lambda(f),
         location: callee.location,
       }),
@@ -1732,11 +1814,12 @@ fn try_sroa_top_level_fn(f: &mut TypedFn, current_ns: &Arc<str>, state: &mut Opt
     export_kind: TypedExportKind::Normal,
     is_async: false,
   };
+  let inner_fn_ty = typed_fn_type_annotation(&inner_fn);
   let call_expr = TypedExpr {
     ty: f.return_ty.clone(),
     kind: TypedExprKind::CallDynamic {
       callee: Box::new(TypedExpr {
-        ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+        ty: inner_fn_ty,
         kind: TypedExprKind::Lambda(inner_fn),
         location: None,
       }),
