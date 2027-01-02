@@ -946,7 +946,7 @@ struct ScanState<'a> {
   dup_update_temp_count: usize,
   has_consumed_heap_projection: bool,
   has_consumed_cow_collection_projection: bool,
-  lambda_depth: usize,
+  in_iife_lambda: bool,
   projected_inside_lambda: bool,
   control_depth: usize,
   reusable_proj_locals: HashSet<LocalKey>,
@@ -981,9 +981,9 @@ impl<'a> ScanState<'a> {
       dup_update_temp_count: 0,
       has_consumed_heap_projection: false,
       has_consumed_cow_collection_projection: false,
-      lambda_depth: 0,
+      in_iife_lambda: false,
       projected_inside_lambda: false,
-      control_depth: 0,
+      control_depth: usize::default(),
       reusable_proj_locals: HashSet::new(),
       cow_proj_locals: HashSet::new(),
       fields: HashMap::new(),
@@ -1023,7 +1023,7 @@ impl<'a> ScanState<'a> {
     is_top_candidate: bool,
   ) {
     self.total_projections += 1;
-    if self.lambda_depth > 0 {
+    if self.in_iife_lambda {
       self.projected_inside_lambda = true;
     }
     if self.total_projections == 1 && is_top_candidate {
@@ -1124,6 +1124,43 @@ impl<'a> ScanState<'a> {
         self.classify_proj_yield(tail)
       }
       _ => (false, false),
+    }
+  }
+
+  fn scan_lambda(&mut self, lfn: &TypedFn, is_iife: bool) {
+    self.seen_non_trivial_before = true;
+    let shadowed = lfn.params.iter().any(|p| p.idx == self.target.0 && p.sym == self.target.1)
+      || lfn
+        .rest_param
+        .as_ref()
+        .is_some_and(|p| p.idx == self.target.0 && p.sym == self.target.1);
+    if !shadowed {
+      let mut removed_r = Vec::new();
+      let mut removed_c = Vec::new();
+      for p in lfn.params.iter().chain(lfn.rest_param.iter()) {
+        let k = (p.idx, p.sym.clone());
+        if self.reusable_proj_locals.remove(&k) {
+          removed_r.push(k.clone());
+        }
+        if self.cow_proj_locals.remove(&k) {
+          removed_c.push(k);
+        }
+      }
+      let lfn_recur = compute_lambda_param_consumes(lfn, self.callee_consumes);
+      self.recur_consumes_stack.push(lfn_recur);
+      let prev_iife = self.in_iife_lambda;
+      self.in_iife_lambda = is_iife;
+      self.control_depth += 1;
+      self.scan_block(&lfn.body);
+      self.control_depth -= 1;
+      self.in_iife_lambda = prev_iife;
+      self.recur_consumes_stack.pop();
+      for k in removed_r {
+        self.reusable_proj_locals.insert(k);
+      }
+      for k in removed_c {
+        self.cow_proj_locals.insert(k);
+      }
     }
   }
 
@@ -1296,39 +1333,7 @@ impl<'a> ScanState<'a> {
         self.control_depth -= 1;
       }
       TypedExprKind::Lambda(lfn) => {
-        self.seen_non_trivial_before = true;
-        let shadowed = lfn.params.iter().any(|p| p.idx == self.target.0 && p.sym == self.target.1)
-          || lfn
-            .rest_param
-            .as_ref()
-            .is_some_and(|p| p.idx == self.target.0 && p.sym == self.target.1);
-        if !shadowed {
-          let mut removed_r = Vec::new();
-          let mut removed_c = Vec::new();
-          for p in lfn.params.iter().chain(lfn.rest_param.iter()) {
-            let k = (p.idx, p.sym.clone());
-            if self.reusable_proj_locals.remove(&k) {
-              removed_r.push(k.clone());
-            }
-            if self.cow_proj_locals.remove(&k) {
-              removed_c.push(k);
-            }
-          }
-          let lfn_recur = compute_lambda_param_consumes(lfn, self.callee_consumes);
-          self.recur_consumes_stack.push(lfn_recur);
-          self.control_depth += 1;
-          self.lambda_depth += 1;
-          self.scan_block(&lfn.body);
-          self.lambda_depth -= 1;
-          self.control_depth -= 1;
-          self.recur_consumes_stack.pop();
-          for k in removed_r {
-            self.reusable_proj_locals.insert(k);
-          }
-          for k in removed_c {
-            self.cow_proj_locals.insert(k);
-          }
-        }
+        self.scan_lambda(lfn, false);
       }
       TypedExprKind::Do(xs) => {
         self.scan_block(xs);
@@ -1451,8 +1456,10 @@ impl<'a> ScanState<'a> {
               }
             }
           }
+          self.scan_lambda(lfn, true);
+        } else {
+          self.scan_expr(callee);
         }
-        self.scan_expr(callee);
         for a in args {
           self.scan_expr(a);
         }

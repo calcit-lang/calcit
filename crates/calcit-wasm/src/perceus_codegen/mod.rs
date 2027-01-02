@@ -1005,6 +1005,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     });
     module.section(&elem_sec);
   }
+  let code_sec = prune_unreachable_rt_fns(code_sec, import_offset, func_sec.len(), &elem_funcs);
   module.section(&code_sec);
   if !registry.rodata.is_empty() || !codec_plan.number_format_data.is_empty() {
     let mut data_sec = DataSection::new();
