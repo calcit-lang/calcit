@@ -14904,3 +14904,240 @@ defn bad-guarded-only (r)
     );
   }
 }
+
+#[test]
+fn defn_parameter_destructuring_list_and_struct_with_schema() {
+  let _guard = lock_preprocess_test_state();
+  let file_ns = "tests.defn_destructuring";
+  let app_code = r#"
+ns tests.defn_destructuring
+
+defstruct Point (:x Number) (:y Number)
+
+defn add-pair (([] a b))
+  fn-type $ Fn (List Number) (-> Number)
+  &+ a b
+
+defn head-plus-rest-len (([] h & tail))
+  fn-type $ Fn (List Number) (-> Number)
+  &+ h (.len tail)
+
+defn point-sum (({} x y) bias)
+  fn-type $ Fn Point Number (-> Number)
+  &+ (&+ x y) bias
+
+defn run-all ()
+  fn-type $ Fn (-> (List Number))
+  []
+    add-pair $ [] 3 4
+    head-plus-rest-len $ [] 10 1 2 3
+    point-sum (Point :x 2 :y 5) 10
+
+defn bad-param ((foo a))
+  fn-type $ Fn (List Number) (-> Number)
+  , a
+"#;
+
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  let app_file = crate::snapshot::create_file_from_snippet(app_code).expect("snippet parses");
+  snap.files.insert(file_ns.to_owned(), app_file);
+  set_project_namespaces(&HashSet::from([file_ns.to_owned()]));
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program");
+  }
+  program::clear_runtime_caches_for_reload(file_ns.into(), file_ns.into(), true).expect("clear caches");
+
+  for def in ["Point", "add-pair", "head-plus-rest-len", "point-sum", "run-all"] {
+    let warnings = RefCell::new(vec![]);
+    ensure_ns_def_compiled(file_ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("{file_ns}/{def} should compile cleanly: {e}"));
+    let project_warnings: Vec<_> = warnings
+      .borrow()
+      .iter()
+      .filter(|w| w.location().ns.as_ref() == file_ns)
+      .cloned()
+      .collect();
+    assert!(
+      project_warnings.is_empty(),
+      "expected 0 warnings for {file_ns}/{def}, got: {project_warnings:?}"
+    );
+  }
+
+  let run_all = runner::evaluate_symbol_from_program("run-all", file_ns, None, &CallStackList::default()).expect("eval run-all");
+  let Calcit::Fn { info, .. } = run_all else {
+    panic!("expected Fn for run-all");
+  };
+  let result = runner::run_fn(&[], &info, &CallStackList::default()).expect("run run-all");
+  assert_eq!(
+    result,
+    Calcit::from(CalcitList::from(
+      &[Calcit::Number(7.0), Calcit::Number(13.0), Calcit::Number(17.0),] as &[Calcit]
+    ))
+  );
+
+  let warnings = RefCell::new(vec![]);
+  let bad_err = ensure_ns_def_compiled(file_ns, "bad-param", &warnings, &CallStackList::default())
+    .expect_err("invalid destructuring param head must fail");
+  assert_eq!(bad_err.code(), Some("E_SYNTAX"), "err: {bad_err}");
+}
+
+#[test]
+fn literal_match_exhaustive_bool_and_catchall_variable() {
+  let _guard = lock_preprocess_test_state();
+  let file_ns = "tests.literal_match_symmetry";
+  let app_code = r#"
+ns tests.literal_match_symmetry
+
+defn bool-to-num (flag)
+  fn-type $ Fn Bool (-> Number)
+  match flag
+    true 1
+    false 2
+
+defn num-with-catchall (n)
+  fn-type $ Fn Number (-> Number)
+  match n
+    0 100
+    other (&+ other 1)
+
+defn run-all ()
+  fn-type $ Fn (-> (List Number))
+  []
+    bool-to-num true
+    bool-to-num false
+    num-with-catchall 0
+    num-with-catchall 41
+
+defn bad-non-trailing-catchall (n)
+  fn-type $ Fn Number (-> Number)
+  match n
+    other other
+    0 100
+"#;
+
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  let app_file = crate::snapshot::create_file_from_snippet(app_code).expect("snippet parses");
+  snap.files.insert(file_ns.to_owned(), app_file);
+  set_project_namespaces(&HashSet::from([file_ns.to_owned()]));
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program");
+  }
+  program::clear_runtime_caches_for_reload(file_ns.into(), file_ns.into(), true).expect("clear caches");
+
+  for def in ["bool-to-num", "num-with-catchall", "run-all"] {
+    let warnings = RefCell::new(vec![]);
+    ensure_ns_def_compiled(file_ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("{file_ns}/{def} should compile cleanly: {e}"));
+    let project_warnings: Vec<_> = warnings
+      .borrow()
+      .iter()
+      .filter(|w| w.location().ns.as_ref() == file_ns)
+      .cloned()
+      .collect();
+    assert!(
+      project_warnings.is_empty(),
+      "expected 0 warnings for {file_ns}/{def}, got: {project_warnings:?}"
+    );
+  }
+
+  // Verify exhaustive Bool literal match emits no dead `raise` fallback in the lowered body.
+  fn contains_raise(node: &Calcit) -> bool {
+    match node {
+      Calcit::Proc(CalcitProc::Raise) => true,
+      Calcit::List(items) => items.iter().any(contains_raise),
+      _ => false,
+    }
+  }
+  let bool_fn =
+    runner::evaluate_symbol_from_program("bool-to-num", file_ns, None, &CallStackList::default()).expect("eval bool-to-num");
+  let Calcit::Fn { info: bool_info, .. } = bool_fn else {
+    panic!("expected Fn for bool-to-num");
+  };
+  assert!(
+    !bool_info.body.iter().any(contains_raise),
+    "exhaustive bool match must not emit a dead raise fallback: {:?}",
+    bool_info.body
+  );
+
+  let run_all = runner::evaluate_symbol_from_program("run-all", file_ns, None, &CallStackList::default()).expect("eval run-all");
+  let Calcit::Fn { info, .. } = run_all else {
+    panic!("expected Fn for run-all");
+  };
+  assert_eq!(
+    runner::run_fn(&[], &info, &CallStackList::default()).expect("run run-all"),
+    Calcit::from(CalcitList::from(&[
+      Calcit::Number(1.0),
+      Calcit::Number(2.0),
+      Calcit::Number(100.0),
+      Calcit::Number(42.0),
+    ] as &[Calcit]))
+  );
+
+  let warnings = RefCell::new(vec![]);
+  let bad_err = ensure_ns_def_compiled(file_ns, "bad-non-trailing-catchall", &warnings, &CallStackList::default())
+    .expect_err("non-trailing catch-all variable must fail");
+  assert_eq!(bad_err.code(), Some("E_MATCH_SHAPE"), "err: {bad_err}");
+}
+
+#[test]
+fn map_mappable_projects_tuple_return_to_typed_map() {
+  let _guard = lock_preprocess_test_state();
+  let map_ty = Arc::new(CalcitTypeAnnotation::Map(
+    Arc::new(CalcitTypeAnnotation::Tag),
+    Arc::new(CalcitTypeAnnotation::Number),
+  ));
+  let tuple_arg = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+    Arc::new(CalcitTypeAnnotation::String),
+    Arc::new(CalcitTypeAnnotation::Bool),
+  ])));
+  let projected =
+    CalcitTypeAnnotation::project_associated_type_with_args(map_ty, cirru_edn::EdnTag::new("Mapped"), Arc::new(vec![tuple_arg]));
+  assert_eq!(
+    projected,
+    Arc::new(CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::String),
+      Arc::new(CalcitTypeAnnotation::Bool),
+    ))
+  );
+}
+
+#[test]
+fn redundant_hint_records_the_fn_wrapper_in_callback_position() {
+  let _guard = lock_preprocess_test_state();
+  clear_redundant_hint_sites();
+  let file_ns = "tests.redundant_the_fn";
+  let app_code = r#"
+ns tests.redundant_the_fn
+
+defn apply-num (f x)
+  fn-type $ Fn (Fn Number (-> Number)) Number (-> Number)
+  f x
+
+defn redundant-caller ()
+  fn-type $ Fn (-> Number)
+  apply-num
+    the (Fn Number (-> Number)) $ fn (x) (&+ x 1)
+    , 5
+"#;
+
+  let mut snap = crate::load_core_snapshot().expect("embedded core");
+  let app_file = crate::snapshot::create_file_from_snippet(app_code).expect("snippet parses");
+  snap.files.insert(file_ns.to_owned(), app_file);
+  set_project_namespaces(&HashSet::from([file_ns.to_owned()]));
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+    *prgm = program::extract_program_data(&snap).expect("extract program");
+  }
+  program::clear_runtime_caches_for_reload(file_ns.into(), file_ns.into(), true).expect("clear caches");
+
+  let warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(file_ns, "redundant-caller", &warnings, &CallStackList::default()).expect("compile redundant-caller");
+  let sites = redundant_hint_sites();
+  assert!(
+    sites.iter().any(|s| s.ns == file_ns && s.def == "redundant-caller"),
+    "expected redundant `the (Fn ...)` site to be recorded, got: {sites:?}"
+  );
+  clear_redundant_hint_sites();
+}

@@ -96,10 +96,10 @@ Snapshot 是结构化数据。理解程序时先选与任务对应的视图，�
 签名概览示例（`calcit/test-types.cirru`）：
 
 ```text
-Definitions: 35
-  Person  'Struct - Struct definition for type checks
-  add-numbers  :: 'Fn $ {} (:return 'Number) $ :args $ [] 'Number 'Number
-  describe-typed  :: 'Fn $ {} (:return 'String) $ :args $ [] 'String 'Number - Combines typed label and number
+Definitions: 52
+  Person  StructDef - Struct definition for type checks
+  add-numbers  Fn Number Number $ -> Number
+  describe-typed  Fn String Number $ -> String - Combines typed label and number
 ```
 
 没有 schema 的定义显示 `(untyped)` 与声明头（如 `(untyped) defn helper $ x`），值本身不进入概览。`scripts/check-agent-interface.mjs` 中的视图阅读任务记录每个视图的输出字节数，并要求答案出现在视图中、字节数少于对应 Snapshot。
@@ -713,7 +713,10 @@ Option/Result、默认值或 FFI trust。`--summary-only` 仅用于看候选数�
 
 自 `0.70.0` 起，CLI 默认在 `<project>/.calcit/cache/` 自动维护跨调用的外部依赖模块磁盘缓存（`mod-snap-*.rmp` 缓存已解析校验的外部模块快照，`dep-prep-*.rmp` 缓存未变化外部依赖的无告警预处理结果），并在编译器版本/core 修订、外部依赖内容哈希或编译/策略参数变化时自动失效。可通过 `CALCIT_CACHE_DIR` 指定缓存目录，或设置 `CALCIT_NO_DISK_CACHE=1` 关闭磁盘缓存强制冷启动；详见 [跨 CLI 磁盘预处理缓存](run/cli-options.md#跨-cli-磁盘预处理缓存)。
 
-自 `0.64.0` 起，用户命名空间禁止直接写裸 `:: :tag ...`、`%{}`（含具名与动态形式）与 `?{}`（报 `E_LEGACY_SYNTAX`）；具名 Struct 构造统一使用直接构造器 `Struct :field value`，具名 Enum 构造统一使用顶层 `defenum` 直接构造器 `Enum :tag ...`（如 `Some x`、`Result :ok v`、`ControlFlow :break acc`），类型分析会检查变体和 payload 并在预处理阶段降为命名构造。只有需要显式携带运行时 enum prototype、跨模块动态构造或兼容旧代码时才使用 `%:: Enum :tag ...`。不要为了绕过类型检查而主动选择 `%::`。
+- **参数与绑定解构（`defn` / `fn` / `let`）**：`let`、`fn` 与 `defn` 统一支持列表解构 `([] a b & rest)` 与结构体/Map 字段解构 `({} x y)`（展开为新鲜参数/临时绑定 + 入口 `let` 解构，保留位置 `:schema` 校验且无额外运行时开销）。
+- **Typed IR 与 JS 产物审查**：排查优化流水线或检查 Typed Core JS 降级输出时，使用 `calcit analyze typed-ir <ns/def>` 查看规范化 Typed IR，或加 `--emit-js` 直接输出对应定义的 JS 降级代码（不落盘整项目构建）。
+
+自 `0.64.0` 起，用户命名空间禁止直接写裸 `:: :tag ...`、`%{}`（含具名与动态形式）与 `?{}`（报 `E_LEGACY_SYNTAX`）；`%::` 已于 `0.48.0` 移除（`E_REMOVED_CORE_FUNCTION`）。具名 Struct 构造统一使用直接构造器 `Struct :field value`，具名 Enum 构造统一使用顶层 `defenum` 直接构造器 `Enum :tag ...`（如 `Some x`、`Result :ok v`、`ControlFlow :break acc`），类型分析会检查变体和 payload 并在预处理阶段降为命名构造。
 
 | 现象                   | 恢复动作                                                                 |
 | ---------------------- | ------------------------------------------------------------------------ |

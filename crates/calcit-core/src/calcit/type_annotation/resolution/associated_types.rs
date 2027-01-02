@@ -201,6 +201,21 @@ impl CalcitTypeAnnotation {
       assoc_args: &[Arc<CalcitTypeAnnotation>],
       required_trait: Option<&str>,
     ) -> Option<Arc<CalcitTypeAnnotation>> {
+      // `Map`'s `Mappable` callback returns a 2-tuple `(Tuple K2 V2)`; when `Mapped`
+      // is applied to a 2-tuple type (including aliases), project `Map<K2, V2>` directly
+      // instead of falling back to `Map<Dynamic, Dynamic>`.
+      if symbol == "&core-map-impls"
+        && assoc.ref_str() == "Mapped"
+        && required_trait.is_none_or(|t| t == "Mappable" || t.ends_with("/Mappable"))
+        && let Some(arg) = assoc_args.first()
+      {
+        let resolved_arg = CalcitTypeAnnotation::expand_value_type_aliases(arg);
+        if let CalcitTypeAnnotation::Tuple(elems) = resolved_arg.as_ref()
+          && elems.len() == 2
+        {
+          return Some(Arc::new(CalcitTypeAnnotation::Map(elems[0].clone(), elems[1].clone())));
+        }
+      }
       if let Some(value) = lookup_runtime_ready_registered(CORE_NS, symbol)
         && let Some(impls) = CalcitTypeAnnotation::collect_impls_from_value(&value)
         && let Some(found) = lookup_in_impls(&impls, assoc, generics, args, assoc_args, required_trait)

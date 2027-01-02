@@ -17,7 +17,7 @@
 //!   inference silently filled in as `Dynamic` (#1938);
 //! - (b) a lowering recorded at a rewrite point (`method-inline`,
 //!   `typed-access`, `trait-call`, `struct-field-index`, `tag-field-access`,
-//!   `macro-expansion`) must produce a node whose inferred type still proves
+//!   `macro-expansion`, `match-lowering`) must produce a node whose inferred type still proves
 //!   the pre-rewrite type (#1553, #1939);
 //! - (c) every `Proc` call, every call to a compiled user function and every
 //!   `recur` in the final tree passes the same argument checks as the source
@@ -48,6 +48,8 @@ pub(super) enum RewriteOrigin {
   TagFieldAccess,
   /// A macro with a concrete `Expr<T>` expansion contract expanded into its lowered form.
   MacroExpansion,
+  /// A literal or nested/guarded `match` lowered into `&let` / `if` / 1-level `match`.
+  MatchLowering,
 }
 
 impl RewriteOrigin {
@@ -59,6 +61,7 @@ impl RewriteOrigin {
       Self::StructFieldIndex => "struct-field-index",
       Self::TagFieldAccess => "tag-field-access",
       Self::MacroExpansion => "macro-expansion",
+      Self::MatchLowering => "match-lowering",
     }
   }
 }

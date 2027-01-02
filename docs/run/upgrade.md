@@ -24,6 +24,20 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.86.0：核心元数据拆分、Typed IR 优化通道、`analyze typed-ir --emit-js` 与三端热路径提速
+
+次版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），重点降低冷启动元数据加载开销并扩展 Typed IR 诊断与三端代码生成优化：
+- **核心元数据拆分与 Typed IR 优化通道**：将内置 `calcit-core` 文档/示例/测试元数据与核心编译代码解耦，加速日常 `calcit` 启动与类型检查；在共享 Typed IR 层新增优化通道并进一步优化 Native `TypedIrEvaluator` 热路径。
+- **`calcit analyze typed-ir --emit-js` 与 JS/WASM 热路径优化**：`analyze typed-ir` 新增 `--emit-js` 选项，可直接查看单个定义的 Typed Core JS 降级代码以便性能与语义审计；同步优化 JS 与 Perceus WASM 代码生成热路径。
+- **表层语义对称与文档收敛**：补齐 `defn` 参数解构（与 `fn`/`let` 对齐）、穷尽 `Bool` 字面量 `match` 及变量兜底分支、`foldl` `Foldable` 泛型重载，以及 `the (Fn ...) $ fn ...` 在 `effect-features-v1` 与 `W_REDUNDANT_HINT_FN` 中的支持；同步清理旧 `%::` / `fn-type` 过时提示。
+
+## 0.85.0：泛型 `the`、嵌套 `match` 与 `:when` 守卫、`let`/`fn` 解构与 `for-fold`/`for-list`
+
+次版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），补齐日常模式匹配、解构、循环推导与三端热路径性能：
+- **统一泛型 `the` 与嵌套 `match` / `:when` 守卫**：支持 `(the (Fn ... (:generics ...)) $ fn ...)` 泛型闭包标注；`match` 支持嵌套 Enum / Tuple / Struct / 字面量模式与 `(:when guard)` 守卫子句。
+- **`let` / `fn` 解构语法与 `for-fold` / `for-list` 宏**：`let` 与 `fn` 支持 `([] a b & rest)` 列表解构与 `({} x y)` 字段解构；新增 `for-fold` / `for-list` 宏简化常见集合推导与折叠，并修复嵌套 `for-list` 空种子收敛与证明审计。
+- **三端热路径性能优化**：Native `TypedIrEvaluator` 新增内置 `TraitCall` 快路径与融合 lookup `.unwrap-or`；JS 后端新增跨嵌套循环 COW 交接、前发射小辅助函数内联、尾循环 Struct SROA、ANF `let`-floating、复合索引 `.unwrap-or` 与函数内 `IntProof`/`BoolProof`；Perceus WASM 后端新增 `List.update` 原地槽位复用、内联常量桶与小块 free-list pop/push、扁平类型 RC 消除与借用 `List<HeapT>` 省略。
+
 ## 0.84.0：统一类型标注 `the`、`Foldable` Trait、增强 `let?` / 路径更新宏与三端类型驱动优化
 
 次版本无破坏性变更（已声明 `:calcit-version |>=0.80.1` 的类库无需改动 `deps.cirru`），统一类型标注与高阶多态抽象，并在 Native / JS / Perceus WASM 三端同步落地类型驱动优化：

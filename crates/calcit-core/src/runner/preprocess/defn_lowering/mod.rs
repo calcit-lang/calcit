@@ -32,6 +32,9 @@ pub fn preprocess_defn(
   args: &CalcitList,
   ctx: &mut PreprocessContext,
 ) -> Result<Calcit, CalcitErr> {
+  if let Some(desugared) = params::desugar_destructured_defn_args(head, args, ctx)? {
+    return preprocess_defn(head, head_ns, &desugared, ctx);
+  }
   // println!("defn args: {}", primes::CrListWrap(args.to_owned()));
   let mut xs: FingerVec<Calcit> = FingerVec::from(&[Calcit::Syntax(head.to_owned(), Arc::from(head_ns))]);
   match (args.first(), args.get(1)) {
