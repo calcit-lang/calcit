@@ -6670,3 +6670,228 @@ fn static_immortal_string_literals_and_str_concat_fast_paths() {
     metrics.reuse_hits
   );
 }
+
+#[test]
+fn static_immortal_zero_capture_closures_zero_allocs_and_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-static-closures)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.static_closures/main!) (:mode :native) (:reload-fn 'demo.static_closures/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.static_closures $ %{} 'FileEntry
+      :defs $ {}
+        'add1 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn add1 (x) (&+ x 1)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'apply-fn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply-fn (f x) (f x)
+          :examples $ []
+          :schema $ quote $ Fn (Fn Number (-> Number)) Number (-> Number)
+        'closure-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn closure-loop (n acc)
+            if (&<= n 0) acc
+              let
+                  f add1
+                  g $ fn (x)
+                    fn-type $ Fn Number (-> Number)
+                    &+ x 2
+                  a $ apply-fn f (apply-fn f 10)
+                  b $ apply-fn g (apply-fn g 10)
+                recur (&- n 1) (&+ acc (&+ a b))
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            closure-loop 500 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.static_closures
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.static_closures", &["add1", "apply-fn", "closure-loop", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.static_closures".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit static 0-capture closure Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // 500 * ((10 + 1 + 1) + (10 + 2 + 2)) = 500 * 26 = 13000
+  assert_eq!(metrics.result, 13_000.0);
+  assert_eq!(
+    metrics.total_allocs, 0,
+    "0-capture GlobalRef and lambda closures must perform 0 heap allocations, got {}",
+    metrics.total_allocs
+  );
+  assert_eq!(metrics.live_allocs, 0, "expected $live_allocs == 0");
+}
+
+#[test]
+fn map_and_set_rc1_dissoc_assoc_steady_state_zero_allocs_and_reuse_hits() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-map-set-steady)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.map_set_steady/main!) (:mode :native) (:reload-fn 'demo.map_set_steady/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.map_set_steady $ %{} 'FileEntry
+      :defs $ {}
+        'build-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn build-map (i n acc)
+            if (&>= i n) acc
+              recur (&+ i 1) n (assoc acc i (&* i 2))
+          :examples $ []
+          :schema $ quote $ Fn Number Number (Map Number Number) (-> (Map Number Number))
+        'cycle-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn cycle-map (k m)
+            if (&<= k 0) m
+              let
+                  m1 $ dissoc m 10
+                  m2 $ assoc m1 10 (&+ 100 k)
+                recur (&- k 1) m2
+          :examples $ []
+          :schema $ quote $ Fn Number (Map Number Number) (-> (Map Number Number))
+        'build-set $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn build-set (i n acc)
+            if (&>= i n) acc
+              recur (&+ i 1) n (include acc i)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (Set Number) (-> (Set Number))
+        'cycle-set $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn cycle-set (k s)
+            if (&<= k 0) s
+              let
+                  s1 $ exclude s 10
+                  s2 $ include s1 10
+                recur (&- k 1) s2
+          :examples $ []
+          :schema $ quote $ Fn Number (Set Number) (-> (Set Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                m0 $ build-map 0 24 ({})
+                m1 $ cycle-map 300 m0
+                v10 $ .unwrap-or (.get m1 10) -1
+                mc $ count m1
+                s0 $ build-set 0 24 (#{})
+                s1 $ cycle-set 300 s0
+                has10 $ if (includes? s1 10) 1 0
+                sc $ count s1
+              &+ mc (&+ sc (&+ v10 has10))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.map_set_steady
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.map_set_steady",
+    &["build-map", "cycle-map", "build-set", "cycle-set", "main!"],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.map_set_steady".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit Map/Set steady-state reuse Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // mc(24) + sc(24) + v10(101) + has10(1) = 150
+  assert_eq!(metrics.result, 150.0);
+  assert_eq!(metrics.live_allocs, 0, "expected zero leaked Map/Set allocations");
+  // Initial 24-entry Map (1 empty + 4 geometric grows = 5) + 24-entry Set (5) + 1 Option = 11 allocs.
+  // All 300 Map dissoc+assoc cycles and 300 Set exclude+include cycles must perform 0 heap allocations!
+  assert!(
+    metrics.total_allocs <= 15,
+    "expected 0 allocations during steady-state dissoc+assoc / exclude+include cycles (total <= 15), got {}",
+    metrics.total_allocs
+  );
+  assert!(
+    metrics.reuse_hits >= 1_200,
+    "expected >= 1200 in-place reuse hits across 600 dissoc/assoc & exclude/include cycles, got {}",
+    metrics.reuse_hits
+  );
+}
+
+#[test]
+fn map_and_set_geometric_growth_250_entries_log_allocs() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-map-set-growth)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.map_set_growth/main!) (:mode :native) (:reload-fn 'demo.map_set_growth/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.map_set_growth $ %{} 'FileEntry
+      :defs $ {}
+        'build-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn build-map (i n acc)
+            if (&>= i n) acc
+              recur (&+ i 1) n (assoc acc i (&* i 3))
+          :examples $ []
+          :schema $ quote $ Fn Number Number (Map Number Number) (-> (Map Number Number))
+        'build-set $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn build-set (i n acc)
+            if (&>= i n) acc
+              recur (&+ i 1) n (include acc i)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (Set Number) (-> (Set Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                m $ build-map 0 250 ({})
+                v0 $ .unwrap-or (.get m 0) -1
+                v17 $ .unwrap-or (.get m 17) -1
+                v249 $ .unwrap-or (.get m 249) -1
+                mc $ count m
+                s $ build-set 0 250 (#{})
+                s-ok $ if (includes? s 249) 1 0
+                sc $ count s
+              &+ mc (&+ sc (&+ v0 (&+ v17 (&+ v249 s-ok))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.map_set_growth
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.map_set_growth", &["build-map", "build-set", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.map_set_growth".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit 250-entry Map/Set geometric growth Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // mc(250) + sc(250) + v0(0) + v17(51) + v249(747) + s-ok(1) = 1299
+  assert_eq!(metrics.result, 1_299.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "expected zero leaked allocations after geometric Map/Set growth"
+  );
+  // Growing 0 -> 250 entries geometrically (4, 8, 16, 32, 64, 128, 256) takes 8 allocs per collection (O(log N)),
+  // plus 3 Option boxes for .get = ~19 total allocations (vs >500 for O(N) reallocs).
+  assert!(
+    metrics.total_allocs <= 25,
+    "expected O(log N) allocations (<= 25) for 250-entry Map + Set growth, got {}",
+    metrics.total_allocs
+  );
+  assert!(
+    metrics.reuse_hits >= 480,
+    "expected >= 480 in-place spare-capacity reuse hits across 500 inserts, got {}",
+    metrics.reuse_hits
+  );
+}

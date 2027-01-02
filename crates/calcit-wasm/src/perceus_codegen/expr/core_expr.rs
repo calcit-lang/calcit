@@ -163,6 +163,19 @@ impl<'a> FnCodegen<'a> {
     }
   }
 
+  /// Emits a zero-allocation reference to a static immortal rodata object (initialized with
+  /// `rc = 0x4000_0000`): increments `rc` inline to balance its matching Perceus drop without
+  /// `FN_ALLOC`, `FN_FREE`, or extra branches in `$rc_dup` / `$rc_drop`.
+  pub(in crate::perceus_codegen) fn emit_static_immortal_ref(&mut self, obj_addr: i32) {
+    self.emit(Instruction::I32Const(obj_addr));
+    self.emit(Instruction::I32Const(obj_addr));
+    self.emit(Instruction::I32Load(mem_i32(0)));
+    self.emit(Instruction::I32Const(1));
+    self.emit(Instruction::I32Add);
+    self.emit(Instruction::I32Store(mem_i32(0)));
+    self.emit(Instruction::I32Const(obj_addr));
+  }
+
   pub(crate) fn emit_expr(&mut self, expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
     match &expr.kind {
       PerceusExprKind::Literal(lit) => match lit {
@@ -185,16 +198,7 @@ impl<'a> FnCodegen<'a> {
         }
         TypedLiteral::Str(s) => {
           if let Some(obj_addr) = self.registry.lookup_static_string_obj(s.as_bytes()) {
-            // Static immortal DESC_STRING object in rodata (rc initialized to 0x4000_0000).
-            // Increment rc inline to balance its matching Perceus drop without heap allocation
-            // or extra branches in $rc_dup / $rc_drop.
-            self.emit(Instruction::I32Const(obj_addr));
-            self.emit(Instruction::I32Const(obj_addr));
-            self.emit(Instruction::I32Load(mem_i32(0)));
-            self.emit(Instruction::I32Const(1));
-            self.emit(Instruction::I32Add);
-            self.emit(Instruction::I32Store(mem_i32(0)));
-            self.emit(Instruction::I32Const(obj_addr));
+            self.emit_static_immortal_ref(obj_addr);
           } else {
             let (src_addr, byte_len) = self.registry.lookup_string(s.as_bytes());
             self.emit(Instruction::I32Const(src_addr));
@@ -242,16 +246,20 @@ impl<'a> FnCodegen<'a> {
       PerceusExprKind::GlobalRef { ns, def, .. } => {
         let key = (ns.to_string(), def.to_string());
         if let Some(&wrapper_idx) = self.registry.global_wrapper_by_target.get(&key) {
-          let table_idx = self.registry.global_fn_wrappers[wrapper_idx].table_idx as i32;
-          let kind_and_size = (MIN_ALLOC_BYTES << 16) | (DESC_CLOSURE_SCALAR & 0xFFFF);
-          let ptr = self.emit_alloc_header(MIN_ALLOC_BYTES, kind_and_size);
-          self.emit(Instruction::LocalGet(ptr));
-          self.emit(Instruction::I32Const(table_idx));
-          self.emit(Instruction::I32Store(mem_i32(8)));
-          self.emit(Instruction::LocalGet(ptr));
-          self.emit(Instruction::I32Const(0));
-          self.emit(Instruction::I32Store(mem_i32(12)));
-          self.emit(Instruction::LocalGet(ptr));
+          let table_idx = self.registry.global_fn_wrappers[wrapper_idx].table_idx;
+          if let Some(obj_addr) = self.registry.lookup_static_closure_addr(table_idx) {
+            self.emit_static_immortal_ref(obj_addr);
+          } else {
+            let kind_and_size = (MIN_ALLOC_BYTES << 16) | (DESC_CLOSURE_SCALAR & 0xFFFF);
+            let ptr = self.emit_alloc_header(MIN_ALLOC_BYTES, kind_and_size);
+            self.emit(Instruction::LocalGet(ptr));
+            self.emit(Instruction::I32Const(table_idx as i32));
+            self.emit(Instruction::I32Store(mem_i32(8)));
+            self.emit(Instruction::LocalGet(ptr));
+            self.emit(Instruction::I32Const(0));
+            self.emit(Instruction::I32Store(mem_i32(12)));
+            self.emit(Instruction::LocalGet(ptr));
+          }
           Ok(())
         } else if let Some(&g_idx) = self.registry.global_ref_by_key.get(&key) {
           if let Some(init_idx) = self.init_globals_func_idx {
@@ -1578,6 +1586,12 @@ impl<'a> FnCodegen<'a> {
       .get(&func_ptr)
       .ok_or_else(|| PerceusCodegenError::new(self.owner, "unregistered Lambda closure encountered during codegen"))?;
     let entry = &self.registry.lambdas[lambda_idx];
+    if captures.is_empty()
+      && let Some(obj_addr) = self.registry.lookup_static_closure_addr(entry.table_idx)
+    {
+      self.emit_static_immortal_ref(obj_addr);
+      return Ok(());
+    }
     let c_layout = &self.registry.closures[entry.closure_layout_idx];
 
     let ptr = self.emit_alloc_header(c_layout.total_bytes, c_layout.kind_and_size);

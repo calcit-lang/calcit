@@ -212,6 +212,9 @@ impl TypeRegistry {
           let closure_layout_idx = self.register_closure_spec(&cap_layout_slots);
           let table_idx = self.next_table_idx;
           self.next_table_idx += 1;
+          if captures.is_empty() {
+            self.intern_static_closure(table_idx);
+          }
 
           let cloned_func: Box<PerceusFn> = func.clone();
           let lambda_owner = format!("{owner}::<lambda_{table_idx}>");
