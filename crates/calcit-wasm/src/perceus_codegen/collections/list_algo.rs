@@ -1089,7 +1089,7 @@ impl<'a> FnCodegen<'a> {
       self.emit_load_slot(16, elem_vt);
       self.emit(Instruction::LocalSet(elem_tmp));
 
-      self.emit_set_find_index_with_depth(out_list, elem_tmp, elem_ty.as_ref(), 0)?;
+      self.emit_list_find_index(out_list, elem_tmp, elem_ty.as_ref())?;
       self.emit(Instruction::I32Const(0));
       self.emit(Instruction::I32LtS);
       self.emit(Instruction::If(BlockType::Empty));
@@ -1145,10 +1145,7 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::I32Load(mem_i32(8)));
     self.emit(Instruction::LocalSet(len_tmp));
 
-    let zero = self.alloc_local(ValType::I32);
-    self.emit(Instruction::I32Const(0));
-    self.emit(Instruction::LocalSet(zero));
-    let acc_set = self.emit_alloc_list_of_len(zero, set_desc);
+    let acc_set = self.emit_alloc_empty_hamt(set_desc);
 
     let i_tmp = self.alloc_local(ValType::I32);
     let elem_tmp = self.alloc_local(elem_val_ty);

@@ -19,23 +19,9 @@ fn ty_has_heap_set_elem(ty: &CalcitTypeAnnotation) -> bool {
   extract_set_elem_type(ty).is_some_and(|et| is_heap_type(et.as_ref()))
 }
 
-fn ty_has_heap_map_kv(ty: &CalcitTypeAnnotation) -> bool {
-  extract_map_kv_types(ty).is_some_and(|(kt, vt)| is_heap_type(kt.as_ref()) || is_heap_type(vt.as_ref()))
-}
-
 fn expr_has_heap_list_elem(expr: &PerceusExpr, local_types: &mut LocalEffTypeMap) -> bool {
   let eff = resolve_effective_expr_type(expr, local_types);
   ty_has_heap_list_elem(eff.as_ref())
-}
-
-fn expr_has_heap_set_elem(expr: &PerceusExpr, local_types: &mut LocalEffTypeMap) -> bool {
-  let eff = resolve_effective_expr_type(expr, local_types);
-  ty_has_heap_set_elem(eff.as_ref())
-}
-
-fn expr_has_heap_map_kv(expr: &PerceusExpr, local_types: &mut LocalEffTypeMap) -> bool {
-  let eff = resolve_effective_expr_type(expr, local_types);
-  ty_has_heap_map_kv(eff.as_ref())
 }
 
 impl TypeRegistry {
@@ -197,25 +183,11 @@ impl TypeRegistry {
           self.uses_heap_list = true;
         }
       }
-      CalcitProc::Set => {
-        if args.iter().any(|a| expr_is_heap_managed(a, local_types)) {
-          self.uses_heap_set = true;
-        }
+      CalcitProc::Set | CalcitProc::NativeInclude | CalcitProc::NativeExclude => {
+        self.uses_heap_set = true;
       }
-      CalcitProc::NativeInclude => {
-        if args.iter().skip(1).any(|a| expr_is_heap_managed(a, local_types)) {
-          self.uses_heap_set = true;
-        }
-      }
-      CalcitProc::NativeMap => {
-        if args.iter().any(|a| expr_is_heap_managed(a, local_types)) {
-          self.uses_heap_map = true;
-        }
-      }
-      CalcitProc::NativeMapAssoc => {
-        if args.iter().skip(1).any(|a| expr_is_heap_managed(a, local_types)) {
-          self.uses_heap_map = true;
-        }
+      CalcitProc::NativeMap | CalcitProc::NativeMapAssoc | CalcitProc::NativeMapDissoc => {
+        self.uses_heap_map = true;
       }
       CalcitProc::NativeMapGet => {
         if let Some((_, val_ty)) = args
@@ -326,33 +298,14 @@ impl TypeRegistry {
       }
       CalcitProc::NativeSetDestruct => {
         self.collect_type(eff_expr_ty.as_ref());
-        if let Some(arg0) = args.first() {
-          let s_eff = resolve_effective_expr_type(arg0, local_types);
-          if extract_set_elem_type(s_eff.as_ref()).is_some_and(|et| classify_ownership(et.as_ref()).is_heap_managed()) {
-            self.uses_heap_set = true;
-          }
-        }
+        self.uses_heap_set = true;
       }
       CalcitProc::NativeMapDestruct => {
         self.collect_type(eff_expr_ty.as_ref());
-        if let Some(arg0) = args.first() {
-          let m_eff = resolve_effective_expr_type(arg0, local_types);
-          if let Some((kt, vt)) = extract_map_kv_types(m_eff.as_ref())
-            && (classify_ownership(kt.as_ref()).is_heap_managed() || classify_ownership(vt.as_ref()).is_heap_managed())
-          {
-            self.uses_heap_map = true;
-          }
-        }
+        self.uses_heap_map = true;
       }
       CalcitProc::NativeListToSet => {
-        if let Some(elem_ty) = extract_set_elem_type(eff_expr_ty.as_ref()).or_else(|| {
-          args
-            .first()
-            .and_then(|a| extract_list_elem_type(resolve_effective_expr_type(a, local_types).as_ref()))
-        }) && classify_ownership(elem_ty.as_ref()).is_heap_managed()
-        {
-          self.uses_heap_set = true;
-        }
+        self.uses_heap_set = true;
       }
       CalcitProc::NativeListDistinct => {
         if let Some(elem_ty) = extract_list_elem_type(eff_expr_ty.as_ref()).or_else(|| {
@@ -372,38 +325,17 @@ impl TypeRegistry {
         }
       }
       CalcitProc::NativeMapCommonKeys | CalcitProc::NativeMapDiffKeys => {
-        if let Some(elem_ty) = extract_set_elem_type(eff_expr_ty.as_ref())
-          && classify_ownership(elem_ty.as_ref()).is_heap_managed()
-        {
-          self.uses_heap_set = true;
-        }
+        self.uses_heap_set = true;
+        self.uses_heap_map = true;
       }
       CalcitProc::NativeMapDiffNew => {
-        if let Some((kt, vt)) = extract_map_kv_types(eff_expr_ty.as_ref())
-          && (classify_ownership(kt.as_ref()).is_heap_managed() || classify_ownership(vt.as_ref()).is_heap_managed())
-        {
-          self.uses_heap_map = true;
-        }
+        self.uses_heap_map = true;
       }
       CalcitProc::NativeMapDiffTriple => {
         self.collect_type(eff_expr_ty.as_ref());
         self.uses_heap_list = true;
-        if let Some(arg0) = args.first() {
-          let m_eff = resolve_effective_expr_type(arg0, local_types);
-          if let Some((kt, _)) = extract_map_kv_types(m_eff.as_ref())
-            && classify_ownership(kt.as_ref()).is_heap_managed()
-          {
-            self.uses_heap_set = true;
-          }
-        }
-        if let Some(arg1) = args.get(1) {
-          let m_eff = resolve_effective_expr_type(arg1, local_types);
-          if let Some((kt, vt)) = extract_map_kv_types(m_eff.as_ref())
-            && (classify_ownership(kt.as_ref()).is_heap_managed() || classify_ownership(vt.as_ref()).is_heap_managed())
-          {
-            self.uses_heap_map = true;
-          }
-        }
+        self.uses_heap_set = true;
+        self.uses_heap_map = true;
       }
       CalcitProc::NativeListFoldlShortcut => {
         let mut uses_fold_step = false;
@@ -431,14 +363,10 @@ impl TypeRegistry {
         }
       }
       CalcitProc::NativeStructToMap | CalcitProc::NativeStructTryToMap => {
+        self.uses_heap_map = true;
         if let Some(arg0) = args.first() {
           let s_eff = resolve_effective_expr_type(arg0, local_types);
           self.register_struct_spec(None, s_eff.as_ref(), None);
-          if let Some((_, vt)) = extract_map_kv_types(eff_expr_ty.as_ref())
-            && classify_ownership(vt.as_ref()).is_heap_managed()
-          {
-            self.uses_heap_map = true;
-          }
         }
       }
       CalcitProc::NativeStructTryWith => {
@@ -479,11 +407,8 @@ impl TypeRegistry {
         }
       }
       CalcitProc::NativeMapKeys => {
-        if let Some(elem_ty) = extract_set_elem_type(eff_expr_ty.as_ref())
-          && classify_ownership(elem_ty.as_ref()).is_heap_managed()
-        {
-          self.uses_heap_set = true;
-        }
+        self.uses_heap_set = true;
+        self.uses_heap_map = true;
       }
       CalcitProc::Split | CalcitProc::SplitLines => {
         self.uses_heap_list = true;
@@ -513,11 +438,9 @@ impl TypeRegistry {
         }
       }
       CalcitProc::NativeUnion | CalcitProc::NativeDifference | CalcitProc::NativeSetIntersection => {
-        if args.iter().any(|a| expr_has_heap_set_elem(a, local_types)) {
-          self.uses_heap_set = true;
-        }
+        self.uses_heap_set = true;
       }
-      CalcitProc::NativeMerge if args.iter().any(|a| expr_has_heap_map_kv(a, local_types)) => {
+      CalcitProc::NativeMerge => {
         self.uses_heap_map = true;
       }
       _ => {}
@@ -560,7 +483,7 @@ impl TypeRegistry {
     {
       self.uses_heap_list = true;
     }
-    if clean_m == "filter-map-kv" && ty_has_heap_map_kv(eff_expr_ty.as_ref()) {
+    if clean_m == "filter-map-kv" && extract_map_kv_types(eff_expr_ty.as_ref()).is_some() {
       self.uses_heap_map = true;
     }
     if clean_m == "count" && self.resolve_struct_template(None, recv_eff.as_ref()).is_some() {
@@ -569,16 +492,13 @@ impl TypeRegistry {
     if matches!(clean_m, "append" | "prepend") && args.first().is_some_and(|a| expr_is_heap_managed(a, local_types)) {
       self.uses_heap_list = true;
     }
-    if clean_m == "include" && args.iter().any(|a| expr_is_heap_managed(a, local_types)) {
+    if clean_m == "include" && extract_set_elem_type(recv_eff.as_ref()).is_some() {
       self.uses_heap_set = true;
     }
     if matches!(clean_m, "assoc" | "dissoc") && ty_has_heap_list_elem(recv_eff.as_ref()) {
       self.uses_heap_list = true;
     }
-    if clean_m == "assoc"
-      && extract_map_kv_types(recv_eff.as_ref()).is_some()
-      && args.iter().any(|a| expr_is_heap_managed(a, local_types))
-    {
+    if matches!(clean_m, "assoc" | "dissoc") && extract_map_kv_types(recv_eff.as_ref()).is_some() {
       self.uses_heap_map = true;
     }
     if clean_m == "update" {
@@ -599,19 +519,17 @@ impl TypeRegistry {
     if clean_m == "get" && matches!(recv_eff.as_ref(), CalcitTypeAnnotation::Buffer) {
       self.collect_option_for_elem(Arc::new(CalcitTypeAnnotation::Number));
     }
-    if clean_m == "keys"
-      && let Some((kt, _)) = extract_map_kv_types(recv_eff.as_ref())
-      && is_heap_type(kt.as_ref())
-    {
+    if clean_m == "keys" && extract_map_kv_types(recv_eff.as_ref()).is_some() {
       self.uses_heap_set = true;
+      self.uses_heap_map = true;
     }
     if clean_m == "to-list" && ty_has_heap_set_elem(recv_eff.as_ref()) {
       self.uses_heap_list = true;
     }
-    if clean_m == "merge" && ty_has_heap_map_kv(recv_eff.as_ref()) {
+    if clean_m == "merge" && extract_map_kv_types(recv_eff.as_ref()).is_some() {
       self.uses_heap_map = true;
     }
-    if clean_m == "union" && ty_has_heap_set_elem(recv_eff.as_ref()) {
+    if matches!(clean_m, "union" | "difference" | "intersection") && extract_set_elem_type(recv_eff.as_ref()).is_some() {
       self.uses_heap_set = true;
     }
     if matches!(clean_m, "ok-or" | "or" | "zip") {

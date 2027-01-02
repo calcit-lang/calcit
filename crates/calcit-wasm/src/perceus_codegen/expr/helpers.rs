@@ -57,8 +57,8 @@ impl<'a> FnCodegen<'a> {
 
   /// Type-directed Perceus drop:
   /// - Fixed-size guaranteed childless `Struct` / `Enum` -> inline free-list push (`emit_drop_flat_const_bytes`).
-  /// - Variable-size guaranteed childless `List<Scalar>` / `Set<Scalar>` / `Map<Scalar, Scalar>` /
-  ///   `String` / `Buffer` -> inline rc check + direct `$free` (`emit_drop_childless_dynamic_bytes`).
+  /// - Variable-size guaranteed childless `List<Scalar>` / `String` / `Buffer` -> inline rc check + direct `$free`
+  ///   (`emit_drop_childless_dynamic_bytes`). (`Set` and `Map` always hold a HAMT `root_ptr` at `+12` and must drop via `$rc_drop`.)
   /// - All other types or beyond per-function inline cap -> `call $rc_drop`.
   pub(in crate::perceus_codegen) fn emit_drop_ptr_typed(&mut self, ptr_local: u32, eff_ty: &CalcitTypeAnnotation) {
     if self.inline_drop_sites >= MAX_INLINE_RC_SITES {
@@ -116,8 +116,7 @@ impl<'a> FnCodegen<'a> {
 
     let is_childless_dynamic = match eff.as_ref() {
       CalcitTypeAnnotation::String | CalcitTypeAnnotation::Buffer => true,
-      CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => is_guaranteed_childless_scalar(elem.as_ref()),
-      CalcitTypeAnnotation::Map(k, v) => is_guaranteed_childless_scalar(k.as_ref()) && is_guaranteed_childless_scalar(v.as_ref()),
+      CalcitTypeAnnotation::List(elem) => is_guaranteed_childless_scalar(elem.as_ref()),
       _ => false,
     };
     if is_childless_dynamic {
@@ -139,7 +138,7 @@ impl<'a> FnCodegen<'a> {
   }
 
   /// Allocates a new `i32` local, allocates a heap object of `total_bytes`, writes `kind_and_size` at offset 4, and returns the local.
-  pub(super) fn emit_alloc_header(&mut self, total_bytes: i32, kind_and_size: i32) -> u32 {
+  pub(in crate::perceus_codegen) fn emit_alloc_header(&mut self, total_bytes: i32, kind_and_size: i32) -> u32 {
     let ptr = self.alloc_local(ValType::I32);
     self.emit_alloc_header_into(ptr, total_bytes, kind_and_size);
     ptr

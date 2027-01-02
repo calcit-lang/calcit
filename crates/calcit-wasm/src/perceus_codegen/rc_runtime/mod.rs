@@ -7,12 +7,14 @@ mod alloc_rc;
 mod collections_rt;
 mod dispatch_eq;
 mod dispatch_hash;
+mod hamt_rt;
 mod math_io;
 
 pub(super) use alloc_rc::*;
 pub(super) use collections_rt::*;
 pub(super) use dispatch_eq::*;
 pub(super) use dispatch_hash::*;
+pub(super) use hamt_rt::*;
 pub(super) use math_io::*;
 
 /// Emits `local = local + 1` for an `i32` loop counter in a raw [`Function`].

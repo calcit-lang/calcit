@@ -2,7 +2,8 @@ use cirru_edn::EdnTag;
 use wasm_encoder::{BlockType, Function, Instruction, ValType};
 
 use crate::perceus_codegen::{
-  DESC_LIST_HEAP, DESC_MAP_HH, FN_ALLOC, FN_LIST_PREPARE_APPEND, FN_MAP_PREPARE_INSERT, FN_RC_DROP, mem_i32, mem_u8,
+  DESC_LIST_HEAP, DESC_MAP_HH, FN_ALLOC, FN_DISPATCH_HASH_BORROW, FN_HAMT_MAP_ASSOC, FN_LIST_PREPARE_APPEND, FN_RC_DROP, HAMT_MODE_STR,
+  mem_i32, mem_u8,
 };
 
 use super::super::{ComponentModulePlan, RawFnBuilder, WASI_GUEST_PATH_LIMIT, WASI_PREOPEN_NAME_LIMIT};
@@ -558,25 +559,21 @@ impl ComponentModulePlan {
       Instruction::LocalGet(v_ptr),
       Instruction::LocalGet(v_len),
       Instruction::Call(free_idx),
-      // Insert (key_str, val_str) into map_ptr.
-      Instruction::LocalGet(map_ptr),
-      Instruction::I32Load(mem_i32(8)),
+      // Insert (key_str, val_str) into HAMT map_ptr (consumes map_ptr, key_str, val_str).
+      Instruction::LocalGet(key_str),
+      Instruction::Call(import_offset + FN_DISPATCH_HASH_BORROW),
       Instruction::LocalSet(slot),
       Instruction::LocalGet(map_ptr),
       Instruction::I32Const(DESC_MAP_HH),
-      Instruction::I32Const(0),
-      Instruction::Call(import_offset + FN_MAP_PREPARE_INSERT),
-      Instruction::LocalTee(map_ptr),
-      Instruction::LocalGet(slot),
-      Instruction::I32Const(4),
-      Instruction::I32Shl,
-      Instruction::I32Add,
-      Instruction::LocalTee(slot),
       Instruction::LocalGet(key_str),
-      Instruction::I32Store(mem_i32(16)),
-      Instruction::LocalGet(slot),
+      Instruction::I64ExtendI32U,
       Instruction::LocalGet(val_str),
-      Instruction::I32Store(mem_i32(24)),
+      Instruction::I64ExtendI32U,
+      Instruction::LocalGet(slot),
+      Instruction::I32Const(HAMT_MODE_STR | (HAMT_MODE_STR << 8)),
+      Instruction::I32Const(0),
+      Instruction::Call(import_offset + FN_HAMT_MAP_ASSOC),
+      Instruction::LocalSet(map_ptr),
       Instruction::LocalGet(idx),
       Instruction::I32Const(1),
       Instruction::I32Add,

@@ -2020,23 +2020,21 @@ impl<'a> FnCodegen<'a> {
           let k_tmp = self.alloc_local(k_val_ty);
           self.emit(Instruction::LocalSet(k_tmp));
 
-          let idx_tmp = self.alloc_local(ValType::I32);
-          self.emit_map_find_index_with_depth(map_tmp, k_tmp, merged_k.as_ref(), 0)?;
-          self.emit(Instruction::LocalSet(idx_tmp));
+          let ep_tmp = self.alloc_local(ValType::I32);
+          self.emit_map_find_entry(map_tmp, k_tmp, merged_k.as_ref())?;
+          self.emit(Instruction::LocalSet(ep_tmp));
           if k_is_heap {
             self.emit_rc_drop(k_tmp);
           }
 
-          self.emit(Instruction::LocalGet(idx_tmp));
-          self.emit(Instruction::I32Const(0));
-          self.emit(Instruction::I32GeS);
+          self.emit(Instruction::LocalGet(ep_tmp));
           self.emit(Instruction::If(BlockType::Result(res_ty)));
           self.block_depth += 1;
           {
             let local_key = some_binding.local();
             let b_wasm = self.bind_local_typed(local_key.clone(), p_ty, b_eff.clone());
-            self.emit_slot_addr(map_tmp, idx_tmp, 4);
-            self.emit_load_slot(24, p_ty);
+            self.emit(Instruction::LocalGet(ep_tmp));
+            self.emit_load_slot(8, p_ty);
             self.emit(Instruction::LocalSet(b_wasm));
             if b_is_heap {
               self.emit_rc_dup(b_wasm);

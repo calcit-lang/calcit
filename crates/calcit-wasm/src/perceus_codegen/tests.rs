@@ -6735,23 +6735,25 @@ fn static_immortal_zero_capture_closures_zero_allocs_and_zero_leaks() {
 
 #[test]
 fn map_and_set_rc1_dissoc_assoc_steady_state_zero_allocs_and_reuse_hits() {
-  let _guard = program::lock_program_test_state();
-  let snapshot = r#"{} (:package |wasm-perceus-map-set-steady)
-  :entries $ {} $ :default
-    {} (:description |) (:init-fn 'demo.map_set_steady/main!) (:mode :native) (:reload-fn 'demo.map_set_steady/main!)
-      :feature-policy $ {}
+  let run_steady = |dissoc_cycles: u32, overwrite_cycles: u32| -> RunMetrics {
+    let _guard = program::lock_program_test_state();
+    let snapshot = format!(
+      r#"{{}} (:package |wasm-perceus-map-set-steady)
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'demo.map_set_steady/main!) (:mode :native) (:reload-fn 'demo.map_set_steady/main!)
+      :feature-policy $ {{}}
       :modules $ []
-      :type-slots $ {}
-  :files $ {}
-    |demo.map_set_steady $ %{} 'FileEntry
-      :defs $ {}
-        'build-map $ %{} 'CodeEntry (:doc |)
+      :type-slots $ {{}}
+  :files $ {{}}
+    |demo.map_set_steady $ %{{}} 'FileEntry
+      :defs $ {{}}
+        'build-map $ %{{}} 'CodeEntry (:doc |)
           :code $ quote $ defn build-map (i n acc)
             if (&>= i n) acc
               recur (&+ i 1) n (assoc acc i (&* i 2))
           :examples $ []
           :schema $ quote $ Fn Number Number (Map Number Number) (-> (Map Number Number))
-        'cycle-map $ %{} 'CodeEntry (:doc |)
+        'cycle-map $ %{{}} 'CodeEntry (:doc |)
           :code $ quote $ defn cycle-map (k m)
             if (&<= k 0) m
               let
@@ -6760,13 +6762,19 @@ fn map_and_set_rc1_dissoc_assoc_steady_state_zero_allocs_and_reuse_hits() {
                 recur (&- k 1) m2
           :examples $ []
           :schema $ quote $ Fn Number (Map Number Number) (-> (Map Number Number))
-        'build-set $ %{} 'CodeEntry (:doc |)
+        'overwrite-map $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn overwrite-map (k m)
+            if (&<= k 0) m
+              recur (&- k 1) (assoc m 10 (&+ 500 k))
+          :examples $ []
+          :schema $ quote $ Fn Number (Map Number Number) (-> (Map Number Number))
+        'build-set $ %{{}} 'CodeEntry (:doc |)
           :code $ quote $ defn build-set (i n acc)
             if (&>= i n) acc
               recur (&+ i 1) n (include acc i)
           :examples $ []
           :schema $ quote $ Fn Number Number (Set Number) (-> (Set Number))
-        'cycle-set $ %{} 'CodeEntry (:doc |)
+        'cycle-set $ %{{}} 'CodeEntry (:doc |)
           :code $ quote $ defn cycle-set (k s)
             if (&<= k 0) s
               let
@@ -6775,52 +6783,77 @@ fn map_and_set_rc1_dissoc_assoc_steady_state_zero_allocs_and_reuse_hits() {
                 recur (&- k 1) s2
           :examples $ []
           :schema $ quote $ Fn Number (Set Number) (-> (Set Number))
-        'main! $ %{} 'CodeEntry (:doc |)
+        'main! $ %{{}} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             let
-                m0 $ build-map 0 24 ({})
-                m1 $ cycle-map 300 m0
-                v10 $ .unwrap-or (.get m1 10) -1
-                mc $ count m1
-                s0 $ build-set 0 24 (#{})
-                s1 $ cycle-set 300 s0
+                m0 $ build-map 0 24 ({{}})
+                m1 $ cycle-map {dissoc_cycles} m0
+                m2 $ overwrite-map {overwrite_cycles} m1
+                v10 $ .unwrap-or (.get m2 10) -1
+                mc $ count m2
+                s0 $ build-set 0 24 (#{{}})
+                s1 $ cycle-set {dissoc_cycles} s0
                 has10 $ if (includes? s1 10) 1 0
                 sc $ count s1
               &+ mc (&+ sc (&+ v10 has10))
           :examples $ []
           :schema $ quote $ Fn (-> Number)
-      :ns $ %{} 'NsEntry (:doc |)
+      :ns $ %{{}} 'NsEntry (:doc |)
         :code $ quote $ ns demo.map_set_steady
-"#;
-  let perceus = compile_snapshot_to_perceus(
-    snapshot,
-    "demo.map_set_steady",
-    &["build-map", "cycle-map", "build-set", "cycle-set", "main!"],
-  );
-  let wasm = emit_perceus_program_to_wasm(
-    &perceus,
-    &PerceusWasmOptions {
-      entry: Some(("demo.map_set_steady".to_owned(), "main!".to_owned())),
-      ..Default::default()
-    },
-  )
-  .expect("emit Map/Set steady-state reuse Perceus wasm");
+"#
+    );
+    let perceus = compile_snapshot_to_perceus(
+      &snapshot,
+      "demo.map_set_steady",
+      &["build-map", "cycle-map", "overwrite-map", "build-set", "cycle-set", "main!"],
+    );
+    let wasm = emit_perceus_program_to_wasm(
+      &perceus,
+      &PerceusWasmOptions {
+        entry: Some(("demo.map_set_steady".to_owned(), "main!".to_owned())),
+        ..Default::default()
+      },
+    )
+    .expect("emit Map/Set steady-state reuse Perceus wasm");
+    run_wasm_main_f64(&wasm)
+  };
 
-  let metrics = run_wasm_main_f64(&wasm);
-  // mc(24) + sc(24) + v10(101) + has10(1) = 150
-  assert_eq!(metrics.result, 150.0);
-  assert_eq!(metrics.live_allocs, 0, "expected zero leaked Map/Set allocations");
-  // Initial 24-entry Map (1 empty + 4 geometric grows = 5) + 24-entry Set (5) + 1 Option = 11 allocs.
-  // All 300 Map dissoc+assoc cycles and 300 Set exclude+include cycles must perform 0 heap allocations!
-  assert!(
-    metrics.total_allocs <= 15,
-    "expected 0 allocations during steady-state dissoc+assoc / exclude+include cycles (total <= 15), got {}",
-    metrics.total_allocs
+  let metrics_base = run_steady(1, 1);
+  let metrics_churn = run_steady(300, 1);
+  let metrics_overwrite = run_steady(1, 300);
+
+  // mc(24) + sc(24) + v10(501) + has10(1) = 550
+  assert_eq!(metrics_base.result, 550.0);
+  assert_eq!(metrics_churn.result, 550.0);
+  assert_eq!(metrics_overwrite.result, 550.0);
+  assert_eq!(metrics_base.live_allocs, 0);
+  assert_eq!(metrics_churn.live_allocs, 0, "expected zero leaked Map/Set allocations");
+  assert_eq!(metrics_overwrite.live_allocs, 0, "expected zero leaked Map/Set allocations");
+
+  // Compressed HAMT node resizes during steady-state dissoc+assoc / exclude+include recycle freed
+  // nodes through exact segregated free-list buckets, yielding 0 bytes of linear-memory bump growth.
+  assert_eq!(
+    metrics_churn.heap_ptr, metrics_base.heap_ptr,
+    "expected 0 bytes of linear-memory bump growth across 299 extra dissoc+assoc & exclude+include cycles (base={}, churn={})",
+    metrics_base.heap_ptr, metrics_churn.heap_ptr
   );
   assert!(
-    metrics.reuse_hits >= 1_200,
+    metrics_churn.reuse_hits >= 1_200,
     "expected >= 1200 in-place reuse hits across 600 dissoc/assoc & exclude/include cycles, got {}",
-    metrics.reuse_hits
+    metrics_churn.reuse_hits
+  );
+
+  // Existing-key rc == 1 HAMT value overwrites mutate the compressed leaf entry in place with 0 $alloc calls.
+  assert_eq!(
+    metrics_overwrite.total_allocs, metrics_base.total_allocs,
+    "expected 0 $alloc calls across 299 extra rc == 1 existing-key assoc overwrites (base={}, overwrite={})",
+    metrics_base.total_allocs, metrics_overwrite.total_allocs
+  );
+  assert!(
+    metrics_overwrite.reuse_hits >= metrics_base.reuse_hits + 299,
+    "expected in-place HAMT leaf reuse hits on every existing-key overwrite (base={}, overwrite={})",
+    metrics_base.reuse_hits,
+    metrics_overwrite.reuse_hits
   );
 }
 
@@ -6873,25 +6906,704 @@ fn map_and_set_geometric_growth_250_entries_log_allocs() {
       ..Default::default()
     },
   )
-  .expect("emit 250-entry Map/Set geometric growth Perceus wasm");
+  .expect("emit 250-entry Map/Set HAMT growth Perceus wasm");
 
   let metrics = run_wasm_main_f64(&wasm);
   // mc(250) + sc(250) + v0(0) + v17(51) + v249(747) + s-ok(1) = 1299
   assert_eq!(metrics.result, 1_299.0);
   assert_eq!(
     metrics.live_allocs, 0,
-    "expected zero leaked allocations after geometric Map/Set growth"
+    "expected zero leaked allocations after 250-entry HAMT Map/Set growth"
   );
-  // Growing 0 -> 250 entries geometrically (4, 8, 16, 32, 64, 128, 256) takes 8 allocs per collection (O(log N)),
-  // plus 3 Option boxes for .get = ~19 total allocations (vs >500 for O(N) reallocs).
+  let heap_used = metrics.heap_ptr - metrics.initial_heap_ptr;
   assert!(
-    metrics.total_allocs <= 25,
-    "expected O(log N) allocations (<= 25) for 250-entry Map + Set growth, got {}",
-    metrics.total_allocs
+    heap_used <= 32_768,
+    "expected bounded linear-memory usage (<= 32 KB) for 250-entry HAMT Map + Set with free-list recycling, got {heap_used} bytes"
   );
   assert!(
     metrics.reuse_hits >= 480,
-    "expected >= 480 in-place spare-capacity reuse hits across 500 inserts, got {}",
+    "expected >= 480 in-place root/node reuse hits across 500 HAMT inserts, got {}",
     metrics.reuse_hits
+  );
+}
+
+fn wasm_string_fnv1a_hash(s: &str) -> u32 {
+  let mut h = (DESC_STRING as u32) ^ 0x811C_9DC5;
+  for &b in s.as_bytes() {
+    h ^= u32::from(b);
+    h = h.wrapping_mul(0x0100_0193);
+  }
+  h
+}
+
+///Deterministically constructs `wanted` distinct 6-character ASCII strings that all produce the
+///exact same 32-bit FNV-1a hash (`target_hash`) under `$dispatch_hash_borrow`, forcing 32-way
+///HAMT traversal through all 7 5-bit levels (`shift = 0..=30`) into a depth-7 `DESC_HAMT_COLL_*`
+///hash-collision leaf bucket (`shift == 35`).
+fn find_fnv1a_colliding_strings(target_hash: u32, wanted: usize) -> Vec<String> {
+  const ALPHABET: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
+  const PRIME: u32 = 0x0100_0193;
+  // Modular inverse of PRIME mod 2^32 via 5 Newton-Raphson iterations.
+  let mut prime_inv = 1u32;
+  for _ in 0..5 {
+    prime_inv = prime_inv.wrapping_mul(2u32.wrapping_sub(PRIME.wrapping_mul(prime_inv)));
+  }
+  assert_eq!(PRIME.wrapping_mul(prime_inv), 1);
+
+  const TABLE_LEN: usize = 1 << 19;
+  const TABLE_MASK: usize = TABLE_LEN - 1;
+  let mut keys = vec![u32::MAX; TABLE_LEN];
+  let mut vals = vec![0u32; TABLE_LEN];
+  let seed = (DESC_STRING as u32) ^ 0x811C_9DC5;
+
+  for idx in 0..(64u32 * 64 * 64) {
+    let b0 = ALPHABET[(idx & 63) as usize];
+    let b1 = ALPHABET[((idx >> 6) & 63) as usize];
+    let b2 = ALPHABET[((idx >> 12) & 63) as usize];
+    let h0 = (seed ^ u32::from(b0)).wrapping_mul(PRIME);
+    let h1 = (h0 ^ u32::from(b1)).wrapping_mul(PRIME);
+    let h2 = (h1 ^ u32::from(b2)).wrapping_mul(PRIME);
+    if h2 == u32::MAX {
+      continue;
+    }
+    let mut slot = (h2 as usize) & TABLE_MASK;
+    while keys[slot] != u32::MAX && keys[slot] != h2 {
+      slot = (slot + 1) & TABLE_MASK;
+    }
+    if keys[slot] == u32::MAX {
+      keys[slot] = h2;
+      vals[slot] = idx;
+    }
+  }
+
+  let mut out = Vec::with_capacity(wanted);
+  for sfx in 0..(64u32 * 64 * 64) {
+    let b3 = ALPHABET[(sfx & 63) as usize];
+    let b4 = ALPHABET[((sfx >> 6) & 63) as usize];
+    let b5 = ALPHABET[((sfx >> 12) & 63) as usize];
+    // Invert FNV-1a backwards from target_hash across b5, b4, b3:
+    let h5_pre = target_hash.wrapping_mul(prime_inv) ^ u32::from(b5);
+    let h4_pre = h5_pre.wrapping_mul(prime_inv) ^ u32::from(b4);
+    let h3_pre = h4_pre.wrapping_mul(prime_inv) ^ u32::from(b3);
+    if h3_pre == u32::MAX {
+      continue;
+    }
+    let mut slot = (h3_pre as usize) & TABLE_MASK;
+    while keys[slot] != u32::MAX {
+      if keys[slot] == h3_pre {
+        let pfx = vals[slot];
+        let bytes = [
+          ALPHABET[(pfx & 63) as usize],
+          ALPHABET[((pfx >> 6) & 63) as usize],
+          ALPHABET[((pfx >> 12) & 63) as usize],
+          b3,
+          b4,
+          b5,
+        ];
+        let candidate = String::from_utf8(bytes.to_vec()).expect("valid ASCII collision key");
+        assert_eq!(wasm_string_fnv1a_hash(&candidate), target_hash);
+        if !out.contains(&candidate) {
+          out.push(candidate);
+          if out.len() == wanted {
+            return out;
+          }
+        }
+        break;
+      }
+      slot = (slot + 1) & TABLE_MASK;
+    }
+  }
+  panic!("expected at least {wanted} colliding strings for hash {target_hash:#x}");
+}
+
+#[test]
+fn hamt_persistent_snapshots_rc_gt_1_structural_sharing_and_rc_1_inplace_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-hamt-snapshots)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hamt_snap/main!) (:mode :native) (:reload-fn 'demo.hamt_snap/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.hamt_snap $ %{} 'FileEntry
+      :defs $ {}
+        'Entry $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Entry (:id Number) (:tag String)
+          :examples $ []
+          :schema nil
+        'build-heap-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn build-heap-map (i n acc)
+            if (&>= i n) acc
+              recur (&+ i 1) n
+                assoc acc (str |key- i) (Entry :id (&* i 10) :tag (str |val- i))
+          :examples $ []
+          :schema $ quote $ Fn Number Number (Map String Entry) (-> (Map String Entry))
+        'linear-bump $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn linear-bump (i n m)
+            if (&>= i n) m
+              recur (&+ i 1) n
+                assoc m (str |key- i) (Entry :id (&+ (&* i 10) 1) :tag (str |up- i))
+          :examples $ []
+          :schema $ quote $ Fn Number Number (Map String Entry) (-> (Map String Entry))
+        'entry-id-or $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn entry-id-or (m k fallback)
+            match (.get m k)
+              (:some e) (:id e)
+              (:none) fallback
+          :examples $ []
+          :schema $ quote $ Fn (Map String Entry) String Number (-> Number)
+        'build-heap-set $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn build-heap-set (i n acc)
+            if (&>= i n) acc
+              recur (&+ i 1) n (include acc (str |elem- i))
+          :examples $ []
+          :schema $ quote $ Fn Number Number (Set String) (-> (Set String))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                snap0 $ build-heap-map 0 150 ({})
+                branch1 $ .assoc (.dissoc snap0 |key-5 |key-77 |key-149) |key-5 (Entry :id 5555 :tag |override) |key-extra (Entry :id 9999 :tag |added)
+                branch2 $ linear-bump 0 40 branch1
+                snap-ok $ and
+                  &= (count snap0) 150
+                  &= (entry-id-or snap0 |key-0 -1) 0
+                  &= (entry-id-or snap0 |key-5 -1) 50
+                  &= (entry-id-or snap0 |key-39 -1) 390
+                  &= (entry-id-or snap0 |key-77 -1) 770
+                  &= (entry-id-or snap0 |key-149 -1) 1490
+                  not (contains? snap0 |key-extra)
+                branch-ok $ and
+                  &= (count branch2) 149
+                  &= (entry-id-or branch2 |key-0 -1) 1
+                  &= (entry-id-or branch2 |key-5 -1) 51
+                  &= (entry-id-or branch2 |key-39 -1) 391
+                  &= (entry-id-or branch2 |key-40 -1) 400
+                  &= (entry-id-or branch2 |key-77 -1) -1
+                  &= (entry-id-or branch2 |key-149 -1) -1
+                  &= (entry-id-or branch2 |key-extra -1) 9999
+                s-snap $ build-heap-set 0 150 (#{})
+                s-branch $ .include (.exclude s-snap |elem-12 |elem-88 |elem-140) |elem-12 |elem-new-1 |elem-new-2
+                set-ok $ and
+                  &= (count s-snap) 150
+                  includes? s-snap |elem-12
+                  includes? s-snap |elem-88
+                  includes? s-snap |elem-140
+                  not (includes? s-snap |elem-new-1)
+                  &= (count s-branch) 150
+                  includes? s-branch |elem-12
+                  not (includes? s-branch |elem-88)
+                  not (includes? s-branch |elem-140)
+                  includes? s-branch |elem-new-1
+                  includes? s-branch |elem-new-2
+              +
+                if snap-ok 1 0
+                if branch-ok 2 0
+                if set-ok 4 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hamt_snap
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.hamt_snap",
+    &["Entry", "build-heap-map", "linear-bump", "entry-id-or", "build-heap-set", "main!"],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.hamt_snap".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit HAMT persistent snapshot + rc==1 linear update wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(
+    metrics.result, 7.0,
+    "all persistent snapshot and rc==1 linear branch checks must pass"
+  );
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "expected $live_allocs == 0 across shared & linear heap HAMTs"
+  );
+  assert!(
+    metrics.reuse_hits >= 300,
+    "expected >= 300 rc == 1 HAMT reuse hits across initial builds and linear overwrites, got {}",
+    metrics.reuse_hits
+  );
+}
+
+#[test]
+fn hamt_depth7_hash_collision_leaf_buckets_map_and_set_zero_leaks() {
+  let _guard = program::lock_program_test_state();
+  let colliding = find_fnv1a_colliding_strings(0x1234_5678, 4);
+  let (k0, k1, k2, k3) = (&colliding[0], &colliding[1], &colliding[2], &colliding[3]);
+  assert_ne!(k0, k1);
+  assert_ne!(k1, k2);
+  assert_ne!(k2, k3);
+
+  let snapshot = format!(
+    r#"{{}} (:package |wasm-perceus-hamt-collisions)
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'demo.hamt_coll/main!) (:mode :native) (:reload-fn 'demo.hamt_coll/main!)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    |demo.hamt_coll $ %{{}} 'FileEntry
+      :defs $ {{}}
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                k0 |{k0}
+                k1 |{k1}
+                k2 |{k2}
+                k3 |{k3}
+                same-hash $ and
+                  &= (&hash k0) (&hash k1)
+                  &= (&hash k1) (&hash k2)
+                  &= (&hash k2) (&hash k3)
+                m0 $ .assoc ({{}}) k0 |v0 k1 |v1 k2 |v2 k3 |v3 |other-a |va |other-b |vb
+                lookup-ok $ and
+                  &= (count m0) 6
+                  &= (.unwrap-or (.get m0 k0) |miss) |v0
+                  &= (.unwrap-or (.get m0 k1) |miss) |v1
+                  &= (.unwrap-or (.get m0 k2) |miss) |v2
+                  &= (.unwrap-or (.get m0 k3) |miss) |v3
+                  &= (.unwrap-or (.get m0 |other-a) |miss) |va
+                  &= (.unwrap-or (.get m0 |other-b) |miss) |vb
+                  &= (.unwrap-or (.get m0 |absent) |miss) |miss
+                ; Persistent snapshot rc > 1 vs path-copied collision leaf overwrite + linear overwrite
+                m-up-1 $ assoc m0 k2 |v2-tmp
+                m-up $ assoc m-up-1 k2 |v2-new
+                cow-ok $ and
+                  &= (.unwrap-or (.get m0 k2) |miss) |v2
+                  &= (.unwrap-or (.get m-up k2) |miss) |v2-new
+                  &= (.unwrap-or (.get m-up k0) |miss) |v0
+                  &= (.unwrap-or (.get m-up k1) |miss) |v1
+                  &= (.unwrap-or (.get m-up k3) |miss) |v3
+                  &= (count m-up) 6
+                ; Dissoc compaction 4 -> 3 -> 2 -> 1 (collapses collision leaf up 7 levels) -> 0
+                d3 $ dissoc m0 k1
+                d2 $ dissoc d3 k3
+                d1 $ dissoc d2 k0
+                d0 $ dissoc d1 k2
+                dissoc-ok $ and
+                  &= (count d3) 5
+                  not (contains? d3 k1)
+                  &= (.unwrap-or (.get d3 k2) |miss) |v2
+                  &= (count d2) 4
+                  &= (count d1) 3
+                  &= (.unwrap-or (.get d1 k2) |miss) |v2
+                  &= (.unwrap-or (.get d1 |other-a) |miss) |va
+                  &= (count d0) 2
+                  = d0 (.assoc ({{}}) |other-b |vb |other-a |va)
+                ; Permuted insertion order into collision leaf must compare = and produce identical &hash
+                m-rev $ .assoc ({{}}) k3 |v3 |other-b |vb k1 |v1 k0 |v0 |other-a |va k2 |v2
+                eq-hash-ok $ and
+                  = m0 m-rev
+                  &= (&hash m0) (&hash m-rev)
+                  not (= m0 m-up)
+                ; Set<String> depth-7 collision leaf + compaction + order-independent = and &hash
+                s0 $ .include (#{{}}) k0 k1 k2 k3 |other-a
+                s-rev $ .include (#{{}}) |other-a k3 k1 k0 k2
+                s-collapsed $ exclude (exclude (exclude s0 k1) k2) k0
+                s-empty-coll $ exclude s-collapsed k3
+                set-ok $ and
+                  &= (count s0) 5
+                  includes? s0 k0
+                  includes? s0 k1
+                  includes? s0 k2
+                  includes? s0 k3
+                  = s0 s-rev
+                  &= (&hash s0) (&hash s-rev)
+                  &= (count s-collapsed) 2
+                  includes? s-collapsed k3
+                  includes? s-collapsed |other-a
+                  = s-empty-coll (#{{}} |other-a)
+                ; Iteration, keys, to-list, and EDN formatting over collision buckets
+                iter-count $ foldl m0 0 (fn (acc _pair) (&+ acc 1))
+                iter-ok $ and
+                  &= iter-count 6
+                  &= (count (keys m0)) 6
+                  &= (count (&map:to-list m0)) 6
+                  &= (count (&set:to-list s0)) 5
+                  &> (&str:count (format-cirru-edn m0)) 10
+              +
+                if same-hash 1 0
+                if lookup-ok 2 0
+                if cow-ok 4 0
+                if dissoc-ok 8 0
+                if eq-hash-ok 16 0
+                if set-ok 32 0
+                if iter-ok 64 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hamt_coll
+"#
+  );
+
+  let perceus = compile_snapshot_to_perceus(&snapshot, "demo.hamt_coll", &["main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.hamt_coll".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit depth-7 HAMT collision leaf Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(
+    metrics.result, 127.0,
+    "all 7 depth-7 HAMT hash-collision bucket checks must pass (got bitmask {})",
+    metrics.result as u32
+  );
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "expected $live_allocs == 0 across depth-7 HAMT collision buckets"
+  );
+}
+
+#[test]
+fn hamt_order_independent_eq_and_hash_after_mixed_assoc_dissoc_churn() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-hamt-eq-hash)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hamt_eq/main!) (:mode :native) (:reload-fn 'demo.hamt_eq/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.hamt_eq $ %{} 'FileEntry
+      :defs $ {}
+        'map-asc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn map-asc (i n acc)
+            if (&>= i n) acc
+              recur (&+ i 1) n (assoc acc i (&+ (&* i 7) 3))
+          :examples $ []
+          :schema $ quote $ Fn Number Number (Map Number Number) (-> (Map Number Number))
+        'map-desc-extra $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn map-desc-extra (i acc)
+            if (&< i -40) acc
+              recur (&- i 1) (assoc acc i (&* i 100))
+          :examples $ []
+          :schema $ quote $ Fn Number (Map Number Number) (-> (Map Number Number))
+        'map-prune-fix $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn map-prune-fix (i acc)
+            if (&>= i 140) acc
+              if (&< i 0)
+                recur (&+ i 1) (dissoc acc i)
+                if (&>= i 90)
+                  recur (&+ i 1) (dissoc acc i)
+                  recur (&+ i 1) (assoc acc i (&+ (&* i 7) 3))
+          :examples $ []
+          :schema $ quote $ Fn Number (Map Number Number) (-> (Map Number Number))
+        'set-asc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn set-asc (i n acc)
+            if (&>= i n) acc
+              recur (&+ i 1) n (include acc i)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (Set Number) (-> (Set Number))
+        'set-desc-churn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn set-desc-churn (i acc)
+            if (&< i 0) acc
+              recur (&- i 1) (include acc i)
+          :examples $ []
+          :schema $ quote $ Fn Number (Set Number) (-> (Set Number))
+        'set-prune $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn set-prune (i n acc)
+            if (&>= i n) acc
+              recur (&+ i 1) n (exclude acc i)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (Set Number) (-> (Set Number))
+        'smap-asc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn smap-asc (i n acc)
+            if (&>= i n) acc
+              recur (&+ i 1) n (assoc acc (str |s- i) (&* i 5))
+          :examples $ []
+          :schema $ quote $ Fn Number Number (Map String Number) (-> (Map String Number))
+        'smap-churn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn smap-churn (i acc)
+            if (&< i 0) acc
+              let
+                  m1 $ assoc acc (str |tmp- i) i
+                  m2 $ assoc m1 (str |s- i) (&* i 5)
+                recur (&- i 1) (dissoc m2 (str |tmp- i))
+          :examples $ []
+          :schema $ quote $ Fn Number (Map String Number) (-> (Map String Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                ma $ map-asc 0 90 ({})
+                mb $ map-prune-fix -40 (map-desc-extra 139 ({}))
+                sa $ set-asc 0 90 (#{})
+                sb $ set-prune 90 140 (set-desc-churn 139 (#{}))
+                sma $ smap-asc 0 60 ({})
+                smb $ smap-churn 59 ({})
+              +
+                if (= ma mb) 1 0
+                if (&= (&hash ma) (&hash mb)) 2 0
+                if (not (= ma (assoc mb 45 -999))) 4 0
+                if (= sa sb) 8 0
+                if (&= (&hash sa) (&hash sb)) 16 0
+                if (and (= sma smb) (&= (&hash sma) (&hash smb))) 32 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hamt_eq
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.hamt_eq",
+    &[
+      "map-asc",
+      "map-desc-extra",
+      "map-prune-fix",
+      "set-asc",
+      "set-desc-churn",
+      "set-prune",
+      "smap-asc",
+      "smap-churn",
+      "main!",
+    ],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.hamt_eq".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit HAMT order-independent eq & hash Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(
+    metrics.result, 63.0,
+    "order-independent HAMT equality and hashing after mixed assoc/dissoc churn must pass (got bitmask {})",
+    metrics.result as u32
+  );
+  assert_eq!(metrics.live_allocs, 0, "expected $live_allocs == 0");
+}
+
+#[test]
+fn hamt_all_operations_hofs_destruct_and_codecs_parity_zero_leaks() {
+  let snapshot = r#"{} (:package |wasm-perceus-hamt-ops)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hamt_ops/main!) (:mode :native) (:reload-fn 'demo.hamt_ops/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.hamt_ops $ %{} 'FileEntry
+      :defs $ {}
+        'drain-map-sum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn drain-map-sum (m acc)
+            match (&map:destruct m)
+              (:some _k v rest-m) (recur rest-m (&+ acc v))
+              (:none) acc
+          :examples $ []
+          :schema $ quote $ Fn (Map String Number) Number (-> Number)
+        'drain-set-sum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn drain-set-sum (s acc)
+            match (&set:destruct s)
+              (:some elem rest-s) (recur rest-s (&+ acc elem))
+              (:none) acc
+          :examples $ []
+          :schema $ quote $ Fn (Set Number) Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                m1 $ {} (|a 10) (|b 20) (|c 30)
+                m2 $ {} (|b 25) (|d 40)
+                merged $ merge m1 m2
+                merge-ok $ and
+                  &= (count merged) 4
+                  &= (.unwrap-or (.get merged |a) -1) 10
+                  &= (.unwrap-or (.get merged |b) -1) 25
+                  &= (.unwrap-or (.get merged |c) -1) 30
+                  &= (.unwrap-or (.get merged |d) -1) 40
+                ks $ keys merged
+                vs $ &map:vals merged
+                pairs $ &map:to-list merged
+                destruct-sum $ drain-map-sum merged 0
+                fold-sum $ foldl merged 0 (fn (acc pair) (&+ acc (&list:nth pair 1)))
+                mapped-list $ .map-list merged (fn (pair) (&* (&list:nth pair 1) 2))
+                mapped-vals $ .map-values merged (fn (v) (&+ v 1))
+                mapped-keys $ .map-keys merged (fn (k) (&str:concat |k- k))
+                filtered-map $ filter merged (fn (pair) (&>= (&list:nth pair 1) 25))
+                fmkv-map $ filter-map-kv merged
+                  fn (k v)
+                    if (&>= v 25)
+                      MapEntryDecision :keep k (&* v 10)
+                      MapEntryDecision :drop
+                map-ops-ok $ and
+                  = ks (#{} |a |b |c |d)
+                  &= (count vs) 4
+                  &= (count pairs) 4
+                  &= destruct-sum 105
+                  &= fold-sum 105
+                  &= (foldl mapped-list 0 (fn (a x) (&+ a x))) 210
+                  &= (.unwrap-or (.get mapped-vals |b) -1) 26
+                  &= (.unwrap-or (.get mapped-keys |k-b) -1) 25
+                  = filtered-map ({} (|b 25) (|c 30) (|d 40))
+                  = fmkv-map ({} (|b 250) (|c 300) (|d 400))
+                s1 $ #{} 1 2 3 4
+                s2 $ #{} 3 4 5 6
+                su $ union s1 s2
+                sd $ difference s1 s2
+                si $ intersection s1 s2
+                s-destruct-sum $ drain-set-sum su 0
+                s-fold-sum $ foldl su 0 (fn (acc x) (&+ acc x))
+                s-filtered $ filter su (fn (x) (&> x 3))
+                s-mapped $ .map sd (fn (x) (&* x 10))
+                set-ops-ok $ and
+                  = su (#{} 1 2 3 4 5 6)
+                  = sd (#{} 1 2)
+                  = si (#{} 3 4)
+                  &= (count (&set:to-list su)) 6
+                  &= s-destruct-sum 21
+                  &= s-fold-sum 21
+                  = s-filtered (#{} 4 5 6)
+                  = s-mapped (#{} 10 20)
+                edn-str $ format-cirru-edn merged
+                jdoc $ JsonValue :object
+                  {}
+                    |a $ JsonValue :number 10
+                    |b $ JsonValue :number 25
+                    |c $ JsonValue :number 30
+                    |d $ JsonValue :number 40
+                json-str $ json:stringify jdoc
+                json-roundtrip-ok $ match (json:parse json-str)
+                  (:ok parsed) (= parsed jdoc)
+                  (:err _) false
+                codecs-ok $ and
+                  &> (&str:count (str merged)) 5
+                  &> (&str:count edn-str) 10
+                  &= json-str "|{\"a\":10,\"b\":25,\"c\":30,\"d\":40}"
+                  , json-roundtrip-ok
+              +
+                if merge-ok 1 0
+                if map-ops-ok 2 0
+                if set-ops-ok 4 0
+                if codecs-ok 8 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hamt_ops
+"#;
+  let wasm = compile_snapshot_to_full_perceus_wasm(snapshot, "demo.hamt_ops", &["drain-map-sum", "drain-set-sum", "main!"]);
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(
+    metrics.result, 15.0,
+    "all HAMT Map/Set ops, HOFs, destruct, and EDN/JSON serialization checks must pass (got bitmask {})",
+    metrics.result as u32
+  );
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "expected $live_allocs == 0 across all HAMT operations & codecs"
+  );
+}
+
+#[test]
+fn hamt_lru_1000_entries_25000_ops_sub_50ms_and_bounded_memory() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-hamt-lru)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hamt_lru/main!) (:mode :native) (:reload-fn 'demo.hamt_lru/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.hamt_lru $ %{} 'FileEntry
+      :defs $ {}
+        'seed-lru $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn seed-lru (i n acc)
+            if (&>= i n) acc
+              recur (&+ i 1) n (assoc acc i (&* i 2))
+          :examples $ []
+          :schema $ quote $ Fn Number Number (Map Number Number) (-> (Map Number Number))
+        'churn-lru $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn churn-lru (step limit window m)
+            if (&>= step limit) m
+              let
+                  m1 $ dissoc m step
+                  new-k $ &+ step window
+                recur (&+ step 1) limit window (assoc m1 new-k (&* new-k 2))
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number (Map Number Number) (-> (Map Number Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                m0 $ seed-lru 0 1000 ({})
+                m-final $ churn-lru 0 50000 1000 m0
+                c $ count m-final
+                evicted-gone $ if (or (contains? m-final 0) (contains? m-final 49999)) -100000 0
+                first-live $ .unwrap-or (.get m-final 50000) -1
+                last-live $ .unwrap-or (.get m-final 50999) -1
+              &+ c (&+ evicted-gone (&+ first-live last-live))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hamt_lru
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.hamt_lru", &["seed-lru", "churn-lru", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.hamt_lru".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit 1000-entry 50000-step HAMT LRU Perceus wasm");
+
+  let engine = Engine::default();
+  let module = WasmModule::new(&engine, &wasm).expect("compile HAMT LRU wasm in wasmtime");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate HAMT LRU wasm");
+
+  let initial_heap_ptr = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_heap_ptr")
+    .expect("get __perceus_heap_ptr")
+    .call(&mut store, ())
+    .expect("call __perceus_heap_ptr");
+
+  let main_fn = instance
+    .get_typed_func::<(), f64>(&mut store, "main")
+    .expect("get exported main () -> f64");
+
+  let start = std::time::Instant::now();
+  let result = main_fn.call(&mut store, ()).expect("execute HAMT LRU main");
+  let elapsed = start.elapsed();
+
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("get __perceus_live_allocs")
+    .call(&mut store, ())
+    .expect("call __perceus_live_allocs");
+  let heap_ptr = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_heap_ptr")
+    .expect("get __perceus_heap_ptr")
+    .call(&mut store, ())
+    .expect("call __perceus_heap_ptr");
+  let heap_used = heap_ptr - initial_heap_ptr;
+
+  // c(1000) + evicted-gone(0) + first-live(100000) + last-live(101998) = 202998
+  eprintln!(
+    "[hamt-lru-bench] 1000 entries x 50000 steps (100000 HAMT ops): elapsed={elapsed:?}, heap_used={heap_used} bytes, live_allocs={live_allocs}"
+  );
+  assert_eq!(result, 202_998.0);
+  assert_eq!(live_allocs, 0, "expected $live_allocs == 0 after 100,000 HAMT LRU ops");
+  assert!(
+    heap_used <= 262_144,
+    "expected bounded linear memory (<= 256 KB) across 1,000-entry x 50,000-step HAMT LRU churn, got {heap_used} bytes"
+  );
+  assert!(
+    elapsed.as_millis() < 50,
+    "expected 1,000-entry x 50,000-step (100,000 HAMT ops) LRU execution < 50 ms, took {elapsed:?}"
   );
 }

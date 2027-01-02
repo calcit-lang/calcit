@@ -7,8 +7,8 @@ use cirru_edn::EdnTag;
 use wasm_encoder::{BlockType, Function, Ieee64, Instruction, ValType};
 
 use crate::perceus_codegen::{
-  CompileEnv, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_FREE, FN_RC_DROP, FN_STR_FROM_RODATA, PerceusCodegenError, mem_f64, mem_i32,
-  wasm_val_type,
+  CompileEnv, FN_ALLOC, FN_FREE, FN_HAMT_MAP_GET, FN_HAMT_VAL_HASH, FN_RC_DROP, FN_STR_FROM_RODATA, PerceusCodegenError, mem_f64,
+  mem_i32, wasm_val_type,
 };
 
 use super::super::data_shape::ShapeNode;
@@ -332,53 +332,43 @@ pub(in crate::perceus_codecs) fn emit_reject_decoded_key_collision(
   f: &mut Function,
   import_offset: u32,
   map: u32,
-  index: u32,
+  hash_local: u32,
   key: u32,
   val_type: ValType,
+  key_mode: i32,
   key_owned: bool,
+  cursor_to_free: Option<u32>,
 ) {
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::LocalSet(index));
-  f.instruction(&Instruction::Block(BlockType::Empty));
-  f.instruction(&Instruction::Loop(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(index));
-  f.instruction(&Instruction::LocalGet(map));
-  f.instruction(&Instruction::I32Load(mem_i32(8)));
-  f.instruction(&Instruction::I32GeU);
-  f.instruction(&Instruction::BrIf(1));
-  f.instruction(&Instruction::LocalGet(map));
-  f.instruction(&Instruction::LocalGet(index));
-  f.instruction(&Instruction::I32Const(4));
-  f.instruction(&Instruction::I32Shl);
-  f.instruction(&Instruction::I32Add);
-  if val_type == ValType::F64 {
-    f.instruction(&Instruction::F64Load(mem_f64(16)));
+  let push_key_bits = |f: &mut Function| {
     f.instruction(&Instruction::LocalGet(key));
-    f.instruction(&Instruction::F64Eq);
-  } else {
-    f.instruction(&Instruction::I32Load(mem_i32(16)));
-    f.instruction(&Instruction::LocalGet(key));
-    f.instruction(&if key_owned {
-      Instruction::Call(import_offset + FN_DISPATCH_EQ_BORROW)
+    if val_type == ValType::F64 {
+      f.instruction(&Instruction::I64ReinterpretF64);
     } else {
-      Instruction::I32Eq
-    });
-  }
+      f.instruction(&Instruction::I64ExtendI32U);
+    }
+  };
+  push_key_bits(f);
+  f.instruction(&Instruction::I32Const(key_mode));
+  f.instruction(&Instruction::Call(import_offset + FN_HAMT_VAL_HASH));
+  f.instruction(&Instruction::LocalSet(hash_local));
+
+  f.instruction(&Instruction::LocalGet(map));
+  push_key_bits(f);
+  f.instruction(&Instruction::LocalGet(hash_local));
+  f.instruction(&Instruction::I32Const(key_mode));
+  f.instruction(&Instruction::Call(import_offset + FN_HAMT_MAP_GET));
   f.instruction(&Instruction::If(BlockType::Empty));
   if key_owned {
     f.instruction(&Instruction::LocalGet(key));
     f.instruction(&Instruction::Call(import_offset + FN_RC_DROP));
   }
+  if let Some(cursor) = cursor_to_free {
+    f.instruction(&Instruction::LocalGet(cursor));
+    f.instruction(&Instruction::Call(import_offset + FN_FREE));
+  }
   f.instruction(&Instruction::LocalGet(map));
   f.instruction(&Instruction::Call(import_offset + FN_RC_DROP));
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::Return);
-  f.instruction(&Instruction::End);
-  f.instruction(&Instruction::LocalGet(index));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalSet(index));
-  f.instruction(&Instruction::Br(0));
-  f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
 }

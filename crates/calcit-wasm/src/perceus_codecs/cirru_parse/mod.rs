@@ -9,7 +9,7 @@ mod quote_value;
 
 pub(super) use arena::{
   build_fn_cirru_alloc_node, build_fn_cirru_append_form, build_fn_cirru_free_arena, build_fn_cirru_push_child,
-  emit_cirru_child_address, emit_cirru_load_leaf_ptr_len,
+  emit_cirru_load_leaf_ptr_len,
 };
 pub(super) use compare::{build_fn_cirru_has_later_key, build_fn_cirru_same_form};
 pub(super) use document::build_fn_cirru_parse;

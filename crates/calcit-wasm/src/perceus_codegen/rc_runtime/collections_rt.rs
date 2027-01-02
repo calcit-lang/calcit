@@ -1,4 +1,4 @@
-//! String, List, Map, and Set linear-memory runtime builders.
+//! String and List linear-memory runtime builders.
 
 use super::*;
 
@@ -456,9 +456,7 @@ pub(in crate::perceus_codegen) fn build_rt_list_prepare_push(is_prepend: bool) -
     }
     f.instruction(&Instruction::End);
 
-    // Unique owner grow (rc == 1 && len == cap):
-    // new_cap = select(4, cap << 1, cap < 2), clamped safely to `1 << 24` for hashed Sets
-    // when `len < (1 << 24)` so doubling near the cap limit does not spuriously trap.
+    // Unique owner grow (rc == 1 && len == cap): new_cap = select(4, cap << 1, cap < 2)
     f.instruction(&Instruction::I32Const(4));
     f.instruction(&Instruction::LocalGet(3));
     f.instruction(&Instruction::I32Const(1));
@@ -467,47 +465,12 @@ pub(in crate::perceus_codegen) fn build_rt_list_prepare_push(is_prepend: bool) -
     f.instruction(&Instruction::I32Const(2));
     f.instruction(&Instruction::I32LtU);
     f.instruction(&Instruction::Select);
-    f.instruction(&Instruction::LocalSet(4));
-    if !is_prepend {
-      f.instruction(&Instruction::LocalGet(4));
-      f.instruction(&Instruction::I32Const(1 << 24));
-      f.instruction(&Instruction::I32GtU);
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::I32Const(1 << 24));
-      f.instruction(&Instruction::I32LtU);
-      f.instruction(&Instruction::I32And);
-      f.instruction(&Instruction::If(BlockType::Empty));
-      f.instruction(&Instruction::I32Const(1 << 24));
-      f.instruction(&Instruction::LocalSet(4));
-      f.instruction(&Instruction::End);
-    }
+    f.instruction(&Instruction::LocalTee(4));
 
-    if is_prepend {
-      f.instruction(&Instruction::LocalGet(4));
-      f.instruction(&Instruction::I32Const(3));
-      f.instruction(&Instruction::I32Shl);
-      f.instruction(&Instruction::I32Const(16));
-      f.instruction(&Instruction::I32Add);
-    } else {
-      f.instruction(&Instruction::LocalGet(1));
-      f.instruction(&Instruction::I32Const(DESC_SET_SCALAR));
-      f.instruction(&Instruction::I32Eq);
-      f.instruction(&Instruction::LocalGet(1));
-      f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
-      f.instruction(&Instruction::I32Eq);
-      f.instruction(&Instruction::I32Or);
-      f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
-      f.instruction(&Instruction::LocalGet(4));
-      f.instruction(&Instruction::I32Const(3));
-      f.instruction(&Instruction::Call(FN_HASHED_COLL_BYTES));
-      f.instruction(&Instruction::Else);
-      f.instruction(&Instruction::LocalGet(4));
-      f.instruction(&Instruction::I32Const(3));
-      f.instruction(&Instruction::I32Shl);
-      f.instruction(&Instruction::I32Const(16));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::End);
-    }
+    f.instruction(&Instruction::I32Const(3));
+    f.instruction(&Instruction::I32Shl);
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32Add);
     f.instruction(&Instruction::LocalTee(5));
 
     f.instruction(&Instruction::Call(FN_ALLOC));
@@ -524,22 +487,6 @@ pub(in crate::perceus_codegen) fn build_rt_list_prepare_push(is_prepend: bool) -
     f.instruction(&Instruction::LocalGet(6));
     f.instruction(&Instruction::LocalGet(4));
     f.instruction(&Instruction::I32Store(mem_i32(12)));
-
-    if !is_prepend {
-      f.instruction(&Instruction::LocalGet(1));
-      f.instruction(&Instruction::I32Const(DESC_SET_SCALAR));
-      f.instruction(&Instruction::I32Eq);
-      f.instruction(&Instruction::LocalGet(1));
-      f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
-      f.instruction(&Instruction::I32Eq);
-      f.instruction(&Instruction::I32Or);
-      f.instruction(&Instruction::If(BlockType::Empty));
-      f.instruction(&Instruction::LocalGet(6));
-      f.instruction(&Instruction::LocalGet(4));
-      f.instruction(&Instruction::I32Const(3));
-      f.instruction(&Instruction::Call(FN_HASHED_COLL_INIT_TRAILER));
-      f.instruction(&Instruction::End);
-    }
 
     f.instruction(&Instruction::LocalGet(2));
     f.instruction(&Instruction::I32Const(0));
@@ -571,34 +518,12 @@ pub(in crate::perceus_codegen) fn build_rt_list_prepare_push(is_prepend: bool) -
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::I32Const(1));
   f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalSet(4));
+  f.instruction(&Instruction::LocalTee(4));
 
-  if is_prepend {
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32Const(3));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Const(16));
-    f.instruction(&Instruction::I32Add);
-  } else {
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(DESC_SET_SCALAR));
-    f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
-    f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::I32Or);
-    f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32Const(3));
-    f.instruction(&Instruction::Call(FN_HASHED_COLL_BYTES));
-    f.instruction(&Instruction::Else);
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32Const(3));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Const(16));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::End);
-  }
+  f.instruction(&Instruction::I32Const(3));
+  f.instruction(&Instruction::I32Shl);
+  f.instruction(&Instruction::I32Const(16));
+  f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalTee(5));
 
   f.instruction(&Instruction::Call(FN_ALLOC));
@@ -613,22 +538,6 @@ pub(in crate::perceus_codegen) fn build_rt_list_prepare_push(is_prepend: bool) -
   f.instruction(&Instruction::LocalGet(6));
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::I32Store(mem_i32(12)));
-
-  if !is_prepend {
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(DESC_SET_SCALAR));
-    f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
-    f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::I32Or);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    f.instruction(&Instruction::LocalGet(6));
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32Const(3));
-    f.instruction(&Instruction::Call(FN_HASHED_COLL_INIT_TRAILER));
-    f.instruction(&Instruction::End);
-  }
 
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::I32Const(0));
@@ -649,10 +558,6 @@ pub(in crate::perceus_codegen) fn build_rt_list_prepare_push(is_prepend: bool) -
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::I32Const(DESC_LIST_HEAP));
     f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
-    f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::I32Or);
     f.instruction(&Instruction::If(BlockType::Empty));
     {
       f.instruction(&Instruction::I32Const(0));
@@ -689,557 +594,10 @@ pub(in crate::perceus_codegen) fn build_rt_list_prepare_push(is_prepend: bool) -
   f
 }
 
-fn emit_map_entry_rc_op(f: &mut Function, desc_local: u32, entry_addr_local: u32, rc_fn_idx: u32) {
-  // Key is heap when desc == DESC_MAP_HS (8) or DESC_MAP_HH (9)
-  f.instruction(&Instruction::LocalGet(desc_local));
-  f.instruction(&Instruction::I32Const(DESC_MAP_HS));
-  f.instruction(&Instruction::I32GeU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(entry_addr_local));
-  f.instruction(&Instruction::I32Load(mem_i32(16)));
-  f.instruction(&Instruction::Call(rc_fn_idx));
-  f.instruction(&Instruction::End);
-
-  // Value is heap when desc == DESC_MAP_SH (7) or DESC_MAP_HH (9)
-  f.instruction(&Instruction::LocalGet(desc_local));
-  f.instruction(&Instruction::I32Const(DESC_MAP_SH));
-  f.instruction(&Instruction::I32Eq);
-  f.instruction(&Instruction::LocalGet(desc_local));
-  f.instruction(&Instruction::I32Const(DESC_MAP_HH));
-  f.instruction(&Instruction::I32Eq);
-  f.instruction(&Instruction::I32Or);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(entry_addr_local));
-  f.instruction(&Instruction::I32Load(mem_i32(24)));
-  f.instruction(&Instruction::Call(rc_fn_idx));
-  f.instruction(&Instruction::End);
-}
-
-pub(in crate::perceus_codegen) fn emit_map_entry_rc_dups(f: &mut Function, desc_local: u32, entry_addr_local: u32) {
-  emit_map_entry_rc_op(f, desc_local, entry_addr_local, FN_RC_DUP);
-}
-
-pub(in crate::perceus_codegen) fn emit_map_entry_rc_drops(f: &mut Function, desc_local: u32, entry_addr_local: u32) {
-  emit_map_entry_rc_op(f, desc_local, entry_addr_local, FN_RC_DROP);
-}
-
-/// `$map_prepare_insert(m: i32, desc_id: i32, count_reuse: i32) -> i32`:
-/// Prepares a `Map<K, V>` buffer to write a new `(K, V)` entry at index `old_len`:
-/// - `rc == 1 && len < cap`: mutates in place (optionally incrementing `$reuse_hits`).
-/// - `rc == 1 && len == cap`: grows buffer without child RC churn and frees `m`.
-/// - `rc > 1`: allocates persistent copy, `$rc_dup`s shared heap keys/values, and `$rc_drop`s `m`.
-pub(in crate::perceus_codegen) fn build_rt_map_prepare_insert() -> Function {
-  // Params: 0=m, 1=desc_id, 2=count_reuse
-  // Locals: 3=len, 4=cap, 5=new_cap, 6=aligned_bytes, 7=dst, 8=i, 9=entry_addr
-  let mut f = Function::new([(7, ValType::I32)]);
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Load(mem_i32(8)));
-  f.instruction(&Instruction::LocalSet(3));
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Load(mem_i32(12)));
-  f.instruction(&Instruction::LocalSet(4));
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Load(mem_i32(0)));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Eq);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32LtU);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(0));
-      f.instruction(&Instruction::LocalGet(0));
-      f.instruction(&Instruction::I32Load(mem_i32(4)));
-      f.instruction(&Instruction::I32Const(-65536));
-      f.instruction(&Instruction::I32And);
-      f.instruction(&Instruction::LocalGet(1));
-      f.instruction(&Instruction::I32Const(0xFFFF));
-      f.instruction(&Instruction::I32And);
-      f.instruction(&Instruction::I32Or);
-      f.instruction(&Instruction::I32Store(mem_i32(4)));
-
-      f.instruction(&Instruction::LocalGet(0));
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::I32Store(mem_i32(8)));
-
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::If(BlockType::Empty));
-      emit_inc_global(&mut f, GLOBAL_REUSE_HITS);
-      f.instruction(&Instruction::End);
-
-      f.instruction(&Instruction::LocalGet(0));
-      f.instruction(&Instruction::Return);
-    }
-    f.instruction(&Instruction::End);
-
-    // Unique grow: new_cap = select(4, cap << 1, cap < 2), clamped safely to `1 << 24`
-    // when `len < (1 << 24)` so doubling near the cap limit does not spuriously trap.
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32Const(2));
-    f.instruction(&Instruction::I32LtU);
-    f.instruction(&Instruction::Select);
-    f.instruction(&Instruction::LocalTee(5));
-    f.instruction(&Instruction::I32Const(1 << 24));
-    f.instruction(&Instruction::I32GtU);
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::I32Const(1 << 24));
-    f.instruction(&Instruction::I32LtU);
-    f.instruction(&Instruction::I32And);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    f.instruction(&Instruction::I32Const(1 << 24));
-    f.instruction(&Instruction::LocalSet(5));
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::Call(FN_HASHED_COLL_BYTES));
-    f.instruction(&Instruction::LocalTee(6));
-
-    f.instruction(&Instruction::Call(FN_ALLOC));
-    f.instruction(&Instruction::LocalTee(7));
-    emit_header_word1_local_desc(&mut f, 6, 1);
-    f.instruction(&Instruction::I32Store(mem_i32(4)));
-
-    f.instruction(&Instruction::LocalGet(7));
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::I32Store(mem_i32(8)));
-
-    f.instruction(&Instruction::LocalGet(7));
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32Store(mem_i32(12)));
-
-    f.instruction(&Instruction::LocalGet(7));
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::Call(FN_HASHED_COLL_INIT_TRAILER));
-
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::I32GtU);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(7));
-      f.instruction(&Instruction::I32Const(16));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalGet(0));
-      f.instruction(&Instruction::I32Const(16));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::I32Const(4));
-      f.instruction(&Instruction::I32Shl);
-      f.instruction(&Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
-    }
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::Call(FN_FREE));
-    f.instruction(&Instruction::LocalGet(7));
-    f.instruction(&Instruction::Return);
-  }
-  f.instruction(&Instruction::End);
-
-  // Shared persistent copy (rc > 1): new_cap = len + 1
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalTee(5));
-
-  f.instruction(&Instruction::I32Const(4));
-  f.instruction(&Instruction::Call(FN_HASHED_COLL_BYTES));
-  f.instruction(&Instruction::LocalTee(6));
-
-  f.instruction(&Instruction::Call(FN_ALLOC));
-  f.instruction(&Instruction::LocalTee(7));
-  emit_header_word1_local_desc(&mut f, 6, 1);
-  f.instruction(&Instruction::I32Store(mem_i32(4)));
-
-  f.instruction(&Instruction::LocalGet(7));
-  f.instruction(&Instruction::LocalGet(5));
-  f.instruction(&Instruction::I32Store(mem_i32(8)));
-
-  f.instruction(&Instruction::LocalGet(7));
-  f.instruction(&Instruction::LocalGet(5));
-  f.instruction(&Instruction::I32Store(mem_i32(12)));
-
-  f.instruction(&Instruction::LocalGet(7));
-  f.instruction(&Instruction::LocalGet(5));
-  f.instruction(&Instruction::I32Const(4));
-  f.instruction(&Instruction::Call(FN_HASHED_COLL_INIT_TRAILER));
-
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::I32GtU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(7));
-    f.instruction(&Instruction::I32Const(16));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::I32Const(16));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
-
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::LocalSet(8));
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::I32GeU);
-      f.instruction(&Instruction::BrIf(1));
-
-      f.instruction(&Instruction::LocalGet(0));
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::I32Const(4));
-      f.instruction(&Instruction::I32Shl);
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(9));
-
-      emit_map_entry_rc_dups(&mut f, 1, 9);
-
-      emit_fn_inc_i32(&mut f, 8);
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-  }
-  f.instruction(&Instruction::End);
-
-  emit_fn_rc_drop(&mut f, 0);
-  f.instruction(&Instruction::LocalGet(7));
-  f.instruction(&Instruction::End);
-  f
-}
-
-/// `$map_prepare_overwrite(m: i32, idx: i32, desc_id: i32, count_reuse: i32) -> i32`:
-/// Prepares a `Map<K, V>` buffer to overwrite existing entry `idx` with new `(K, V)`:
-/// - `rc == 1`: drops the old heap key & value at `idx`, updates `desc_id`, increments
-///   `$reuse_hits` when `count_reuse != 0`, and returns `m` for in-place write.
-/// - `rc > 1`: allocates persistent copy, `$rc_dup`s all entries except `idx`, drops `m`,
-///   and returns `dst` for writing the replacement `(K, V)` at `idx`.
-pub(in crate::perceus_codegen) fn build_rt_map_prepare_overwrite() -> Function {
-  // Params: 0=m, 1=idx, 2=desc_id, 3=count_reuse
-  // Locals: 4=len, 5=aligned_bytes, 6=dst, 7=j, 8=entry_addr, 9=old_desc
-  let mut f = Function::new([(6, ValType::I32)]);
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Load(mem_i32(0)));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Eq);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::I32Load(mem_i32(4)));
-    f.instruction(&Instruction::I32Const(0xFFFF));
-    f.instruction(&Instruction::I32And);
-    f.instruction(&Instruction::LocalSet(9));
-
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalSet(8));
-
-    emit_map_entry_rc_drops(&mut f, 9, 8);
-
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::I32Load(mem_i32(4)));
-    f.instruction(&Instruction::I32Const(-65536));
-    f.instruction(&Instruction::I32And);
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Const(0xFFFF));
-    f.instruction(&Instruction::I32And);
-    f.instruction(&Instruction::I32Or);
-    f.instruction(&Instruction::I32Store(mem_i32(4)));
-
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::If(BlockType::Empty));
-    emit_inc_global(&mut f, GLOBAL_REUSE_HITS);
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::Return);
-  }
-  f.instruction(&Instruction::End);
-
-  // Shared persistent copy (rc > 1)
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Load(mem_i32(8)));
-  f.instruction(&Instruction::LocalTee(4));
-
-  f.instruction(&Instruction::I32Const(4));
-  f.instruction(&Instruction::Call(FN_HASHED_COLL_BYTES));
-  f.instruction(&Instruction::LocalTee(5));
-
-  f.instruction(&Instruction::Call(FN_ALLOC));
-  f.instruction(&Instruction::LocalTee(6));
-  emit_header_word1_local_desc(&mut f, 5, 2);
-  f.instruction(&Instruction::I32Store(mem_i32(4)));
-
-  f.instruction(&Instruction::LocalGet(6));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Store(mem_i32(8)));
-
-  f.instruction(&Instruction::LocalGet(6));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Store(mem_i32(12)));
-
-  f.instruction(&Instruction::LocalGet(6));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Const(4));
-  f.instruction(&Instruction::Call(FN_HASHED_COLL_INIT_TRAILER));
-
-  f.instruction(&Instruction::LocalGet(6));
-  f.instruction(&Instruction::I32Const(16));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Const(16));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Const(4));
-  f.instruction(&Instruction::I32Shl);
-  f.instruction(&Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
-
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::LocalSet(7));
-  f.instruction(&Instruction::Block(BlockType::Empty));
-  f.instruction(&Instruction::Loop(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(7));
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32GeU);
-    f.instruction(&Instruction::BrIf(1));
-
-    f.instruction(&Instruction::LocalGet(7));
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Ne);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(0));
-      f.instruction(&Instruction::LocalGet(7));
-      f.instruction(&Instruction::I32Const(4));
-      f.instruction(&Instruction::I32Shl);
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(8));
-      emit_map_entry_rc_dups(&mut f, 2, 8);
-    }
-    f.instruction(&Instruction::End);
-
-    emit_fn_inc_i32(&mut f, 7);
-    f.instruction(&Instruction::Br(0));
-  }
-  f.instruction(&Instruction::End);
-  f.instruction(&Instruction::End);
-
-  emit_fn_rc_drop(&mut f, 0);
-  f.instruction(&Instruction::LocalGet(6));
-  f.instruction(&Instruction::End);
-  f
-}
-
-/// `$map_remove_at(m: i32, idx: i32, desc_id: i32) -> i32`:
-/// Removes entry `idx` from `Map<K, V>` (in place when `rc == 1`, persistent copy when `rc > 1`).
-pub(in crate::perceus_codegen) fn build_rt_map_remove_at() -> Function {
-  // Params: 0=m, 1=idx, 2=desc_id
-  // Locals: 3=len, 4=new_len, 5=rem, 6=aligned_bytes, 7=dst, 8=j, 9=entry_addr, 10=old_desc
-  let mut f = Function::new([(8, ValType::I32)]);
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Load(mem_i32(8)));
-  f.instruction(&Instruction::LocalTee(3));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Sub);
-  f.instruction(&Instruction::LocalTee(4));
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::I32Sub);
-  f.instruction(&Instruction::LocalSet(5));
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Load(mem_i32(4)));
-  f.instruction(&Instruction::I32Const(0xFFFF));
-  f.instruction(&Instruction::I32And);
-  f.instruction(&Instruction::LocalSet(10));
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Load(mem_i32(0)));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Eq);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalSet(9));
-
-    emit_map_entry_rc_drops(&mut f, 10, 9);
-
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::I32GtU);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(9));
-      f.instruction(&Instruction::I32Const(16));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalGet(9));
-      f.instruction(&Instruction::I32Const(32));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Const(4));
-      f.instruction(&Instruction::I32Shl);
-      f.instruction(&Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
-    }
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32Store(mem_i32(8)));
-
-    // Invalidate trailing hash index after shifting entry slots.
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::Call(FN_HASHED_COLL_TRAILER));
-    f.instruction(&Instruction::LocalTee(8));
-    f.instruction(&Instruction::If(BlockType::Empty));
-    f.instruction(&Instruction::LocalGet(8));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::I32Store(mem_i32(0)));
-    f.instruction(&Instruction::End);
-
-    emit_inc_global(&mut f, GLOBAL_REUSE_HITS);
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::Return);
-  }
-  f.instruction(&Instruction::End);
-
-  // Shared persistent copy (rc > 1)
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Const(4));
-  f.instruction(&Instruction::Call(FN_HASHED_COLL_BYTES));
-  f.instruction(&Instruction::LocalTee(6));
-
-  f.instruction(&Instruction::Call(FN_ALLOC));
-  f.instruction(&Instruction::LocalTee(7));
-  emit_header_word1_local_desc(&mut f, 6, 2);
-  f.instruction(&Instruction::I32Store(mem_i32(4)));
-
-  f.instruction(&Instruction::LocalGet(7));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Store(mem_i32(8)));
-
-  f.instruction(&Instruction::LocalGet(7));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Store(mem_i32(12)));
-
-  f.instruction(&Instruction::LocalGet(7));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Const(4));
-  f.instruction(&Instruction::Call(FN_HASHED_COLL_INIT_TRAILER));
-
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::I32GtU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(7));
-    f.instruction(&Instruction::I32Const(16));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::I32Const(16));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
-  }
-  f.instruction(&Instruction::End);
-
-  f.instruction(&Instruction::LocalGet(5));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::I32GtU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(7));
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::I32Const(16));
-    f.instruction(&Instruction::I32Add);
-
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::I32Const(16));
-    f.instruction(&Instruction::I32Add);
-
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
-  }
-  f.instruction(&Instruction::End);
-
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::LocalSet(8));
-  f.instruction(&Instruction::Block(BlockType::Empty));
-  f.instruction(&Instruction::Loop(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(8));
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32GeU);
-    f.instruction(&Instruction::BrIf(1));
-
-    f.instruction(&Instruction::LocalGet(7));
-    f.instruction(&Instruction::LocalGet(8));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalSet(9));
-
-    emit_map_entry_rc_dups(&mut f, 2, 9);
-
-    emit_fn_inc_i32(&mut f, 8);
-    f.instruction(&Instruction::Br(0));
-  }
-  f.instruction(&Instruction::End);
-  f.instruction(&Instruction::End);
-
-  emit_fn_rc_drop(&mut f, 0);
-  f.instruction(&Instruction::LocalGet(7));
-  f.instruction(&Instruction::End);
-  f
-}
-
-/// `$set_remove_at(s: i32, idx: i32, desc_id: i32) -> i32`:
-/// Removes element `idx` from `Set<T>` (in place when `rc == 1`, persistent copy when `rc > 1`).
-pub(in crate::perceus_codegen) fn build_rt_set_remove_at() -> Function {
-  // Params: 0=s, 1=idx, 2=desc_id
+/// `$list_remove_at(xs: i32, idx: i32, desc_id: i32) -> i32`:
+/// Removes element `idx` from `List<T>` (in place when `rc == 1`, persistent copy when `rc > 1`).
+pub(in crate::perceus_codegen) fn build_rt_list_remove_at() -> Function {
+  // Params: 0=xs, 1=idx, 2=desc_id
   // Locals: 3=len, 4=new_len, 5=rem, 6=aligned_bytes, 7=dst, 8=j, 9=old_desc
   let mut f = Function::new([(7, ValType::I32)]);
 
@@ -1266,12 +624,8 @@ pub(in crate::perceus_codegen) fn build_rt_set_remove_at() -> Function {
   f.instruction(&Instruction::If(BlockType::Empty));
   {
     f.instruction(&Instruction::LocalGet(9));
-    f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
-    f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::LocalGet(9));
     f.instruction(&Instruction::I32Const(DESC_LIST_HEAP));
     f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::I32Or);
     f.instruction(&Instruction::If(BlockType::Empty));
     {
       f.instruction(&Instruction::LocalGet(0));
@@ -1318,25 +672,6 @@ pub(in crate::perceus_codegen) fn build_rt_set_remove_at() -> Function {
     f.instruction(&Instruction::LocalGet(4));
     f.instruction(&Instruction::I32Store(mem_i32(8)));
 
-    f.instruction(&Instruction::LocalGet(9));
-    f.instruction(&Instruction::I32Const(DESC_SET_SCALAR));
-    f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::LocalGet(9));
-    f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
-    f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::I32Or);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::I32Const(3));
-    f.instruction(&Instruction::Call(FN_HASHED_COLL_TRAILER));
-    f.instruction(&Instruction::LocalTee(8));
-    f.instruction(&Instruction::If(BlockType::Empty));
-    f.instruction(&Instruction::LocalGet(8));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::I32Store(mem_i32(0)));
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
     emit_inc_global(&mut f, GLOBAL_REUSE_HITS);
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::Return);
@@ -1344,24 +679,11 @@ pub(in crate::perceus_codegen) fn build_rt_set_remove_at() -> Function {
   f.instruction(&Instruction::End);
 
   // Shared persistent copy (rc > 1)
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Const(DESC_SET_SCALAR));
-  f.instruction(&Instruction::I32Eq);
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
-  f.instruction(&Instruction::I32Eq);
-  f.instruction(&Instruction::I32Or);
-  f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Const(3));
-  f.instruction(&Instruction::Call(FN_HASHED_COLL_BYTES));
-  f.instruction(&Instruction::Else);
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::I32Const(3));
   f.instruction(&Instruction::I32Shl);
   f.instruction(&Instruction::I32Const(16));
   f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::End);
   f.instruction(&Instruction::LocalTee(6));
 
   f.instruction(&Instruction::Call(FN_ALLOC));
@@ -1376,20 +698,6 @@ pub(in crate::perceus_codegen) fn build_rt_set_remove_at() -> Function {
   f.instruction(&Instruction::LocalGet(7));
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::I32Store(mem_i32(12)));
-
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Const(DESC_SET_SCALAR));
-  f.instruction(&Instruction::I32Eq);
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
-  f.instruction(&Instruction::I32Eq);
-  f.instruction(&Instruction::I32Or);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(7));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Const(3));
-  f.instruction(&Instruction::Call(FN_HASHED_COLL_INIT_TRAILER));
-  f.instruction(&Instruction::End);
 
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Const(0));
@@ -1440,12 +748,8 @@ pub(in crate::perceus_codegen) fn build_rt_set_remove_at() -> Function {
   f.instruction(&Instruction::End);
 
   f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
-  f.instruction(&Instruction::I32Eq);
-  f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::I32Const(DESC_LIST_HEAP));
   f.instruction(&Instruction::I32Eq);
-  f.instruction(&Instruction::I32Or);
   f.instruction(&Instruction::If(BlockType::Empty));
   {
     f.instruction(&Instruction::I32Const(0));
@@ -1608,198 +912,6 @@ pub(in crate::perceus_codegen) fn build_rt_str_char_to_byte() -> Function {
   f.instruction(&Instruction::End);
 
   f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::End);
-  f
-}
-
-/// `$hashed_coll_bytes(cap: i32, stride_shift: i32) -> i32`:
-/// Computes total allocation bytes for a `Map` (`stride_shift = 4`) or `Set` (`stride_shift = 3`)
-/// of capacity `cap`, including the open-addressed hash bucket trailer when `cap > 16`.
-pub(in crate::perceus_codegen) fn build_rt_hashed_coll_bytes() -> Function {
-  // Params: 0=cap, 1=stride_shift
-  // Locals: 2=entries_bytes, 3=nbuckets
-  let mut f = Function::new([(2, ValType::I32)]);
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Const(1 << 24));
-  f.instruction(&Instruction::I32GtU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::Unreachable);
-  f.instruction(&Instruction::End);
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::I32Shl);
-  f.instruction(&Instruction::I32Const(16));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalSet(2));
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Const(HASH_INDEX_THRESHOLD));
-  f.instruction(&Instruction::I32LeU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::Return);
-  f.instruction(&Instruction::End);
-
-  // nbuckets = 1 << (32 - clz((cap << 1) - 1))
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Const(32));
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Shl);
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Sub);
-  f.instruction(&Instruction::I32Clz);
-  f.instruction(&Instruction::I32Sub);
-  f.instruction(&Instruction::I32Shl);
-  f.instruction(&Instruction::LocalSet(3));
-
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Const(8));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Const(2));
-  f.instruction(&Instruction::I32Shl);
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::End);
-  f
-}
-
-/// `$hashed_coll_init_trailer(ptr: i32, cap: i32, stride_shift: i32)`:
-/// When `cap > 16`, initializes `[indexed_len = 0, cookie = (nbuckets - 1) ^ HASH_INDEX_COOKIE_XOR]`
-/// at `ptr + 16 + (cap << stride_shift)`.
-pub(in crate::perceus_codegen) fn build_rt_hashed_coll_init_trailer() -> Function {
-  // Params: 0=ptr, 1=cap, 2=stride_shift
-  // Locals: 3=trailer, 4=nbuckets
-  let mut f = Function::new([(2, ValType::I32)]);
-
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::I32Const(HASH_INDEX_THRESHOLD));
-  f.instruction(&Instruction::I32GtU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::LocalGet(2));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::I32Const(16));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalTee(3));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::I32Store(mem_i32(0)));
-
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Const(32));
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::I32Clz);
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::LocalSet(4));
-
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Sub);
-    f.instruction(&Instruction::I32Const(HASH_INDEX_COOKIE_XOR));
-    f.instruction(&Instruction::I32Xor);
-    f.instruction(&Instruction::I32Store(mem_i32(4)));
-  }
-  f.instruction(&Instruction::End);
-  f.instruction(&Instruction::End);
-  f
-}
-
-/// `$hashed_coll_trailer(ptr: i32, stride_shift: i32) -> i32`:
-/// Returns the verified hash trailer address `ptr + 16 + (cap << stride_shift)` when `cap > 16`,
-/// the underlying block's usable byte capacity covers the trailer, and the cookie matches;
-/// otherwise returns `0`.
-pub(in crate::perceus_codegen) fn build_rt_hashed_coll_trailer() -> Function {
-  // Params: 0=ptr, 1=stride_shift
-  // Locals: 2=cap, 3=entries_bytes, 4=nbuckets, 5=needed_bytes, 6=size_tag, 7=trailer
-  let mut f = Function::new([(6, ValType::I32)]);
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Load(mem_i32(12)));
-  f.instruction(&Instruction::LocalTee(2));
-  f.instruction(&Instruction::I32Const(HASH_INDEX_THRESHOLD));
-  f.instruction(&Instruction::I32LeU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::Return);
-  f.instruction(&Instruction::End);
-
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::I32Shl);
-  f.instruction(&Instruction::I32Const(16));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalSet(3));
-
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Const(32));
-  f.instruction(&Instruction::LocalGet(2));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Shl);
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Sub);
-  f.instruction(&Instruction::I32Clz);
-  f.instruction(&Instruction::I32Sub);
-  f.instruction(&Instruction::I32Shl);
-  f.instruction(&Instruction::LocalTee(4));
-  f.instruction(&Instruction::I32Const(2));
-  f.instruction(&Instruction::I32Shl);
-  f.instruction(&Instruction::I32Const(8));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalSet(5));
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Load(mem_i32(4)));
-  f.instruction(&Instruction::I32Const(16));
-  f.instruction(&Instruction::I32ShrU);
-  f.instruction(&Instruction::LocalTee(6));
-  f.instruction(&Instruction::I32Const(FREE_LIST_MAX_BYTES));
-  f.instruction(&Instruction::I32LtU);
-  f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
-  f.instruction(&Instruction::LocalGet(6));
-  f.instruction(&Instruction::Else);
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
-  f.instruction(&Instruction::I32Sub);
-  f.instruction(&Instruction::I32Load(mem_i32(0)));
-  f.instruction(&Instruction::End);
-
-  f.instruction(&Instruction::LocalGet(5));
-  f.instruction(&Instruction::I32LtU);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::Return);
-  f.instruction(&Instruction::End);
-
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalTee(7));
-  f.instruction(&Instruction::I32Load(mem_i32(4)));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Sub);
-  f.instruction(&Instruction::I32Const(HASH_INDEX_COOKIE_XOR));
-  f.instruction(&Instruction::I32Xor);
-  f.instruction(&Instruction::I32Ne);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::Return);
-  f.instruction(&Instruction::End);
-
-  f.instruction(&Instruction::LocalGet(7));
   f.instruction(&Instruction::End);
   f
 }

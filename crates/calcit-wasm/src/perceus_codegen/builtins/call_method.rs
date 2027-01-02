@@ -686,22 +686,20 @@ impl<'a> FnCodegen<'a> {
           let def_tmp = self.alloc_local(val_ty);
           self.emit(Instruction::LocalSet(def_tmp));
 
-          let idx_tmp = self.alloc_local(ValType::I32);
-          self.emit_map_find_index_with_depth(map_tmp, k_tmp, merged_k.as_ref(), 0)?;
-          self.emit(Instruction::LocalSet(idx_tmp));
+          let ep_tmp = self.alloc_local(ValType::I32);
+          self.emit_map_find_entry(map_tmp, k_tmp, merged_k.as_ref())?;
+          self.emit(Instruction::LocalSet(ep_tmp));
           if k_is_heap {
             self.emit_rc_drop(k_tmp);
           }
 
-          self.emit(Instruction::LocalGet(idx_tmp));
-          self.emit(Instruction::I32Const(0));
-          self.emit(Instruction::I32GeS);
+          self.emit(Instruction::LocalGet(ep_tmp));
           self.emit(Instruction::If(BlockType::Result(val_ty)));
           self.block_depth += 1;
           {
             let v_tmp = self.alloc_local(val_ty);
-            self.emit_slot_addr(map_tmp, idx_tmp, 4);
-            self.emit_load_slot(24, val_ty);
+            self.emit(Instruction::LocalGet(ep_tmp));
+            self.emit_load_slot(8, val_ty);
             self.emit(Instruction::LocalSet(v_tmp));
             if val_is_heap {
               self.emit_rc_dup(v_tmp);
@@ -1028,32 +1026,30 @@ impl<'a> FnCodegen<'a> {
               let def_tmp = self.alloc_local(val_ty);
               self.emit(Instruction::LocalSet(def_tmp));
 
-              let idx_tmp = self.alloc_local(ValType::I32);
+              let ep_tmp = self.alloc_local(ValType::I32);
               if let (Some((_, m_idx)), Some((_, k_idx))) = (&map_local_info, &key_local_info)
-                && let Some(cached_idx) = self.lookup_cached_map_index(*m_idx, *k_idx)
+                && let Some(cached_ep) = self.lookup_cached_map_index(*m_idx, *k_idx)
               {
-                self.emit(Instruction::LocalGet(cached_idx));
-                self.emit(Instruction::LocalSet(idx_tmp));
+                self.emit(Instruction::LocalGet(cached_ep));
+                self.emit(Instruction::LocalSet(ep_tmp));
               } else {
-                self.emit_map_find_index_with_depth(map_tmp, k_tmp, merged_k.as_ref(), 0)?;
-                self.emit(Instruction::LocalSet(idx_tmp));
+                self.emit_map_find_entry(map_tmp, k_tmp, merged_k.as_ref())?;
+                self.emit(Instruction::LocalSet(ep_tmp));
                 if is_dominating_let_init && let (Some((_, m_idx)), Some((_, k_idx))) = (&map_local_info, &key_local_info) {
-                  self.pending_let_map_lookups.push((*m_idx, *k_idx, idx_tmp));
+                  self.pending_let_map_lookups.push((*m_idx, *k_idx, ep_tmp));
                 }
               }
               if k_is_heap {
                 self.emit_rc_drop(k_tmp);
               }
 
-              self.emit(Instruction::LocalGet(idx_tmp));
-              self.emit(Instruction::I32Const(0));
-              self.emit(Instruction::I32GeS);
+              self.emit(Instruction::LocalGet(ep_tmp));
               self.emit(Instruction::If(BlockType::Result(val_ty)));
               self.block_depth += 1;
               {
                 let v_tmp = self.alloc_local(val_ty);
-                self.emit_slot_addr(map_tmp, idx_tmp, 4);
-                self.emit_load_slot(24, val_ty);
+                self.emit(Instruction::LocalGet(ep_tmp));
+                self.emit_load_slot(8, val_ty);
                 self.emit(Instruction::LocalSet(v_tmp));
                 if val_is_heap {
                   self.emit_rc_dup(v_tmp);

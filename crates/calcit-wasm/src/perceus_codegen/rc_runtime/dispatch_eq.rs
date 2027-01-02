@@ -976,6 +976,7 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
           cg.emit(Instruction::If(BlockType::Empty));
           cg.block_depth += 1;
           {
+            let v_nil = ev_layout.resolve_variant_index(&EdnTag::new("nil"), None).unwrap_or(0) as i32;
             let ev_map = cg.alloc_local(ValType::I32);
             let len = cg.alloc_local(ValType::I32);
             cg.emit(Instruction::LocalGet(ev_loc));
@@ -993,71 +994,67 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
             cg.emit(Instruction::End);
             cg.block_depth -= 1;
 
-            let k_heap = cg.alloc_local(ValType::I32);
-            let v_heap = cg.alloc_local(ValType::I32);
-            cg.emit(Instruction::LocalGet(other_d));
-            cg.emit(Instruction::I32Const(DESC_MAP_HS));
-            cg.emit(Instruction::I32GeU);
-            cg.emit(Instruction::LocalSet(k_heap));
-            cg.emit(Instruction::LocalGet(other_d));
-            cg.emit(Instruction::I32Const(DESC_MAP_SH));
-            cg.emit(Instruction::I32Eq);
-            cg.emit(Instruction::LocalGet(other_d));
-            cg.emit(Instruction::I32Const(DESC_MAP_HH));
-            cg.emit(Instruction::I32Eq);
-            cg.emit(Instruction::I32Or);
-            cg.emit(Instruction::LocalSet(v_heap));
-
-            let i_tmp = cg.alloc_local(ValType::I32);
-            let j_tmp = cg.alloc_local(ValType::I32);
+            let cur_other = cg.alloc_local(ValType::I32);
+            let cur_ev = cg.alloc_local(ValType::I32);
             let matched = cg.alloc_local(ValType::I32);
             let e_other = cg.alloc_local(ValType::I32);
             let e_ev = cg.alloc_local(ValType::I32);
-            cg.emit(Instruction::I32Const(0));
-            cg.emit(Instruction::LocalSet(i_tmp));
+            let k_mode = cg.alloc_local(ValType::I32);
+            let v_mode = cg.alloc_local(ValType::I32);
+
+            cg.emit(Instruction::LocalGet(other_loc));
+            cg.emit(Instruction::Call(FN_HAMT_ITER_INIT));
+            cg.emit(Instruction::LocalSet(cur_other));
+
             cg.emit(Instruction::Block(BlockType::Empty));
             cg.emit(Instruction::Loop(BlockType::Empty));
             cg.block_depth += 2;
             {
-              cg.emit(Instruction::LocalGet(i_tmp));
-              cg.emit(Instruction::LocalGet(len));
-              cg.emit(Instruction::I32GeU);
+              cg.emit(Instruction::LocalGet(cur_other));
+              cg.emit(Instruction::Call(FN_HAMT_ITER_NEXT));
+              cg.emit(Instruction::LocalTee(e_other));
+              cg.emit(Instruction::I32Eqz);
               cg.emit(Instruction::BrIf(1));
 
-              cg.emit(Instruction::LocalGet(other_loc));
-              cg.emit(Instruction::LocalGet(i_tmp));
-              cg.emit(Instruction::I32Const(4));
-              cg.emit(Instruction::I32Shl);
-              cg.emit(Instruction::I32Add);
-              cg.emit(Instruction::LocalSet(e_other));
+              cg.emit(Instruction::LocalGet(e_other));
+              cg.emit(Instruction::I32Load(mem_i32(20)));
+              cg.emit(Instruction::LocalTee(v_mode));
+              cg.emit(Instruction::I32Const(0xFF));
+              cg.emit(Instruction::I32And);
+              cg.emit(Instruction::LocalSet(k_mode));
+
+              cg.emit(Instruction::LocalGet(v_mode));
+              cg.emit(Instruction::I32Const(8));
+              cg.emit(Instruction::I32ShrU);
+              cg.emit(Instruction::I32Const(0xFF));
+              cg.emit(Instruction::I32And);
+              cg.emit(Instruction::LocalSet(v_mode));
 
               cg.emit(Instruction::I32Const(0));
               cg.emit(Instruction::LocalSet(matched));
-              cg.emit(Instruction::I32Const(0));
-              cg.emit(Instruction::LocalSet(j_tmp));
+              cg.emit(Instruction::LocalGet(ev_map));
+              cg.emit(Instruction::Call(FN_HAMT_ITER_INIT));
+              cg.emit(Instruction::LocalSet(cur_ev));
+
               cg.emit(Instruction::Block(BlockType::Empty));
               cg.emit(Instruction::Loop(BlockType::Empty));
               cg.block_depth += 2;
               {
-                cg.emit(Instruction::LocalGet(j_tmp));
-                cg.emit(Instruction::LocalGet(len));
-                cg.emit(Instruction::I32GeU);
+                cg.emit(Instruction::LocalGet(cur_ev));
+                cg.emit(Instruction::Call(FN_HAMT_ITER_NEXT));
+                cg.emit(Instruction::LocalTee(e_ev));
+                cg.emit(Instruction::I32Eqz);
                 cg.emit(Instruction::BrIf(1));
 
-                cg.emit(Instruction::LocalGet(ev_map));
-                cg.emit(Instruction::LocalGet(j_tmp));
-                cg.emit(Instruction::I32Const(4));
-                cg.emit(Instruction::I32Shl);
-                cg.emit(Instruction::I32Add);
-                cg.emit(Instruction::LocalSet(e_ev));
-
-                let emit_slot_vs_ev = |cg: &mut FnCodegen<'_>, is_heap_loc: u32, slot_off: u64| {
+                let emit_slot_vs_ev = |cg: &mut FnCodegen<'_>, mode_loc: u32, slot_off: u64| {
                   let ev_item = cg.alloc_local(ValType::I32);
                   cg.emit(Instruction::LocalGet(e_ev));
                   cg.emit(Instruction::I32Load(mem_i32(slot_off)));
                   cg.emit(Instruction::LocalSet(ev_item));
 
-                  cg.emit(Instruction::LocalGet(is_heap_loc));
+                  cg.emit(Instruction::LocalGet(mode_loc));
+                  cg.emit(Instruction::I32Const(HAMT_MODE_STR));
+                  cg.emit(Instruction::I32GeU);
                   cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
                   cg.block_depth += 1;
                   cg.emit(Instruction::LocalGet(e_other));
@@ -1069,9 +1066,15 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
                     let item_tag = cg.alloc_local(ValType::I32);
                     cg.emit(Instruction::LocalGet(ev_item));
                     cg.emit(Instruction::I32Load(mem_i32(8)));
-                    cg.emit(Instruction::LocalTee(item_tag));
+                    cg.emit(Instruction::LocalSet(item_tag));
+
+                    cg.emit(Instruction::LocalGet(mode_loc));
+                    cg.emit(Instruction::I32Const(HAMT_MODE_F64));
+                    cg.emit(Instruction::I32Eq);
+                    cg.emit(Instruction::LocalGet(item_tag));
                     cg.emit(Instruction::I32Const(v_num));
                     cg.emit(Instruction::I32Eq);
+                    cg.emit(Instruction::I32And);
                     cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
                     cg.block_depth += 1;
                     cg.emit(Instruction::LocalGet(e_other));
@@ -1081,9 +1084,13 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
                     cg.emit(Instruction::F64Eq);
                     cg.emit(Instruction::Else);
                     {
+                      cg.emit(Instruction::LocalGet(mode_loc));
+                      cg.emit(Instruction::I32Const(HAMT_MODE_BOOL));
+                      cg.emit(Instruction::I32Eq);
                       cg.emit(Instruction::LocalGet(item_tag));
                       cg.emit(Instruction::I32Const(v_bool));
                       cg.emit(Instruction::I32Eq);
+                      cg.emit(Instruction::I32And);
                       cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
                       cg.block_depth += 1;
                       cg.emit(Instruction::LocalGet(e_other));
@@ -1093,9 +1100,13 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
                       cg.emit(Instruction::I32Eq);
                       cg.emit(Instruction::Else);
                       {
+                        cg.emit(Instruction::LocalGet(mode_loc));
+                        cg.emit(Instruction::I32Const(HAMT_MODE_TAG));
+                        cg.emit(Instruction::I32Eq);
                         cg.emit(Instruction::LocalGet(item_tag));
                         cg.emit(Instruction::I32Const(v_tag));
                         cg.emit(Instruction::I32Eq);
+                        cg.emit(Instruction::I32And);
                         cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
                         cg.block_depth += 1;
                         let tag_id_loc = cg.alloc_local(ValType::I32);
@@ -1108,7 +1119,15 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
                         cg.emit(Instruction::LocalSet(str_ptr_loc));
                         emit_tag_id_eq_str_ptr(cg, tag_id_loc, str_ptr_loc);
                         cg.emit(Instruction::Else);
-                        cg.emit(Instruction::I32Const(0));
+                        {
+                          cg.emit(Instruction::LocalGet(mode_loc));
+                          cg.emit(Instruction::I32Const(HAMT_MODE_NIL));
+                          cg.emit(Instruction::I32Eq);
+                          cg.emit(Instruction::LocalGet(item_tag));
+                          cg.emit(Instruction::I32Const(v_nil));
+                          cg.emit(Instruction::I32Eq);
+                          cg.emit(Instruction::I32And);
+                        }
                         cg.emit(Instruction::End);
                         cg.block_depth -= 1;
                       }
@@ -1122,11 +1141,11 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
                   cg.block_depth -= 1;
                 };
 
-                emit_slot_vs_ev(&mut cg, k_heap, 16);
+                emit_slot_vs_ev(&mut cg, k_mode, 0);
                 cg.emit(Instruction::If(BlockType::Empty));
                 cg.block_depth += 1;
                 {
-                  emit_slot_vs_ev(&mut cg, v_heap, 24);
+                  emit_slot_vs_ev(&mut cg, v_mode, 8);
                   cg.emit(Instruction::If(BlockType::Empty));
                   cg.block_depth += 1;
                   cg.emit(Instruction::I32Const(1));
@@ -1138,34 +1157,34 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
                 cg.emit(Instruction::End);
                 cg.block_depth -= 1;
 
-                cg.emit(Instruction::LocalGet(j_tmp));
-                cg.emit(Instruction::I32Const(1));
-                cg.emit(Instruction::I32Add);
-                cg.emit(Instruction::LocalSet(j_tmp));
                 cg.emit(Instruction::Br(0));
               }
               cg.emit(Instruction::End);
               cg.emit(Instruction::End);
               cg.block_depth -= 2;
 
+              cg.emit(Instruction::LocalGet(cur_ev));
+              cg.emit(Instruction::Call(FN_FREE));
+
               cg.emit(Instruction::LocalGet(matched));
               cg.emit(Instruction::I32Eqz);
               cg.emit(Instruction::If(BlockType::Empty));
               cg.block_depth += 1;
+              cg.emit(Instruction::LocalGet(cur_other));
+              cg.emit(Instruction::Call(FN_FREE));
               cg.emit(Instruction::I32Const(0));
               cg.emit(Instruction::Return);
               cg.emit(Instruction::End);
               cg.block_depth -= 1;
 
-              cg.emit(Instruction::LocalGet(i_tmp));
-              cg.emit(Instruction::I32Const(1));
-              cg.emit(Instruction::I32Add);
-              cg.emit(Instruction::LocalSet(i_tmp));
               cg.emit(Instruction::Br(0));
             }
             cg.emit(Instruction::End);
             cg.emit(Instruction::End);
             cg.block_depth -= 2;
+
+            cg.emit(Instruction::LocalGet(cur_other));
+            cg.emit(Instruction::Call(FN_FREE));
             cg.emit(Instruction::I32Const(1));
             cg.emit(Instruction::Return);
           }
@@ -1539,7 +1558,7 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
   cg.emit(Instruction::End);
   cg.block_depth -= 1;
 
-  // Set (DESC_SET_SCALAR = 4, DESC_SET_HEAP = 5): order-independent equality
+  // Set (DESC_SET_SCALAR = 4, DESC_SET_HEAP = 5): order-independent HAMT equality
   cg.emit(Instruction::LocalGet(desc_a));
   cg.emit(Instruction::I32Const(DESC_SET_SCALAR));
   cg.emit(Instruction::I32Eq);
@@ -1550,123 +1569,15 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
   cg.emit(Instruction::If(BlockType::Empty));
   cg.block_depth += 1;
   {
-    let len = cg.alloc_local(ValType::I32);
     cg.emit(Instruction::LocalGet(a_local));
-    cg.emit(Instruction::I32Load(mem_i32(8)));
-    cg.emit(Instruction::LocalTee(len));
     cg.emit(Instruction::LocalGet(b_local));
-    cg.emit(Instruction::I32Load(mem_i32(8)));
-    cg.emit(Instruction::I32Ne);
-    cg.emit(Instruction::If(BlockType::Empty));
-    cg.block_depth += 1;
-    cg.emit(Instruction::I32Const(0));
-    cg.emit(Instruction::Return);
-    cg.emit(Instruction::End);
-    cg.block_depth -= 1;
-
-    let i_tmp = cg.alloc_local(ValType::I32);
-    let j_tmp = cg.alloc_local(ValType::I32);
-    let found = cg.alloc_local(ValType::I32);
-    cg.emit(Instruction::I32Const(0));
-    cg.emit(Instruction::LocalSet(i_tmp));
-    cg.emit(Instruction::Block(BlockType::Empty));
-    cg.emit(Instruction::Loop(BlockType::Empty));
-    cg.block_depth += 2;
-    {
-      cg.emit(Instruction::LocalGet(i_tmp));
-      cg.emit(Instruction::LocalGet(len));
-      cg.emit(Instruction::I32GeU);
-      cg.emit(Instruction::BrIf(1));
-
-      cg.emit(Instruction::I32Const(0));
-      cg.emit(Instruction::LocalSet(found));
-      cg.emit(Instruction::I32Const(0));
-      cg.emit(Instruction::LocalSet(j_tmp));
-      cg.emit(Instruction::Block(BlockType::Empty));
-      cg.emit(Instruction::Loop(BlockType::Empty));
-      cg.block_depth += 2;
-      {
-        cg.emit(Instruction::LocalGet(j_tmp));
-        cg.emit(Instruction::LocalGet(len));
-        cg.emit(Instruction::I32GeU);
-        cg.emit(Instruction::BrIf(1));
-
-        cg.emit(Instruction::LocalGet(desc_a));
-        cg.emit(Instruction::I32Const(DESC_SET_HEAP));
-        cg.emit(Instruction::I32Eq);
-        cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
-        cg.block_depth += 1;
-        {
-          cg.emit(Instruction::LocalGet(a_local));
-          cg.emit(Instruction::LocalGet(i_tmp));
-          cg.emit(Instruction::I32Const(3));
-          cg.emit(Instruction::I32Shl);
-          cg.emit(Instruction::I32Add);
-          cg.emit(Instruction::I32Load(mem_i32(16)));
-          cg.emit(Instruction::LocalGet(b_local));
-          cg.emit(Instruction::LocalGet(j_tmp));
-          cg.emit(Instruction::I32Const(3));
-          cg.emit(Instruction::I32Shl);
-          cg.emit(Instruction::I32Add);
-          cg.emit(Instruction::I32Load(mem_i32(16)));
-          cg.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
-        }
-        cg.emit(Instruction::Else);
-        {
-          cg.emit(Instruction::LocalGet(a_local));
-          cg.emit(Instruction::LocalGet(i_tmp));
-          cg.emit(Instruction::I32Const(3));
-          cg.emit(Instruction::I32Shl);
-          cg.emit(Instruction::I32Add);
-          cg.emit(Instruction::F64Load(mem_f64(16)));
-          cg.emit(Instruction::LocalGet(b_local));
-          cg.emit(Instruction::LocalGet(j_tmp));
-          cg.emit(Instruction::I32Const(3));
-          cg.emit(Instruction::I32Shl);
-          cg.emit(Instruction::I32Add);
-          cg.emit(Instruction::F64Load(mem_f64(16)));
-          cg.emit(Instruction::F64Eq);
-        }
-        cg.emit(Instruction::End);
-        cg.block_depth -= 1;
-
-        cg.emit(Instruction::If(BlockType::Empty));
-        cg.block_depth += 1;
-        cg.emit(Instruction::I32Const(1));
-        cg.emit(Instruction::LocalSet(found));
-        cg.emit(Instruction::Br(2));
-        cg.emit(Instruction::End);
-        cg.block_depth -= 1;
-
-        emit_cg_inc_i32(&mut cg, j_tmp);
-        cg.emit(Instruction::Br(0));
-      }
-      cg.emit(Instruction::End);
-      cg.emit(Instruction::End);
-      cg.block_depth -= 2;
-
-      cg.emit(Instruction::LocalGet(found));
-      cg.emit(Instruction::I32Eqz);
-      cg.emit(Instruction::If(BlockType::Empty));
-      cg.block_depth += 1;
-      cg.emit(Instruction::I32Const(0));
-      cg.emit(Instruction::Return);
-      cg.emit(Instruction::End);
-      cg.block_depth -= 1;
-
-      emit_cg_inc_i32(&mut cg, i_tmp);
-      cg.emit(Instruction::Br(0));
-    }
-    cg.emit(Instruction::End);
-    cg.emit(Instruction::End);
-    cg.block_depth -= 2;
-    cg.emit(Instruction::I32Const(1));
+    cg.emit(Instruction::Call(FN_HAMT_SET_EQ));
     cg.emit(Instruction::Return);
   }
   cg.emit(Instruction::End);
   cg.block_depth -= 1;
 
-  // Map (DESC_MAP_SS..HH = 6..9): order-independent key/value equality
+  // Map (DESC_MAP_SS..HH = 6..9): order-independent HAMT equality
   cg.emit(Instruction::LocalGet(desc_a));
   cg.emit(Instruction::I32Const(DESC_MAP_SS));
   cg.emit(Instruction::I32GeU);
@@ -1677,143 +1588,9 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
   cg.emit(Instruction::If(BlockType::Empty));
   cg.block_depth += 1;
   {
-    let len = cg.alloc_local(ValType::I32);
     cg.emit(Instruction::LocalGet(a_local));
-    cg.emit(Instruction::I32Load(mem_i32(8)));
-    cg.emit(Instruction::LocalTee(len));
     cg.emit(Instruction::LocalGet(b_local));
-    cg.emit(Instruction::I32Load(mem_i32(8)));
-    cg.emit(Instruction::I32Ne);
-    cg.emit(Instruction::If(BlockType::Empty));
-    cg.block_depth += 1;
-    cg.emit(Instruction::I32Const(0));
-    cg.emit(Instruction::Return);
-    cg.emit(Instruction::End);
-    cg.block_depth -= 1;
-
-    let k_heap = cg.alloc_local(ValType::I32);
-    let v_heap = cg.alloc_local(ValType::I32);
-    cg.emit(Instruction::LocalGet(desc_a));
-    cg.emit(Instruction::I32Const(DESC_MAP_HS));
-    cg.emit(Instruction::I32GeU);
-    cg.emit(Instruction::LocalSet(k_heap));
-    cg.emit(Instruction::LocalGet(desc_a));
-    cg.emit(Instruction::I32Const(DESC_MAP_SH));
-    cg.emit(Instruction::I32Eq);
-    cg.emit(Instruction::LocalGet(desc_a));
-    cg.emit(Instruction::I32Const(DESC_MAP_HH));
-    cg.emit(Instruction::I32Eq);
-    cg.emit(Instruction::I32Or);
-    cg.emit(Instruction::LocalSet(v_heap));
-
-    let i_tmp = cg.alloc_local(ValType::I32);
-    let j_tmp = cg.alloc_local(ValType::I32);
-    let matched = cg.alloc_local(ValType::I32);
-    let ea = cg.alloc_local(ValType::I32);
-    let eb = cg.alloc_local(ValType::I32);
-    cg.emit(Instruction::I32Const(0));
-    cg.emit(Instruction::LocalSet(i_tmp));
-    cg.emit(Instruction::Block(BlockType::Empty));
-    cg.emit(Instruction::Loop(BlockType::Empty));
-    cg.block_depth += 2;
-    {
-      cg.emit(Instruction::LocalGet(i_tmp));
-      cg.emit(Instruction::LocalGet(len));
-      cg.emit(Instruction::I32GeU);
-      cg.emit(Instruction::BrIf(1));
-
-      cg.emit(Instruction::LocalGet(a_local));
-      cg.emit(Instruction::LocalGet(i_tmp));
-      cg.emit(Instruction::I32Const(4));
-      cg.emit(Instruction::I32Shl);
-      cg.emit(Instruction::I32Add);
-      cg.emit(Instruction::LocalSet(ea));
-
-      cg.emit(Instruction::I32Const(0));
-      cg.emit(Instruction::LocalSet(matched));
-      cg.emit(Instruction::I32Const(0));
-      cg.emit(Instruction::LocalSet(j_tmp));
-      cg.emit(Instruction::Block(BlockType::Empty));
-      cg.emit(Instruction::Loop(BlockType::Empty));
-      cg.block_depth += 2;
-      {
-        cg.emit(Instruction::LocalGet(j_tmp));
-        cg.emit(Instruction::LocalGet(len));
-        cg.emit(Instruction::I32GeU);
-        cg.emit(Instruction::BrIf(1));
-
-        cg.emit(Instruction::LocalGet(b_local));
-        cg.emit(Instruction::LocalGet(j_tmp));
-        cg.emit(Instruction::I32Const(4));
-        cg.emit(Instruction::I32Shl);
-        cg.emit(Instruction::I32Add);
-        cg.emit(Instruction::LocalSet(eb));
-
-        cg.emit(Instruction::LocalGet(k_heap));
-        cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
-        cg.block_depth += 1;
-        cg.emit(Instruction::LocalGet(ea));
-        cg.emit(Instruction::I32Load(mem_i32(16)));
-        cg.emit(Instruction::LocalGet(eb));
-        cg.emit(Instruction::I32Load(mem_i32(16)));
-        cg.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
-        cg.emit(Instruction::Else);
-        cg.emit(Instruction::LocalGet(ea));
-        cg.emit(Instruction::F64Load(mem_f64(16)));
-        cg.emit(Instruction::LocalGet(eb));
-        cg.emit(Instruction::F64Load(mem_f64(16)));
-        cg.emit(Instruction::F64Eq);
-        cg.emit(Instruction::End);
-        cg.block_depth -= 1;
-
-        cg.emit(Instruction::If(BlockType::Empty));
-        cg.block_depth += 1;
-        {
-          cg.emit(Instruction::LocalGet(v_heap));
-          cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
-          cg.block_depth += 1;
-          cg.emit(Instruction::LocalGet(ea));
-          cg.emit(Instruction::I32Load(mem_i32(24)));
-          cg.emit(Instruction::LocalGet(eb));
-          cg.emit(Instruction::I32Load(mem_i32(24)));
-          cg.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
-          cg.emit(Instruction::Else);
-          cg.emit(Instruction::LocalGet(ea));
-          cg.emit(Instruction::F64Load(mem_f64(24)));
-          cg.emit(Instruction::LocalGet(eb));
-          cg.emit(Instruction::F64Load(mem_f64(24)));
-          cg.emit(Instruction::F64Eq);
-          cg.emit(Instruction::End);
-          cg.block_depth -= 1;
-          cg.emit(Instruction::LocalSet(matched));
-          cg.emit(Instruction::Br(2));
-        }
-        cg.emit(Instruction::End);
-        cg.block_depth -= 1;
-
-        emit_cg_inc_i32(&mut cg, j_tmp);
-        cg.emit(Instruction::Br(0));
-      }
-      cg.emit(Instruction::End);
-      cg.emit(Instruction::End);
-      cg.block_depth -= 2;
-
-      cg.emit(Instruction::LocalGet(matched));
-      cg.emit(Instruction::I32Eqz);
-      cg.emit(Instruction::If(BlockType::Empty));
-      cg.block_depth += 1;
-      cg.emit(Instruction::I32Const(0));
-      cg.emit(Instruction::Return);
-      cg.emit(Instruction::End);
-      cg.block_depth -= 1;
-
-      emit_cg_inc_i32(&mut cg, i_tmp);
-      cg.emit(Instruction::Br(0));
-    }
-    cg.emit(Instruction::End);
-    cg.emit(Instruction::End);
-    cg.block_depth -= 2;
-    cg.emit(Instruction::I32Const(1));
+    cg.emit(Instruction::Call(FN_HAMT_MAP_EQ));
     cg.emit(Instruction::Return);
   }
   cg.emit(Instruction::End);

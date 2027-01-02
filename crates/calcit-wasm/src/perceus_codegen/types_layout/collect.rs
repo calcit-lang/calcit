@@ -77,11 +77,13 @@ impl TypeRegistry {
         }
       }
       Edn::Set(xs) => {
+        self.uses_heap_set = true;
         for x in &xs.0 {
           self.collect_edn_value(x);
         }
       }
       Edn::Map(m) => {
+        self.uses_heap_map = true;
         for (k, v) in &m.0 {
           self.collect_edn_value(k);
           self.collect_edn_value(v);
@@ -364,9 +366,7 @@ impl TypeRegistry {
         self.collect_type(elem.as_ref());
       }
       CalcitTypeAnnotation::Set(elem) => {
-        if classify_ownership(elem.as_ref()).is_heap_managed() {
-          self.uses_heap_set = true;
-        }
+        self.uses_heap_set = true;
         self.collect_type(elem.as_ref());
       }
       CalcitTypeAnnotation::Ref(elem, _) => {
@@ -384,9 +384,7 @@ impl TypeRegistry {
         self.collect_type(elem.as_ref());
       }
       CalcitTypeAnnotation::Map(k, v) => {
-        if classify_ownership(k.as_ref()).is_heap_managed() || classify_ownership(v.as_ref()).is_heap_managed() {
-          self.uses_heap_map = true;
-        }
+        self.uses_heap_map = true;
         self.collect_type(k.as_ref());
         self.collect_type(v.as_ref());
       }
