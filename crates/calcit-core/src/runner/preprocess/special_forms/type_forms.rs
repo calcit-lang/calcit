@@ -236,14 +236,28 @@ pub(in super::super) fn preprocess_assert_type_with_obligation(
     )
   );
   if target_is_lambda && let Some(written_fn) = asserted_type.resolve_to_nonoptional_fn() {
-    let the_site = find_preferred_macro_location(ctx.call_stack).map(|mut loc| {
-      if loc.coord.last() == Some(&0) && loc.coord.len() > 1 {
-        let mut parent = (*loc.coord).clone();
-        parent.pop();
-        loc.coord = Arc::new(parent);
-      }
-      loc
-    });
+    let target_loc = target_raw.get_location();
+    let the_site = find_preferred_macro_location(ctx.call_stack)
+      .map(|mut loc| {
+        if loc.coord.last() == Some(&0) && loc.coord.len() > 1 {
+          let mut parent = (*loc.coord).clone();
+          parent.pop();
+          loc.coord = Arc::new(parent);
+        }
+        loc
+      })
+      .filter(|loc| {
+        // Ensure this `assert-type` is the direct expansion of `(the Type (fn ...))`
+        // (where `target_raw` sits at child index 2 of `loc.coord`), not a nested
+        // hand-written `assert-type` inside an enclosing `the` wrapper.
+        target_loc.as_ref().is_none_or(|tloc| {
+          tloc.ns == loc.ns
+            && tloc.def == loc.def
+            && tloc.coord.len() == loc.coord.len() + 1
+            && tloc.coord.starts_with(loc.coord.as_ref())
+            && tloc.coord.last() == Some(&2)
+        })
+      });
     redundant_hint::record_if_redundant_the_fn(&written_fn, outer_expected.as_ref(), the_site.as_ref(), ctx.file_ns);
   }
   let target_form = {

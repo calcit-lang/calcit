@@ -384,8 +384,13 @@ pub fn foldl(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, Calcit
 
       (a, b) => {
         if !matches!(a, Calcit::List(_) | Calcit::Set(_) | Calcit::Map(_)) {
-          let method_args = [a.to_owned(), xs[1].to_owned(), b.to_owned()];
-          super::meta::invoke_method("foldl", &method_args, call_stack)
+          if let Some(foldable_trait @ Calcit::Trait(_)) = crate::program::lookup_runtime_ready(crate::calcit::CORE_NS, "Foldable") {
+            let trait_args = [foldable_trait, Calcit::tag("foldl"), a.to_owned(), xs[1].to_owned(), b.to_owned()];
+            super::meta::trait_call(&trait_args, call_stack)
+          } else {
+            let method_args = [a.to_owned(), xs[1].to_owned(), b.to_owned()];
+            super::meta::invoke_method("foldl", &method_args, call_stack)
+          }
         } else {
           Err(CalcitErr::use_msg_stack_location(
             CalcitErrKind::Type,

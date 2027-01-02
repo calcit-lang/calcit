@@ -46,15 +46,17 @@ fn desugar_typed_fn(tf: &mut TypedFn) {
 
 /// Returns `true` when `ty` statically resolves to a non-`List`/`Tuple` concrete
 /// `Foldable` receiver (`Set`, `Map`, `Struct`, `Enum`, including symbolic
-/// `TypeRef`s such as `'Option<:number>` and `deftype` aliases) that should
-/// lower `foldl` to `CallMethod(..., "foldl", ...)` instead of `NativeListFoldl`.
+/// `TypeRef`s such as `'Option<:number>` and `deftype` aliases) or a generic
+/// `TypeVar` (e.g. `(:where (C Foldable))`) that should lower `foldl` to
+/// `CallMethod(..., "foldl", ...)` instead of `NativeListFoldl`.
 fn is_static_non_list_foldable_receiver(ty: &Arc<CalcitTypeAnnotation>) -> bool {
   let expanded = CalcitTypeAnnotation::expand_value_type_aliases(ty);
   match expanded.as_ref() {
     CalcitTypeAnnotation::Set(_)
     | CalcitTypeAnnotation::Map(_, _)
     | CalcitTypeAnnotation::Struct(_, _)
-    | CalcitTypeAnnotation::Enum(_, _) => true,
+    | CalcitTypeAnnotation::Enum(_, _)
+    | CalcitTypeAnnotation::TypeVar(_) => true,
     CalcitTypeAnnotation::TypeRef(name, _) => {
       let stripped = name.trim_start_matches('\'').trim_start_matches(':');
       matches!(stripped, "Option" | "calcit.core/Option" | "Result" | "calcit.core/Result")

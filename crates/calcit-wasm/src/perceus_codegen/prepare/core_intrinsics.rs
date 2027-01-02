@@ -797,6 +797,7 @@ fn eval_type_predicate_on_concrete_ty(pred: &str, raw_ty: &CalcitTypeAnnotation)
     | CalcitTypeAnnotation::AssocType(_, _, _)
     | CalcitTypeAnnotation::JsObject
     | CalcitTypeAnnotation::JsPromise(_)
+    | CalcitTypeAnnotation::Union(_)
     | CalcitTypeAnnotation::TypeRef(_, _) => return None,
     _ => {}
   }
