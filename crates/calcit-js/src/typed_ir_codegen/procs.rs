@@ -598,6 +598,7 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
       return format!("(({}) ? $ok(undefined) : $err({}))", emit_expr(cond, ctx), emit_expr(err, ctx));
     }
     ("option:unwrap-or", [o, fb]) => return emit_option_unwrap_or(o, fb, ctx),
+    ("list:get-or", [xs, idx, fb]) => return super::fast_paths::emit_list_get_or(xs, idx, fb, ctx),
     ("option:unwrap-or-else", [o, f]) => return emit_option_unwrap_or_else(o, f, ctx),
     ("option:or", [o, other]) => return emit_option_or(o, other, ctx),
     ("option:or-else", [o, f]) => return emit_option_or_else(o, f, ctx),

@@ -256,6 +256,7 @@ pub(super) type DefOptFlagsMap = BTreeMap<(Arc<str>, Arc<str>), BTreeSet<JsOptFl
 struct SingleModuleEmitResult {
   emitted_defs: HashSet<Arc<str>>,
   external_imports: ExternalImports,
+  external_cow_imports: ExternalImports,
   external_impl_method_imports: ExternalImplMethodImports,
   outcome: Result<EmittedJsModule, Vec<String>>,
 }
@@ -280,12 +281,14 @@ fn emit_single_typed_js_module(
   let mut body = String::new();
   let emitted_defs = emit_module_definitions(module, &mut ctx, &mut body);
   let external_imports = ctx.external_imports.clone();
+  let external_cow_imports = ctx.external_cow_imports.clone();
   let external_impl_method_imports = ctx.external_impl_method_imports.clone();
 
   if !ctx.errors.is_empty() {
     return SingleModuleEmitResult {
       emitted_defs,
       external_imports,
+      external_cow_imports,
       external_impl_method_imports,
       outcome: Err(ctx.errors),
     };
@@ -312,6 +315,7 @@ fn emit_single_typed_js_module(
   let all_dep_namespaces: BTreeSet<Arc<str>> = ctx
     .external_imports
     .keys()
+    .chain(ctx.external_cow_imports.keys())
     .chain(ctx.external_impl_method_imports.keys())
     .cloned()
     .collect();
@@ -321,6 +325,13 @@ fn emit_single_typed_js_module(
       for def in dep_defs {
         let local_ident = mangle_ident(def);
         let qualified_ident = mangle_qualified_ident(dep_ns, def);
+        imports.push(format!("{local_ident} as {qualified_ident}"));
+      }
+    }
+    if let Some(cow_defs) = ctx.external_cow_imports.get(dep_ns) {
+      for def in cow_defs {
+        let local_ident = format!("{}$cow", mangle_ident(def));
+        let qualified_ident = format!("{}$cow", mangle_qualified_ident(dep_ns, def));
         imports.push(format!("{local_ident} as {qualified_ident}"));
       }
     }
@@ -377,6 +388,7 @@ fn emit_single_typed_js_module(
   SingleModuleEmitResult {
     emitted_defs,
     external_imports,
+    external_cow_imports,
     external_impl_method_imports,
     outcome: Ok(EmittedJsModule {
       js_code: out,
@@ -398,6 +410,7 @@ fn emit_typed_modules_to_js_internal(
   let mut module_errors: BTreeMap<Arc<str>, Vec<String>> = BTreeMap::new();
   let mut emitted_by_ns: BTreeMap<Arc<str>, HashSet<Arc<str>>> = BTreeMap::new();
   let mut imports_by_ns: BTreeMap<Arc<str>, ExternalImports> = BTreeMap::new();
+  let mut cow_imports_by_ns: BTreeMap<Arc<str>, ExternalImports> = BTreeMap::new();
   let mut impl_imports_by_ns: BTreeMap<Arc<str>, ExternalImplMethodImports> = BTreeMap::new();
 
   for (ns, module) in &program.modules {
@@ -414,6 +427,7 @@ fn emit_typed_modules_to_js_internal(
     );
     emitted_by_ns.insert(ns.clone(), emitted.emitted_defs);
     imports_by_ns.insert(ns.clone(), emitted.external_imports);
+    cow_imports_by_ns.insert(ns.clone(), emitted.external_cow_imports);
     impl_imports_by_ns.insert(ns.clone(), emitted.external_impl_method_imports);
     match emitted.outcome {
       Ok(emitted_mod) => {
@@ -444,6 +458,7 @@ fn emit_typed_modules_to_js_internal(
           );
           emitted_by_ns.insert(ns.clone(), emitted.emitted_defs);
           imports_by_ns.insert(ns.clone(), emitted.external_imports);
+          cow_imports_by_ns.insert(ns.clone(), emitted.external_cow_imports);
           impl_imports_by_ns.insert(ns.clone(), emitted.external_impl_method_imports);
           match emitted.outcome {
             Ok(emitted_mod) => {
@@ -472,6 +487,22 @@ fn emit_typed_modules_to_js_internal(
           if !dep_emitted.contains(dep_def) {
             all_errors.push(format!(
               "{ns}: imports `{dep_ns}/{dep_def}` which was omitted by JavaScript target validation"
+            ));
+          }
+        }
+      }
+    }
+  }
+  for (ns, ext_cow_imports) in &cow_imports_by_ns {
+    for (dep_ns, dep_defs) in ext_cow_imports {
+      if dep_ns.as_ref() == CORE_NS {
+        continue;
+      }
+      if let Some(dep_emitted) = emitted_by_ns.get(dep_ns) {
+        for dep_def in dep_defs {
+          if !dep_emitted.contains(dep_def) {
+            all_errors.push(format!(
+              "{ns}: imports `{dep_ns}/{dep_def}$cow` which was omitted by JavaScript target validation"
             ));
           }
         }
@@ -657,17 +688,25 @@ pub fn emit_typed_js_to_dir(
 
   let entry_stem = mangle_file_stem(init_ns);
   let mut impl_imports = String::new();
-  for (ns, module) in &pruned_program.modules {
-    if ns.as_ref() == init_ns {
-      continue;
-    }
-    if reload_target.as_ref().is_some_and(|(r_ns, _, _)| *r_ns == ns.as_ref()) {
-      continue;
-    }
-    if module.defs.values().any(|d| matches!(d.kind, TypedDefKind::ImplDef(_))) {
-      let dep_file = format!("./{}.mjs", mangle_file_stem(ns));
-      let _ = writeln!(impl_imports, "import {};", js_string(&dep_file));
-    }
+  for ns in reachability::topo_sort_impl_modules(&pruned_program, init_ns, reload_target.as_ref().map(|(r_ns, _, _)| *r_ns)) {
+    let dep_file = format!("./{}.mjs", mangle_file_stem(&ns));
+    let _ = writeln!(impl_imports, "import {};", js_string(&dep_file));
+  }
+
+  // Protect emitted ES modules (especially cross-module `defimpl` side-effect
+  // imports) from being tree-shaken when an ancestor `package.json` sets
+  // `"sideEffects": false`. Only write `package.json` when none exists or when
+  // it matches our own generated marker so we never overwrite a user manifest.
+  const GENERATED_JS_OUT_PACKAGE_JSON: &str = "{\n  \"type\": \"module\",\n  \"sideEffects\": true\n}\n";
+  let pkg_path = emit_path.join("package.json");
+  let can_write_pkg = match std::fs::read_to_string(&pkg_path) {
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+    Ok(existing) => existing == GENERATED_JS_OUT_PACKAGE_JSON,
+    Err(_) => false,
+  };
+  if can_write_pkg {
+    planned_writes.push((pkg_path.clone(), GENERATED_JS_OUT_PACKAGE_JSON.as_bytes().to_vec()));
+    active_files.insert(pkg_path);
   }
 
   if entry_stem != "index" {
@@ -978,6 +1017,7 @@ pub(super) struct EmitContext<'a> {
   current_owner: String,
   js_module_imports: BTreeSet<String>,
   external_imports: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
+  external_cow_imports: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
   external_impl_method_imports: ExternalImplMethodImports,
   side_effect_imports: BTreeSet<Arc<str>>,
   devirt: DevirtIndex,
@@ -1210,6 +1250,7 @@ impl<'a> EmitContext<'a> {
       current_owner: String::new(),
       js_module_imports: BTreeSet::new(),
       external_imports: BTreeMap::new(),
+      external_cow_imports: BTreeMap::new(),
       external_impl_method_imports: BTreeMap::new(),
       side_effect_imports: BTreeSet::new(),
       devirt: DevirtIndex::build(program),
@@ -1398,6 +1439,24 @@ impl<'a> EmitContext<'a> {
       mangle_qualified_impl_method_ident(ns, impl_def, method)
     } else {
       mangle_impl_method_ident(impl_def, method)
+    }
+  }
+
+  pub(super) fn cow_companion_ident(&mut self, ns: &Arc<str>, def: &Arc<str>) -> String {
+    if let Some(current_ns) = &self.current_module_only {
+      if current_ns.as_ref() == ns.as_ref() {
+        format!("{}$cow", mangle_ident(def))
+      } else if self.program.modules.contains_key(ns.as_ref()) {
+        self.external_cow_imports.entry(ns.clone()).or_default().insert(def.clone());
+        format!("{}$cow", mangle_qualified_ident(ns, def))
+      } else {
+        self.push_error(format!("unsupported reference `{ns}/{def}$cow` in typed-ir JS codegen"));
+        "undefined".to_owned()
+      }
+    } else if self.multi_module {
+      format!("{}$cow", mangle_qualified_ident(ns, def))
+    } else {
+      format!("{}$cow", mangle_ident(def))
     }
   }
 

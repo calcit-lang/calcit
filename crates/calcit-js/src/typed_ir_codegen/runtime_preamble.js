@@ -79,7 +79,7 @@ const $none = Object.freeze(new $Enum0("calcit.core/Option", "none"));
 const $some = (v) => new $Enum1("calcit.core/Option", "some", v);
 const $ok = (v) => new $Enum1("calcit.core/Result", "ok", v);
 const $err = (e) => new $Enum1("calcit.core/Result", "err", e);
-const $cowState = { own: false };
+const $cowState = (globalThis[Symbol.for("calcit.typed_ir.cow_state")] ??= { own: false });
 const $sym = (s) => Object.freeze({ __kind: "symbol", value: String(s) });
 const $CIRRU_QUOTES = (globalThis[Symbol.for("calcit.typed_ir.cirru_quotes")] ??= new WeakSet());
 const $CIRRU_QUOTE_SYM = Symbol.for("calcit.typed_ir.cirru_quote");

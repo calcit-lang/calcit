@@ -8377,3 +8377,599 @@ fn emit_typed_js_source_map_handles_unicode_literals_before_arg_match_and_let() 
   assert_eq!(map_val["version"], 3);
   assert!(mjs_content.contains("你好世界"));
 }
+
+#[test]
+fn cross_namespace_cow_companion_handoff_and_zero_overhead_uncalled_root() {
+  let _guard = program::lock_program_test_state();
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.driver/main!) (:mode :js) (:reload-fn 'demo.driver/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.helper $ %{} 'FileEntry
+      :defs $ {}
+        'step-helper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn step-helper (xs n)
+            loop
+                i 0
+                acc xs
+              if (>= i n) acc
+                recur (+ i 1) (.assoc acc i (+ (.get-or acc i 0) 1))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> (List Number))
+        'uncalled-helper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn uncalled-helper (xs n)
+            loop
+                i 0
+                acc xs
+              if (>= i n) acc
+                recur (+ i 1) (.assoc acc i (+ (.get-or acc i 0) 2))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> (List Number))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.helper
+    'demo.driver $ %{} 'FileEntry
+      :defs $ {}
+        'outer-driver $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn outer-driver (xs n rounds)
+            loop
+                r 0
+                cur xs
+              if (>= r rounds) cur
+                recur (+ r 1) (step-helper cur n)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number Number (-> (List Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                base $ [] 10 20 30
+                res $ outer-driver base 3 3
+              + (.get-or base 0 0) (.get-or res 0 0) (.get-or res 1 0) (.get-or res 2 0)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.driver
+          :require
+            demo.helper :refer $ step-helper
+"#;
+
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["demo.helper".to_owned(), "demo.driver".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  for (ns, def) in [
+    ("demo.helper", "step-helper"),
+    ("demo.helper", "uncalled-helper"),
+    ("demo.driver", "outer-driver"),
+    ("demo.driver", "main!"),
+  ] {
+    preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess {ns}/{def} failed: {e}"));
+  }
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled");
+  let ir = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to Typed Core IR");
+
+  let tmp = tempfile::tempdir().expect("tempdir");
+  emit_typed_js_to_dir(&ir, "demo.driver", "main!", tmp.path(), &TypedJsEmitOptions::default()).expect("emit cross-ns $cow dir");
+
+  let helper_mjs = std::fs::read_to_string(tmp.path().join("demo.helper.mjs")).expect("read demo.helper.mjs");
+  let driver_mjs = std::fs::read_to_string(tmp.path().join("demo.driver.mjs")).expect("read demo.driver.mjs");
+
+  assert!(
+    helper_mjs.contains("export function step_helper$cow("),
+    "expected exported $cow companion in demo.helper.mjs:\n{helper_mjs}"
+  );
+  assert!(
+    !helper_mjs.contains("uncalled_helper$cow("),
+    "uncalled root must not emit $cow companion:\n{helper_mjs}"
+  );
+  assert!(
+    driver_mjs.contains("step_helper$cow as demo$dothelper__step_helper$cow") && driver_mjs.contains("from \"./demo.helper.mjs\""),
+    "expected cross-module $cow import in demo.driver.mjs:\n{driver_mjs}"
+  );
+  assert!(
+    driver_mjs.contains("demo$dothelper__step_helper$cow(") && driver_mjs.contains("$cowState.own"),
+    "expected cross-module $cow call and $cowState.own handoff in demo.driver.mjs:\n{driver_mjs}"
+  );
+
+  if Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success()) {
+    let driver_script = tmp.path().join("verify_cow.mjs");
+    std::fs::write(
+      &driver_script,
+      r#"import { outer_driver, main$bang } from "./demo.driver.mjs";
+const base = [10, 20, 30];
+const zeroIter = outer_driver(base, 3, 0);
+const threeRounds = outer_driver(base, 3, 3);
+console.log(JSON.stringify({
+  baseUntouched: base,
+  zeroIter,
+  threeRounds,
+  mainSum: main$bang(),
+}));
+"#,
+    )
+    .expect("write verify_cow.mjs");
+    let out = Command::new("node").arg(&driver_script).output().expect("run node verify_cow.mjs");
+    assert!(
+      out.status.success(),
+      "node verify_cow.mjs failed:\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+      String::from_utf8_lossy(&out.stdout).trim(),
+      r#"{"baseUntouched":[10,20,30],"zeroIter":[10,20,30],"threeRounds":[13,23,33],"mainSum":79}"#
+    );
+  }
+}
+
+#[test]
+fn unboxed_typed_array_supports_get_or_method_and_core_list_get_or() {
+  let _guard = program::lock_program_test_state();
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.ub_get_or/main!) (:mode :js) (:reload-fn 'demo.ub_get_or/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.ub_get_or $ %{} 'FileEntry
+      :defs $ {}
+        'sieve-get-or $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sieve-get-or (n)
+            let
+                init-flags $ loop
+                    i 0
+                    acc $ []
+                  if (> i n) acc $ recur (+ i 1) (.append acc (>= i 2))
+                final-flags $ loop
+                    p 2
+                    flags init-flags
+                  if (> (* p p) n) flags
+                    if (.get-or flags p false)
+                      let
+                          next-flags $ loop
+                              j (* p p)
+                              f flags
+                            if (> j n) f $ recur (+ j p)
+                              if (.get-or f j false) (.assoc f j false) f
+                        recur (+ p 1) next-flags
+                      recur (+ p 1) flags
+              loop
+                  i 2
+                  cnt 0
+                if (> i n) cnt $ recur (+ i 1)
+                  if (.get-or final-flags i false) (+ cnt 1) cnt
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'sum-f64-get-or $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-f64-get-or (n)
+            let
+                arr $ loop
+                    i 0
+                    acc $ []
+                  if (>= i n) acc $ recur (+ i 1) (.append acc (+ i 1))
+                updated $ loop
+                    i 0
+                    a arr
+                  if (>= i n) a
+                    recur (+ i 1) (.assoc a i (+ (.get-or a i 0) (.get-or a (+ i 1) 10)))
+              loop
+                  i 0
+                  total 0
+                if (>= i n) total
+                  recur (+ i 1) (+ total (.get-or updated i 0))
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            + (sieve-get-or 30) (sum-f64-get-or 4)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.ub_get_or
+"#;
+
+  let prog = compile_and_lower_snapshot(snap, "demo.ub_get_or", &["sieve-get-or", "sum-f64-get-or", "main!"]);
+  let js = emit_typed_program_to_js(&prog).expect("emit js");
+
+  let sieve_js = extract_js_function_block(&js, "export function sieve_get_or(");
+  assert!(
+    sieve_js.contains("new Uint8Array("),
+    "expected `.get-or` on List Bool to stay unboxed on Uint8Array:\n{sieve_js}"
+  );
+  assert!(
+    !sieve_js.contains("$listGetOr("),
+    "unboxed Uint8Array `.get-or` must not fall back to $listGetOr:\n{sieve_js}"
+  );
+  assert!(
+    sieve_js.contains("!== 0"),
+    "unboxed BoolU8 `.get-or` must decode byte to JS boolean:\n{sieve_js}"
+  );
+
+  let sum_js = extract_js_function_block(&js, "export function sum_f64_get_or(");
+  assert!(
+    sum_js.contains("new Float64Array("),
+    "expected `.get-or` on List Number to stay unboxed on Float64Array:\n{sum_js}"
+  );
+  assert!(
+    !sum_js.contains("$listGetOr("),
+    "unboxed Float64Array `.get-or` with complex index must not fall back to $listGetOr:\n{sum_js}"
+  );
+
+  // Also verify direct `CallDirect("calcit.core", "list:get-or")` (pre-desugar form) stays unboxed.
+  let list_num_ty = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)));
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let bool_ty = Arc::new(CalcitTypeAnnotation::Bool);
+  let i_param = TypedParam {
+    sym: Arc::from("i"),
+    idx: 0,
+    ty: num_ty.clone(),
+  };
+  let acc_param = TypedParam {
+    sym: Arc::from("acc"),
+    idx: 1,
+    ty: list_num_ty.clone(),
+  };
+  let arr_binding = TypedParam {
+    sym: Arc::from("arr"),
+    idx: 2,
+    ty: list_num_ty.clone(),
+  };
+  let builder_loop = TypedExpr::new(
+    list_num_ty.clone(),
+    TypedExprKind::CallDynamic {
+      callee: Box::new(TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::Dynamic),
+        TypedExprKind::Lambda(TypedFn {
+          params: vec![i_param, acc_param],
+          rest_param: None,
+          return_ty: list_num_ty.clone(),
+          is_async: false,
+          export_kind: TypedExportKind::Normal,
+          body: vec![TypedExpr::new(
+            list_num_ty.clone(),
+            TypedExprKind::If {
+              cond: Box::new(TypedExpr::new(
+                bool_ty,
+                TypedExprKind::CallProc {
+                  proc: CalcitProc::NativeGreaterThan,
+                  args: vec![
+                    TypedExpr::new(
+                      num_ty.clone(),
+                      TypedExprKind::Local {
+                        sym: Arc::from("i"),
+                        idx: 0,
+                      },
+                    ),
+                    TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(3.0))),
+                  ],
+                },
+              )),
+              then_branch: Box::new(TypedExpr::new(
+                list_num_ty.clone(),
+                TypedExprKind::Local {
+                  sym: Arc::from("acc"),
+                  idx: 1,
+                },
+              )),
+              else_branch: Box::new(TypedExpr::new(
+                list_num_ty.clone(),
+                TypedExprKind::Recur(vec![
+                  TypedExpr::new(
+                    num_ty.clone(),
+                    TypedExprKind::CallProc {
+                      proc: CalcitProc::NativeAdd,
+                      args: vec![
+                        TypedExpr::new(
+                          num_ty.clone(),
+                          TypedExprKind::Local {
+                            sym: Arc::from("i"),
+                            idx: 0,
+                          },
+                        ),
+                        TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(1.0))),
+                      ],
+                    },
+                  ),
+                  TypedExpr::new(
+                    list_num_ty.clone(),
+                    TypedExprKind::CallProc {
+                      proc: CalcitProc::NativeListAppend,
+                      args: vec![
+                        TypedExpr::new(
+                          list_num_ty.clone(),
+                          TypedExprKind::Local {
+                            sym: Arc::from("acc"),
+                            idx: 1,
+                          },
+                        ),
+                        TypedExpr::new(
+                          num_ty.clone(),
+                          TypedExprKind::Local {
+                            sym: Arc::from("i"),
+                            idx: 0,
+                          },
+                        ),
+                      ],
+                    },
+                  ),
+                ]),
+              )),
+            },
+          )],
+        }),
+      )),
+      args: vec![
+        TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(0.0))),
+        TypedExpr::new(
+          list_num_ty.clone(),
+          TypedExprKind::ListLiteral {
+            elements: vec![],
+            elem_ty: num_ty.clone(),
+          },
+        ),
+      ],
+    },
+  );
+  let direct_get_or = TypedExpr::new(
+    num_ty.clone(),
+    TypedExprKind::CallDirect {
+      callee_ns: Arc::from(CORE_NS),
+      callee_def: Arc::from("list:get-or"),
+      args: vec![
+        TypedExpr::new(
+          list_num_ty,
+          TypedExprKind::Local {
+            sym: Arc::from("arr"),
+            idx: 2,
+          },
+        ),
+        TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(2.0))),
+        TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(-1.0))),
+      ],
+    },
+  );
+  let mut direct_defs = BTreeMap::new();
+  direct_defs.insert(
+    Arc::from("read-direct"),
+    TypedDef {
+      ns: Arc::from("demo.direct_get_or"),
+      name: Arc::from("read-direct"),
+      schema: Arc::new(CalcitTypeAnnotation::Dynamic),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: num_ty.clone(),
+        is_async: false,
+        export_kind: TypedExportKind::Normal,
+        body: vec![TypedExpr::new(
+          num_ty,
+          TypedExprKind::Let {
+            binding: arr_binding,
+            init: Box::new(builder_loop),
+            body: vec![direct_get_or],
+          },
+        )],
+      }),
+      effects: TypedEffects::default(),
+    },
+  );
+  let mut direct_modules = BTreeMap::new();
+  direct_modules.insert(
+    Arc::from("demo.direct_get_or"),
+    TypedModule {
+      namespace: Arc::from("demo.direct_get_or"),
+      defs: direct_defs,
+    },
+  );
+  let direct_prog = TypedProgram {
+    modules: direct_modules,
+    external_schemas: BTreeMap::new(),
+  };
+  let direct_js = emit_typed_program_to_js_with_options(
+    &direct_prog,
+    &TypedJsEmitOptions {
+      strict_audit: false,
+      include_runtime_preamble: false,
+      ..TypedJsEmitOptions::default()
+    },
+  )
+  .expect("emit direct list:get-or JS");
+  assert!(
+    direct_js.contains("new Float64Array(") && !direct_js.contains("$listGetOr("),
+    "expected CallDirect(calcit.core/list:get-or) to stay unboxed on Float64Array:\n{direct_js}"
+  );
+
+  // Runtime parity check:
+  // sieve-get-or(30) = 10 primes (2,3,5,7,11,13,17,19,23,29)
+  // sum-f64-get-or(4): arr=[1,2,3,4] -> [1+2, 2+3, 3+4, 4+10] = [3,5,7,14] -> sum=29
+  // total = 39
+  let driver = r#"
+console.log(JSON.stringify({
+  sieve30: sieve_get_or(30),
+  sum4: sum_f64_get_or(4),
+  main: main$bang(),
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(stdout, r#"{"sieve30":10,"sum4":29,"main":39}"#);
+  }
+}
+
+#[test]
+fn emit_typed_js_to_dir_side_effects_safety_and_defimpl_dependency_order() {
+  let _guard = program::lock_program_test_state();
+  // `demo.a_ext` sorts alphabetically BEFORE `demo.z_base`, but depends on `demo.z_base/Item`.
+  // `index.mjs` must emit `import "./demo.z_base.mjs";` before `import "./demo.a_ext.mjs";`,
+  // and `emit_typed_js_to_dir` must write a `package.json` with `"sideEffects": true` so
+  // bundlers with an ancestor `"sideEffects": false` never tree-shake `defimpl` registrations.
+  let snapshot_text = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.app/main!) (:mode :js) (:reload-fn 'demo.app/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.z_base $ %{} 'FileEntry
+      :defs $ {}
+        'Describable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Describable
+            .describe $ Fn Self (-> String)
+          :examples $ []
+          :schema nil
+        'Item $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Item (:label String) (:impls Describable)
+          :examples $ []
+          :schema nil
+        'Item:Describable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Item Describable
+            .describe $ fn (self)
+              fn-type $ Fn Item (-> String)
+              str "|item:" (:label self)
+          :examples $ []
+          :schema nil
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.z_base
+    'demo.a_ext $ %{} 'FileEntry
+      :defs $ {}
+        'Tagged $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Tagged
+            .tag-text $ Fn Self (-> String)
+          :examples $ []
+          :schema nil
+        'Wrapper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Wrapper (:item Item) (:impls Tagged)
+          :examples $ []
+          :schema nil
+        'Wrapper:Tagged $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Wrapper Tagged
+            .tag-text $ fn (self)
+              fn-type $ Fn Wrapper (-> String)
+              str "|tag:" (:label (:item self))
+          :examples $ []
+          :schema nil
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.a_ext
+          :require
+            demo.z_base :refer $ Item
+    'demo.app $ %{} 'FileEntry
+      :defs $ {}
+        'render-dyn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn render-dyn (d t)
+            str (.describe d) |; (.tag-text t)
+          :examples $ []
+          :schema $ quote $ Fn (Dyn Describable) (Dyn Tagged) (-> String)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                it $ Item :label |ok
+                w $ Wrapper :item it
+              render-dyn (dyn:box it Describable) (dyn:box w Tagged)
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.app
+          :require
+            demo.z_base :refer $ Item Describable
+            demo.a_ext :refer $ Wrapper Tagged
+"#;
+
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = HashSet::from(["demo.z_base".to_owned(), "demo.a_ext".to_owned(), "demo.app".to_owned()]);
+  preprocess::set_project_namespaces(&project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  for (ns, def) in [
+    ("demo.z_base", "Describable"),
+    ("demo.z_base", "Item"),
+    ("demo.z_base", "Item:Describable"),
+    ("demo.a_ext", "Tagged"),
+    ("demo.a_ext", "Wrapper"),
+    ("demo.a_ext", "Wrapper:Tagged"),
+    ("demo.app", "render-dyn"),
+    ("demo.app", "main!"),
+  ] {
+    preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess {ns}/{def} failed: {e}"));
+  }
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled");
+  let ir = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to Typed Core IR");
+
+  let tmp = tempfile::tempdir().expect("tempdir");
+  emit_typed_js_to_dir(&ir, "demo.app", "main!", tmp.path(), &TypedJsEmitOptions::default()).expect("emit cross-module defimpl dir");
+
+  let pkg_json = std::fs::read_to_string(tmp.path().join("package.json")).expect("read js-out package.json");
+  assert!(
+    pkg_json.contains("\"sideEffects\": true") && pkg_json.contains("\"type\": \"module\""),
+    "expected js-out package.json with sideEffects: true and type: module, got:\n{pkg_json}"
+  );
+
+  let index_mjs = std::fs::read_to_string(tmp.path().join("index.mjs")).expect("read index.mjs");
+  let base_pos = index_mjs
+    .find("import \"./demo.z_base.mjs\";")
+    .unwrap_or_else(|| panic!("expected bare side-effect import for demo.z_base in index.mjs:\n{index_mjs}"));
+  let ext_pos = index_mjs
+    .find("import \"./demo.a_ext.mjs\";")
+    .unwrap_or_else(|| panic!("expected bare side-effect import for demo.a_ext in index.mjs:\n{index_mjs}"));
+  assert!(
+    base_pos < ext_pos,
+    "expected demo.z_base side-effect import before dependent demo.a_ext:\n{index_mjs}"
+  );
+
+  if Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success()) {
+    let out = Command::new("node")
+      .arg(tmp.path().join("index.mjs"))
+      .output()
+      .expect("run node index.mjs");
+    assert!(
+      out.status.success(),
+      "node index.mjs failed:\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "item:ok;tag:ok");
+  }
+
+  // Verify a pre-existing user `package.json` is never overwritten.
+  let user_dir = tempfile::tempdir().expect("user tempdir");
+  let custom_pkg = "{\"name\":\"custom-user-pkg\",\"sideEffects\":[\"*.mjs\"]}\n";
+  std::fs::write(user_dir.path().join("package.json"), custom_pkg).expect("write user package.json");
+  emit_typed_js_to_dir(&ir, "demo.app", "main!", user_dir.path(), &TypedJsEmitOptions::default())
+    .expect("emit into dir with user package.json");
+  let after_pkg = std::fs::read_to_string(user_dir.path().join("package.json")).expect("read user package.json");
+  assert_eq!(after_pkg, custom_pkg, "must not overwrite user-provided package.json");
+}

@@ -187,6 +187,152 @@ pub(super) fn collect_reachable_modules(program: &TypedProgram, init_ns: &str, r
   reachable
 }
 
+/// Return all reachable `defimpl`-bearing modules (excluding `init_ns` and `reload_ns`)
+/// ordered topologically by module dependency (dependencies before dependents), with
+/// deterministic alphabetical tie-breaking.
+pub(super) fn topo_sort_impl_modules(program: &TypedProgram, init_ns: &str, reload_ns: Option<&str>) -> Vec<Arc<str>> {
+  let mut deps_of: BTreeMap<Arc<str>, BTreeSet<Arc<str>>> = BTreeMap::new();
+  let mut dependents_of: BTreeMap<Arc<str>, BTreeSet<Arc<str>>> = BTreeMap::new();
+  for ns in program.modules.keys() {
+    deps_of.insert(ns.clone(), BTreeSet::new());
+    dependents_of.insert(ns.clone(), BTreeSet::new());
+  }
+
+  for (ns, module) in &program.modules {
+    let mut dep_names: BTreeSet<Arc<str>> = BTreeSet::new();
+    if let Ok(prog_data) = calcit_core::program::PROGRAM_CODE_DATA.read()
+      && let Some(file_data) = prog_data.get(ns.as_ref())
+    {
+      for rule in file_data.import_map.values() {
+        let target_ns = match rule.as_ref() {
+          calcit_core::program::ImportRule::NsReferDef(target_ns, _)
+          | calcit_core::program::ImportRule::NsAs(target_ns)
+          | calcit_core::program::ImportRule::NsDefault(target_ns) => target_ns.as_ref(),
+        };
+        if target_ns != ns.as_ref()
+          && let Some((dep_key, _)) = program.modules.get_key_value(target_ns)
+        {
+          dep_names.insert(dep_key.clone());
+        }
+      }
+    }
+    let mut refs: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+    let mut type_owners: Vec<String> = Vec::new();
+    for def in module.defs.values() {
+      def.for_each_root_expr(|expr| {
+        collect_referenced_defs(expr, &mut refs);
+        collect_type_owner_namespaces_in_expr(expr, program, &mut type_owners);
+      });
+      match &def.kind {
+        TypedDefKind::ImplDef(imp) => {
+          if let Some(qualified_target) = infer_impl_target_type_id(program, def, imp)
+            && let Some((owner, _)) = qualified_target.split_once('/')
+          {
+            type_owners.push(owner.to_owned());
+          }
+          if let Some(t) = &imp.origin
+            && let Some(id) = t.definition_ref.as_deref()
+            && let Some((owner, _)) = id.split_once('/')
+          {
+            type_owners.push(owner.to_owned());
+          }
+        }
+        TypedDefKind::StructDef(sd) => {
+          for ft in sd.field_types.iter() {
+            if let Some(s) = ft.resolve_to_struct()
+              && let Some(id) = s.definition_ref.as_deref()
+              && let Some((owner, _)) = id.split_once('/')
+            {
+              type_owners.push(owner.to_owned());
+            } else if let Some(e) = ft.resolve_to_enum()
+              && let Some(id) = e.definition_ref()
+              && let Some((owner, _)) = id.split_once('/')
+            {
+              type_owners.push(owner.to_owned());
+            }
+          }
+        }
+        TypedDefKind::EnumDef(ed) => {
+          for v in ed.variants() {
+            for pt in v.payload_types() {
+              if let Some(s) = pt.resolve_to_struct()
+                && let Some(id) = s.definition_ref.as_deref()
+                && let Some((owner, _)) = id.split_once('/')
+              {
+                type_owners.push(owner.to_owned());
+              } else if let Some(e) = pt.resolve_to_enum()
+                && let Some(id) = e.definition_ref()
+                && let Some((owner, _)) = id.split_once('/')
+              {
+                type_owners.push(owner.to_owned());
+              }
+            }
+          }
+        }
+        _ => {}
+      }
+    }
+    for (dep_ns, _) in refs {
+      if dep_ns != *ns && program.modules.contains_key(dep_ns.as_ref()) {
+        dep_names.insert(dep_ns);
+      }
+    }
+    for owner in type_owners {
+      if owner.as_str() != ns.as_ref()
+        && let Some((dep_key, _)) = program.modules.get_key_value(owner.as_str())
+      {
+        dep_names.insert(dep_key.clone());
+      }
+    }
+    for dep in &dep_names {
+      if let Some(rev) = dependents_of.get_mut(dep) {
+        rev.insert(ns.clone());
+      }
+    }
+    deps_of.insert(ns.clone(), dep_names);
+  }
+
+  let mut in_degree: BTreeMap<Arc<str>, usize> = deps_of.iter().map(|(ns, deps)| (ns.clone(), deps.len())).collect();
+  let mut ready: BTreeSet<Arc<str>> = in_degree.iter().filter(|&(_, &deg)| deg == 0).map(|(ns, _)| ns.clone()).collect();
+  let mut ordered: Vec<Arc<str>> = Vec::with_capacity(program.modules.len());
+  let mut visited: HashSet<Arc<str>> = HashSet::with_capacity(program.modules.len());
+
+  while let Some(ns) = ready.pop_first() {
+    if !visited.insert(ns.clone()) {
+      continue;
+    }
+    ordered.push(ns.clone());
+    if let Some(dependents) = dependents_of.get(&ns) {
+      for dependent in dependents {
+        if let Some(deg) = in_degree.get_mut(dependent) {
+          *deg = deg.saturating_sub(1);
+          if *deg == 0 {
+            ready.insert(dependent.clone());
+          }
+        }
+      }
+    }
+  }
+  for ns in program.modules.keys() {
+    if visited.insert(ns.clone()) {
+      ordered.push(ns.clone());
+    }
+  }
+
+  ordered
+    .into_iter()
+    .filter(|ns| {
+      if ns.as_ref() == init_ns || reload_ns.is_some_and(|r| r == ns.as_ref()) {
+        return false;
+      }
+      program
+        .modules
+        .get(ns)
+        .is_some_and(|m| m.defs.values().any(|d| matches!(d.kind, TypedDefKind::ImplDef(_))))
+    })
+    .collect()
+}
+
 pub(super) fn collect_type_owner_namespaces_in_expr(expr: &TypedExpr, program: &TypedProgram, queue: &mut Vec<String>) {
   let mut push_id = |id: &str| {
     if let Some((owner_ns, _)) = id.split_once('/')
