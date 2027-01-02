@@ -30,6 +30,25 @@ fn pop_scoped_env<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, Vec<V>>, key:
   }
 }
 
+/// Merge `If` branch types into `expr.ty` without overwriting an already-concrete
+/// supertype (such as a closed `defunion` `TypeRef`) when the branches have distinct
+/// concrete member types.
+pub(super) fn merge_if_expr_ty(
+  cur: &Arc<CalcitTypeAnnotation>,
+  then_ty: &Arc<CalcitTypeAnnotation>,
+  else_ty: &Arc<CalcitTypeAnnotation>,
+) -> Arc<CalcitTypeAnnotation> {
+  let cur_incomplete = matches!(
+    cur.as_ref(),
+    CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never | CalcitTypeAnnotation::TypeSlot(_)
+  ) || cur.contains_type_var();
+  if cur_incomplete || then_ty == else_ty {
+    merge_type_evidence(cur, &merge_type_evidence(then_ty, else_ty))
+  } else {
+    cur.clone()
+  }
+}
+
 pub(super) fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Result<TypedProgram, PerceusCodegenError> {
   let mut out = program.clone();
   pull_reachable_core_defs_for_perceus(&mut out);
@@ -335,11 +354,23 @@ pub(super) fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Resul
   // Drain worklist (already specialized during instantiate_call, kept for completeness).
   mono.worklist.clear();
 
-  // Remove polymorphic templates and insert concrete specialized clones.
+  // Remove polymorphic templates, prune ImplDef method refs pointing at removed templates,
+  // and insert concrete specialized clones.
   for (ns, module) in &mut out.modules {
     module
       .defs
       .retain(|def_name, _| !templates.contains_key(&(ns.clone(), def_name.clone())));
+    for def in module.defs.values_mut() {
+      if let TypedDefKind::ImplDef(impl_def) = &mut def.kind {
+        impl_def.methods.retain(|(_, m_expr)| {
+          !matches!(
+            &m_expr.kind,
+            TypedExprKind::GlobalRef { ns: g_ns, def: g_def, .. }
+              if templates.contains_key(&(g_ns.clone(), g_def.clone()))
+          )
+        });
+      }
+    }
   }
   for ((ns, spec_name), spec_def) in mono.specialized {
     if let Some(module) = out.modules.get_mut(&ns) {
@@ -351,8 +382,10 @@ pub(super) fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Resul
   // Re-run Core IR desugaring on any synthetic `calcit.core` calls introduced by
   // eta-expansion, monomorphization, or HOF specialization before Perceus RC lowering.
   calcit_core::typed_ir::desugar_typed_program(&mut out);
+  fold_static_type_predicates_in_program(&mut out);
   let _ = calcit_core::typed_ir_opt::fuse_collection_pipelines_in_program(&mut out);
   inline_small_helpers_in_program(&mut out);
+  fold_static_type_predicates_in_program(&mut out);
   hoist_struct_field_projections_in_program(&mut out);
   sink_flat_struct_let_into_assoc_in_program(&mut out);
   scalarize_loop_struct_accumulators_in_program(&mut out);

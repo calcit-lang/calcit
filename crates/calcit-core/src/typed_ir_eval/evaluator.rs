@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -55,9 +54,6 @@ struct TypedClosure {
   trailing_option_count: usize,
   captured_scope: CalcitScope,
   owner: Weak<CalcitFn>,
-  /// Lazily synthesized legacy `Calcit` AST body, populated only if this closure
-  /// escapes `TypedIrEvaluator` into legacy `runner::run_fn` / builtin callbacks.
-  fallback_body: OnceLock<Vec<Calcit>>,
 }
 
 #[derive(Clone, Copy)]
@@ -353,8 +349,8 @@ impl<'a> TypedIrEvaluator<'a> {
     params: &[Calcit],
     call_stack: &CallStackList,
   ) -> Result<Calcit, CalcitErr> {
-    let result = if let Some(&indexed) = self.fn_table.get(init_ns).and_then(|m| m.get(init_def)) {
-      self.eval_typed_fn_with_meta(
+    if let Some(&indexed) = self.fn_table.get(init_ns).and_then(|m| m.get(init_def)) {
+      return self.eval_typed_fn_with_meta(
         indexed.ns,
         indexed.name,
         indexed.func,
@@ -362,40 +358,37 @@ impl<'a> TypedIrEvaluator<'a> {
         &[],
         params,
         call_stack,
-      )
-    } else {
-      let Some(def) = self.program.modules.get(init_ns).and_then(|m| m.defs.get(init_def)) else {
-        return Err(native_typed_ir_err(
-          CalcitErrKind::Var,
-          format!("Typed Core IR entry `{init_ns}/{init_def}` not found in verified program"),
-          call_stack,
-        ));
-      };
+      );
+    }
 
-      match &def.kind {
-        TypedDefKind::Function(func) => {
-          let ns_arc = Arc::from(init_ns);
-          let name_arc = Arc::from(init_def);
-          self.eval_typed_fn_with_meta(
-            &ns_arc,
-            &name_arc,
-            func,
-            count_trailing_option_params(func),
-            &[],
-            params,
-            call_stack,
-          )
-        }
-        _ => {
-          return Err(native_typed_ir_err(
-            CalcitErrKind::Type,
-            format!("expected function entry for `{init_ns}/{init_def}`"),
-            call_stack,
-          ));
-        }
-      }
+    let Some(def) = self.program.modules.get(init_ns).and_then(|m| m.defs.get(init_def)) else {
+      return Err(native_typed_ir_err(
+        CalcitErrKind::Var,
+        format!("Typed Core IR entry `{init_ns}/{init_def}` not found in verified program"),
+        call_stack,
+      ));
     };
-    result.map(|val| self.materialize_owned_for_legacy(val))
+
+    match &def.kind {
+      TypedDefKind::Function(func) => {
+        let ns_arc = Arc::from(init_ns);
+        let name_arc = Arc::from(init_def);
+        self.eval_typed_fn_with_meta(
+          &ns_arc,
+          &name_arc,
+          func,
+          count_trailing_option_params(func),
+          &[],
+          params,
+          call_stack,
+        )
+      }
+      _ => Err(native_typed_ir_err(
+        CalcitErrKind::Type,
+        format!("expected function entry for `{init_ns}/{init_def}`"),
+        call_stack,
+      )),
+    }
   }
 
   /// Evaluate a single [`TypedExpr`] in the given namespace and lexical scope.
@@ -412,7 +405,7 @@ impl<'a> TypedIrEvaluator<'a> {
     }
     let res = self.eval_expr_in_frame(expr, frame, current_ns, call_stack);
     self.unwind_slots(frame.undo_base);
-    res.map(|val| self.materialize_owned_for_legacy(val))
+    res
   }
 
   #[inline]
@@ -1822,8 +1815,7 @@ impl<'a> TypedIrEvaluator<'a> {
         let new_val = self.eval_expr_in_frame(value, frame, current_ns, call_stack)?;
         match target_val {
           Calcit::Ref(_path, locked_cell) => {
-            let stored_val = self.materialize_owned_for_legacy(new_val.clone());
-            builtins::modify_ref(locked_cell, stored_val);
+            builtins::modify_ref(locked_cell, new_val.clone());
             Ok(EvalOutcome::Value(new_val))
           }
           other => Err(native_typed_ir_err_at(
@@ -2219,7 +2211,7 @@ impl<'a> TypedIrEvaluator<'a> {
               _ => {}
             }
           }
-          return self.handle_proc_legacy(proc, &[coll, init, f], call_stack);
+          return builtins::handle_proc(proc, &[coll, init, f], call_stack);
         }
         (NativeMapFoldKv, 3) => {
           let coll = self.eval_expr_in_frame(&args[0], frame, current_ns, call_stack)?;
@@ -2235,7 +2227,7 @@ impl<'a> TypedIrEvaluator<'a> {
             }
             return Ok(acc);
           }
-          return self.handle_proc_legacy(proc, &[coll, init, f], call_stack);
+          return builtins::handle_proc(proc, &[coll, init, f], call_stack);
         }
         _ => {}
       }
@@ -2245,14 +2237,14 @@ impl<'a> TypedIrEvaluator<'a> {
       0 => builtins::handle_proc(proc, &[], call_stack),
       1 => {
         let a0 = [self.eval_expr_in_frame(&args[0], frame, current_ns, call_stack)?];
-        self.handle_proc_legacy(proc, &a0, call_stack)
+        builtins::handle_proc(proc, &a0, call_stack)
       }
       2 => {
         let a01 = [
           self.eval_expr_in_frame(&args[0], frame, current_ns, call_stack)?,
           self.eval_expr_in_frame(&args[1], frame, current_ns, call_stack)?,
         ];
-        self.handle_proc_legacy(proc, &a01, call_stack)
+        builtins::handle_proc(proc, &a01, call_stack)
       }
       3 => {
         let a012 = [
@@ -2260,7 +2252,7 @@ impl<'a> TypedIrEvaluator<'a> {
           self.eval_expr_in_frame(&args[1], frame, current_ns, call_stack)?,
           self.eval_expr_in_frame(&args[2], frame, current_ns, call_stack)?,
         ];
-        self.handle_proc_legacy(proc, &a012, call_stack)
+        builtins::handle_proc(proc, &a012, call_stack)
       }
       4 => {
         let a0123 = [
@@ -2269,14 +2261,14 @@ impl<'a> TypedIrEvaluator<'a> {
           self.eval_expr_in_frame(&args[2], frame, current_ns, call_stack)?,
           self.eval_expr_in_frame(&args[3], frame, current_ns, call_stack)?,
         ];
-        self.handle_proc_legacy(proc, &a0123, call_stack)
+        builtins::handle_proc(proc, &a0123, call_stack)
       }
       n => {
         let mut arg_vals = Vec::with_capacity(n);
         for arg in args {
           arg_vals.push(self.eval_expr_in_frame(arg, frame, current_ns, call_stack)?);
         }
-        self.handle_proc_legacy(proc, &arg_vals, call_stack)
+        builtins::handle_proc(proc, &arg_vals, call_stack)
       }
     }
   }
@@ -2871,10 +2863,7 @@ impl<'a> TypedIrEvaluator<'a> {
       StackKind::Method,
       FrameCode::Nil,
       FrameArgs::Slice(method_args),
-      |next_stack| {
-        let legacy_args = self.materialize_slice_for_legacy(method_args);
-        builtins::meta::invoke_method_with_warning(method.as_ref(), &legacy_args, next_stack, warn_dynamic)
-      },
+      |next_stack| builtins::meta::invoke_method_with_warning(method.as_ref(), method_args, next_stack, warn_dynamic),
     );
     match invoke_res {
       Ok(v) => Ok(v),
@@ -3693,7 +3682,7 @@ impl<'a> TypedIrEvaluator<'a> {
             call_stack,
           )
         })?;
-        self.handle_proc_legacy(proc, &flat_args, call_stack)
+        builtins::handle_proc(proc, &flat_args, call_stack)
       }
       callee => self.invoke_value(callee, &flat_args, call_stack),
     }
@@ -3718,15 +3707,14 @@ impl<'a> TypedIrEvaluator<'a> {
       ));
     };
     let method_args = flatten_spread_args(&args[1..], "&method-spread", call_stack)?;
-    let legacy_args = self.materialize_slice_for_legacy(&method_args);
     with_frame(
       call_stack,
       FrameStr::Str(CORE_NS),
       FrameStr::Arc(method_name),
       StackKind::Method,
       FrameCode::Nil,
-      FrameArgs::Slice(&legacy_args),
-      |next_stack| builtins::meta::invoke_method(method_name.as_ref(), &legacy_args, next_stack),
+      FrameArgs::Slice(&method_args),
+      |next_stack| builtins::meta::invoke_method(method_name.as_ref(), &method_args, next_stack),
     )
   }
 
@@ -3744,15 +3732,11 @@ impl<'a> TypedIrEvaluator<'a> {
             call_stack,
           )
         } else {
-          let legacy_args = self.materialize_slice_for_legacy(args);
-          runner::run_fn(&legacy_args, info, call_stack)
+          runner::run_fn(args, info, call_stack)
         }
       }
-      Calcit::Proc(proc) => self.handle_proc_legacy(*proc, args, call_stack),
-      Calcit::Registered(alias) => {
-        let legacy_args = self.materialize_slice_for_legacy(args);
-        builtins::call_registered_proc(alias, legacy_args.into_owned(), call_stack)
-      }
+      Calcit::Proc(proc) => builtins::handle_proc(*proc, args, call_stack),
+      Calcit::Registered(alias) => builtins::call_registered_proc(alias, args.to_vec(), call_stack),
       Calcit::Tag(tag) => eval_tag_accessor(tag, args, call_stack),
       Calcit::StructDef(struct_def) => {
         let resolved = self.resolve_struct_def_cached(struct_def, call_stack);
@@ -3768,198 +3752,13 @@ impl<'a> TypedIrEvaluator<'a> {
         call_args.extend_from_slice(args);
         builtins::meta::new_named_enum_value(&call_args)
       }
-      Calcit::Method(name, MethodKind::Invoke(_)) => {
-        let legacy_args = self.materialize_slice_for_legacy(args);
-        builtins::meta::invoke_method(name.as_ref(), &legacy_args, call_stack)
-      }
+      Calcit::Method(name, MethodKind::Invoke(_)) => builtins::meta::invoke_method(name.as_ref(), args, call_stack),
       Calcit::Method(name, MethodKind::TagAccess) => eval_tag_accessor(&EdnTag::new(name.as_ref()), args, call_stack),
       other => Err(native_typed_ir_err(
         CalcitErrKind::Type,
         format!("cannot invoke non-callable value `{other}` in Typed Core IR evaluator"),
         call_stack,
       )),
-    }
-  }
-
-  #[inline]
-  fn handle_proc_legacy(&self, proc: CalcitProc, args: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
-    let legacy_args = self.materialize_slice_for_legacy(args);
-    builtins::handle_proc(proc, &legacy_args, call_stack)
-  }
-
-  #[inline]
-  fn materialize_owned_for_legacy(&self, val: Calcit) -> Calcit {
-    if self.closures.is_empty() {
-      return val;
-    }
-    self.materialize_for_legacy(&val).unwrap_or(val)
-  }
-
-  fn materialize_slice_for_legacy<'b>(&self, vals: &'b [Calcit]) -> Cow<'b, [Calcit]> {
-    if self.closures.is_empty() {
-      return Cow::Borrowed(vals);
-    }
-    for (idx, v) in vals.iter().enumerate() {
-      if let Some(mat) = self.materialize_for_legacy(v) {
-        let mut out = Vec::with_capacity(vals.len());
-        out.extend_from_slice(&vals[..idx]);
-        out.push(mat);
-        for rest in &vals[idx + 1..] {
-          out.push(self.materialize_for_legacy(rest).unwrap_or_else(|| rest.clone()));
-        }
-        return Cow::Owned(out);
-      }
-    }
-    Cow::Borrowed(vals)
-  }
-
-  fn materialize_scope_for_legacy(&self, scope: &CalcitScope) -> Option<Arc<CalcitScope>> {
-    let slice = scope.as_slice();
-    for (idx, pair) in slice.iter().enumerate() {
-      if let Some(mat) = self.materialize_for_legacy(&pair.value) {
-        let mut rebuilt = CalcitScope::default();
-        for prev in &slice[..idx] {
-          rebuilt.insert_mut(prev.key, prev.value.clone());
-        }
-        rebuilt.insert_mut(pair.key, mat);
-        for rest in &slice[idx + 1..] {
-          let v = self.materialize_for_legacy(&rest.value).unwrap_or_else(|| rest.value.clone());
-          rebuilt.insert_mut(rest.key, v);
-        }
-        return Some(Arc::new(rebuilt));
-      }
-    }
-    None
-  }
-
-  fn materialize_for_legacy(&self, val: &Calcit) -> Option<Calcit> {
-    match val {
-      Calcit::Fn { id, info } => {
-        if info.body.is_empty()
-          && let Some(closure) = self.closures.get(id)
-        {
-          let body = closure.fallback_body.get_or_init(|| {
-            closure
-              .func
-              .body
-              .iter()
-              .map(|expr| lower_typed_expr_to_calcit_fallback(expr, &closure.ns))
-              .collect()
-          });
-          let mut cloned = info.as_ref().clone();
-          cloned.body.clone_from(body);
-          if let Some(mat_scope) = self.materialize_scope_for_legacy(&info.scope) {
-            cloned.scope = mat_scope;
-          }
-          return Some(Calcit::Fn {
-            id: id.clone(),
-            info: Arc::new(cloned),
-          });
-        }
-        None
-      }
-      Calcit::List(xs) => {
-        for (idx, item) in xs.iter().enumerate() {
-          if let Some(mat) = self.materialize_for_legacy(item) {
-            let mut out = Vec::with_capacity(xs.len());
-            for prev in xs.iter().take(idx) {
-              out.push(prev.clone());
-            }
-            out.push(mat);
-            for rest in xs.iter().skip(idx + 1) {
-              out.push(self.materialize_for_legacy(rest).unwrap_or_else(|| rest.clone()));
-            }
-            return Some(Calcit::List(Arc::new(CalcitList::Vector(out))));
-          }
-        }
-        None
-      }
-      Calcit::Map(m) => {
-        let mut changed = false;
-        let mut pairs = Vec::with_capacity(m.size());
-        for (k, v) in m {
-          let mk = self.materialize_for_legacy(k);
-          let mv = self.materialize_for_legacy(v);
-          if mk.is_some() || mv.is_some() {
-            changed = true;
-          }
-          pairs.push((mk.unwrap_or_else(|| k.clone()), mv.unwrap_or_else(|| v.clone())));
-        }
-        if changed {
-          let mut rebuilt = rpds::HashTrieMapSync::new_sync();
-          for (k, v) in pairs {
-            rebuilt.insert_mut(k, v);
-          }
-          return Some(Calcit::Map(rebuilt));
-        }
-        None
-      }
-      Calcit::Set(s) => {
-        let mut changed = false;
-        let mut items = Vec::with_capacity(s.size());
-        for item in s {
-          let m = self.materialize_for_legacy(item);
-          if m.is_some() {
-            changed = true;
-          }
-          items.push(m.unwrap_or_else(|| item.clone()));
-        }
-        if changed {
-          let mut rebuilt = rpds::HashTrieSetSync::new_sync();
-          for item in items {
-            rebuilt.insert_mut(item);
-          }
-          return Some(Calcit::Set(rebuilt));
-        }
-        None
-      }
-      Calcit::Struct(sv) => {
-        for (idx, item) in sv.values.iter().enumerate() {
-          if let Some(mat) = self.materialize_for_legacy(item) {
-            let mut out = Vec::with_capacity(sv.values.len());
-            out.extend_from_slice(&sv.values[..idx]);
-            out.push(mat);
-            for rest in &sv.values[idx + 1..] {
-              out.push(self.materialize_for_legacy(rest).unwrap_or_else(|| rest.clone()));
-            }
-            return Some(Calcit::Struct(CalcitStructValue::from_values(sv.struct_ref.clone(), out)));
-          }
-        }
-        None
-      }
-      Calcit::Enum(ev) => {
-        for (idx, item) in ev.extra.iter().enumerate() {
-          if let Some(mat) = self.materialize_for_legacy(item) {
-            let mut out = Vec::with_capacity(ev.extra.len());
-            out.extend_from_slice(&ev.extra[..idx]);
-            out.push(mat);
-            for rest in &ev.extra[idx + 1..] {
-              out.push(self.materialize_for_legacy(rest).unwrap_or_else(|| rest.clone()));
-            }
-            return Some(Calcit::Enum(CalcitEnumValue {
-              tag: ev.tag.clone(),
-              extra: out.into(),
-              sum_type: ev.sum_type.clone(),
-            }));
-          }
-        }
-        None
-      }
-      Calcit::DynTrait(dt) => self.materialize_for_legacy(&dt.value).map(|mat| {
-        Calcit::DynTrait(Arc::new(CalcitDynTrait {
-          trait_def: dt.trait_def.clone(),
-          vtable: dt.vtable.clone(),
-          value: mat,
-        }))
-      }),
-      Calcit::AnyBox(ab) => self.materialize_for_legacy(&ab.value).map(|mat| {
-        Calcit::AnyBox(Arc::new(CalcitAnyBox {
-          type_key: ab.type_key.clone(),
-          type_hash: ab.type_hash,
-          value: mat,
-        }))
-      }),
-      _ => None,
     }
   }
 
@@ -3972,8 +3771,9 @@ impl<'a> TypedIrEvaluator<'a> {
 
     let id = gen_core_id();
 
-    // Defer legacy `Calcit` AST fallback synthesis until the closure actually escapes
-    // `TypedIrEvaluator` into `runner::run_fn` / builtin callbacks (cached via `OnceLock`).
+    // Defer legacy `Calcit` AST fallback synthesis until the closure is actually
+    // invoked by legacy `runner::run_fn` / `runner::run_fn_owned`, preserving
+    // `Arc<CalcitFn>` pointer identity (`identical?`).
     let mut arg_types: Vec<Arc<CalcitTypeAnnotation>> = func.params.iter().map(|p| p.ty.clone()).collect();
     let fn_args = if let Some(rest) = &func.rest_param {
       let mut marked: Vec<CalcitArgLabel> = func.params.iter().map(|p| CalcitArgLabel::Idx(p.idx)).collect();
@@ -3987,11 +3787,20 @@ impl<'a> TypedIrEvaluator<'a> {
     let rest_type = func.rest_param.as_ref().map(|r| r.ty.clone());
     let call_shape = CalcitFnCallShape::from_parts(&fn_args, &arg_types, rest_type.is_some());
 
+    let lazy_ns = ns.clone();
+    let lazy_body_exprs = func.body.clone();
+    let usage = CalcitFnUsageMeta::with_lazy_body(move || {
+      lazy_body_exprs
+        .iter()
+        .map(|expr| lower_typed_expr_to_calcit_fallback(expr, &lazy_ns))
+        .collect()
+    });
+
     let info = Arc::new(CalcitFn {
       name: name.clone(),
       def_ns: ns.clone(),
       def_ref: None,
-      usage: CalcitFnUsageMeta::default(),
+      usage,
       scope: Arc::new(captured_scope.clone()),
       args: Arc::new(fn_args),
       call_shape,
@@ -4013,7 +3822,6 @@ impl<'a> TypedIrEvaluator<'a> {
         trailing_option_count,
         captured_scope: captured_scope.clone(),
         owner: Arc::downgrade(&info),
-        fallback_body: OnceLock::new(),
       }),
     );
 

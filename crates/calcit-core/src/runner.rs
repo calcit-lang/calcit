@@ -1171,7 +1171,8 @@ pub fn run_fn(values: &[Calcit], info: &CalcitFn, call_stack: &CallStackList) ->
     CalcitFnArgs::MarkedArgs(args) => bind_marked_args(&mut body_scope, args, values, call_stack)?,
   }
 
-  let v = evaluate_lines_mut(info.body.as_slice(), &mut body_scope, &info.def_ns, call_stack)?;
+  let body = info.runtime_body();
+  let v = evaluate_lines_mut(body, &mut body_scope, &info.def_ns, call_stack)?;
 
   if let Calcit::Recur(mut current_values) = v {
     loop {
@@ -1191,7 +1192,7 @@ pub fn run_fn(values: &[Calcit], info: &CalcitFn, call_stack: &CallStackList) ->
           bind_marked_args(&mut body_scope, args, &current_values, call_stack)?;
         }
       }
-      let v = evaluate_lines_mut(info.body.as_slice(), &mut body_scope, &info.def_ns, call_stack)?;
+      let v = evaluate_lines_mut(body, &mut body_scope, &info.def_ns, call_stack)?;
       match v {
         Calcit::Recur(xs) => current_values = xs,
         result => return Ok(result),
@@ -1240,7 +1241,8 @@ pub fn run_fn_owned(values: Vec<Calcit>, info: &CalcitFn, call_stack: &CallStack
     CalcitFnArgs::MarkedArgs(args) => bind_marked_args(&mut body_scope, args, &values, call_stack)?,
   }
 
-  let v = evaluate_lines_mut(&info.body, &mut body_scope, &info.def_ns, call_stack)?;
+  let body = info.runtime_body();
+  let v = evaluate_lines_mut(body, &mut body_scope, &info.def_ns, call_stack)?;
 
   if let Calcit::Recur(mut current_values) = v {
     loop {
@@ -1260,7 +1262,7 @@ pub fn run_fn_owned(values: Vec<Calcit>, info: &CalcitFn, call_stack: &CallStack
           bind_marked_args(&mut body_scope, args, &current_values, call_stack)?;
         }
       }
-      let v = evaluate_lines_mut(&info.body, &mut body_scope, &info.def_ns, call_stack)?;
+      let v = evaluate_lines_mut(body, &mut body_scope, &info.def_ns, call_stack)?;
       match v {
         Calcit::Recur(xs) => current_values = xs,
         result => return Ok(result),

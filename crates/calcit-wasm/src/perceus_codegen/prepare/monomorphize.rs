@@ -385,7 +385,7 @@ impl<'a> MonoState<'a> {
         self.rewrite_expr(cond, bindings, local_env, self_owner);
         self.rewrite_expr(then_branch, bindings, local_env, self_owner);
         self.rewrite_expr(else_branch, bindings, local_env, self_owner);
-        expr.ty = merge_type_evidence(&expr.ty, &merge_type_evidence(&then_branch.ty, &else_branch.ty));
+        expr.ty = merge_if_expr_ty(&expr.ty, &then_branch.ty, &else_branch.ty);
       }
       TypedExprKind::Do(items) => {
         for it in items.iter_mut() {

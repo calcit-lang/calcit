@@ -2791,7 +2791,8 @@ fn lazy_closure_fallback_defers_lowering_until_legacy_escape_and_proc_eta_uses_p
   let inside_res = evaluator.eval_entry("demo.lazy", "call-inside", &[], &stack).expect("call-inside");
   assert_eq!(inside_res, Calcit::Number(42.0));
 
-  // Escaped closure is lazily materialized and works directly in legacy `runner::run_fn`.
+  // Escaped closure keeps `body` empty (lazy) until invoked via `runner::run_fn`,
+  // preserving `Arc<CalcitFn>` pointer identity (`identical?`).
   let escaped = evaluator
     .eval_entry("demo.lazy", "make-adder", &[Calcit::Number(100.0)], &stack)
     .expect("make-adder");
@@ -2799,9 +2800,17 @@ fn lazy_closure_fallback_defers_lowering_until_legacy_escape_and_proc_eta_uses_p
     panic!("expected Calcit::Fn from make-adder, got: {escaped}");
   };
   assert!(
-    !info.body.is_empty(),
-    "escaped closure must lazily synthesize fallback body for legacy runner::run_fn"
+    info.body.is_empty(),
+    "lazy closure must keep eager CalcitFn.body empty until legacy execution"
+  );
+  assert!(
+    info.usage.lazy_body.is_some(),
+    "lazy closure must attach LazyTypedFnBody on CalcitFnUsageMeta"
   );
   let legacy_res = crate::runner::run_fn(&[Calcit::Number(23.0)], &info, &stack).expect("runner::run_fn");
   assert_eq!(legacy_res, Calcit::Number(123.0));
+  assert!(
+    !info.runtime_body().is_empty(),
+    "runtime_body() must populate and cache fallback body on legacy execution"
+  );
 }

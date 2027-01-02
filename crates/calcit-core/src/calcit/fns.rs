@@ -2,7 +2,7 @@ use std::{
   cell::RefCell,
   fmt::Display,
   sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicUsize, Ordering},
   },
 };
@@ -384,6 +384,54 @@ impl CachedJsFfiCheck {
   }
 }
 
+impl CalcitFn {
+  /// Returns the executable legacy `Calcit` body slice for `runner::run_fn` /
+  /// `runner::run_fn_owned`, lazily synthesizing it via `OnceLock` on first
+  /// legacy execution for closures created by `TypedIrEvaluator`.
+  #[inline]
+  pub fn runtime_body(&self) -> &[Calcit] {
+    if !self.body.is_empty() {
+      self.body.as_slice()
+    } else if let Some(lazy) = &self.usage.lazy_body {
+      lazy.get_or_init()
+    } else {
+      self.body.as_slice()
+    }
+  }
+}
+
+/// Lazily synthesized legacy `Calcit` body for closures created by `TypedIrEvaluator`.
+///
+/// Populated on first execution inside `runner::run_fn` / `runner::run_fn_owned` via
+/// `OnceLock`, avoiding eager fallback AST allocation while preserving `Arc<CalcitFn>`
+/// pointer identity (`identical?`).
+pub struct LazyTypedFnBody {
+  synth: Box<dyn Fn() -> Vec<Calcit> + Send + Sync>,
+  cached: OnceLock<Vec<Calcit>>,
+}
+
+impl LazyTypedFnBody {
+  pub fn new(synth: impl Fn() -> Vec<Calcit> + Send + Sync + 'static) -> Self {
+    Self {
+      synth: Box::new(synth),
+      cached: OnceLock::new(),
+    }
+  }
+
+  #[inline]
+  pub fn get_or_init(&self) -> &[Calcit] {
+    self.cached.get_or_init(|| (self.synth)()).as_slice()
+  }
+}
+
+impl std::fmt::Debug for LazyTypedFnBody {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("LazyTypedFnBody")
+      .field("initialized", &self.cached.get().is_some())
+      .finish()
+  }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CalcitFnUsageMeta {
   pub used_in_impl: bool,
@@ -392,6 +440,17 @@ pub struct CalcitFnUsageMeta {
   pub wasm_import: Option<(Arc<str>, Arc<str>)>,
   /// Generation-invalidated cache avoiding per-call `PROGRAM_CODE_DATA` RwLock checks.
   pub js_ffi_check: CachedJsFfiCheck,
+  /// Optional lazily-synthesized legacy `Calcit` body for `TypedIrEvaluator` closures.
+  pub lazy_body: Option<Arc<LazyTypedFnBody>>,
+}
+
+impl CalcitFnUsageMeta {
+  pub fn with_lazy_body(synth: impl Fn() -> Vec<Calcit> + Send + Sync + 'static) -> Self {
+    Self {
+      lazy_body: Some(Arc::new(LazyTypedFnBody::new(synth))),
+      ..Self::default()
+    }
+  }
 }
 
 #[cfg(test)]

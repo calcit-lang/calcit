@@ -756,6 +756,231 @@ pub(in crate::perceus_codegen) fn fold_static_enum_matches_in_expr(
   }
 }
 
+pub(in crate::perceus_codegen) fn fold_static_type_predicates_in_program(program: &mut TypedProgram) {
+  for module in program.modules.values_mut() {
+    for def in module.defs.values_mut() {
+      match &mut def.kind {
+        TypedDefKind::Function(tf) => {
+          for e in &mut tf.body {
+            fold_static_type_predicates_in_expr(e);
+          }
+        }
+        TypedDefKind::GlobalRef { init, .. } => {
+          fold_static_type_predicates_in_expr(init);
+        }
+        TypedDefKind::Const(init) => {
+          fold_static_type_predicates_in_expr(init);
+        }
+        TypedDefKind::ImplDef(impl_def) => {
+          for (_, m) in &mut impl_def.methods {
+            fold_static_type_predicates_in_expr(m);
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+}
+
+fn eval_type_predicate_on_concrete_ty(pred: &str, raw_ty: &CalcitTypeAnnotation) -> Option<bool> {
+  let unwrapped = unwrap_schema_alias(raw_ty);
+  let ty = unwrapped.as_deref().unwrap_or(raw_ty);
+  match ty {
+    CalcitTypeAnnotation::Dynamic
+    | CalcitTypeAnnotation::Any
+    | CalcitTypeAnnotation::Never
+    | CalcitTypeAnnotation::TypeVar(_)
+    | CalcitTypeAnnotation::TypeSlot(_)
+    | CalcitTypeAnnotation::Nullable(_)
+    | CalcitTypeAnnotation::DynTrait(_)
+    | CalcitTypeAnnotation::OpenFamily(_)
+    | CalcitTypeAnnotation::AssocType(_, _, _)
+    | CalcitTypeAnnotation::JsObject
+    | CalcitTypeAnnotation::JsPromise(_)
+    | CalcitTypeAnnotation::TypeRef(_, _) => return None,
+    _ => {}
+  }
+
+  let res = match pred {
+    "nil?" => match ty {
+      CalcitTypeAnnotation::Nil => true,
+      CalcitTypeAnnotation::Unit => return None,
+      _ => false,
+    },
+    "number?" => matches!(ty, CalcitTypeAnnotation::Number),
+    "string?" => matches!(ty, CalcitTypeAnnotation::String),
+    "bool?" => matches!(ty, CalcitTypeAnnotation::Bool),
+    "tag?" => matches!(ty, CalcitTypeAnnotation::Tag),
+    "symbol?" => matches!(ty, CalcitTypeAnnotation::Symbol),
+    "list?" => matches!(ty, CalcitTypeAnnotation::List(_)),
+    "map?" => matches!(ty, CalcitTypeAnnotation::Map(_, _)),
+    "set?" => matches!(ty, CalcitTypeAnnotation::Set(_)),
+    "fn?" => matches!(ty, CalcitTypeAnnotation::Fn(_)),
+    "struct?" => matches!(ty, CalcitTypeAnnotation::Struct(_, _)),
+    "enum?" => matches!(ty, CalcitTypeAnnotation::Enum(_, _)),
+    "tuple?" => matches!(ty, CalcitTypeAnnotation::Tuple(_)),
+    "ref?" => matches!(ty, CalcitTypeAnnotation::Ref(_, _)),
+    "buffer?" => matches!(ty, CalcitTypeAnnotation::Buffer),
+    _ => return None,
+  };
+  Some(res)
+}
+
+fn eval_static_type_predicate_cond(expr: &TypedExpr) -> Option<bool> {
+  match &expr.kind {
+    TypedExprKind::Literal(TypedLiteral::Bool(b)) => Some(*b),
+    TypedExprKind::CallProc {
+      proc: CalcitProc::Not,
+      args,
+    } if args.len() == 1 => eval_static_type_predicate_cond(&args[0]).map(|b| !b),
+    TypedExprKind::CallProc { proc, args }
+      if args.len() == 1 && matches!(args[0].kind, TypedExprKind::Local { .. } | TypedExprKind::Literal(_)) =>
+    {
+      let pred = match proc {
+        CalcitProc::NilQuestion => "nil?",
+        CalcitProc::NumberQuestion => "number?",
+        CalcitProc::StringQuestion => "string?",
+        CalcitProc::BoolQuestion => "bool?",
+        CalcitProc::TagQuestion => "tag?",
+        CalcitProc::SymbolQuestion => "symbol?",
+        CalcitProc::ListQuestion => "list?",
+        CalcitProc::MapQuestion => "map?",
+        CalcitProc::SetQuestion => "set?",
+        CalcitProc::FnQuestion => "fn?",
+        CalcitProc::StructQuestion => "struct?",
+        CalcitProc::EnumQuestion => "enum?",
+        _ => return None,
+      };
+      eval_type_predicate_on_concrete_ty(pred, args[0].ty.as_ref())
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == "calcit.core"
+      && args.len() == 1
+      && matches!(args[0].kind, TypedExprKind::Local { .. } | TypedExprKind::Literal(_)) =>
+    {
+      eval_type_predicate_on_concrete_ty(callee_def.as_ref(), args[0].ty.as_ref())
+    }
+    _ => None,
+  }
+}
+
+fn fold_static_type_predicates_in_expr(expr: &mut TypedExpr) {
+  match &mut expr.kind {
+    TypedExprKind::Let { init, body, .. } => {
+      fold_static_type_predicates_in_expr(init);
+      for e in body {
+        fold_static_type_predicates_in_expr(e);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      fold_static_type_predicates_in_expr(cond);
+      if let Some(decision) = eval_static_type_predicate_cond(cond) {
+        let orig_ty = expr.ty.clone();
+        let TypedExprKind::If {
+          then_branch, else_branch, ..
+        } = std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit))
+        else {
+          unreachable!();
+        };
+        let mut chosen = if decision { *then_branch } else { *else_branch };
+        fold_static_type_predicates_in_expr(&mut chosen);
+        if matches!(chosen.ty.as_ref(), CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic) {
+          chosen.ty = orig_ty;
+        }
+        *expr = chosen;
+        return;
+      }
+      fold_static_type_predicates_in_expr(then_branch);
+      fold_static_type_predicates_in_expr(else_branch);
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
+      for x in xs {
+        fold_static_type_predicates_in_expr(x);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      fold_static_type_predicates_in_expr(callee);
+      for a in args {
+        fold_static_type_predicates_in_expr(a);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      fold_static_type_predicates_in_expr(receiver);
+      for a in args {
+        fold_static_type_predicates_in_expr(a);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      fold_static_type_predicates_in_expr(trait_ref);
+      fold_static_type_predicates_in_expr(receiver);
+      for a in args {
+        fold_static_type_predicates_in_expr(a);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        fold_static_type_predicates_in_expr(v);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => fold_static_type_predicates_in_expr(target),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      fold_static_type_predicates_in_expr(target);
+      for u in updates {
+        fold_static_type_predicates_in_expr(&mut u.value);
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        fold_static_type_predicates_in_expr(k);
+        fold_static_type_predicates_in_expr(v);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      fold_static_type_predicates_in_expr(scrutinee);
+      for arm in arms {
+        fold_static_type_predicates_in_expr(&mut arm.body);
+      }
+    }
+    TypedExprKind::Lambda(func) => {
+      for e in &mut func.body {
+        fold_static_type_predicates_in_expr(e);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      fold_static_type_predicates_in_expr(target);
+      fold_static_type_predicates_in_expr(value);
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child_mut(fold_static_type_predicates_in_expr);
+    }
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_) => {}
+  }
+}
+
 pub(in crate::perceus_codegen) fn fold_static_enum_matches_in_typed_program(program: &mut TypedProgram) {
   for module in program.modules.values_mut() {
     for def in module.defs.values_mut() {
