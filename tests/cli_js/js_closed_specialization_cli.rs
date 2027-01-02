@@ -118,7 +118,10 @@ await generated.main_$x_();
   assert!(!struct_fn.contains("_$n_struct_$o_count"));
 
   let enum_fn = slice_exported_fn(&emitted_js, "closed_enum_ops");
-  assert!(enum_fn.contains("({ __enum: \"js-closed-spec.main/Status\""));
+  assert!(
+    enum_fn.contains("new $Enum") || enum_fn.contains("Status$v_"),
+    "expected flat enum constructor or 0-arity singleton in closed_enum_ops:\n{enum_fn}"
+  );
   assert!(enum_fn.contains("switch ("));
   assert!(!enum_fn.contains("instanceof $clt.CalcitEnumValue"));
 

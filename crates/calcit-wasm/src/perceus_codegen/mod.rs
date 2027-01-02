@@ -580,11 +580,14 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     None
   };
 
+  let packed_bool_plan = collections::list_builder::analyze_packed_bool_program(&fn_entries, &HashSet::new(), &registry);
+
   let compile_env = CompileEnv {
     registry: &registry,
     user_fns: &user_fn_map,
     impl_fns: &impl_fn_infos,
     fn_return_safe_int_bounds: &fn_return_safe_int_bounds,
+    packed_bool_plan: &packed_bool_plan,
     import_offset,
     wasi: options.wasi,
     boundary: options.boundary,
@@ -665,7 +668,16 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     } else {
       let owner = format!("{ns}/{def_name}");
       let i64_worker = i64_worker_map.get(&(ns.clone(), def_name.clone())).map(|(idx, plan)| (*idx, plan));
-      let wasm_fn = compile_perceus_fn(&owner, perceus_fn, i64_worker, &compile_env, &mut type_sec, &mut sig_cache)?;
+      let fn_key = (ns.clone(), def_name.clone());
+      let wasm_fn = compile_perceus_fn(
+        &owner,
+        Some(&fn_key),
+        perceus_fn,
+        i64_worker,
+        &compile_env,
+        &mut type_sec,
+        &mut sig_cache,
+      )?;
       code_sec.function(&wasm_fn);
     }
   }
@@ -680,6 +692,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   for impl_entry in &registry.impl_method_fns {
     let wasm_fn = compile_perceus_fn(
       &impl_entry.owner,
+      None,
       &impl_entry.func,
       None,
       &compile_env,
@@ -1024,6 +1037,7 @@ pub(crate) struct CompileEnv<'a> {
   pub(crate) user_fns: &'a HashMap<(String, String), UserFnInfo>,
   impl_fns: &'a [UserFnInfo],
   pub(crate) fn_return_safe_int_bounds: &'a HashMap<(String, String), (u128, bool)>,
+  packed_bool_plan: &'a collections::list_builder::PackedBoolProgramPlan,
   pub(crate) import_offset: u32,
   pub(crate) wasi: bool,
   pub(crate) boundary: crate::WasmBoundary,
@@ -1059,6 +1073,7 @@ pub(crate) struct FnCodegen<'a> {
   user_fns: &'a HashMap<(String, String), UserFnInfo>,
   impl_fns: &'a [UserFnInfo],
   pub(super) fn_return_safe_int_bounds: &'a HashMap<(String, String), (u128, bool)>,
+  pub(super) packed_bool_locals: Option<&'a HashSet<PerceusLocal>>,
   pub(crate) import_offset: u32,
   pub(crate) wasi: bool,
   pub(crate) boundary: crate::WasmBoundary,
@@ -1124,6 +1139,7 @@ impl<'a> FnCodegen<'a> {
       user_fns: env.user_fns,
       impl_fns: env.impl_fns,
       fn_return_safe_int_bounds: env.fn_return_safe_int_bounds,
+      packed_bool_locals: None,
       import_offset: env.import_offset,
       wasi: env.wasi,
       boundary: env.boundary,
@@ -1375,6 +1391,7 @@ impl<'a> FnCodegen<'a> {
 
 fn compile_perceus_fn(
   owner: &str,
+  fn_key: Option<&(String, String)>,
   perceus_fn: &PerceusFn,
   i64_worker: Option<(u32, &numeric::I64RecursiveWorkerPlan)>,
   env: &CompileEnv<'_>,
@@ -1382,7 +1399,28 @@ fn compile_perceus_fn(
   sig_cache: &mut HashMap<(Vec<ValType>, Vec<ValType>), u32>,
 ) -> Result<Function, PerceusCodegenError> {
   let mut cg = FnCodegen::new(owner, perceus_fn, false, env, type_sec, sig_cache);
+  if let Some(key) = fn_key {
+    cg.packed_bool_locals = env.packed_bool_plan.packed_fn_locals.get(key);
+  }
   let has_recur = perceus_fn.body.iter().any(expr_contains_recur);
+  if has_recur && let Some(builder_plan) = collections::list_builder::analyze_counted_list_builder(perceus_fn) {
+    if fn_key.is_some_and(|k| env.packed_bool_plan.packed_return_fns.contains(k)) {
+      cg.emit_packed_bool_builder_fn(perceus_fn, &builder_plan)?;
+      return Ok(cg.finish());
+    }
+    let ret_ty = wasm_val_type(perceus_fn.return_ty.as_ref());
+    cg.emit_guarded_counted_list_builder_fn(perceus_fn, &builder_plan, |cg| {
+      cg.init_recur_native_params(&perceus_fn.params);
+      cg.emit(Instruction::Loop(BlockType::Result(ret_ty)));
+      cg.block_depth += 1;
+      cg.recur_loop_depth = Some(cg.block_depth);
+      cg.emit_sequence(&perceus_fn.body)?;
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+      Ok(())
+    })?;
+    return Ok(cg.finish());
+  }
   if has_recur {
     let ret_ty = wasm_val_type(perceus_fn.return_ty.as_ref());
     if let Some(plan) = numeric::analyze_bounded_i64_recur_fn(perceus_fn) {

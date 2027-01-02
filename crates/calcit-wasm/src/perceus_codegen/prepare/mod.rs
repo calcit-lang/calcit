@@ -349,7 +349,390 @@ pub(super) fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Resul
   fuse_collection_pipelines_in_program(&mut out);
   inline_small_helpers_in_program(&mut out);
   hoist_struct_field_projections_in_program(&mut out);
+  sink_flat_struct_let_into_assoc_in_program(&mut out);
   scalarize_loop_struct_accumulators_in_program(&mut out);
   lift_immediate_loop_lambdas_in_program(&mut out);
   Ok(out)
+}
+
+/// Sink single-use scalar-only `StructConstruct` `Let`-bindings directly into `List.assoc`
+/// value positions while hoisting their field expressions at the original `Let` site so
+/// evaluation order and aliasing (`i == j`) are 100% preserved. This exposes the
+/// `StructConstruct` directly to `emit_list_assoc` for zero-allocation in-place slot overwrite.
+fn sink_flat_struct_let_into_assoc_in_program(program: &mut TypedProgram) {
+  let mut next_idx: u16 = 52_000;
+  for module in program.modules.values_mut() {
+    for def in module.defs.values_mut() {
+      if let TypedDefKind::Function(tf) = &mut def.kind {
+        sink_flat_struct_lets_in_block(&mut tf.body, &mut next_idx);
+      }
+    }
+  }
+}
+
+fn is_scalar_field_struct_construct(expr: &TypedExpr) -> bool {
+  let TypedExprKind::StructConstruct { fields, .. } = &expr.kind else {
+    return false;
+  };
+  !fields.is_empty()
+    && fields.iter().all(|(_, v)| {
+      !calcit_core::perceus_rc::classify_ownership(v.ty.as_ref()).is_heap_managed()
+        && !matches!(
+          v.ty.as_ref(),
+          CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Any
+        )
+    })
+}
+
+fn count_local_refs_typed(expr: &TypedExpr, sym: &Arc<str>, idx: u16) -> (usize, usize) {
+  // Returns `(total_refs, assoc_val_refs)`.
+  match &expr.kind {
+    TypedExprKind::Local { sym: s, idx: i } => {
+      if s == sym && *i == idx {
+        (1, 0)
+      } else {
+        (0, 0)
+      }
+    }
+    TypedExprKind::CallMethod { receiver, method, args } if method.as_ref() == "assoc" && args.len() == 2 => {
+      let (t0, a0) = count_local_refs_typed(receiver, sym, idx);
+      let (t1, a1) = count_local_refs_typed(&args[0], sym, idx);
+      let (t2, a2) = if matches!(&args[1].kind, TypedExprKind::Local { sym: s, idx: i } if s == sym && *i == idx) {
+        (1, 1)
+      } else {
+        count_local_refs_typed(&args[1], sym, idx)
+      };
+      (t0 + t1 + t2, a0 + a1 + a2)
+    }
+    TypedExprKind::TraitCall {
+      trait_ref,
+      receiver,
+      method,
+      args,
+      ..
+    } if method.ref_str().trim_start_matches('.').trim_start_matches(':') == "assoc" && args.len() == 2 => {
+      let (t_tr, a_tr) = count_local_refs_typed(trait_ref, sym, idx);
+      let (t0, a0) = count_local_refs_typed(receiver, sym, idx);
+      let (t1, a1) = count_local_refs_typed(&args[0], sym, idx);
+      let (t2, a2) = if matches!(&args[1].kind, TypedExprKind::Local { sym: s, idx: i } if s == sym && *i == idx) {
+        (1, 1)
+      } else {
+        count_local_refs_typed(&args[1], sym, idx)
+      };
+      (t_tr + t0 + t1 + t2, a_tr + a0 + a1 + a2)
+    }
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeListAssoc,
+      args,
+    } if args.len() == 3 => {
+      let (t0, a0) = count_local_refs_typed(&args[0], sym, idx);
+      let (t1, a1) = count_local_refs_typed(&args[1], sym, idx);
+      let (t2, a2) = if matches!(&args[2].kind, TypedExprKind::Local { sym: s, idx: i } if s == sym && *i == idx) {
+        (1, 1)
+      } else {
+        count_local_refs_typed(&args[2], sym, idx)
+      };
+      (t0 + t1 + t2, a0 + a1 + a2)
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      let (mut t, mut a) = count_local_refs_typed(init, sym, idx);
+      if binding.sym != *sym || binding.idx != idx {
+        for e in body {
+          let (te, ae) = count_local_refs_typed(e, sym, idx);
+          t += te;
+          a += ae;
+        }
+      }
+      (t, a)
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      let (t0, a0) = count_local_refs_typed(cond, sym, idx);
+      let (t1, a1) = count_local_refs_typed(then_branch, sym, idx);
+      let (t2, a2) = count_local_refs_typed(else_branch, sym, idx);
+      (t0 + t1 + t2, a0 + a1 + a2)
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => xs.iter().fold((0, 0), |(t, a), x| {
+      let (tx, ax) = count_local_refs_typed(x, sym, idx);
+      (t + tx, a + ax)
+    }),
+    TypedExprKind::CallDynamic { callee, args } => {
+      let (t0, a0) = count_local_refs_typed(callee, sym, idx);
+      args.iter().fold((t0, a0), |(t, a), x| {
+        let (tx, ax) = count_local_refs_typed(x, sym, idx);
+        (t + tx, a + ax)
+      })
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      let (t0, a0) = count_local_refs_typed(receiver, sym, idx);
+      args.iter().fold((t0, a0), |(t, a), x| {
+        let (tx, ax) = count_local_refs_typed(x, sym, idx);
+        (t + tx, a + ax)
+      })
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      let (t0, a0) = count_local_refs_typed(trait_ref, sym, idx);
+      let (t1, a1) = count_local_refs_typed(receiver, sym, idx);
+      args.iter().fold((t0 + t1, a0 + a1), |(t, a), x| {
+        let (tx, ax) = count_local_refs_typed(x, sym, idx);
+        (t + tx, a + ax)
+      })
+    }
+    TypedExprKind::StructConstruct { fields, .. } => fields.iter().fold((0, 0), |(t, a), (_, v)| {
+      let (tv, av) = count_local_refs_typed(v, sym, idx);
+      (t + tv, a + av)
+    }),
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => count_local_refs_typed(target, sym, idx),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      let (t0, a0) = count_local_refs_typed(target, sym, idx);
+      updates.iter().fold((t0, a0), |(t, a), u| {
+        let (tu, au) = count_local_refs_typed(&u.value, sym, idx);
+        (t + tu, a + au)
+      })
+    }
+    TypedExprKind::MapLiteral { entries, .. } => entries.iter().fold((0, 0), |(t, a), (k, v)| {
+      let (tk, ak) = count_local_refs_typed(k, sym, idx);
+      let (tv, av) = count_local_refs_typed(v, sym, idx);
+      (t + tk + tv, a + ak + av)
+    }),
+    TypedExprKind::ResetRef { target, value } => {
+      let (t0, a0) = count_local_refs_typed(target, sym, idx);
+      let (t1, a1) = count_local_refs_typed(value, sym, idx);
+      (t0 + t1, a0 + a1)
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      let (t0, a0) = count_local_refs_typed(scrutinee, sym, idx);
+      arms.iter().fold((t0, a0), |(t, a), arm| {
+        let shadowed =
+          matches!(&arm.pattern, TypedMatchPattern::Variant { bindings, .. } if bindings.iter().any(|b| b.sym == *sym && b.idx == idx));
+        if shadowed {
+          (t, a)
+        } else {
+          let (tb, ab) = count_local_refs_typed(&arm.body, sym, idx);
+          (t + tb, a + ab)
+        }
+      })
+    }
+    TypedExprKind::Lambda(f) => {
+      let shadowed = f.params.iter().chain(f.rest_param.iter()).any(|p| p.sym == *sym && p.idx == idx);
+      if shadowed {
+        (0, 0)
+      } else {
+        // Never sink across a lambda boundary (mark as non-assoc ref).
+        let (t, _) = f.body.iter().fold((0, 0), |(t, a), e| {
+          let (te, ae) = count_local_refs_typed(e, sym, idx);
+          (t + te, a + ae)
+        });
+        (t, 0)
+      }
+    }
+    _ => (0, 0),
+  }
+}
+
+fn replace_assoc_val_local_typed(expr: &mut TypedExpr, sym: &Arc<str>, idx: u16, replacement: &TypedExpr) -> bool {
+  match &mut expr.kind {
+    TypedExprKind::CallMethod { receiver, method, args } if method.as_ref() == "assoc" && args.len() == 2 => {
+      if matches!(&args[1].kind, TypedExprKind::Local { sym: s, idx: i } if s == sym && *i == idx) {
+        args[1] = replacement.clone();
+        return true;
+      }
+      replace_assoc_val_local_typed(receiver, sym, idx, replacement)
+        || replace_assoc_val_local_typed(&mut args[0], sym, idx, replacement)
+        || replace_assoc_val_local_typed(&mut args[1], sym, idx, replacement)
+    }
+    TypedExprKind::TraitCall {
+      receiver, method, args, ..
+    } if method.ref_str().trim_start_matches('.').trim_start_matches(':') == "assoc" && args.len() == 2 => {
+      if matches!(&args[1].kind, TypedExprKind::Local { sym: s, idx: i } if s == sym && *i == idx) {
+        args[1] = replacement.clone();
+        return true;
+      }
+      replace_assoc_val_local_typed(receiver, sym, idx, replacement)
+        || replace_assoc_val_local_typed(&mut args[0], sym, idx, replacement)
+        || replace_assoc_val_local_typed(&mut args[1], sym, idx, replacement)
+    }
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeListAssoc,
+      args,
+    } if args.len() == 3 => {
+      if matches!(&args[2].kind, TypedExprKind::Local { sym: s, idx: i } if s == sym && *i == idx) {
+        args[2] = replacement.clone();
+        return true;
+      }
+      replace_assoc_val_local_typed(&mut args[0], sym, idx, replacement)
+        || replace_assoc_val_local_typed(&mut args[1], sym, idx, replacement)
+        || replace_assoc_val_local_typed(&mut args[2], sym, idx, replacement)
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      if replace_assoc_val_local_typed(init, sym, idx, replacement) {
+        return true;
+      }
+      if binding.sym != *sym || binding.idx != idx {
+        for e in body {
+          if replace_assoc_val_local_typed(e, sym, idx, replacement) {
+            return true;
+          }
+        }
+      }
+      false
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      replace_assoc_val_local_typed(cond, sym, idx, replacement)
+        || replace_assoc_val_local_typed(then_branch, sym, idx, replacement)
+        || replace_assoc_val_local_typed(else_branch, sym, idx, replacement)
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::CallProc { args: xs, .. } => xs.iter_mut().any(|x| replace_assoc_val_local_typed(x, sym, idx, replacement)),
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      replace_assoc_val_local_typed(scrutinee, sym, idx, replacement) || arms.iter_mut().any(|arm| {
+        let shadowed =
+          matches!(&arm.pattern, TypedMatchPattern::Variant { bindings, .. } if bindings.iter().any(|b| b.sym == *sym && b.idx == idx));
+        !shadowed && replace_assoc_val_local_typed(&mut arm.body, sym, idx, replacement)
+      })
+    }
+    _ => false,
+  }
+}
+
+fn sink_flat_struct_lets_in_block(block: &mut [TypedExpr], next_idx: &mut u16) {
+  for e in block {
+    sink_flat_struct_lets_in_expr(e, next_idx);
+  }
+}
+
+fn sink_flat_struct_lets_in_expr(expr: &mut TypedExpr, next_idx: &mut u16) {
+  match &mut expr.kind {
+    TypedExprKind::Let { binding, init, body } => {
+      sink_flat_struct_lets_in_expr(init, next_idx);
+      sink_flat_struct_lets_in_block(body, next_idx);
+      if binding.sym.as_ref() != "_" && is_scalar_field_struct_construct(init) {
+        let (total_refs, assoc_refs) = body.iter().fold((0, 0), |(t, a), e| {
+          let (te, ae) = count_local_refs_typed(e, &binding.sym, binding.idx);
+          (t + te, a + ae)
+        });
+        if total_refs == 1 && assoc_refs == 1 {
+          let TypedExprKind::StructConstruct { struct_def, fields } = &init.kind else {
+            unreachable!();
+          };
+          let mut hoisted_bindings: Vec<(TypedParam, TypedExpr)> = Vec::with_capacity(fields.len());
+          let mut new_fields: Vec<(EdnTag, TypedExpr)> = Vec::with_capacity(fields.len());
+          for (tag, f_expr) in fields {
+            if matches!(f_expr.kind, TypedExprKind::Literal(_) | TypedExprKind::Local { .. }) {
+              new_fields.push((tag.clone(), f_expr.clone()));
+            } else {
+              let f_idx = *next_idx;
+              *next_idx = next_idx.wrapping_add(1).max(52_000);
+              let f_sym: Arc<str> = Arc::from(format!("&sf_{f_idx}"));
+              let f_param = TypedParam {
+                sym: f_sym.clone(),
+                idx: f_idx,
+                ty: f_expr.ty.clone(),
+              };
+              hoisted_bindings.push((f_param, f_expr.clone()));
+              new_fields.push((
+                tag.clone(),
+                TypedExpr::new(f_expr.ty.clone(), TypedExprKind::Local { sym: f_sym, idx: f_idx }),
+              ));
+            }
+          }
+          let replacement = TypedExpr::new(
+            init.ty.clone(),
+            TypedExprKind::StructConstruct {
+              struct_def: struct_def.clone(),
+              fields: new_fields,
+            },
+          );
+          let mut replaced = false;
+          for e in body.iter_mut() {
+            if replace_assoc_val_local_typed(e, &binding.sym, binding.idx, &replacement) {
+              replaced = true;
+              break;
+            }
+          }
+          if replaced {
+            let mut inner_body = std::mem::take(body);
+            for (f_param, f_init) in hoisted_bindings.into_iter().rev() {
+              let wrapped = TypedExpr::new(
+                expr.ty.clone(),
+                TypedExprKind::Let {
+                  binding: f_param,
+                  init: Box::new(f_init),
+                  body: inner_body,
+                },
+              );
+              inner_body = vec![wrapped];
+            }
+            if inner_body.len() == 1 {
+              *expr = inner_body.pop().expect("single");
+            } else {
+              expr.kind = TypedExprKind::Do(inner_body);
+            }
+          }
+        }
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      sink_flat_struct_lets_in_expr(cond, next_idx);
+      sink_flat_struct_lets_in_expr(then_branch, next_idx);
+      sink_flat_struct_lets_in_expr(else_branch, next_idx);
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => sink_flat_struct_lets_in_block(xs, next_idx),
+    TypedExprKind::CallDynamic { callee, args } => {
+      sink_flat_struct_lets_in_expr(callee, next_idx);
+      sink_flat_struct_lets_in_block(args, next_idx);
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      sink_flat_struct_lets_in_expr(receiver, next_idx);
+      sink_flat_struct_lets_in_block(args, next_idx);
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      sink_flat_struct_lets_in_expr(trait_ref, next_idx);
+      sink_flat_struct_lets_in_expr(receiver, next_idx);
+      sink_flat_struct_lets_in_block(args, next_idx);
+    }
+    TypedExprKind::Lambda(f) => sink_flat_struct_lets_in_block(&mut f.body, next_idx),
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      sink_flat_struct_lets_in_expr(scrutinee, next_idx);
+      for arm in arms {
+        sink_flat_struct_lets_in_expr(&mut arm.body, next_idx);
+      }
+    }
+    _ => {}
+  }
 }

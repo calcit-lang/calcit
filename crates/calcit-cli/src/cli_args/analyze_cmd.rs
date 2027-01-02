@@ -36,6 +36,12 @@ pub struct TypedIrCommand {
   /// exact namespace to analyze (defaults to all project namespaces)
   #[argh(option)]
   pub ns: Option<String>,
+  /// exact definition to inspect (`<def>` with `--ns`, or `<ns>/<def>`)
+  #[argh(option)]
+  pub def: Option<String>,
+  /// include optimized JS codegen output and applied JS optimization summary for inspected definition(s)
+  #[argh(switch, long = "emit-js")]
+  pub emit_js: bool,
   /// exit non-zero if any static-core IR finding or Perceus verification error exists
   #[argh(switch)]
   pub strict: bool,

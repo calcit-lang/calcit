@@ -3096,7 +3096,7 @@ fn devirtualizes_concrete_trait_and_method_calls_while_preserving_dyn_and_native
     "unexpected generic helper in unwrap_opt:\n{unwrap_opt_js}"
   );
   assert!(
-    unwrap_opt_js.contains(".tag === \"some\"") && unwrap_opt_js.contains("(opt).fields[0]"),
+    unwrap_opt_js.contains(".tag === \"some\"") && unwrap_opt_js.contains("(opt).$0"),
     "expected direct Option fast paths in unwrap_opt:\n{unwrap_opt_js}"
   );
 
@@ -5483,10 +5483,10 @@ const nonEmptyFold = eval_order_and_empty([2, 3]);
 const nonEmptyTrace = $deref(_$starevents);
 
 const items = [
-  { __enum: "demo.listhof/Item", tag: "val", fields: [2] },
-  { __enum: "demo.listhof/Item", tag: "pair", fields: [3, 4] },
-  { __enum: "demo.listhof/Item", tag: "skip", fields: [] },
-  { __enum: "demo.listhof/Item", tag: "val", fields: [10] },
+  new $Enum1("demo.listhof/Item", "val", 2),
+  new $Enum2("demo.listhof/Item", "pair", 3, 4),
+  new $Enum0("demo.listhof/Item", "skip"),
+  new $Enum1("demo.listhof/Item", "val", 10),
 ];
 
 console.log(JSON.stringify({
@@ -7799,6 +7799,174 @@ console.log(JSON.stringify({
     assert_eq!(
       stdout,
       r#"{"nbody":35,"origFlip":[10,20,30,40,50],"flipped":[50,40,30,20,10],"flipSlices":1,"origCow":[1,2,3],"cowOk":[100,101,102],"cowOkSlices":1,"oobErr":"RangeError:&list:assoc index 2 out of bounds for length 2","negOobErr":"RangeError:&list:assoc index -1 out of bounds for length 2","origRot":[10,20,30,40,50],"rot3":[20,30,40,999,50],"rot3Slices":1,"origRot0":[10,20,30],"rot0":[999,20,30],"rot0Slices":1,"origChain":[10,20,30,40],"chain2":[88,30,777,40],"chain2Slices":1,"origChain0":[10,20,30],"chain0":[777,20,30],"chain0Slices":1}"#
+    );
+  }
+}
+
+#[test]
+fn flat_enums_singletons_debug_inspect_interproc_cow_and_unboxed_typed_arrays() {
+  let _guard = program::lock_program_test_state();
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.opt6/run-all) (:mode :js) (:reload-fn 'demo.opt6/run-all)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.opt6 $ %{} 'FileEntry
+      :defs $ {}
+        'Node $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Node
+            :empty
+            :leaf Number
+            :pair Number Number
+          :examples $ []
+          :schema nil
+        'make-empty $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-empty () (Node :empty)
+          :examples $ []
+          :schema $ quote $ Fn (-> Node)
+        'make-pair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-pair (a b) (Node :pair a b)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Node)
+        'step-helper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn step-helper (xs limit)
+            loop
+                i 0
+                a xs
+              if (>= i limit) a $ recur (+ i 1) (.assoc a i (+ (.unwrap-or (.get a i) 0) 1))
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> (List Number))
+        'outer-cow-driver $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn outer-cow-driver (base rounds limit)
+            loop
+                r 0
+                cur base
+              if (>= r rounds) cur $ recur (+ r 1) (step-helper cur limit)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number Number (-> (List Number))
+        'sieve-bool $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sieve-bool (n)
+            let
+                init-flags $ loop
+                    i 0
+                    acc $ []
+                  if (> i n) acc $ recur (+ i 1) (.append acc (>= i 2))
+                final-flags $ loop
+                    p 2
+                    flags init-flags
+                  if (> (* p p) n) flags
+                    if (.unwrap-or (.get flags p) false)
+                      let
+                          next-flags $ loop
+                              j (* p p)
+                              f flags
+                            if (> j n) f $ recur (+ j p)
+                              if (.unwrap-or (.get f j) false) (.assoc f j false) f
+                        recur (+ p 1) next-flags
+                      recur (+ p 1) flags
+              loop
+                  i 2
+                  cnt 0
+                if (> i n) cnt $ recur (+ i 1)
+                  if (.unwrap-or (.get final-flags i) false) (+ cnt 1) cnt
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'unboxed-f64-oob $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn unboxed-f64-oob (n bad-idx)
+            let
+                arr $ loop
+                    i 0
+                    acc $ []
+                  if (>= i n) acc $ recur (+ i 1) (.append acc 0)
+                updated $ loop
+                    i 0
+                    a arr
+                  if (>= i 1) a $ recur (+ i 1) (.assoc a bad-idx 99)
+              .unwrap-or (.get updated 0) -1
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'run-all $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-all ()
+            sieve-bool 30
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.opt6
+"#;
+  let prog = compile_and_lower_snapshot(
+    snap,
+    "demo.opt6",
+    &[
+      "Node",
+      "make-empty",
+      "make-pair",
+      "step-helper",
+      "outer-cow-driver",
+      "sieve-bool",
+      "unboxed-f64-oob",
+      "run-all",
+    ],
+  );
+  let js = emit_typed_program_to_js(&prog).expect("emit js");
+
+  // 1. Flat prototype-backed enum + 0-arity singleton + `$debugInspect`.
+  assert!(
+    js.contains("Node$v_empty") && js.contains("new $Enum2(") && js.contains("$debugInspect"),
+    "expected flat enum constructor, 0-arity singleton, and $debugInspect in emitted JS"
+  );
+  // 2. Interprocedural `$cow` companion emitted for `step_helper`.
+  assert!(
+    js.contains("function step_helper$cow("),
+    "expected interprocedural $cow companion for step_helper:\n{js}"
+  );
+  // 3. Non-escaping homogeneous scalar lists specialized to Uint8Array / Float64Array.
+  let sieve_js = extract_js_function_block(&js, "export function sieve_bool(");
+  assert!(
+    sieve_js.contains("new Uint8Array("),
+    "expected non-escaping List Bool in sieve_bool lowered to Uint8Array:\n{sieve_js}"
+  );
+  let oob_js = extract_js_function_block(&js, "export function unboxed_f64_oob(");
+  assert!(
+    oob_js.contains("new Float64Array("),
+    "expected non-escaping List Number in unboxed_f64_oob lowered to Float64Array:\n{oob_js}"
+  );
+
+  // 4. Inspect helper reports applied optimizations & JS source.
+  let insp = super::inspect_typed_js_def(&prog, "demo.opt6", "sieve-bool").expect("inspect sieve-bool");
+  assert_eq!(insp.js_ident, "sieve_bool");
+  assert!(insp.js_code.contains("Uint8Array"));
+
+  let driver = r#"
+const e1 = make_empty();
+const e2 = make_empty();
+const p = make_pair(3, 4);
+const inspectFn = globalThis[Symbol.for("calcit.typed_ir.inspect")];
+const base = [10, 20, 30];
+const zeroIter = outer_cow_driver(base, 1, 0);
+const threeRounds = outer_cow_driver(base, 3, 3);
+let oobName = "";
+try {
+  unboxed_f64_oob(4, 10);
+} catch (err) {
+  oobName = err.name;
+}
+console.log(JSON.stringify({
+  singletonSame: e1 === e2,
+  legacyFields: p.fields,
+  inspectedPair: inspectFn(p),
+  baseUntouched: base,
+  zeroIter,
+  threeRounds,
+  sieve30: sieve_bool(30),
+  oobName,
+}));
+"#;
+  if let Some(stdout) = run_in_node(&js, driver) {
+    assert_eq!(
+      stdout,
+      r#"{"singletonSame":true,"legacyFields":[3,4],"inspectedPair":{"kind":"enum","type":"demo.opt6/Node","tag":"pair","arity":2,"fields":[3,4],"display":"(%:: 'Node :pair 3 4)"},"baseUntouched":[10,20,30],"zeroIter":[10,20,30],"threeRounds":[13,23,33],"sieve30":10,"oobName":"RangeError"}"#
     );
   }
 }

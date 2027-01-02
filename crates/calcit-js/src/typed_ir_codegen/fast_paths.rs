@@ -274,12 +274,23 @@ pub(super) fn emit_option_unwrap_or(opt: &TypedExpr, fallback: &TypedExpr, ctx: 
       let xs_simple = is_simple_pure_expr(xs);
       let idx_simple = is_simple_pure_expr(idx);
       let idx_proven_int = expr_int_abs_bound(idx, ctx).is_some();
+      let xs_unboxed = match &xs.kind {
+        TypedExprKind::Local { sym, idx: lidx } => ctx.unboxed_list_locals.get(&(sym.clone(), *lidx)).copied(),
+        _ => None,
+      };
       let format_list_access = |xs_ref: &str, idx_ref: &str, fb_js: &str| {
+        let elem_read = if xs_unboxed == Some(super::UnboxedListKind::BoolU8) {
+          format!("(({xs_ref})[{idx_ref}] !== 0)")
+        } else {
+          format!("({xs_ref})[{idx_ref}]")
+        };
         if idx_proven_int {
-          format!("((({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? ({xs_ref})[{idx_ref}] : ({fb_js}))")
+          format!("((({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? {elem_read} : ({fb_js}))")
+        } else if xs_unboxed.is_some() {
+          format!("((Number.isInteger({idx_ref}) && ({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? {elem_read} : ({fb_js}))")
         } else {
           format!(
-            "(Number.isInteger({idx_ref}) ? ((({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? ({xs_ref})[{idx_ref}] : ({fb_js})) : $listGetOr({xs_ref}, {idx_ref}, {fb_js}))"
+            "(Number.isInteger({idx_ref}) ? ((({idx_ref}) >= 0 && ({idx_ref}) < ({xs_ref}).length) ? {elem_read} : ({fb_js})) : $listGetOr({xs_ref}, {idx_ref}, {fb_js}))"
           )
         }
       };
@@ -357,7 +368,7 @@ pub(super) fn emit_option_unwrap_or(opt: &TypedExpr, fallback: &TypedExpr, ctx: 
     if matches!(opt.kind, TypedExprKind::Local { .. }) {
       let opt_js = emit_expr(opt, ctx);
       let fb_js = emit_expr(fallback, ctx);
-      return format!("(({opt_js}).tag === \"some\" ? ({opt_js}).fields[0] : ({fb_js}))");
+      return format!("(({opt_js}).tag === \"some\" ? ({opt_js}).$0 : ({fb_js}))");
     }
   }
   format!("$optionUnwrapOr({}, {})", emit_expr(opt, ctx), emit_expr(fallback, ctx))
@@ -385,7 +396,7 @@ pub(super) fn emit_option_unwrap_or_else(opt: &TypedExpr, f: &TypedExpr, ctx: &m
     if matches!(opt.kind, TypedExprKind::Local { .. }) {
       let opt_js = emit_expr(opt, ctx);
       let body_js = emit_expr(body_expr, ctx);
-      return format!("(({opt_js}).tag === \"some\" ? ({opt_js}).fields[0] : ({body_js}))");
+      return format!("(({opt_js}).tag === \"some\" ? ({opt_js}).$0 : ({body_js}))");
     }
   }
   format!("$optionUnwrapOrElse({}, {})", emit_expr(opt, ctx), emit_expr(f, ctx))
@@ -418,7 +429,7 @@ pub(super) fn emit_result_unwrap_or(res: &TypedExpr, fallback: &TypedExpr, ctx: 
   if matches!(res.kind, TypedExprKind::Local { .. }) && is_simple_pure_expr(fallback) {
     let res_js = emit_expr(res, ctx);
     let fb_js = emit_expr(fallback, ctx);
-    return format!("(({res_js}).tag === \"ok\" ? ({res_js}).fields[0] : ({fb_js}))");
+    return format!("(({res_js}).tag === \"ok\" ? ({res_js}).$0 : ({fb_js}))");
   }
   format!("$resultUnwrapOr({}, {})", emit_expr(res, ctx), emit_expr(fallback, ctx))
 }
@@ -605,7 +616,7 @@ pub(super) fn try_emit_inline_option_result_match_expr(
     {
       let opt_js = emit_expr(scrutinee, ctx);
       let then_js = if returns_binding {
-        format!("({opt_js}).fields[0]")
+        format!("({opt_js}).$0")
       } else {
         emit_expr(two.primary_body, ctx)
       };
@@ -624,12 +635,12 @@ pub(super) fn try_emit_inline_option_result_match_expr(
   {
     let res_js = emit_expr(scrutinee, ctx);
     let ok_js = if ok_passthrough {
-      format!("({res_js}).fields[0]")
+      format!("({res_js}).$0")
     } else {
       emit_expr(two.primary_body, ctx)
     };
     let err_js = if err_passthrough {
-      format!("({res_js}).fields[0]")
+      format!("({res_js}).$0")
     } else {
       emit_expr(two.secondary_body, ctx)
     };
@@ -927,8 +938,8 @@ pub(super) fn try_emit_option_result_match_stmt_to_target(
         let _ = writeln!(out, "{pad}const {tmp} = {scrut_js};");
         tmp
       };
-      let primary_rhs = format!("({scrut_ref}).fields[0]");
-      let secondary_rhs = (secondary_arity == 1).then(|| format!("({scrut_ref}).fields[0]"));
+      let primary_rhs = format!("({scrut_ref}).$0");
+      let secondary_rhs = (secondary_arity == 1).then(|| format!("({scrut_ref}).$0"));
       let _ = writeln!(out, "{pad}if (({scrut_ref}).tag === \"{primary_tag}\") {{");
       emit_single_binding_and_stmt_to_target(
         two.primary_bindings.and_then(|bs| bs.first()),
@@ -1045,7 +1056,7 @@ pub(super) fn try_emit_option_result_combinator_stmt_to_target(
           let _ = writeln!(out, "{pad}const {tmp} = {opt_js};");
           tmp
         };
-        let payload_rhs = format!("({opt_ref}).fields[0]");
+        let payload_rhs = format!("({opt_ref}).$0");
         let _ = writeln!(out, "{pad}if (({opt_ref}).tag === \"some\") {{");
         emit_single_binding_and_body_to_target(
           map_fn.params.first(),
@@ -1189,7 +1200,7 @@ pub(super) fn try_emit_option_result_combinator_stmt_to_target(
             tmp
           };
           let _ = writeln!(out, "{pad}if (({opt_ref}).tag === \"some\") {{");
-          emit_leaf_to_target(&format!("({opt_ref}).fields[0]"), target, indent + 2, out);
+          emit_leaf_to_target(&format!("({opt_ref}).$0"), target, indent + 2, out);
           let _ = writeln!(out, "{pad}}} else {{");
           let mut else_bound = outer_bound.clone();
           emit_body_to_target(&f.body, target, indent + 2, &mut else_bound, ctx, out);
@@ -1230,7 +1241,7 @@ pub(super) fn try_emit_option_result_combinator_stmt_to_target(
             let _ = writeln!(out, "{pad}const {tmp} = {opt_js};");
             tmp
           };
-          let payload_rhs = format!("({opt_ref}).fields[0]");
+          let payload_rhs = format!("({opt_ref}).$0");
           let _ = writeln!(out, "{pad}if (({opt_ref}).tag === \"some\") {{");
           emit_single_binding_and_body_to_target(
             f.params.first(),
@@ -1258,7 +1269,7 @@ pub(super) fn try_emit_option_result_combinator_stmt_to_target(
             let _ = writeln!(out, "{pad}const {tmp} = {opt_js};");
             tmp
           };
-          let payload_rhs = format!("({opt_ref}).fields[0]");
+          let payload_rhs = format!("({opt_ref}).$0");
           let _ = writeln!(out, "{pad}if (({opt_ref}).tag === \"some\") {{");
           let prev_scope = ctx.in_scope.clone();
           let prev_renames = ctx.local_renames.clone();
@@ -1304,7 +1315,7 @@ pub(super) fn try_emit_option_result_combinator_stmt_to_target(
           let _ = writeln!(out, "{pad}const {tmp} = {opt_js};");
           tmp
         };
-        let payload_rhs = format!("({opt_ref}).fields[0]");
+        let payload_rhs = format!("({opt_ref}).$0");
         let _ = writeln!(out, "{pad}if (({opt_ref}).tag === \"some\") {{");
         emit_single_binding_and_body_to_target(
           on_some.params.first(),
@@ -1366,7 +1377,7 @@ pub(super) fn try_emit_option_result_combinator_stmt_to_target(
           );
         }
         if let Some(item_param) = f.params.get(1) {
-          let payload_rhs = format!("({opt_ref}).fields[0]");
+          let payload_rhs = format!("({opt_ref}).$0");
           bind_inline_callback_param(
             item_param,
             &payload_rhs,
@@ -1403,9 +1414,9 @@ pub(super) fn try_emit_option_result_combinator_stmt_to_target(
             let _ = writeln!(out, "{pad}const {tmp} = {res_js};");
             tmp
           };
-          let err_rhs = format!("({res_ref}).fields[0]");
+          let err_rhs = format!("({res_ref}).$0");
           let _ = writeln!(out, "{pad}if (({res_ref}).tag === \"ok\") {{");
-          emit_leaf_to_target(&format!("({res_ref}).fields[0]"), target, indent + 2, out);
+          emit_leaf_to_target(&format!("({res_ref}).$0"), target, indent + 2, out);
           let _ = writeln!(out, "{pad}}} else {{");
           emit_single_binding_and_body_to_target(f.params.first(), Some(&err_rhs), &f.body, target, indent + 2, outer_bound, ctx, out);
           let _ = writeln!(out, "{pad}}}");
@@ -1424,7 +1435,7 @@ pub(super) fn try_emit_option_result_combinator_stmt_to_target(
             let _ = writeln!(out, "{pad}const {tmp} = {res_js};");
             tmp
           };
-          let ok_rhs = format!("({res_ref}).fields[0]");
+          let ok_rhs = format!("({res_ref}).$0");
           let _ = writeln!(out, "{pad}if (({res_ref}).tag === \"ok\") {{");
           emit_single_binding_and_body_to_target(f.params.first(), Some(&ok_rhs), &f.body, target, indent + 2, outer_bound, ctx, out);
           let _ = writeln!(out, "{pad}}} else {{");
@@ -1450,7 +1461,7 @@ pub(super) fn try_emit_option_result_combinator_stmt_to_target(
             let _ = writeln!(out, "{pad}const {tmp} = {res_js};");
             tmp
           };
-          let field_rhs = format!("({res_ref}).fields[0]");
+          let field_rhs = format!("({res_ref}).$0");
           let _ = writeln!(out, "{pad}if (({res_ref}).tag === \"ok\") {{");
           emit_single_binding_and_body_to_target(
             on_ok.params.first(),

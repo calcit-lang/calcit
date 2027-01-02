@@ -428,7 +428,7 @@ pub(super) fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> Stri
     "sort" => "(($xs, $cmp = $compare) => $listSort($xs, $cmp))".to_owned(),
     "option:some?" => "(($o) => $o.tag === \"some\")".to_owned(),
     "option:none?" => "(($o) => $o.tag === \"none\")".to_owned(),
-    "option:foldl" => "(($o, $acc, $f) => $o.tag === \"some\" ? $f($acc, $o.fields[0]) : $acc)".to_owned(),
+    "option:foldl" => "(($o, $acc, $f) => $o.tag === \"some\" ? $f($acc, $o.$0) : $acc)".to_owned(),
     "foldl" => "$foldableFoldl".to_owned(),
     "result:ok?" => "(($r) => $r.tag === \"ok\")".to_owned(),
     "result:err?" => "(($r) => $r.tag === \"err\")".to_owned(),
@@ -569,7 +569,7 @@ fn try_emit_typed_core_collection_call(def: &str, args: &[TypedExpr], emitted: &
         .is_some_and(|e| e.definition_ref().map(AsRef::as_ref) == Some("calcit.core/Option")) =>
       {
         Some(format!(
-          "((($o, $acc, $f) => $o.tag === \"some\" ? $f($acc, $o.fields[0]) : $acc)({coll}, {init}, {f}))"
+          "((($o, $acc, $f) => $o.tag === \"some\" ? $f($acc, $o.$0) : $acc)({coll}, {init}, {f}))"
         ))
       }
       _ => None,
@@ -586,7 +586,7 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     ("option:none?", [o]) => return format!("(({}).tag === \"none\")", emit_expr(o, ctx)),
     ("option:foldl", [o, acc, f]) => {
       return format!(
-        "((($o, $acc, $f) => $o.tag === \"some\" ? $f($acc, $o.fields[0]) : $acc)({}, {}, {}))",
+        "((($o, $acc, $f) => $o.tag === \"some\" ? $f($acc, $o.$0) : $acc)({}, {}, {}))",
         emit_expr(o, ctx),
         emit_expr(acc, ctx),
         emit_expr(f, ctx)
@@ -604,11 +604,11 @@ pub(super) fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut Emi
     ("result:unwrap-or", [r, fb]) => return emit_result_unwrap_or(r, fb, ctx),
     ("result:ok", [r]) if matches!(r.kind, TypedExprKind::Local { .. }) => {
       let r_js = emit_expr(r, ctx);
-      return format!("(({r_js}).tag === \"ok\" ? $some(({r_js}).fields[0]) : $none)");
+      return format!("(({r_js}).tag === \"ok\" ? $some(({r_js}).$0) : $none)");
     }
     ("result:err", [r]) if matches!(r.kind, TypedExprKind::Local { .. }) => {
       let r_js = emit_expr(r, ctx);
-      return format!("(({r_js}).tag === \"err\" ? $some(({r_js}).fields[0]) : $none)");
+      return format!("(({r_js}).tag === \"err\" ? $some(({r_js}).$0) : $none)");
     }
     _ => {}
   }
@@ -1280,10 +1280,10 @@ pub(super) fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut Emi
       }
       format!("$anonEnum({})", emitted.join(", "))
     }
-    NativeEnumCount => check_unary(proc, &emitted, ctx, |e| format!("(({e}).fields.length + 1)")),
+    NativeEnumCount => check_unary(proc, &emitted, ctx, |e| format!("($enumArity({e}) + 1)")),
     NativeEnumNth => check_binary(proc, &emitted, ctx, |e, idx| format!("$tupleNth({e}, {idx})")),
     NativeEnumAssoc => check_ternary(proc, &emitted, ctx, |e, idx, val| format!("$enumAssoc({e}, {idx}, {val})")),
-    NativeEnumParams => check_unary(proc, &emitted, ctx, |e| format!("(({e}).fields.slice())")),
+    NativeEnumParams => check_unary(proc, &emitted, ctx, |e| format!("$enumFields({e})")),
     NativeEnumDefinition => check_unary(proc, &emitted, ctx, |e| format!("$enumDefinition({e})")),
 
     // Buffers

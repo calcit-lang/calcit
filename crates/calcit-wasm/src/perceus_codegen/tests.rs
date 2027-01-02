@@ -6452,3 +6452,142 @@ fn inline_dynamic_freelist_pop_push_small_and_large_cow_assoc_zero_leaks() {
     "expected O(1) heap growth via inline small-block & coalescing large-block free-list reuse across 1000 iterations, got {heap_growth} bytes"
   );
 }
+
+#[test]
+fn perceus_flat_struct_list_assoc_in_place_and_shared_elem_safety() {
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.flat_assoc/main!) (:mode :native) (:reload-fn 'demo.flat_assoc/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.flat_assoc $ %{} 'FileEntry
+      :defs $ {}
+        'Body $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Body (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'step-unique $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn step-unique (n)
+            let
+                init $ [] (Body :x 1 :y 2) (Body :x 3 :y 4)
+                final $ loop
+                    i 0
+                    bs init
+                  if (>= i n) bs $ let
+                      b0 $ .unwrap-or (.get bs 0) (Body :x 0 :y 0)
+                      next-b0 $ Body :x (+ (:x b0) 1) :y (+ (:y b0) 2)
+                    recur (+ i 1) (.assoc bs 0 next-b0)
+                b0 $ .unwrap-or (.get final 0) (Body :x 0 :y 0)
+                b1 $ .unwrap-or (.get final 1) (Body :x 0 :y 0)
+              + (:x b0) (:y b0) (:x b1) (:y b1)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'shared-elem-safety $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn shared-elem-safety ()
+            let
+                b0 $ Body :x 10 :y 20
+                bs $ [] b0 b0
+                bs2 $ .assoc bs 0 (Body :x 99 :y 88)
+                a $ .unwrap-or (.get bs2 0) (Body :x 0 :y 0)
+                b $ .unwrap-or (.get bs2 1) (Body :x 0 :y 0)
+              + (* (:x a) 1000) (:x b)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            + (step-unique 500) (shared-elem-safety)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.flat_assoc
+"#;
+  let wasm = compile_snapshot_to_full_perceus_wasm(snap, "demo.flat_assoc", &["Body", "step-unique", "shared-elem-safety", "main!"]);
+  let metrics = run_wasm_main_f64(&wasm);
+  // step-unique(500): x0 = 501, y0 = 1002, x1 = 3, y1 = 4 -> 1510
+  // shared-elem-safety(): a.x = 99, b.x = 10 (NOT mutated!) -> 99010
+  assert_eq!(metrics.result, 1510.0 + 99010.0);
+  assert_eq!(metrics.live_allocs, 0, "flat-struct in-place assoc must have zero RC leaks");
+  // In-place overwrite should avoid allocating 500 Body structs in step-unique.
+  assert!(
+    metrics.total_allocs < 50,
+    "expected O(1) allocations for 500 in-place List<FlatStruct> .assoc iterations, got {}",
+    metrics.total_allocs
+  );
+}
+
+#[test]
+fn perceus_counted_list_builder_and_packed_bool_buffer_sieve() {
+  let snap = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.packed_bool/main!) (:mode :native) (:reload-fn 'demo.packed_bool/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.packed_bool $ %{} 'FileEntry
+      :defs $ {}
+        'make-nums $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-nums (n)
+            loop
+                i 0
+                acc $ []
+              if (>= i n) acc $ recur (+ i 1) (.append acc (* i 2))
+          :examples $ []
+          :schema $ quote $ Fn Number (-> (List Number))
+        'sieve $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sieve (n)
+            let
+                init-flags $ loop
+                    i 0
+                    acc $ []
+                  if (> i n) acc $ recur (+ i 1) (.append acc (>= i 2))
+                final-flags $ loop
+                    p 2
+                    flags init-flags
+                  if (> (* p p) n) flags
+                    if (.unwrap-or (.get flags p) false)
+                      let
+                          next-flags $ loop
+                              j (* p p)
+                              f flags
+                            if (> j n) f $ recur (+ j p)
+                              if (.unwrap-or (.get f j) false) (.assoc f j false) f
+                        recur (+ p 1) next-flags
+                      recur (+ p 1) flags
+              loop
+                  i 2
+                  cnt 0
+                if (> i n) cnt $ recur (+ i 1)
+                  if (.unwrap-or (.get final-flags i) false) (+ cnt 1) cnt
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                nums $ make-nums 200
+                empty-nums $ make-nums 0
+                primes $ sieve 1000
+                empty-primes $ sieve -5
+              + primes empty-primes (count empty-nums) (.unwrap-or (.get nums 199) 0)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.packed_bool
+"#;
+  let wasm = compile_snapshot_to_full_perceus_wasm(snap, "demo.packed_bool", &["make-nums", "sieve", "main!"]);
+  let metrics = run_wasm_main_f64(&wasm);
+  // primes(1000) = 168, empty-primes(-5) = 0, count(empty-nums) = 0, nums[199] = 398
+  assert_eq!(metrics.result, 168.0 + 398.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "counted builder & packed bool DESC_BUFFER must have zero RC leaks"
+  );
+  // Pre-allocation avoids ~15 geometric reallocations for make-nums(200) + sieve(1000).
+  assert!(
+    metrics.total_allocs < 20,
+    "expected pre-allocated single-shot allocations for make-nums + sieve, got {}",
+    metrics.total_allocs
+  );
+}

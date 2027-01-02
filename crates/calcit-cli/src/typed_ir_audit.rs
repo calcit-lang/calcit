@@ -658,13 +658,64 @@ fn print_human_summary(report: &TypedIrReport, revision: &str) {
   }
 }
 
+/// Developer troubleshooting view of a single definition compiled to optimized JS.
+#[derive(Clone, Debug, Serialize)]
+pub struct JsDefInspectionView {
+  pub ns: String,
+  pub def: String,
+  pub js_ident: String,
+  pub optimizations: Vec<String>,
+  pub js_code: String,
+}
+
+/// Callback invoked when `--emit-js` is requested on `analyze typed-ir`.
+pub type JsDefInspectorFn<'a> =
+  dyn Fn(&calcit_core::typed_ir::TypedProgram, &str, &str) -> Result<JsDefInspectionView, Vec<String>> + 'a;
+
 /// Lower selected namespaces through Typed Core IR, Core Lint, and Perceus RC
 /// analysis, then print the audit and verification summary in human, EDN, or JSON format.
 pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_namespaces: &HashSet<String>) -> Result<(), String> {
+  run_with_js_inspector(options, snapshot, project_namespaces, None)
+}
+
+/// Lower selected namespaces through Typed Core IR with an optional JS codegen inspector
+/// callback for `--emit-js` troubleshooting output.
+pub fn run_with_js_inspector(
+  options: &TypedIrCommand,
+  snapshot: &snapshot::Snapshot,
+  project_namespaces: &HashSet<String>,
+  js_inspector: Option<&JsDefInspectorFn<'_>>,
+) -> Result<(), String> {
   let output_format = StructuredOutputFormat::parse(&options.format, "analyze typed-ir")?;
   let _output_guard = crate::ProgramOutputGuard::new(output_format != StructuredOutputFormat::Human, false);
 
-  let target_namespaces: BTreeSet<String> = if let Some(ns) = &options.ns {
+  let scoped_def: Option<(String, String)> = if let Some(raw_def) = &options.def {
+    let (ns_part, def_part) = if let Some((n, d)) = raw_def.split_once('/') {
+      if let Some(opt_ns) = &options.ns
+        && opt_ns != n
+      {
+        return Err(format!("Conflicting `--ns {opt_ns}` and `--def {raw_def}`."));
+      }
+      (n.to_owned(), d.to_owned())
+    } else if let Some(opt_ns) = &options.ns {
+      (opt_ns.clone(), raw_def.clone())
+    } else {
+      return Err("`--def <name>` without namespace requires `--ns <namespace>` (or pass `--def <ns>/<def>`).".to_owned());
+    };
+    let Some(file) = snapshot.files.get(&ns_part) else {
+      return Err(format!("Namespace `{ns_part}` not found in snapshot."));
+    };
+    if !file.defs.contains_key(&def_part) {
+      return Err(format!("Definition `{ns_part}/{def_part}` not found in snapshot."));
+    }
+    Some((ns_part, def_part))
+  } else {
+    None
+  };
+
+  let target_namespaces: BTreeSet<String> = if let Some((ns, _)) = &scoped_def {
+    BTreeSet::from([ns.clone()])
+  } else if let Some(ns) = &options.ns {
     if !snapshot.files.contains_key(ns) {
       return Err(format!("Namespace `{ns}` not found in snapshot."));
     }
@@ -696,6 +747,8 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
   let mut perceus_stats = PerceusStats::default();
   let mut perceus_errors: Vec<calcit_core::perceus_rc::PerceusVerifyError> = Vec::new();
   let mut seen_defs: BTreeSet<(String, String)> = BTreeSet::new();
+  let mut js_inspections: Vec<JsDefInspectionView> = Vec::new();
+  let mut js_inspection_errors: Vec<String> = Vec::new();
 
   let extend_unique = |dst: &mut Vec<String>, src: Vec<String>| {
     for item in src {
@@ -718,6 +771,35 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
   crate::strict_check::for_each_typed_ir_entry_context(snapshot, project_namespaces, &target_namespaces, |entry_defs| {
     let compiled = program::clone_compiled_program_snapshot()?;
     let mut typed_program = lower_compiled_program(&compiled, Some(&target_ns_set))?;
+    if options.emit_js {
+      let Some(inspect_fn) = js_inspector else {
+        return Err("`--emit-js` requires the JS codegen inspector backend.".to_owned());
+      };
+      let targets_to_inspect: Vec<(String, String)> = if let Some((ref ns, ref def_name)) = scoped_def {
+        vec![(ns.clone(), def_name.clone())]
+      } else {
+        typed_program
+          .modules
+          .iter()
+          .flat_map(|(ns, m)| m.defs.keys().map(move |d| (ns.to_string(), d.to_string())))
+          .collect()
+      };
+      for (ins_ns, ins_def) in targets_to_inspect {
+        if js_inspections.iter().any(|x| x.ns == ins_ns && x.def == ins_def) {
+          continue;
+        }
+        match inspect_fn(&typed_program, &ins_ns, &ins_def) {
+          Ok(insp) => js_inspections.push(insp),
+          Err(errs) => {
+            for e in errs {
+              if !js_inspection_errors.contains(&e) {
+                js_inspection_errors.push(e);
+              }
+            }
+          }
+        }
+      }
+    }
     // Run Core Lint before pruning already-visited cross-entry dependencies so shared
     // definitions, structs, enums, and traits stay resolvable in `CoreLintEnv`.
     let (_, full_lint_errors) = lint_typed_program(&typed_program);
@@ -817,6 +899,29 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
       } else {
         print_human(&report, &revision);
       }
+      if options.emit_js {
+        println!();
+        println!("## Optimized JS Inspection");
+        for insp in &js_inspections {
+          let opts = if insp.optimizations.is_empty() {
+            "none".to_owned()
+          } else {
+            insp.optimizations.join(", ")
+          };
+          println!();
+          println!("### {}/{} (`{}`)", insp.ns, insp.def, insp.js_ident);
+          println!("- optimizations: {opts}");
+          println!("```js");
+          println!("{}", insp.js_code);
+          println!("```");
+        }
+        if !js_inspection_errors.is_empty() {
+          println!("- js inspection errors:");
+          for e in &js_inspection_errors {
+            println!("  - {e}");
+          }
+        }
+      }
     }
     StructuredOutputFormat::Edn | StructuredOutputFormat::Json => {
       let summary_report;
@@ -826,27 +931,36 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
       } else {
         &report
       };
+      let mut data_obj = serde_json::json!({
+        "status": output_report.status,
+        "portable_ready": output_report.portable_ready,
+        "js_target_ready": output_report.js_target_ready,
+        "filters": {
+          "ns": options.ns,
+          "def": options.def,
+          "emit_js": options.emit_js,
+          "strict": options.strict,
+          "summary_only": options.summary_only,
+        },
+        "namespaces": output_report.namespaces,
+        "summary": output_report.summary,
+        "audit": output_report.audit,
+        "js_target": output_report.js_target,
+        "core_lint": output_report.core_lint,
+        "optimization": output_report.optimization,
+        "perceus": output_report.perceus,
+      });
+      if options.emit_js
+        && let Some(map) = data_obj.as_object_mut()
+      {
+        map.insert("js_inspections".to_owned(), serde_json::json!(js_inspections));
+        map.insert("js_inspection_errors".to_owned(), serde_json::json!(js_inspection_errors));
+      }
       let envelope = serde_json::json!({
         "schema_version": TYPED_IR_AUDIT_SCHEMA_VERSION,
         "command": "analyze.typed-ir",
         "revision": revision,
-        "data": {
-          "status": output_report.status,
-          "portable_ready": output_report.portable_ready,
-          "js_target_ready": output_report.js_target_ready,
-          "filters": {
-            "ns": options.ns,
-            "strict": options.strict,
-            "summary_only": options.summary_only,
-          },
-          "namespaces": output_report.namespaces,
-          "summary": output_report.summary,
-          "audit": output_report.audit,
-          "js_target": output_report.js_target,
-          "core_lint": output_report.core_lint,
-          "optimization": output_report.optimization,
-          "perceus": output_report.perceus,
-        },
+        "data": data_obj,
         "diagnostics": [],
       });
       output_format.print_value(&envelope)?;
@@ -1093,5 +1207,22 @@ mod tests {
     assert!(!super::lint_owner_in_entry_defs("demo/MeterOther.reading", &entry_defs));
     assert!(!super::lint_owner_in_entry_defs("other/Meter.Gauge.reading", &entry_defs));
     assert!(!super::lint_owner_in_entry_defs("other//", &entry_defs));
+  }
+
+  #[test]
+  fn js_def_inspection_view_serializes_for_edn_and_json() {
+    let view = super::JsDefInspectionView {
+      ns: "demo.app".to_owned(),
+      def: "sieve".to_owned(),
+      js_ident: "sieve".to_owned(),
+      optimizations: vec!["unboxed-typed-array".to_owned(), "counted-list-builder".to_owned()],
+      js_code: "export function sieve(n) { const arr = new Uint8Array(n); return 0; }".to_owned(),
+    };
+    let val = serde_json::to_value(&view).expect("serialize JsDefInspectionView");
+    assert_eq!(val["ns"], "demo.app");
+    assert_eq!(val["def"], "sieve");
+    assert_eq!(val["js_ident"], "sieve");
+    assert_eq!(val["optimizations"][0], "unboxed-typed-array");
+    assert!(val["js_code"].as_str().unwrap_or_default().contains("Uint8Array"));
   }
 }

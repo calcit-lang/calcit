@@ -7,6 +7,7 @@ mod helpers;
 mod hof;
 mod list;
 mod list_algo;
+pub(super) mod list_builder;
 mod map;
 mod map_hof;
 mod set;

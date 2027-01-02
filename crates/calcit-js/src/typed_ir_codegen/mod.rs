@@ -146,6 +146,104 @@ struct EmittedJsModule {
   source_map_json: Option<String>,
 }
 
+/// Developer troubleshooting inspection payload for a single definition compiled to JS.
+#[derive(Clone, Debug)]
+pub struct JsDefInspection {
+  pub ns: String,
+  pub def: String,
+  pub js_ident: String,
+  pub optimizations: Vec<String>,
+  pub js_code: String,
+}
+
+/// Compile `program` with JS optimizations enabled and extract the generated JS code
+/// plus optimization summary for a single `ns/def_name` definition.
+pub fn inspect_typed_js_def(program: &TypedProgram, ns: &str, def_name: &str) -> Result<JsDefInspection, Vec<String>> {
+  let options = TypedJsEmitOptions {
+    strict_audit: false,
+    include_runtime_preamble: false,
+    reload_fn: None,
+  };
+  let modules = emit_typed_modules_to_js(program, &options)?;
+  let Some(module_js) = modules.get(ns) else {
+    return Err(vec![format!("Namespace `{ns}` not found in emitted JS modules.")]);
+  };
+  let js_ident = mangle_ident(def_name);
+  let js_code = extract_def_js_block(module_js, &js_ident).ok_or_else(|| {
+    vec![format!(
+      "Definition `{ns}/{def_name}` (JS ident `{js_ident}`) not found in emitted JS module."
+    )]
+  })?;
+
+  let mut optimizations = Vec::new();
+  if js_code.contains("new $Enum") {
+    optimizations.push("flat-prototype-enum".to_owned());
+  }
+  if js_code.contains("$v_") {
+    optimizations.push("zero-arity-enum-singleton".to_owned());
+  }
+  if js_code.contains("let $own_") {
+    optimizations.push("linear-cow-loop".to_owned());
+  }
+  if js_code.contains(" = true;") && js_code.contains("let $own_") {
+    optimizations.push("fresh-container-own-init".to_owned());
+  }
+  if js_code.contains("$cow(") {
+    optimizations.push("interprocedural-cow-handoff".to_owned());
+  }
+  if js_code.contains("_sroa") {
+    optimizations.push("struct-loop-sroa".to_owned());
+  }
+  if js_code.contains("_inl") {
+    optimizations.push("helper-inlining".to_owned());
+  }
+  if js_code.contains("new Uint8Array(") || js_code.contains("new Float64Array(") || js_code.contains("new Int32Array(") {
+    optimizations.push("unboxed-typed-array-backing".to_owned());
+  }
+
+  Ok(JsDefInspection {
+    ns: ns.to_owned(),
+    def: def_name.to_owned(),
+    js_ident,
+    optimizations,
+    js_code,
+  })
+}
+
+fn extract_def_js_block(module_js: &str, js_ident: &str) -> Option<String> {
+  let prefixes = [
+    format!("export function {js_ident}("),
+    format!("export async function {js_ident}("),
+    format!("export const {js_ident} ="),
+    format!("function {js_ident}$cow("),
+  ];
+  let lines: Vec<&str> = module_js.lines().collect();
+  let mut chunks = Vec::new();
+  let mut i = 0;
+  while i < lines.len() {
+    let line = lines[i];
+    if prefixes.iter().any(|p| line.starts_with(p)) {
+      let start = i;
+      i += 1;
+      while i < lines.len() {
+        let next = lines[i];
+        if next.starts_with("export ")
+          || next.starts_with("function ")
+          || next.starts_with("async function ")
+          || next.starts_with("//# sourceMappingURL=")
+        {
+          break;
+        }
+        i += 1;
+      }
+      chunks.push(lines[start..i].join("\n").trim_end().to_owned());
+    } else {
+      i += 1;
+    }
+  }
+  if chunks.is_empty() { None } else { Some(chunks.join("\n")) }
+}
+
 /// Compile each namespace in a [`TypedProgram`] into its own ES Module string,
 /// keyed by namespace name in deterministic order.
 pub fn emit_typed_modules_to_js(
@@ -839,6 +937,24 @@ impl RecurTarget {
   }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UnboxedListKind {
+  BoolU8,
+  Float64,
+  Int32,
+  UInt8,
+}
+
+impl UnboxedListKind {
+  pub(super) fn js_ctor(self) -> &'static str {
+    match self {
+      Self::BoolU8 | Self::UInt8 => "Uint8Array",
+      Self::Float64 => "Float64Array",
+      Self::Int32 => "Int32Array",
+    }
+  }
+}
+
 pub(super) struct EmitContext<'a> {
   program: &'a TypedProgram,
   multi_module: bool,
@@ -879,6 +995,30 @@ pub(super) struct EmitContext<'a> {
   local_struct_field_int_bounds: HashMap<(Arc<str>, u16), HashMap<Arc<str>, i64>>,
   /// Locals proven to hold a guaranteed JS boolean (`true` or `false`).
   proven_bool_locals: HashSet<(Arc<str>, u16)>,
+  /// Whole-program set of top-level functions proven to always return a freshly allocated
+  /// unaliased container (`List`, `Map`, or `Set`).
+  returns_fresh_coll: HashSet<(Arc<str>, Arc<str>)>,
+  /// Whole-program map of top-level `List<Number>` functions whose returned elements are
+  /// all proven safe integers with `|elem| <= B`.
+  returns_int_elem_list: HashMap<(Arc<str>, Arc<str>), i64>,
+  /// Whole-program map of top-level `List` builder functions whose returned elements all come
+  /// from parameter index `param_idx` (e.g. `make-number-list(n, val)` -> `1`).
+  returns_param_fill_list: HashMap<(Arc<str>, Arc<str>), usize>,
+  /// Local `List<Number>` variables whose elements are proven safe integers with `|elem| <= B`.
+  local_int_elem_lists: HashMap<(Arc<str>, u16), i64>,
+  /// Local numeric variables proven to satisfy `val <= U` (e.g. after an array-length loop
+  /// bounded by `val` completes without `RangeError`, `val <= 4_294_967_295`).
+  local_numeric_upper_bounds: HashMap<(Arc<str>, u16), i64>,
+  /// Local variables initialized from a fresh unaliased container (tracked for `$own = true`).
+  fresh_coll_locals: HashSet<(Arc<str>, u16)>,
+  /// Whole-program map of top-level functions that emit a `<js_name>$cow(..., $own_in)` companion.
+  cow_companions: HashMap<(Arc<str>, Arc<str>), linear_loop::CowCompanionInfo>,
+  /// Maps a single-use unmutated local `(sym, idx)` to the JS boolean identifier tracking its runtime COW ownership.
+  local_own_flags: HashMap<(Arc<str>, u16), String>,
+  /// True while emitting the body of a `<js_name>$cow` companion so `StmtTarget::Return` writes `$cowState.own`.
+  cow_return_mode: bool,
+  /// Non-escaping fixed-length linear homogeneous scalar `List` locals backed by JS TypedArrays.
+  unboxed_list_locals: HashMap<(Arc<str>, u16), UnboxedListKind>,
   /// In directory-bundle mode (`emit_typed_js_to_dir`), unreferenced `WasmImport`
   /// definitions emit a throwing stub so unrelated host imports in the same
   /// namespace do not block JS compilation of static-core entrypoints.
@@ -893,6 +1033,9 @@ pub(super) struct EmitContext<'a> {
 impl<'a> EmitContext<'a> {
   fn new(program: &'a TypedProgram, multi_module: bool, current_module_only: Option<Arc<str>>) -> Self {
     let current_ns = current_module_only.clone().unwrap_or_else(|| Arc::from(""));
+    let returns_fresh_coll = linear_loop::analyze_fresh_return_fns(program);
+    let cow_companions = linear_loop::analyze_cow_companions(program);
+    let (returns_int_elem_list, returns_param_fill_list) = expr::analyze_int_elem_list_fns(program);
     Self {
       program,
       multi_module,
@@ -916,6 +1059,16 @@ impl<'a> EmitContext<'a> {
       local_int_bounds: HashMap::new(),
       local_struct_field_int_bounds: HashMap::new(),
       proven_bool_locals: HashSet::new(),
+      returns_fresh_coll,
+      returns_int_elem_list,
+      returns_param_fill_list,
+      local_int_elem_lists: HashMap::new(),
+      local_numeric_upper_bounds: HashMap::new(),
+      fresh_coll_locals: HashSet::new(),
+      cow_companions,
+      local_own_flags: HashMap::new(),
+      cow_return_mode: false,
+      unboxed_list_locals: HashMap::new(),
       unreached_wasm_imports: None,
       reachable_defs: None,
       skipped_unreachable_defs: None,

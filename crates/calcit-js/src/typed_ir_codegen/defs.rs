@@ -162,6 +162,18 @@ pub(super) fn emit_typed_def(def: &TypedDef, ctx: &mut EmitContext<'_>, out: &mu
     TypedDefKind::EnumDef(enum_def) => {
       let expr_js = emit_enum_def_js(enum_def, Some(&def.ns), Some(&def.name), false);
       let _ = writeln!(out, "export const {js_name} = {expr_js};\n$regEnumDef({js_name});");
+      let full_id = enum_id(enum_def, Some(&def.ns), Some(&def.name));
+      for variant in enum_def.variants() {
+        if variant.arity() == 0 {
+          let v_ident = super::mangle::mangle_ident(variant.tag.ref_str());
+          let _ = writeln!(
+            out,
+            "const {js_name}$v_{v_ident} = Object.freeze(new $Enum0({}, {}));",
+            js_string(&full_id),
+            js_string(variant.tag.ref_str())
+          );
+        }
+      }
     }
     TypedDefKind::Function(typed_fn) => {
       emit_function_def(def, &js_name, typed_fn, ctx, out);
@@ -231,6 +243,68 @@ pub(super) fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedF
   if has_recur {
     recur_target.linear_slots = super::linear_loop::analyze_linear_loop_params(typed_fn, ctx);
     ctx.recur_params = Some(recur_target.clone());
+  }
+
+  let cow_companion = ctx.cow_companions.get(&(def.ns.clone(), def.name.clone())).copied();
+  if let Some(cow_info) = cow_companion
+    && !has_recur
+  {
+    let cow_params_str = if params_str.is_empty() {
+      "$own_in".to_owned()
+    } else {
+      format!("{params_str}, $own_in")
+    };
+    let record_defn_map = def.ns.as_ref() != CORE_NS;
+    let generated_line = record_defn_map.then(|| ctx.current_generated_line(out));
+    let fn_start_byte = out.len();
+    let _ = writeln!(out, "function {js_name}$cow({cow_params_str}) {{");
+    let prev_scope = ctx.in_scope.clone();
+    let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
+    let prev_own_flags = ctx.local_own_flags.clone();
+    let prev_cow_ret = std::mem::replace(&mut ctx.cow_return_mode, true);
+    let mut bound: HashSet<String> = param_names.iter().cloned().collect();
+    bound.insert("$own_in".to_owned());
+    ctx.in_scope.extend(bound.iter().cloned());
+    if let Some(p) = typed_fn.params.get(cow_info.param_idx) {
+      ctx.local_own_flags.insert((p.sym.clone(), p.idx), "$own_in".to_owned());
+    }
+    let mut body_out = String::new();
+    emit_body_return(&typed_fn.body, 2, &mut bound, ctx, &mut body_out);
+    let hoisted = ctx.hoisted_temps.take().unwrap_or_default();
+    ctx.hoisted_temps = prev_hoisted;
+    ctx.in_scope = prev_scope;
+    ctx.local_own_flags = prev_own_flags;
+    ctx.cow_return_mode = prev_cow_ret;
+    ctx.recur_params = prev_recur;
+    if !hoisted.is_empty() {
+      let _ = writeln!(out, "  let {};", hoisted.join(", "));
+    }
+    out.push_str(&body_out);
+    out.push_str("}\n");
+    let call_args = if param_names.is_empty() {
+      "false".to_owned()
+    } else {
+      format!("{}, false", param_names.join(", "))
+    };
+    let _ = writeln!(out, "export function {js_name}({params_str}) {{");
+    let _ = writeln!(out, "  return {js_name}$cow({call_args});");
+    out.push_str("}\n");
+    if let Some(generated_line) = generated_line {
+      let emitted_fn_code = out[fn_start_byte..].trim_end_matches('\n').to_owned();
+      let source_content = format_calcit_defn_source(&def.ns, &def.name, typed_fn);
+      let source_name = crate::emit_js::format_calcit_defn_source_uri(&def.ns, &def.name, &source_content);
+      ctx.ffi_line_mappings.push(crate::emit_js::source_map::FfiLineMapping {
+        generated_line,
+        original_line: 0,
+        original_first_column: 0,
+        code: emitted_fn_code,
+        source_name,
+        source_content,
+        symbol_name: Some(format!("{}/{}", def.ns, def.name)),
+        line_only: true,
+      });
+    }
+    return;
   }
 
   let async_kw = if typed_fn.is_async { "async " } else { "" };

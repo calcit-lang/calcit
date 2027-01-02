@@ -89,9 +89,26 @@ pub(super) fn emit_inline_loop_stmt(
   ctx: &mut EmitContext<'_>,
   out: &mut String,
 ) {
+  emit_inline_loop_stmt_with_unboxed(expr, target, own_handoff, None, indent, bound, ctx, out);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_inline_loop_stmt_with_unboxed(
+  expr: &TypedExpr,
+  target: StmtTarget<'_>,
+  own_handoff: Option<(usize, &str)>,
+  unboxed_target: Option<super::UnboxedListKind>,
+  indent: usize,
+  bound: &mut HashSet<String>,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) {
   let Some((f, args)) = extract_inline_loop_call(expr) else {
     unreachable!();
   };
+  if own_handoff.is_none() && try_emit_counted_list_builder_js(f, args, unboxed_target, target, indent, ctx, out) {
+    return;
+  }
   let pad = " ".repeat(indent);
   let emitted_inits: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
   let loop_int_bounds = analyze_inline_loop_int_bounds(f, args, ctx);
@@ -102,6 +119,9 @@ pub(super) fn emit_inline_loop_stmt(
   let prev_int_bounds = ctx.local_int_bounds.clone();
   let prev_struct_field_int_bounds = ctx.local_struct_field_int_bounds.clone();
   let prev_bool_locals = ctx.proven_bool_locals.clone();
+  let prev_int_elem_lists = ctx.local_int_elem_lists.clone();
+  let prev_upper_bounds = ctx.local_numeric_upper_bounds.clone();
+  let prev_fresh_locals = ctx.fresh_coll_locals.clone();
 
   let _ = writeln!(out, "{pad}{{");
   let inner_pad = " ".repeat(indent + 2);
@@ -148,6 +168,21 @@ pub(super) fn emit_inline_loop_stmt(
   }
 
   let linear_slots = super::linear_loop::analyze_linear_loop_params(f, ctx);
+  let slot_own_inits: Vec<Option<String>> = args
+    .iter()
+    .map(|arg| {
+      if let TypedExprKind::Local { sym, idx } = &arg.kind
+        && let Some(flag) = ctx.local_own_flags.get(&(sym.clone(), *idx))
+      {
+        return Some(flag.clone());
+      }
+      if super::linear_loop::is_fresh_container_expr(arg, &ctx.returns_fresh_coll, &ctx.fresh_coll_locals) {
+        return Some("true".to_owned());
+      }
+      None
+    })
+    .collect();
+  let slot_own_init_refs: Vec<Option<&str>> = slot_own_inits.iter().map(|o| o.as_deref()).collect();
   let active_handoff: Option<(usize, &str, String)> = own_handoff.and_then(|(h_idx, outer_own)| {
     linear_slots
       .get(h_idx)
@@ -193,9 +228,10 @@ pub(super) fn emit_inline_loop_stmt(
     rest_param: None,
     linear_slots: linear_slots.clone(),
   });
-  super::linear_loop::emit_own_flag_decls_with_handoff(
+  super::linear_loop::emit_own_flag_decls_with_inits(
     &linear_slots,
     active_handoff.as_ref().map(|(idx, outer_own, _)| (*idx, *outer_own)),
+    &slot_own_init_refs,
     indent + 2,
     out,
   );
@@ -221,6 +257,9 @@ pub(super) fn emit_inline_loop_stmt(
   ctx.local_int_bounds = prev_int_bounds;
   ctx.local_struct_field_int_bounds = prev_struct_field_int_bounds;
   ctx.proven_bool_locals = prev_bool_locals;
+  ctx.local_int_elem_lists = prev_int_elem_lists;
+  ctx.local_numeric_upper_bounds = prev_upper_bounds;
+  ctx.fresh_coll_locals = prev_fresh_locals;
 }
 
 /// Emit a sequence of expressions in return (tail) position inside a function or IIFE.
@@ -405,7 +444,13 @@ pub(super) fn emit_stmt_to_target(
             let outer_dead_after = (slot.param.idx == binding.idx && slot.param.sym == binding.sym)
               || !body.iter().any(|e| super::linear_loop::expr_mentions_local(e, &slot.param));
             if outer_dead_after
-              && let Some(inner_idx) = super::linear_loop::match_linear_inner_loop_handoff(init, &slot.param, slot.kind)
+              && let Some(inner_idx) = super::linear_loop::match_linear_inner_loop_handoff_with_ctx(
+                init,
+                &slot.param,
+                slot.kind,
+                &ctx.current_ns,
+                &ctx.cow_companions,
+              )
             {
               found = Some((slot_idx, inner_idx, slot.own_flag_ident.clone()));
               break;
@@ -424,7 +469,13 @@ pub(super) fn emit_stmt_to_target(
               let alias_dead_after = (alias_param.idx == binding.idx && alias_param.sym == binding.sym)
                 || !body.iter().any(|e| super::linear_loop::expr_mentions_local(e, &alias_param));
               if alias_dead_after
-                && let Some(inner_idx) = super::linear_loop::match_linear_inner_loop_handoff(init, &alias_param, slot.kind)
+                && let Some(inner_idx) = super::linear_loop::match_linear_inner_loop_handoff_with_ctx(
+                  init,
+                  &alias_param,
+                  slot.kind,
+                  &ctx.current_ns,
+                  &ctx.cow_companions,
+                )
               {
                 found = Some((slot_idx, inner_idx, slot.own_flag_ident.clone()));
                 break;
@@ -436,8 +487,75 @@ pub(super) fn emit_stmt_to_target(
           None
         };
 
+        // Sequential loop ownership propagation (outside an active loop handoff):
+        // e.g. `let after_vel = (loop (bs bodies) ...); (loop (out after_vel) ...)`.
+        let seq_loop_own: Option<(usize, String, String)> = if init_handoff.is_none()
+          && !is_mutated
+          && count_local_uses_in_body(body, binding) <= 1
+          && let Some((inner_fn, inner_args)) = extract_inline_loop_call(init)
+        {
+          let mut hit = None;
+          for (idx, a) in inner_args.iter().enumerate() {
+            if let TypedExprKind::Local { sym, idx: lidx } = &a.kind
+              && let Some(in_flag) = ctx.local_own_flags.get(&(sym.clone(), *lidx)).cloned()
+              && let Some(p) = inner_fn.params.get(idx)
+              && super::linear_loop::match_linear_inner_loop_handoff_with_ctx(
+                init,
+                &TypedParam {
+                  sym: sym.clone(),
+                  idx: *lidx,
+                  ty: p.ty.clone(),
+                },
+                if matches!(
+                  CalcitTypeAnnotation::expand_schema_alias(&p.ty).as_ref(),
+                  CalcitTypeAnnotation::List(_)
+                ) {
+                  super::linear_loop::LinearCollKind::List
+                } else {
+                  continue;
+                },
+                &ctx.current_ns,
+                &ctx.cow_companions,
+              ) == Some(idx)
+            {
+              let seq_flag = ctx.fresh_tmp("own");
+              hit = Some((idx, seq_flag, in_flag));
+              break;
+            }
+          }
+          hit
+        } else {
+          None
+        };
+
+        let unboxed_family = if init_handoff.is_none()
+          && seq_loop_own.is_none()
+          && !is_mutated
+          && extract_counted_list_builder_spec_from_expr(init).is_some()
+        {
+          analyze_unboxed_list_family_for_let(binding, body, ctx)
+        } else {
+          None
+        };
+
         let _ = writeln!(out, "{pad}let {dest_lhs};");
-        if let Some((_, inner_idx, ref outer_own)) = init_handoff {
+        if let Some((ub_kind, _)) = &unboxed_family {
+          let mut init_bound = bound.clone();
+          init_bound.insert(dest_lhs.clone());
+          emit_inline_loop_stmt_with_unboxed(
+            init,
+            StmtTarget::Assign {
+              lhs: &dest_lhs,
+              break_label: None,
+            },
+            None,
+            Some(*ub_kind),
+            indent,
+            &mut init_bound,
+            ctx,
+            out,
+          );
+        } else if let Some((_, inner_idx, ref outer_own)) = init_handoff {
           let mut init_bound = bound.clone();
           init_bound.insert(dest_lhs.clone());
           emit_inline_loop_stmt(
@@ -447,6 +565,23 @@ pub(super) fn emit_stmt_to_target(
               break_label: None,
             },
             Some((inner_idx, outer_own.as_str())),
+            indent,
+            &mut init_bound,
+            ctx,
+            out,
+          );
+        } else if let Some((inner_idx, ref seq_flag, ref in_flag)) = seq_loop_own {
+          let _ = writeln!(out, "{pad}let {seq_flag} = {in_flag};");
+          let mut init_bound = bound.clone();
+          init_bound.insert(dest_lhs.clone());
+          init_bound.insert(seq_flag.clone());
+          emit_inline_loop_stmt(
+            init,
+            StmtTarget::Assign {
+              lhs: &dest_lhs,
+              break_label: None,
+            },
+            Some((inner_idx, seq_flag.as_str())),
             indent,
             &mut init_bound,
             ctx,
@@ -489,6 +624,18 @@ pub(super) fn emit_stmt_to_target(
         let prev_transferred_entry = init_handoff
           .as_ref()
           .map(|(slot_idx, _, _)| ctx.linear_transferred.insert((binding.sym.clone(), binding.idx), *slot_idx));
+        let prev_seq_own = seq_loop_own
+          .as_ref()
+          .map(|(_, seq_flag, _)| ctx.local_own_flags.insert(binding_key.clone(), seq_flag.clone()));
+        let prev_unboxed_entries: Vec<(LocalKey, Option<super::UnboxedListKind>)> =
+          if let Some((ub_kind, ref fam_keys)) = unboxed_family {
+            fam_keys
+              .iter()
+              .map(|k| (k.clone(), ctx.unboxed_list_locals.insert(k.clone(), ub_kind)))
+              .collect()
+          } else {
+            Vec::new()
+          };
 
         let prev_rename = if collides_recur {
           ctx.local_renames.insert((binding.sym.clone(), binding.idx), bind_name.clone())
@@ -510,6 +657,28 @@ pub(super) fn emit_stmt_to_target(
         } else {
           ctx.proven_bool_locals.remove(&binding_key)
         };
+        let init_int_elem_list = if decl_kw == "const" {
+          expr_int_elem_list_bound(init, ctx)
+        } else {
+          None
+        };
+        let prev_int_elem_list = if let Some(b) = init_int_elem_list {
+          ctx.local_int_elem_lists.insert(binding_key.clone(), b)
+        } else {
+          ctx.local_int_elem_lists.remove(&binding_key)
+        };
+        let init_is_fresh_coll = decl_kw == "const"
+          && super::linear_loop::is_fresh_container_expr(init, &ctx.returns_fresh_coll, &ctx.fresh_coll_locals)
+          && count_local_uses_in_body(body, binding) <= 1;
+        let prev_fresh_coll = if init_is_fresh_coll {
+          !ctx.fresh_coll_locals.insert(binding_key.clone())
+        } else {
+          ctx.fresh_coll_locals.remove(&binding_key)
+        };
+        let array_bound_local = extract_array_length_upper_bound_local(init);
+        let prev_upper_bound = array_bound_local
+          .as_ref()
+          .map(|k| (k.clone(), ctx.local_numeric_upper_bounds.insert(k.clone(), 4_294_967_295)));
         if shadowing {
           let _ = writeln!(out, "{pad}{{");
           let _ = writeln!(out, "{pad}  {decl_kw} {bind_name} = {dest_lhs};");
@@ -541,9 +710,26 @@ pub(super) fn emit_stmt_to_target(
           ctx.local_struct_field_int_bounds.remove(&binding_key);
         }
         if prev_bool_local {
-          ctx.proven_bool_locals.insert(binding_key);
+          ctx.proven_bool_locals.insert(binding_key.clone());
         } else {
           ctx.proven_bool_locals.remove(&binding_key);
+        }
+        if let Some(prev_iel) = prev_int_elem_list {
+          ctx.local_int_elem_lists.insert(binding_key.clone(), prev_iel);
+        } else {
+          ctx.local_int_elem_lists.remove(&binding_key);
+        }
+        if prev_fresh_coll {
+          ctx.fresh_coll_locals.insert(binding_key.clone());
+        } else {
+          ctx.fresh_coll_locals.remove(&binding_key);
+        }
+        if let Some((k, prev_ub)) = prev_upper_bound {
+          if let Some(ub) = prev_ub {
+            ctx.local_numeric_upper_bounds.insert(k, ub);
+          } else {
+            ctx.local_numeric_upper_bounds.remove(&k);
+          }
         }
         if let Some(prev_slot) = prev_transferred_entry {
           if let Some(ps) = prev_slot {
@@ -552,10 +738,159 @@ pub(super) fn emit_stmt_to_target(
             ctx.linear_transferred.remove(&(binding.sym.clone(), binding.idx));
           }
         }
+        if let Some(prev_so) = prev_seq_own {
+          if let Some(f) = prev_so {
+            ctx.local_own_flags.insert(binding_key, f);
+          } else {
+            ctx.local_own_flags.remove(&binding_key);
+          }
+        }
+        for (k, prev_ub) in prev_unboxed_entries {
+          if let Some(u) = prev_ub {
+            ctx.unboxed_list_locals.insert(k, u);
+          } else {
+            ctx.unboxed_list_locals.remove(&k);
+          }
+        }
         if let Some(prev) = prev_rename {
           ctx.local_renames.insert((binding.sym.clone(), binding.idx), prev);
         } else {
           ctx.local_renames.remove(&(binding.sym.clone(), binding.idx));
+        }
+        return;
+      }
+
+      // In-loop `let` linear COW step transfer (`let p2 = rotate_left(p1, r)` or `let cc2 = .assoc cc r c_val`)
+      // when the source slot param is dead in `body`.
+      if !shadowing
+        && !is_mutated
+        && let Some(rp) = ctx.recur_params.clone()
+      {
+        let mut linear_let_hit = None;
+        for (slot_idx, slot_opt) in rp.linear_slots.iter().enumerate() {
+          let Some(slot) = slot_opt else { continue };
+          let dead_after = (slot.param.idx == binding.idx && slot.param.sym == binding.sym)
+            || !body.iter().any(|e| super::linear_loop::expr_mentions_local(e, &slot.param));
+          if !dead_after {
+            continue;
+          }
+          if let Some((c_ns, c_def, c_args, _)) =
+            super::linear_loop::match_cow_companion_call(init, &slot.param, slot.kind, &ctx.current_ns, &ctx.cow_companions)
+          {
+            linear_let_hit = Some((
+              slot_idx,
+              slot.own_flag_ident.clone(),
+              Ok((c_ns.clone(), c_def.clone(), c_args.to_vec())),
+            ));
+            break;
+          }
+          if slot.kind == super::linear_loop::LinearCollKind::List
+            && let Some((idx_e, val_e)) = super::linear_loop::match_single_list_assoc_on_param(init, &slot.param)
+            && let Some((lhs_name, _)) = rp.fixed_params.get(slot_idx)
+          {
+            linear_let_hit = Some((
+              slot_idx,
+              slot.own_flag_ident.clone(),
+              Err((lhs_name.clone(), idx_e.clone(), val_e.clone())),
+            ));
+            break;
+          }
+        }
+        if let Some((slot_idx, own_ident, kind)) = linear_let_hit {
+          match kind {
+            Ok((c_ns, c_def, c_args)) => {
+              let callee_js = ctx.top_level_ident(&c_ns, &c_def);
+              let mut emitted_args: Vec<String> = c_args.iter().map(|a| emit_expr(a, ctx)).collect();
+              emitted_args.push(own_ident.clone());
+              let _ = writeln!(out, "{pad}{decl_kw} {bind_name} = {callee_js}$cow({});", emitted_args.join(", "));
+              let _ = writeln!(out, "{pad}{own_ident} = $cowState.own;");
+            }
+            Err((lhs_name, idx_e, val_e)) => {
+              super::linear_loop::emit_let_linear_list_assoc(
+                &lhs_name, &own_ident, &idx_e, &val_e, &bind_name, decl_kw, indent, ctx, out,
+              );
+            }
+          }
+          let prev_transferred_entry = ctx.linear_transferred.insert(binding_key.clone(), slot_idx);
+          let prev_rename = if collides_recur {
+            ctx.local_renames.insert(binding_key.clone(), bind_name.clone())
+          } else {
+            ctx.local_renames.remove(&binding_key)
+          };
+          let prev_scope = ctx.in_scope.clone();
+          bound.insert(bind_name.clone());
+          ctx.in_scope.insert(bind_name);
+          emit_body_to_target(body, target, indent, bound, ctx, out);
+          ctx.in_scope = prev_scope;
+          if let Some(ps) = prev_transferred_entry {
+            ctx.linear_transferred.insert(binding_key.clone(), ps);
+          } else {
+            ctx.linear_transferred.remove(&binding_key);
+          }
+          if let Some(prev) = prev_rename {
+            ctx.local_renames.insert(binding_key, prev);
+          } else {
+            ctx.local_renames.remove(&binding_key);
+          }
+          return;
+        }
+      }
+
+      // Check for non-escaping fixed-size constant-fill TypedArray specialization
+      // (e.g. `let init-tape = (make-number-list 256 0)` -> `new Float64Array(256)`).
+      if !shadowing
+        && !is_mutated
+        && let TypedExprKind::CallDirect {
+          callee_ns,
+          callee_def,
+          args: fill_args,
+        } = &init.kind
+        && fill_args.len() == 2
+        && ctx.returns_param_fill_list.get(&(callee_ns.clone(), callee_def.clone())) == Some(&1)
+        && let Some((ub_kind, fam_keys)) = analyze_unboxed_list_family_for_let(binding, body, ctx)
+      {
+        let n_js = emit_expr(&fill_args[0], ctx);
+        let val_js = emit_expr(&fill_args[1], ctx);
+        let cnt_tmp = ctx.fresh_tmp("cnt");
+        let _ = writeln!(out, "{pad}const {cnt_tmp} = Math.max(0, Math.ceil({n_js}));");
+        let ctor = ub_kind.js_ctor();
+        let is_zero_fill = matches!(&fill_args[1].kind, TypedExprKind::Literal(TypedLiteral::Number(v)) if *v == 0.0)
+          || matches!(&fill_args[1].kind, TypedExprKind::Literal(TypedLiteral::Bool(false)));
+        if is_zero_fill {
+          let _ = writeln!(out, "{pad}{decl_kw} {bind_name} = new {ctor}({cnt_tmp});");
+        } else {
+          let fill_expr = if ub_kind == super::UnboxedListKind::BoolU8 {
+            format!("(({val_js}) ? 1 : 0)")
+          } else {
+            val_js
+          };
+          let _ = writeln!(out, "{pad}{decl_kw} {bind_name} = new {ctor}({cnt_tmp}).fill({fill_expr});");
+        }
+        let prev_unboxed_entries: Vec<(LocalKey, Option<super::UnboxedListKind>)> = fam_keys
+          .iter()
+          .map(|k| (k.clone(), ctx.unboxed_list_locals.insert(k.clone(), ub_kind)))
+          .collect();
+        let prev_rename = if collides_recur {
+          ctx.local_renames.insert(binding_key.clone(), bind_name.clone())
+        } else {
+          ctx.local_renames.remove(&binding_key)
+        };
+        let prev_scope = ctx.in_scope.clone();
+        bound.insert(bind_name.clone());
+        ctx.in_scope.insert(bind_name);
+        emit_body_to_target(body, target, indent, bound, ctx, out);
+        ctx.in_scope = prev_scope;
+        for (k, prev_ub) in prev_unboxed_entries {
+          if let Some(u) = prev_ub {
+            ctx.unboxed_list_locals.insert(k, u);
+          } else {
+            ctx.unboxed_list_locals.remove(&k);
+          }
+        }
+        if let Some(prev) = prev_rename {
+          ctx.local_renames.insert(binding_key, prev);
+        } else {
+          ctx.local_renames.remove(&binding_key);
         }
         return;
       }
@@ -581,6 +916,28 @@ pub(super) fn emit_stmt_to_target(
       } else {
         ctx.proven_bool_locals.remove(&binding_key)
       };
+      let init_int_elem_list = if decl_kw == "const" {
+        expr_int_elem_list_bound(init, ctx)
+      } else {
+        None
+      };
+      let prev_int_elem_list = if let Some(b) = init_int_elem_list {
+        ctx.local_int_elem_lists.insert(binding_key.clone(), b)
+      } else {
+        ctx.local_int_elem_lists.remove(&binding_key)
+      };
+      let init_is_fresh_coll = decl_kw == "const"
+        && super::linear_loop::is_fresh_container_expr(init, &ctx.returns_fresh_coll, &ctx.fresh_coll_locals)
+        && count_local_uses_in_body(body, binding) <= 1;
+      let prev_fresh_coll = if init_is_fresh_coll {
+        !ctx.fresh_coll_locals.insert(binding_key.clone())
+      } else {
+        ctx.fresh_coll_locals.remove(&binding_key)
+      };
+      let array_bound_local = extract_array_length_upper_bound_local(init);
+      let prev_upper_bound = array_bound_local
+        .as_ref()
+        .map(|k| (k.clone(), ctx.local_numeric_upper_bounds.insert(k.clone(), 4_294_967_295)));
       if shadowing {
         // Evaluate `init` in the outer block before opening the shadowing block
         // so referencing the outer binding in `init` never triggers a JS TDZ error.
@@ -614,9 +971,26 @@ pub(super) fn emit_stmt_to_target(
         ctx.local_struct_field_int_bounds.remove(&binding_key);
       }
       if prev_bool_local {
-        ctx.proven_bool_locals.insert(binding_key);
+        ctx.proven_bool_locals.insert(binding_key.clone());
       } else {
         ctx.proven_bool_locals.remove(&binding_key);
+      }
+      if let Some(prev_iel) = prev_int_elem_list {
+        ctx.local_int_elem_lists.insert(binding_key.clone(), prev_iel);
+      } else {
+        ctx.local_int_elem_lists.remove(&binding_key);
+      }
+      if prev_fresh_coll {
+        ctx.fresh_coll_locals.insert(binding_key.clone());
+      } else {
+        ctx.fresh_coll_locals.remove(&binding_key);
+      }
+      if let Some((k, prev_ub)) = prev_upper_bound {
+        if let Some(ub) = prev_ub {
+          ctx.local_numeric_upper_bounds.insert(k, ub);
+        } else {
+          ctx.local_numeric_upper_bounds.remove(&k);
+        }
       }
       if let Some(prev) = prev_rename {
         ctx.local_renames.insert((binding.sym.clone(), binding.idx), prev);
@@ -783,6 +1157,34 @@ pub(super) fn emit_stmt_to_target(
     _ => {
       if super::linear_loop::try_emit_linear_tail_exit_list_assoc(expr, target, indent, ctx, out) {
         return;
+      }
+      if ctx.cow_return_mode && matches!(target, StmtTarget::Return) {
+        if let TypedExprKind::Local { sym, idx } = &expr.kind {
+          let own_expr: Option<String> = ctx
+            .recur_params
+            .as_ref()
+            .and_then(|rp| {
+              rp.linear_slots
+                .iter()
+                .flatten()
+                .find(|s| s.param.sym == *sym && s.param.idx == *idx)
+                .map(|s| s.own_flag_ident.clone())
+            })
+            .or_else(|| ctx.local_own_flags.get(&(sym.clone(), *idx)).cloned())
+            .or_else(|| {
+              super::linear_loop::is_fresh_container_expr(expr, &ctx.returns_fresh_coll, &ctx.fresh_coll_locals)
+                .then(|| "true".to_owned())
+            });
+          let flag_js = own_expr.as_deref().unwrap_or("false");
+          let _ = writeln!(out, "{pad}$cowState.own = {flag_js};");
+        } else {
+          let flag_js = if super::linear_loop::is_fresh_container_expr(expr, &ctx.returns_fresh_coll, &ctx.fresh_coll_locals) {
+            "true"
+          } else {
+            "false"
+          };
+          let _ = writeln!(out, "{pad}$cowState.own = {flag_js};");
+        }
       }
       let expr_js = emit_expr(expr, ctx);
       emit_leaf_to_target(&expr_js, target, indent, out);
@@ -998,7 +1400,7 @@ pub(super) fn emit_match_stmt_to_target(
           let body_indent = if arity_proven {
             sw_indent + 4
           } else {
-            let _ = writeln!(out, "{sw_pad}    if ({scrut_ref}.fields.length === {}) {{", bindings.len());
+            let _ = writeln!(out, "{sw_pad}    if ($enumArity({scrut_ref}) === {}) {{", bindings.len());
             sw_indent + 6
           };
           let body_pad = " ".repeat(body_indent);
@@ -1029,7 +1431,7 @@ pub(super) fn emit_match_stmt_to_target(
               raw_name
             };
             let decl_kw = if expr_mutates_local(&arm.body, binding) { "let" } else { "const" };
-            let _ = writeln!(out, "{body_pad}{decl_kw} {bind_name} = {scrut_ref}.fields[{idx}];");
+            let _ = writeln!(out, "{body_pad}{decl_kw} {bind_name} = {scrut_ref}.${idx};");
             arm_bound.insert(bind_name.clone());
             ctx.in_scope.insert(bind_name);
           }
@@ -1079,7 +1481,7 @@ pub(super) fn emit_match_stmt_to_target(
         } else {
           let _ = writeln!(
             out,
-            "{pad}{kw} ({scrut_ref}.tag === {} && {scrut_ref}.fields.length === {}) {{",
+            "{pad}{kw} ({scrut_ref}.tag === {} && $enumArity({scrut_ref}) === {}) {{",
             js_string(tag.ref_str()),
             bindings.len()
           );
@@ -1111,7 +1513,7 @@ pub(super) fn emit_match_stmt_to_target(
             raw_name
           };
           let decl_kw = if expr_mutates_local(&arm.body, binding) { "let" } else { "const" };
-          let _ = writeln!(out, "{pad}  {decl_kw} {bind_name} = {scrut_ref}.fields[{idx}];");
+          let _ = writeln!(out, "{pad}  {decl_kw} {bind_name} = {scrut_ref}.${idx};");
           arm_bound.insert(bind_name.clone());
           ctx.in_scope.insert(bind_name);
         }
@@ -1341,14 +1743,68 @@ pub(super) fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
           return format!("$some({})", emit_expr(&payloads[0], ctx));
         }
       }
+      if id == "calcit.core/Result" && payloads.len() == 1 {
+        if variant.ref_str() == "ok" {
+          return format!("$ok({})", emit_expr(&payloads[0], ctx));
+        }
+        if variant.ref_str() == "err" {
+          return format!("$err({})", emit_expr(&payloads[0], ctx));
+        }
+      }
       ctx.note_type_owner_module(&id);
+      if payloads.is_empty() {
+        if let Some((owner_ns, owner_def)) = id.split_once('/')
+          && (ctx.current_module_only.is_none() || ctx.current_module_only.as_deref() == Some(owner_ns))
+          && let Some((ns_arc, module)) = ctx.program.modules.get_key_value(owner_ns)
+          && let Some((def_arc, d)) = module.defs.get_key_value(owner_def)
+          && matches!(&d.kind, calcit_core::typed_ir::TypedDefKind::EnumDef(ed) if ed.find_variant(variant).is_some_and(|v| v.arity() == 0))
+          && ctx.is_def_guaranteed_emitted(ns_arc, def_arc)
+        {
+          let enum_js = ctx.top_level_ident(ns_arc, def_arc);
+          let v_ident = super::mangle::mangle_ident(variant.ref_str());
+          return format!("{enum_js}$v_{v_ident}");
+        }
+        return format!("(new $Enum0({}, {}))", js_string(&id), js_string(variant.ref_str()));
+      }
       let payload_js: Vec<String> = payloads.iter().map(|p| emit_expr(p, ctx)).collect();
-      format!(
-        "({{ __enum: {}, tag: {}, fields: [{}] }})",
-        js_string(&id),
-        js_string(variant.ref_str()),
-        payload_js.join(", ")
-      )
+      match payload_js.len() {
+        1 => format!(
+          "(new $Enum1({}, {}, {}))",
+          js_string(&id),
+          js_string(variant.ref_str()),
+          payload_js[0]
+        ),
+        2 => format!(
+          "(new $Enum2({}, {}, {}, {}))",
+          js_string(&id),
+          js_string(variant.ref_str()),
+          payload_js[0],
+          payload_js[1]
+        ),
+        3 => format!(
+          "(new $Enum3({}, {}, {}, {}, {}))",
+          js_string(&id),
+          js_string(variant.ref_str()),
+          payload_js[0],
+          payload_js[1],
+          payload_js[2]
+        ),
+        4 => format!(
+          "(new $Enum4({}, {}, {}, {}, {}, {}))",
+          js_string(&id),
+          js_string(variant.ref_str()),
+          payload_js[0],
+          payload_js[1],
+          payload_js[2],
+          payload_js[3]
+        ),
+        _ => format!(
+          "(new $EnumN({}, {}, [{}]))",
+          js_string(&id),
+          js_string(variant.ref_str()),
+          payload_js.join(", ")
+        ),
+      }
     }
     TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::TupleLiteral { elements } => {
       let elems_js: Vec<String> = elements.iter().map(|e| emit_expr(e, ctx)).collect();
@@ -1891,7 +2347,7 @@ fn try_emit_builtin_nominal_method_fast_path(
       emit_expr(&args[1], ctx)
     )),
     ("calcit.core/Option", "foldl", 2) => Some(format!(
-      "((($o, $acc, $f) => $o.tag === \"some\" ? $f($acc, $o.fields[0]) : $acc)({}, {}, {}))",
+      "((($o, $acc, $f) => $o.tag === \"some\" ? $f($acc, $o.$0) : $acc)({}, {}, {}))",
       emit_expr(receiver, ctx),
       emit_expr(&args[0], ctx),
       emit_expr(&args[1], ctx)
@@ -1916,7 +2372,7 @@ fn try_emit_builtin_nominal_method_fast_path(
     ("calcit.core/Result", "ok", 0) => {
       if matches!(receiver.kind, TypedExprKind::Local { .. }) {
         let r = emit_expr(receiver, ctx);
-        Some(format!("(({r}).tag === \"ok\" ? $some(({r}).fields[0]) : $none)"))
+        Some(format!("(({r}).tag === \"ok\" ? $some(({r}).$0) : $none)"))
       } else {
         Some(format!("$resultOk({})", emit_expr(receiver, ctx)))
       }
@@ -1924,7 +2380,7 @@ fn try_emit_builtin_nominal_method_fast_path(
     ("calcit.core/Result", "err", 0) => {
       if matches!(receiver.kind, TypedExprKind::Local { .. }) {
         let r = emit_expr(receiver, ctx);
-        Some(format!("(({r}).tag === \"err\" ? $some(({r}).fields[0]) : $none)"))
+        Some(format!("(({r}).tag === \"err\" ? $some(({r}).$0) : $none)"))
       } else {
         Some(format!("$resultErr({})", emit_expr(receiver, ctx)))
       }
@@ -2239,6 +2695,10 @@ pub(super) fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) ->
   let prev_int_bounds = ctx.local_int_bounds.clone();
   let prev_struct_field_int_bounds = ctx.local_struct_field_int_bounds.clone();
   let prev_bool_locals = ctx.proven_bool_locals.clone();
+  let prev_int_elem_lists = ctx.local_int_elem_lists.clone();
+  let prev_upper_bounds = ctx.local_numeric_upper_bounds.clone();
+  let prev_fresh_locals = ctx.fresh_coll_locals.clone();
+  let prev_cow_ret = std::mem::replace(&mut ctx.cow_return_mode, false);
   let prev_hoisted = ctx.hoisted_temps.replace(Vec::new());
   for p in &typed_fn.params {
     let key = (p.sym.clone(), p.idx);
@@ -2268,6 +2728,10 @@ pub(super) fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) ->
   ctx.local_int_bounds = prev_int_bounds;
   ctx.local_struct_field_int_bounds = prev_struct_field_int_bounds;
   ctx.proven_bool_locals = prev_bool_locals;
+  ctx.local_int_elem_lists = prev_int_elem_lists;
+  ctx.local_numeric_upper_bounds = prev_upper_bounds;
+  ctx.fresh_coll_locals = prev_fresh_locals;
+  ctx.cow_return_mode = prev_cow_ret;
   ctx.recur_params = prev_recur;
   let hoisted_prefix = if hoisted.is_empty() {
     String::new()
@@ -2379,16 +2843,85 @@ fn extract_struct_field_int_bounds(expr: &TypedExpr, ctx: &EmitContext<'_>) -> O
 type LocalKey = (Arc<str>, u16);
 type StructFieldBoundsMap = HashMap<LocalKey, HashMap<Arc<str>, i64>>;
 
+fn numeric_refinement_int_bound(ty: &calcit_core::calcit::CalcitTypeAnnotation) -> Option<i64> {
+  use calcit_core::calcit::{CalcitNumericRefinement as R, CalcitTypeAnnotation as T};
+  match T::expand_schema_alias(&Arc::new(ty.clone())).as_ref() {
+    T::Numeric(R::Int8) => Some(128),
+    T::Numeric(R::UInt8) => Some(255),
+    T::Numeric(R::Int16) => Some(32_768),
+    T::Numeric(R::UInt16) => Some(65_535),
+    T::Numeric(R::Int32) => Some(2_147_483_648),
+    T::Numeric(R::UInt32 | R::Char) => Some(4_294_967_295),
+    _ => None,
+  }
+}
+
+fn list_elem_int_bound(list_expr: &TypedExpr, int_elem_lists: &HashMap<LocalKey, i64>) -> Option<i64> {
+  use calcit_core::calcit::CalcitTypeAnnotation as T;
+  if let T::List(elem_ty) = T::expand_schema_alias(&list_expr.ty).as_ref()
+    && let Some(b) = numeric_refinement_int_bound(elem_ty.as_ref())
+  {
+    return Some(b);
+  }
+  if let TypedExprKind::Local { sym, idx } = &list_expr.kind
+    && let Some(&b) = int_elem_lists.get(&(sym.clone(), *idx))
+  {
+    return Some(b);
+  }
+  None
+}
+
+fn extract_option_unwrap_or_list_get(expr: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr)> {
+  let (opt_expr, fallback) = match &expr.kind {
+    TypedExprKind::CallMethod { receiver, method, args } if method.as_ref() == "unwrap-or" && args.len() == 1 => {
+      (receiver.as_ref(), &args[0])
+    }
+    TypedExprKind::TraitCall {
+      receiver, method, args, ..
+    } if method.ref_str().trim_start_matches('.').trim_start_matches(':') == "unwrap-or" && args.len() == 1 => {
+      (receiver.as_ref(), &args[0])
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "option:unwrap-or" && args.len() == 2 => (&args[0], &args[1]),
+    _ => return None,
+  };
+  let list_recv = match &opt_expr.kind {
+    TypedExprKind::CallMethod { receiver, method, args } if matches!(method.as_ref(), "get" | "nth") && args.len() == 1 => {
+      receiver.as_ref()
+    }
+    TypedExprKind::TraitCall {
+      receiver, method, args, ..
+    } if matches!(method.ref_str().trim_start_matches('.').trim_start_matches(':'), "get" | "nth") && args.len() == 1 => {
+      receiver.as_ref()
+    }
+    _ => return None,
+  };
+  Some((list_recv, fallback))
+}
+
 fn expr_int_abs_bound_inner(
   expr: &TypedExpr,
   base: &HashMap<LocalKey, i64>,
   struct_fields: &StructFieldBoundsMap,
+  int_elem_lists: &HashMap<LocalKey, i64>,
   overlay: &mut HashMap<LocalKey, Option<i64>>,
   let_inits: Option<&HashMap<LocalKey, &TypedExpr>>,
   depth: usize,
 ) -> Option<i64> {
   if depth > 16 {
     return None;
+  }
+  if let Some(b) = numeric_refinement_int_bound(expr.ty.as_ref()) {
+    return Some(b);
+  }
+  if let Some((list_recv, fallback)) = extract_option_unwrap_or_list_get(expr)
+    && let Some(b_el) = list_elem_int_bound(list_recv, int_elem_lists)
+    && let Some(b_fb) = expr_int_abs_bound_inner(fallback, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)
+  {
+    return Some(b_el.max(b_fb));
   }
   use CalcitProc::*;
   match &expr.kind {
@@ -2408,7 +2941,7 @@ fn expr_int_abs_bound_inner(
       if let Some(inits) = let_inits
         && let Some(init_expr) = inits.get(&key)
       {
-        return expr_int_abs_bound_inner(init_expr, base, struct_fields, overlay, let_inits, depth + 1);
+        return expr_int_abs_bound_inner(init_expr, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1);
       }
       None
     }
@@ -2429,14 +2962,14 @@ fn expr_int_abs_bound_inner(
           return fields
             .iter()
             .find(|(tag, _)| tag.ref_str() == field.ref_str())
-            .and_then(|(_, v)| expr_int_abs_bound_inner(v, base, struct_fields, overlay, let_inits, depth + 1));
+            .and_then(|(_, v)| expr_int_abs_bound_inner(v, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1));
         }
         None
       }
       TypedExprKind::StructConstruct { fields, .. } => fields
         .iter()
         .find(|(tag, _)| tag.ref_str() == field.ref_str())
-        .and_then(|(_, v)| expr_int_abs_bound_inner(v, base, struct_fields, overlay, let_inits, depth + 1)),
+        .and_then(|(_, v)| expr_int_abs_bound_inner(v, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)),
       _ => None,
     },
     TypedExprKind::CallProc { proc, args } => match (proc, args.as_slice()) {
@@ -2447,16 +2980,16 @@ fn expr_int_abs_bound_inner(
       }
       (BitAnd | BitOr | BitXor | BitNot | BitShl | BitShr, _) => Some(2_147_483_648),
       (NativeAdd | NativeMinus, [a, b]) => {
-        let b1 = expr_int_abs_bound_inner(a, base, struct_fields, overlay, let_inits, depth + 1)?;
-        let b2 = expr_int_abs_bound_inner(b, base, struct_fields, overlay, let_inits, depth + 1)?;
+        let b1 = expr_int_abs_bound_inner(a, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)?;
+        let b2 = expr_int_abs_bound_inner(b, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)?;
         b1.checked_add(b2).filter(|&b| b <= MAX_SAFE_INT)
       }
       (NativeMultiply, [a, b]) => {
-        let b1 = expr_int_abs_bound_inner(a, base, struct_fields, overlay, let_inits, depth + 1)?;
-        let b2 = expr_int_abs_bound_inner(b, base, struct_fields, overlay, let_inits, depth + 1)?;
+        let b1 = expr_int_abs_bound_inner(a, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)?;
+        let b2 = expr_int_abs_bound_inner(b, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)?;
         b1.checked_mul(b2).filter(|&b| b <= MAX_SAFE_INT)
       }
-      (Floor, [inner]) => expr_floor_arg_abs_bound_inner(inner, base, struct_fields, overlay, let_inits, depth + 1),
+      (Floor, [inner]) => expr_floor_arg_abs_bound_inner(inner, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1),
       _ => None,
     },
     TypedExprKind::CallDirect {
@@ -2471,7 +3004,7 @@ fn expr_int_abs_bound_inner(
       callee_def,
       args,
     } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "floor" && args.len() == 1 => {
-      expr_floor_arg_abs_bound_inner(&args[0], base, struct_fields, overlay, let_inits, depth + 1)
+      expr_floor_arg_abs_bound_inner(&args[0], base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)
     }
     TypedExprKind::CallMethod { receiver, method, args } => {
       let m = method.as_ref();
@@ -2493,7 +3026,7 @@ fn expr_int_abs_bound_inner(
           CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
         )
       {
-        expr_floor_arg_abs_bound_inner(receiver, base, struct_fields, overlay, let_inits, depth + 1)
+        expr_floor_arg_abs_bound_inner(receiver, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)
       } else {
         None
       }
@@ -2520,7 +3053,7 @@ fn expr_int_abs_bound_inner(
           CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
         )
       {
-        expr_floor_arg_abs_bound_inner(receiver, base, struct_fields, overlay, let_inits, depth + 1)
+        expr_floor_arg_abs_bound_inner(receiver, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)
       } else {
         None
       }
@@ -2528,24 +3061,24 @@ fn expr_int_abs_bound_inner(
     TypedExprKind::If {
       then_branch, else_branch, ..
     } => {
-      let bt = expr_int_abs_bound_inner(then_branch, base, struct_fields, overlay, let_inits, depth + 1)?;
-      let be = expr_int_abs_bound_inner(else_branch, base, struct_fields, overlay, let_inits, depth + 1)?;
+      let bt = expr_int_abs_bound_inner(then_branch, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)?;
+      let be = expr_int_abs_bound_inner(else_branch, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)?;
       Some(bt.max(be))
     }
     TypedExprKind::Do(items) => items
       .last()
-      .and_then(|tail| expr_int_abs_bound_inner(tail, base, struct_fields, overlay, let_inits, depth + 1)),
+      .and_then(|tail| expr_int_abs_bound_inner(tail, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)),
     TypedExprKind::Let { binding, init, body } => {
       let init_b = if exprs_mutate_local(body, binding) {
         None
       } else {
-        expr_int_abs_bound_inner(init, base, struct_fields, overlay, let_inits, depth + 1)
+        expr_int_abs_bound_inner(init, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)
       };
       let key = (binding.sym.clone(), binding.idx);
       let prev = overlay.insert(key.clone(), init_b);
       let res = body
         .last()
-        .and_then(|tail| expr_int_abs_bound_inner(tail, base, struct_fields, overlay, let_inits, depth + 1));
+        .and_then(|tail| expr_int_abs_bound_inner(tail, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1));
       if let Some(p) = prev {
         overlay.insert(key, p);
       } else {
@@ -2561,6 +3094,7 @@ fn expr_floor_arg_abs_bound_inner(
   expr: &TypedExpr,
   base: &HashMap<LocalKey, i64>,
   struct_fields: &StructFieldBoundsMap,
+  int_elem_lists: &HashMap<LocalKey, i64>,
   overlay: &mut HashMap<LocalKey, Option<i64>>,
   let_inits: Option<&HashMap<LocalKey, &TypedExpr>>,
   depth: usize,
@@ -2568,7 +3102,7 @@ fn expr_floor_arg_abs_bound_inner(
   if depth > 16 {
     return None;
   }
-  if let Some(b) = expr_int_abs_bound_inner(expr, base, struct_fields, overlay, let_inits, depth + 1) {
+  if let Some(b) = expr_int_abs_bound_inner(expr, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1) {
     return Some(b);
   }
   use CalcitProc::*;
@@ -2578,7 +3112,7 @@ fn expr_floor_arg_abs_bound_inner(
       (floored <= MAX_SAFE_INT as f64).then_some(floored as i64)
     }
     TypedExprKind::CallProc { proc: NativeDivide, args } if args.len() == 2 => {
-      let b_num = expr_int_abs_bound_inner(&args[0], base, struct_fields, overlay, let_inits, depth + 1)?;
+      let b_num = expr_int_abs_bound_inner(&args[0], base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)?;
       let d = is_safe_int_literal(&args[1])?;
       let d_abs = d.checked_abs()?;
       if d_abs > 0 {
@@ -2591,8 +3125,8 @@ fn expr_floor_arg_abs_bound_inner(
       proc: NativeAdd | NativeMinus,
       args,
     } if args.len() == 2 => {
-      let b1 = expr_floor_arg_abs_bound_inner(&args[0], base, struct_fields, overlay, let_inits, depth + 1)?;
-      let b2 = expr_floor_arg_abs_bound_inner(&args[1], base, struct_fields, overlay, let_inits, depth + 1)?;
+      let b1 = expr_floor_arg_abs_bound_inner(&args[0], base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)?;
+      let b2 = expr_floor_arg_abs_bound_inner(&args[1], base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)?;
       b1.checked_add(b2).and_then(|s| s.checked_add(1)).filter(|&v| v <= MAX_SAFE_INT)
     }
     TypedExprKind::Local { sym, idx } => {
@@ -2600,31 +3134,31 @@ fn expr_floor_arg_abs_bound_inner(
       if let Some(inits) = let_inits
         && let Some(init_expr) = inits.get(&key)
       {
-        return expr_floor_arg_abs_bound_inner(init_expr, base, struct_fields, overlay, let_inits, depth + 1);
+        return expr_floor_arg_abs_bound_inner(init_expr, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1);
       }
       None
     }
     TypedExprKind::If {
       then_branch, else_branch, ..
     } => {
-      let bt = expr_floor_arg_abs_bound_inner(then_branch, base, struct_fields, overlay, let_inits, depth + 1)?;
-      let be = expr_floor_arg_abs_bound_inner(else_branch, base, struct_fields, overlay, let_inits, depth + 1)?;
+      let bt = expr_floor_arg_abs_bound_inner(then_branch, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)?;
+      let be = expr_floor_arg_abs_bound_inner(else_branch, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)?;
       Some(bt.max(be))
     }
     TypedExprKind::Do(items) => items
       .last()
-      .and_then(|tail| expr_floor_arg_abs_bound_inner(tail, base, struct_fields, overlay, let_inits, depth + 1)),
+      .and_then(|tail| expr_floor_arg_abs_bound_inner(tail, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)),
     TypedExprKind::Let { binding, init, body } => {
       let init_b = if exprs_mutate_local(body, binding) {
         None
       } else {
-        expr_int_abs_bound_inner(init, base, struct_fields, overlay, let_inits, depth + 1)
+        expr_int_abs_bound_inner(init, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1)
       };
       let key = (binding.sym.clone(), binding.idx);
       let prev = overlay.insert(key.clone(), init_b);
       let res = body
         .last()
-        .and_then(|tail| expr_floor_arg_abs_bound_inner(tail, base, struct_fields, overlay, let_inits, depth + 1));
+        .and_then(|tail| expr_floor_arg_abs_bound_inner(tail, base, struct_fields, int_elem_lists, overlay, let_inits, depth + 1));
       if let Some(p) = prev {
         overlay.insert(key, p);
       } else {
@@ -2644,10 +3178,426 @@ pub(super) fn expr_int_abs_bound(expr: &TypedExpr, ctx: &EmitContext<'_>) -> Opt
     expr,
     &ctx.local_int_bounds,
     &ctx.local_struct_field_int_bounds,
+    &ctx.local_int_elem_lists,
     &mut overlay,
     None,
     0,
   )
+}
+
+fn count_local_uses_in_expr(expr: &TypedExpr, target: &TypedParam) -> usize {
+  if !super::linear_loop::expr_mentions_local(expr, target) {
+    return 0;
+  }
+  match &expr.kind {
+    TypedExprKind::Local { sym, idx } if *idx == target.idx && sym == &target.sym => 1,
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      count_local_uses_in_expr(cond, target)
+        + count_local_uses_in_expr(then_branch, target)
+        + count_local_uses_in_expr(else_branch, target)
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      let mut n = count_local_uses_in_expr(init, target);
+      if binding.idx != target.idx || binding.sym != target.sym {
+        n += count_local_uses_in_body(body, target);
+      }
+      n
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => xs.iter().map(|x| count_local_uses_in_expr(x, target)).sum(),
+    TypedExprKind::CallDynamic { callee, args } => {
+      count_local_uses_in_expr(callee, target) + args.iter().map(|a| count_local_uses_in_expr(a, target)).sum::<usize>()
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      count_local_uses_in_expr(receiver, target) + args.iter().map(|a| count_local_uses_in_expr(a, target)).sum::<usize>()
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      count_local_uses_in_expr(trait_ref, target)
+        + count_local_uses_in_expr(receiver, target)
+        + args.iter().map(|a| count_local_uses_in_expr(a, target)).sum::<usize>()
+    }
+    TypedExprKind::StructConstruct { fields, .. } => fields.iter().map(|(_, v)| count_local_uses_in_expr(v, target)).sum(),
+    TypedExprKind::StructFieldGet { target: t, .. }
+    | TypedExprKind::TupleNth { tuple: t, .. }
+    | TypedExprKind::DynBox { value: t, .. }
+    | TypedExprKind::AnyBox { value: t, .. }
+    | TypedExprKind::AnyDowncast { boxed: t, .. } => count_local_uses_in_expr(t, target),
+    TypedExprKind::StructFieldUpdate { target: t, updates } => {
+      count_local_uses_in_expr(t, target) + updates.iter().map(|u| count_local_uses_in_expr(&u.value, target)).sum::<usize>()
+    }
+    TypedExprKind::MapLiteral { entries, .. } => entries
+      .iter()
+      .map(|(k, v)| count_local_uses_in_expr(k, target) + count_local_uses_in_expr(v, target))
+      .sum(),
+    TypedExprKind::ResetRef { target: t, value } => count_local_uses_in_expr(t, target) + count_local_uses_in_expr(value, target),
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      count_local_uses_in_expr(scrutinee, target)
+        + arms
+          .iter()
+          .map(|a| match &a.pattern {
+            TypedMatchPattern::Variant { bindings, .. } if bindings.iter().any(|b| b.idx == target.idx && b.sym == target.sym) => 0,
+            _ => count_local_uses_in_expr(&a.body, target),
+          })
+          .sum::<usize>()
+    }
+    // Conservatively treat lambdas and host ops as potentially multi-use.
+    _ => 2,
+  }
+}
+
+fn count_local_uses_in_body(body: &[TypedExpr], target: &TypedParam) -> usize {
+  body.iter().map(|e| count_local_uses_in_expr(e, target)).sum()
+}
+
+/// If `expr` is an array-building loop `loop (i 0, acc []) (if (> i n) acc (recur (+ i 1) (.append acc _)))`
+/// (or `(>= i n)`), returning from it without throwing `RangeError` guarantees `n <= 4_294_967_295`.
+fn extract_array_length_upper_bound_local(expr: &TypedExpr) -> Option<LocalKey> {
+  let (f, args) = extract_inline_loop_call(expr)?;
+  if f.params.len() != 2 || args.len() != 2 {
+    return None;
+  }
+  let (i_idx, acc_idx) = if is_safe_int_literal(&args[0]).is_some_and(|c| (0..=16).contains(&c))
+    && matches!(args[1].kind, TypedExprKind::ListLiteral { ref elements, .. } if elements.is_empty())
+  {
+    (0, 1)
+  } else if is_safe_int_literal(&args[1]).is_some_and(|c| (0..=16).contains(&c))
+    && matches!(args[0].kind, TypedExprKind::ListLiteral { ref elements, .. } if elements.is_empty())
+  {
+    (1, 0)
+  } else {
+    return None;
+  };
+  let i_param = &f.params[i_idx];
+  let acc_param = &f.params[acc_idx];
+  let TypedExprKind::If {
+    cond,
+    then_branch,
+    else_branch,
+  } = &f.body.last()?.kind
+  else {
+    return None;
+  };
+  // Exit branch returns `acc`.
+  if !super::linear_loop::is_local_param(then_branch, acc_param) {
+    return None;
+  }
+  // Guard must be `(> i limit)` or `(>= i limit)` where `limit` is a Local.
+  let limit_key = match &cond.kind {
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeGreaterThan,
+      args: cmp_args,
+    } if cmp_args.len() == 2 && super::linear_loop::is_local_param(&cmp_args[0], i_param) => {
+      if let TypedExprKind::Local { sym, idx } = &cmp_args[1].kind {
+        (sym.clone(), *idx)
+      } else {
+        return None;
+      }
+    }
+    TypedExprKind::CallProc {
+      proc: CalcitProc::Not,
+      args: not_args,
+    } if not_args.len() == 1 => {
+      if let TypedExprKind::CallProc {
+        proc: CalcitProc::NativeLessThan,
+        args: cmp_args,
+      } = &not_args[0].kind
+        && cmp_args.len() == 2
+        && super::linear_loop::is_local_param(&cmp_args[0], i_param)
+        && let TypedExprKind::Local { sym, idx } = &cmp_args[1].kind
+      {
+        (sym.clone(), *idx)
+      } else {
+        return None;
+      }
+    }
+    _ => return None,
+  };
+  // Else branch must recur with `(+ i 1)` and `(.append acc _)`.
+  let TypedExprKind::Recur(r_args) = &else_branch.kind else {
+    return None;
+  };
+  if r_args.len() != 2 {
+    return None;
+  }
+  let step_ok = matches!(
+    &r_args[i_idx].kind,
+    TypedExprKind::CallProc { proc: CalcitProc::NativeAdd, args: add_args }
+      if add_args.len() == 2
+        && super::linear_loop::is_local_param(&add_args[0], i_param)
+        && is_safe_int_literal(&add_args[1]) == Some(1)
+  );
+  let append_ok = match &r_args[acc_idx].kind {
+    TypedExprKind::CallMethod {
+      receiver,
+      method,
+      args: m_args,
+    } if method.as_ref() == "append" && m_args.len() == 1 && super::linear_loop::is_local_param(receiver, acc_param) => true,
+    TypedExprKind::TraitCall {
+      receiver,
+      method,
+      args: m_args,
+      ..
+    } if method.ref_str().trim_start_matches('.').trim_start_matches(':') == "append"
+      && m_args.len() == 1
+      && super::linear_loop::is_local_param(receiver, acc_param) =>
+    {
+      true
+    }
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeListAppend,
+      args: p_args,
+    } if p_args.len() == 2 && super::linear_loop::is_local_param(&p_args[0], acc_param) => true,
+    _ => false,
+  };
+  (step_ok && append_ok).then_some(limit_key)
+}
+
+pub(super) type IntElemListFnAnalysis = (HashMap<(Arc<str>, Arc<str>), i64>, HashMap<(Arc<str>, Arc<str>), usize>);
+
+/// Whole-program analysis of top-level functions returning `List<Number>` with proven-integer
+/// elements, plus parametric constant-fill list builders (like `make-number-list(n, val)`).
+pub(super) fn analyze_int_elem_list_fns(program: &calcit_core::typed_ir::TypedProgram) -> IntElemListFnAnalysis {
+  use calcit_core::typed_ir::{TypedDefKind, TypedExportKind};
+  let mut fixed_int_lists: HashMap<(Arc<str>, Arc<str>), i64> = HashMap::new();
+  let mut param_fill_lists: HashMap<(Arc<str>, Arc<str>), usize> = HashMap::new();
+
+  for (ns, module) in &program.modules {
+    for (def_name, def) in &module.defs {
+      let TypedDefKind::Function(tf) = &def.kind else {
+        continue;
+      };
+      if !matches!(tf.export_kind, TypedExportKind::Normal | TypedExportKind::WasmExport { .. })
+        || tf.is_async
+        || tf.rest_param.is_some()
+      {
+        continue;
+      }
+      let is_num_list = matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&tf.return_ty).as_ref(),
+        CalcitTypeAnnotation::List(el) if matches!(CalcitTypeAnnotation::expand_schema_alias(el).as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
+      );
+      if !is_num_list {
+        continue;
+      }
+      if let Some(p_idx) = detect_param_fill_list_fn(tf) {
+        param_fill_lists.insert((ns.clone(), def_name.clone()), p_idx);
+      } else if let Some(b) = detect_fixed_int_elem_list_fn(tf) {
+        fixed_int_lists.insert((ns.clone(), def_name.clone()), b);
+      }
+    }
+  }
+  (fixed_int_lists, param_fill_lists)
+}
+
+fn detect_param_fill_list_fn(tf: &TypedFn) -> Option<usize> {
+  let tail = tf.body.last()?;
+  let (inner_fn, args) = extract_inline_loop_call(tail)?;
+  let acc_idx = args
+    .iter()
+    .position(|a| matches!(a.kind, TypedExprKind::ListLiteral { ref elements, .. } if elements.is_empty()))?;
+  let acc_param = inner_fn.params.get(acc_idx)?;
+  let mut let_inits = HashMap::new();
+  let mut recur_sites = Vec::new();
+  for item in &inner_fn.body {
+    collect_loop_recur_sites(item, &mut let_inits, &mut recur_sites);
+  }
+  if recur_sites.is_empty() {
+    return None;
+  }
+  let mut found_param_idx: Option<usize> = None;
+  for (r_args, _) in &recur_sites {
+    let slot_arg = r_args.get(acc_idx)?;
+    let appended = match &slot_arg.kind {
+      TypedExprKind::CallMethod { receiver, method, args }
+        if method.as_ref() == "append" && args.len() == 1 && super::linear_loop::is_local_param(receiver, acc_param) =>
+      {
+        &args[0]
+      }
+      TypedExprKind::TraitCall {
+        receiver, method, args, ..
+      } if method.ref_str().trim_start_matches('.').trim_start_matches(':') == "append"
+        && args.len() == 1
+        && super::linear_loop::is_local_param(receiver, acc_param) =>
+      {
+        &args[0]
+      }
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeListAppend,
+        args,
+      } if args.len() == 2 && super::linear_loop::is_local_param(&args[0], acc_param) => &args[1],
+      _ => return None,
+    };
+    let p_idx = tf.params.iter().position(|p| super::linear_loop::is_local_param(appended, p))?;
+    if let Some(prev) = found_param_idx {
+      if prev != p_idx {
+        return None;
+      }
+    } else {
+      found_param_idx = Some(p_idx);
+    }
+  }
+  found_param_idx
+}
+
+fn detect_fixed_int_elem_list_fn(tf: &TypedFn) -> Option<i64> {
+  // Peel outer `let` bindings wrapping a loop that starts with `[]` or a constant-int list
+  // and only appends/assocs proven-integer values (e.g. `build-range-list`, `bf-parse-code`, `bf-build-jumps`).
+  fn check_tail(expr: &TypedExpr, int_locals: &mut HashMap<LocalKey, i64>, int_lists: &mut HashMap<LocalKey, i64>) -> Option<i64> {
+    match &expr.kind {
+      TypedExprKind::Let { binding, init, body } => {
+        let key = (binding.sym.clone(), binding.idx);
+        let mut overlay = HashMap::new();
+        let empty_sf = HashMap::new();
+        if let Some(b) = expr_int_abs_bound_inner(init, int_locals, &empty_sf, int_lists, &mut overlay, None, 0) {
+          int_locals.insert(key, b);
+        } else if matches!(init.kind, TypedExprKind::ListLiteral { ref elements, .. } if elements.is_empty()) {
+          int_lists.insert(key, 0);
+        } else if let TypedExprKind::CallDirect { args, .. } = &init.kind
+          && args.len() == 2
+          && let Some(b) = is_safe_int_literal(&args[1])
+        {
+          int_lists.insert(key, b.abs());
+        }
+        body.last().and_then(|t| check_tail(t, int_locals, int_lists))
+      }
+      _ => {
+        let (inner_fn, args) = extract_inline_loop_call(expr)?;
+        let mut loop_int_locals = int_locals.clone();
+        let mut loop_int_lists = int_lists.clone();
+        let mut acc_idx = None;
+        let mut max_elem_b = 0i64;
+        for (idx, (p, a)) in inner_fn.params.iter().zip(args.iter()).enumerate() {
+          if let Some(c) = is_safe_int_literal(a) {
+            loop_int_locals.insert((p.sym.clone(), p.idx), c.abs() + 1_000_000_000_000);
+          } else if matches!(a.kind, TypedExprKind::ListLiteral { ref elements, .. } if elements.is_empty()) {
+            loop_int_lists.insert((p.sym.clone(), p.idx), 0);
+            acc_idx.get_or_insert(idx);
+          } else if let TypedExprKind::Local { sym, idx: lidx } = &a.kind
+            && let Some(&b) = int_lists.get(&(sym.clone(), *lidx))
+          {
+            loop_int_lists.insert((p.sym.clone(), p.idx), b);
+            acc_idx.get_or_insert(idx);
+            max_elem_b = max_elem_b.max(b);
+          }
+        }
+        let acc_idx = acc_idx?;
+        let acc_param = inner_fn.params.get(acc_idx)?;
+        let mut let_inits = HashMap::new();
+        let mut recur_sites = Vec::new();
+        for item in &inner_fn.body {
+          collect_loop_recur_sites(item, &mut let_inits, &mut recur_sites);
+        }
+        if recur_sites.is_empty() {
+          return None;
+        }
+        let empty_sf = HashMap::new();
+        for (r_args, site_lets) in &recur_sites {
+          let slot_arg = r_args.get(acc_idx)?;
+          if super::linear_loop::is_local_param(slot_arg, acc_param) {
+            continue;
+          }
+          // Walk chained `.append` / `.assoc` on `acc_param` and verify every written value is a proven int.
+          let mut cur = slot_arg;
+          let mut matched = false;
+          loop {
+            if super::linear_loop::is_local_param(cur, acc_param) {
+              matched = true;
+              break;
+            }
+            let (recv, val) = match &cur.kind {
+              TypedExprKind::CallMethod { receiver, method, args } if method.as_ref() == "append" && args.len() == 1 => {
+                (receiver.as_ref(), &args[0])
+              }
+              TypedExprKind::CallMethod { receiver, method, args } if method.as_ref() == "assoc" && args.len() == 2 => {
+                (receiver.as_ref(), &args[1])
+              }
+              TypedExprKind::TraitCall {
+                receiver, method, args, ..
+              } if method.ref_str().trim_start_matches('.').trim_start_matches(':') == "append" && args.len() == 1 => {
+                (receiver.as_ref(), &args[0])
+              }
+              TypedExprKind::TraitCall {
+                receiver, method, args, ..
+              } if method.ref_str().trim_start_matches('.').trim_start_matches(':') == "assoc" && args.len() == 2 => {
+                (receiver.as_ref(), &args[1])
+              }
+              TypedExprKind::CallProc {
+                proc: CalcitProc::NativeListAppend,
+                args,
+              } if args.len() == 2 => (&args[0], &args[1]),
+              TypedExprKind::CallProc {
+                proc: CalcitProc::NativeListAssoc,
+                args,
+              } if args.len() == 3 => (&args[0], &args[2]),
+              _ => break,
+            };
+            let mut overlay = HashMap::new();
+            let b = expr_int_abs_bound_inner(val, &loop_int_locals, &empty_sf, &loop_int_lists, &mut overlay, Some(site_lets), 0)
+              .or_else(|| {
+                // `get-char-code` always returns an integer Unicode codepoint <= 0x10FFFF.
+                matches!(
+                  &val.kind,
+                  TypedExprKind::CallDirect { callee_ns, callee_def, .. }
+                    if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "get-char-code"
+                )
+                .then_some(1_114_111)
+              })?;
+            max_elem_b = max_elem_b.max(b);
+            cur = recv;
+          }
+          if !matched {
+            return None;
+          }
+        }
+        Some(max_elem_b.min(2_000_000_000_000))
+      }
+    }
+  }
+  let mut int_locals = HashMap::new();
+  let mut int_lists = HashMap::new();
+  tf.body.last().and_then(|t| check_tail(t, &mut int_locals, &mut int_lists))
+}
+
+fn expr_int_elem_list_bound(expr: &TypedExpr, ctx: &EmitContext<'_>) -> Option<i64> {
+  match &expr.kind {
+    TypedExprKind::ListLiteral { elements, .. } => {
+      let mut max_b = 0i64;
+      for el in elements {
+        max_b = max_b.max(expr_int_abs_bound(el, ctx)?);
+      }
+      Some(max_b)
+    }
+    TypedExprKind::Local { sym, idx } => ctx.local_int_elem_lists.get(&(sym.clone(), *idx)).copied(),
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      let key = (callee_ns.clone(), callee_def.clone());
+      if let Some(&b) = ctx.returns_int_elem_list.get(&key) {
+        return Some(b);
+      }
+      if let Some(&p_idx) = ctx.returns_param_fill_list.get(&key)
+        && let Some(fill_arg) = args.get(p_idx)
+      {
+        return expr_int_abs_bound(fill_arg, ctx);
+      }
+      None
+    }
+    _ => None,
+  }
 }
 
 type RecurSite<'a> = (&'a [TypedExpr], HashMap<(Arc<str>, u16), &'a TypedExpr>);
@@ -2789,6 +3739,7 @@ fn analyze_inline_loop_int_bounds(f: &TypedFn, args: &[TypedExpr], ctx: &EmitCon
             arg,
             &candidate_base,
             &ctx.local_struct_field_int_bounds,
+            &ctx.local_int_elem_lists,
             &mut overlay,
             Some(site_lets),
             0,
@@ -2805,6 +3756,23 @@ fn analyze_inline_loop_int_bounds(f: &TypedFn, args: &[TypedExpr], ctx: &EmitCon
           changed = true;
           continue;
         }
+      }
+
+      // Rule 1b: Square-guarded positive small-step induction (`if (> (* p p) limit) exit ...`,
+      // e.g. `sieve` outer prime loop where `limit <= 4_294_967_295` implies `p <= 65_536`).
+      if b_init <= 65_535
+        && let Some(sq_limit) = extract_loop_param_square_upper_bound(f, &f.params[k], ctx)
+        && sq_limit <= 4_294_967_296
+        && recur_sites.iter().all(|(r_args, site_lets)| {
+          r_args
+            .get(k)
+            .is_some_and(|a| is_param_local(a, &f.params[k], site_lets) || is_small_step_of_param(a, &f.params[k], site_lets))
+        })
+      {
+        let root = ((sq_limit as f64).sqrt().ceil() as i64).saturating_add(16);
+        proven[k] = Some(b_init.max(root));
+        changed = true;
+        continue;
       }
 
       // Rule 2: Monotone small-step induction counter (`b_init <= 2_000_000_000_000`, every recur arg
@@ -2827,6 +3795,7 @@ fn analyze_inline_loop_int_bounds(f: &TypedFn, args: &[TypedExpr], ctx: &EmitCon
             arg,
             &candidate_base,
             &ctx.local_struct_field_int_bounds,
+            &ctx.local_int_elem_lists,
             &mut overlay,
             Some(site_lets),
             0,
@@ -2841,6 +3810,51 @@ fn analyze_inline_loop_int_bounds(f: &TypedFn, args: &[TypedExpr], ctx: &EmitCon
         if all_ok {
           proven[k] = Some(max_base + 1_000_000_000_000);
           changed = true;
+          continue;
+        }
+      }
+
+      // Rule 3: Upper-bound-guarded variable-step induction (`if (> j limit) exit ...`,
+      // stepping by `j + step` where `step` is loop-invariant proven int <= 2e9 and
+      // `limit <= 4_294_967_295`, e.g. `sieve` inner marking loop `j = p*p; j += p`).
+      if b_init <= 4_294_967_296
+        && let Some(lim) = extract_loop_param_linear_upper_bound(f, &f.params[k], ctx)
+        && lim <= 4_294_967_296
+      {
+        let mut all_ok = true;
+        let mut max_step = 0i64;
+        for (recur_args, site_lets) in &recur_sites {
+          let Some(arg) = recur_args.get(k) else {
+            all_ok = false;
+            break;
+          };
+          if is_param_local(arg, &f.params[k], site_lets) {
+            continue;
+          }
+          if let Some(step_expr) = extract_param_add_step(arg, &f.params[k], site_lets)
+            && !super::linear_loop::expr_mentions_local(step_expr, &f.params[k])
+          {
+            let mut overlay = HashMap::new();
+            if let Some(sb) = expr_int_abs_bound_inner(
+              step_expr,
+              &candidate_base,
+              &ctx.local_struct_field_int_bounds,
+              &ctx.local_int_elem_lists,
+              &mut overlay,
+              Some(site_lets),
+              0,
+            ) && sb <= 2_000_000_000
+            {
+              max_step = max_step.max(sb);
+              continue;
+            }
+          }
+          all_ok = false;
+          break;
+        }
+        if all_ok {
+          proven[k] = Some(b_init.max(lim.saturating_add(max_step)));
+          changed = true;
         }
       }
     }
@@ -2850,6 +3864,97 @@ fn analyze_inline_loop_int_bounds(f: &TypedFn, args: &[TypedExpr], ctx: &EmitCon
   }
 
   proven
+}
+
+fn lookup_numeric_upper_bound(expr: &TypedExpr, ctx: &EmitContext<'_>) -> Option<i64> {
+  if let Some(b) = expr_int_abs_bound(expr, ctx) {
+    return Some(b);
+  }
+  if let TypedExprKind::Local { sym, idx } = &expr.kind {
+    return ctx.local_numeric_upper_bounds.get(&(sym.clone(), *idx)).copied();
+  }
+  None
+}
+
+fn extract_leading_gt_exit_cond(f: &TypedFn) -> Option<(&TypedExpr, &TypedExpr)> {
+  let TypedExprKind::If {
+    cond,
+    then_branch,
+    else_branch: _,
+  } = &f.body.last()?.kind
+  else {
+    return None;
+  };
+  if super::defs::expr_has_recur(then_branch) {
+    return None;
+  }
+  match &cond.kind {
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeGreaterThan,
+      args,
+    } if args.len() == 2 => Some((&args[0], &args[1])),
+    TypedExprKind::CallProc {
+      proc: CalcitProc::Not,
+      args,
+    } if args.len() == 1 => {
+      if let TypedExprKind::CallProc {
+        proc: CalcitProc::NativeLessThan,
+        args: inner,
+      } = &args[0].kind
+        && inner.len() == 2
+      {
+        Some((&inner[0], &inner[1]))
+      } else {
+        None
+      }
+    }
+    _ => None,
+  }
+}
+
+fn extract_loop_param_square_upper_bound(f: &TypedFn, param: &TypedParam, ctx: &EmitContext<'_>) -> Option<i64> {
+  let (lhs, rhs) = extract_leading_gt_exit_cond(f)?;
+  if let TypedExprKind::CallProc {
+    proc: CalcitProc::NativeMultiply,
+    args,
+  } = &lhs.kind
+    && args.len() == 2
+    && super::linear_loop::is_local_param(&args[0], param)
+    && super::linear_loop::is_local_param(&args[1], param)
+  {
+    return lookup_numeric_upper_bound(rhs, ctx);
+  }
+  None
+}
+
+fn extract_loop_param_linear_upper_bound(f: &TypedFn, param: &TypedParam, ctx: &EmitContext<'_>) -> Option<i64> {
+  let (lhs, rhs) = extract_leading_gt_exit_cond(f)?;
+  if super::linear_loop::is_local_param(lhs, param) {
+    return lookup_numeric_upper_bound(rhs, ctx);
+  }
+  None
+}
+
+fn extract_param_add_step<'a>(
+  expr: &'a TypedExpr,
+  param: &TypedParam,
+  let_inits: &HashMap<(Arc<str>, u16), &'a TypedExpr>,
+) -> Option<&'a TypedExpr> {
+  let resolved = resolve_through_let_inits(expr, let_inits);
+  if let TypedExprKind::CallProc {
+    proc: CalcitProc::NativeAdd,
+    args,
+  } = &resolved.kind
+    && args.len() == 2
+  {
+    if is_param_local(&args[0], param, let_inits) {
+      return Some(&args[1]);
+    }
+    if is_param_local(&args[1], param, let_inits) {
+      return Some(&args[0]);
+    }
+  }
+  None
 }
 
 fn is_option_of_bool_expr(opt: &TypedExpr) -> bool {
@@ -3108,7 +4213,7 @@ fn emit_js_dict_struct_body(
   for field in fields {
     let field_access = format_prop_access(val_var, field.calcit_field.ref_str());
     if let JsDictEncodeNode::Option { inner } = plan.nodes[field.value_node] {
-      let payload_access = format!("{field_access}.fields[0]");
+      let payload_access = format!("{field_access}.$0");
       let encoded = emit_js_dict_node(inner, &payload_access, plan, cyclic, depth + 1, ctx);
       let target_prop = format_prop_access(&obj_var, &field.js_key);
       optional_stmts.push(format!("if ({field_access}.tag === \"some\") {{ {target_prop} = {encoded}; }}"));
@@ -3160,7 +4265,7 @@ fn emit_js_dict_node(
     }
     JsDictEncodeNode::Option { inner } => {
       let opt_var = format!("$opt{depth}");
-      let payload = format!("{opt_var}.fields[0]");
+      let payload = format!("{opt_var}.$0");
       let inner_js = emit_js_dict_node(*inner, &payload, plan, cyclic, depth + 1, ctx);
       format!("(({opt_var}) => ({opt_var}.tag === \"some\" ? ({inner_js}) : undefined))({expr_js})")
     }
@@ -3183,4 +4288,519 @@ fn emit_js_dict_node(
       }
     }
   }
+}
+
+struct CountedListBuilderSpec<'a> {
+  i_param: &'a TypedParam,
+  start_expr: &'a TypedExpr,
+  limit_expr: &'a TypedExpr,
+  inclusive_end: bool,
+  elem_expr: &'a TypedExpr,
+}
+
+fn extract_counted_list_builder_spec<'a>(f: &'a TypedFn, args: &'a [TypedExpr]) -> Option<CountedListBuilderSpec<'a>> {
+  if f.params.len() != 2 || args.len() != 2 || f.body.len() != 1 {
+    return None;
+  }
+  let is_empty_list = |e: &TypedExpr| matches!(e.kind, TypedExprKind::ListLiteral { ref elements, .. } if elements.is_empty());
+  let (i_idx, acc_idx) = if is_empty_list(&args[1]) {
+    (0, 1)
+  } else if is_empty_list(&args[0]) {
+    (1, 0)
+  } else {
+    return None;
+  };
+  let i_param = &f.params[i_idx];
+  let acc_param = &f.params[acc_idx];
+  if i_param.sym.as_ref() == "_" || acc_param.sym.as_ref() == "_" {
+    return None;
+  }
+  if exprs_mutate_local(&f.body, i_param) || exprs_mutate_local(&f.body, acc_param) {
+    return None;
+  }
+  let TypedExprKind::If {
+    cond,
+    then_branch,
+    else_branch,
+  } = &f.body[0].kind
+  else {
+    return None;
+  };
+  if !super::linear_loop::is_local_param(then_branch, acc_param) {
+    return None;
+  }
+  let (limit_expr, inclusive_end) = match &cond.kind {
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeGreaterThan,
+      args: cmp_args,
+    } if cmp_args.len() == 2
+      && super::linear_loop::is_local_param(&cmp_args[0], i_param)
+      && !super::linear_loop::expr_mentions_local(&cmp_args[1], i_param)
+      && !super::linear_loop::expr_mentions_local(&cmp_args[1], acc_param) =>
+    {
+      (&cmp_args[1], true)
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args: cmp_args,
+    } if callee_ns.as_ref() == CORE_NS
+      && matches!(callee_def.as_ref(), ">=" | ">" | "&>")
+      && cmp_args.len() == 2
+      && super::linear_loop::is_local_param(&cmp_args[0], i_param)
+      && !super::linear_loop::expr_mentions_local(&cmp_args[1], i_param)
+      && !super::linear_loop::expr_mentions_local(&cmp_args[1], acc_param) =>
+    {
+      (&cmp_args[1], callee_def.as_ref() != ">=")
+    }
+    TypedExprKind::CallProc {
+      proc: CalcitProc::Not,
+      args: not_args,
+    } if not_args.len() == 1 => {
+      if let TypedExprKind::CallProc {
+        proc: CalcitProc::NativeLessThan,
+        args: cmp_args,
+      } = &not_args[0].kind
+        && cmp_args.len() == 2
+        && super::linear_loop::is_local_param(&cmp_args[0], i_param)
+        && !super::linear_loop::expr_mentions_local(&cmp_args[1], i_param)
+        && !super::linear_loop::expr_mentions_local(&cmp_args[1], acc_param)
+      {
+        (&cmp_args[1], false)
+      } else {
+        return None;
+      }
+    }
+    _ => return None,
+  };
+  let TypedExprKind::Recur(r_args) = &else_branch.kind else {
+    return None;
+  };
+  if r_args.len() != 2 {
+    return None;
+  }
+  let step_ok = matches!(
+    &r_args[i_idx].kind,
+    TypedExprKind::CallProc { proc: CalcitProc::NativeAdd, args: add_args }
+      if add_args.len() == 2
+        && super::linear_loop::is_local_param(&add_args[0], i_param)
+        && is_safe_int_literal(&add_args[1]) == Some(1)
+  );
+  if !step_ok {
+    return None;
+  }
+  let elem_expr = match &r_args[acc_idx].kind {
+    TypedExprKind::CallMethod {
+      receiver,
+      method,
+      args: m_args,
+    } if method.as_ref() == "append" && m_args.len() == 1 && super::linear_loop::is_local_param(receiver, acc_param) => &m_args[0],
+    TypedExprKind::TraitCall {
+      receiver,
+      method,
+      args: m_args,
+      ..
+    } if method.ref_str().trim_start_matches('.').trim_start_matches(':') == "append"
+      && m_args.len() == 1
+      && super::linear_loop::is_local_param(receiver, acc_param) =>
+    {
+      &m_args[0]
+    }
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeListAppend,
+      args: p_args,
+    } if p_args.len() == 2 && super::linear_loop::is_local_param(&p_args[0], acc_param) => &p_args[1],
+    _ => return None,
+  };
+  if super::linear_loop::expr_mentions_local(elem_expr, acc_param) || super::defs::expr_has_await_js(elem_expr) {
+    return None;
+  }
+  // Only specialize when `elem_expr` is an expression (not containing inline loops/lets that need statements).
+  if matches!(
+    elem_expr.kind,
+    TypedExprKind::Let { .. } | TypedExprKind::Do(_) | TypedExprKind::Match { .. }
+  ) || extract_inline_loop_call(elem_expr).is_some()
+  {
+    return None;
+  }
+  Some(CountedListBuilderSpec {
+    i_param,
+    start_expr: &args[i_idx],
+    limit_expr,
+    inclusive_end,
+    elem_expr,
+  })
+}
+
+fn extract_counted_list_builder_spec_from_expr(expr: &TypedExpr) -> Option<CountedListBuilderSpec<'_>> {
+  let (f, args) = extract_inline_loop_call(expr)?;
+  extract_counted_list_builder_spec(f, args)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_emit_counted_list_builder_js(
+  f: &TypedFn,
+  args: &[TypedExpr],
+  unboxed_target: Option<super::UnboxedListKind>,
+  target: StmtTarget<'_>,
+  indent: usize,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) -> bool {
+  let Some(spec) = extract_counted_list_builder_spec(f, args) else {
+    return false;
+  };
+  // Preserve `expr_int_abs_bound` on `start_expr` / simple pure check.
+  let start_zero = is_safe_int_literal(spec.start_expr) == Some(0);
+  if !start_zero && expr_int_abs_bound(spec.start_expr, ctx).is_none() {
+    return false;
+  }
+  let pad = " ".repeat(indent);
+  let start_js = emit_expr(spec.start_expr, ctx);
+  let limit_js = emit_expr(spec.limit_expr, ctx);
+  let cnt_tmp = ctx.fresh_tmp("cnt");
+  let diff_expr = if start_zero {
+    limit_js
+  } else {
+    format!("(({limit_js}) - ({start_js}))")
+  };
+  let raw_cnt = if spec.inclusive_end {
+    format!("(Math.floor({diff_expr}) + 1)")
+  } else {
+    format!("Math.ceil({diff_expr})")
+  };
+  let _ = writeln!(
+    out,
+    "{pad}const {cnt_tmp} = ({diff_expr} >= 0 && Number.isFinite({diff_expr})) ? Math.max(0, {raw_cnt}) : 0;"
+  );
+  let arr_tmp = ctx.fresh_tmp("arr");
+
+  let elem_invariant =
+    super::nominal::is_simple_pure_expr(spec.elem_expr) && !super::linear_loop::expr_mentions_local(spec.elem_expr, spec.i_param);
+  if let Some(ub) = unboxed_target {
+    let ctor = ub.js_ctor();
+    let _ = writeln!(out, "{pad}const {arr_tmp} = new {ctor}({cnt_tmp});");
+    if elem_invariant {
+      let is_zero_fill = matches!(&spec.elem_expr.kind, TypedExprKind::Literal(TypedLiteral::Number(v)) if *v == 0.0)
+        || matches!(&spec.elem_expr.kind, TypedExprKind::Literal(TypedLiteral::Bool(false)));
+      if !is_zero_fill {
+        let val_js = emit_expr(spec.elem_expr, ctx);
+        let fill_v = if ub == super::UnboxedListKind::BoolU8 {
+          format!("(({val_js}) ? 1 : 0)")
+        } else {
+          val_js
+        };
+        let _ = writeln!(out, "{pad}{arr_tmp}.fill({fill_v});");
+      }
+    } else {
+      let k_tmp = ctx.fresh_tmp("k");
+      let prev_rename = ctx.local_renames.insert(
+        (spec.i_param.sym.clone(), spec.i_param.idx),
+        if start_zero {
+          k_tmp.clone()
+        } else {
+          format!("(({start_js}) + {k_tmp})")
+        },
+      );
+      let elem_js = emit_expr(spec.elem_expr, ctx);
+      if let Some(pr) = prev_rename {
+        ctx.local_renames.insert((spec.i_param.sym.clone(), spec.i_param.idx), pr);
+      } else {
+        ctx.local_renames.remove(&(spec.i_param.sym.clone(), spec.i_param.idx));
+      }
+      let store_js = if ub == super::UnboxedListKind::BoolU8 {
+        format!("(({elem_js}) ? 1 : 0)")
+      } else {
+        elem_js
+      };
+      let _ = writeln!(
+        out,
+        "{pad}for (let {k_tmp} = 0; {k_tmp} < {cnt_tmp}; {k_tmp}++) {{ {arr_tmp}[{k_tmp}] = {store_js}; }}"
+      );
+    }
+  } else if elem_invariant {
+    let val_js = emit_expr(spec.elem_expr, ctx);
+    let _ = writeln!(
+      out,
+      "{pad}const {arr_tmp} = {cnt_tmp} > 0 ? new Array({cnt_tmp}).fill({val_js}) : [];"
+    );
+  } else {
+    let k_tmp = ctx.fresh_tmp("k");
+    let _ = writeln!(out, "{pad}const {arr_tmp} = new Array({cnt_tmp});");
+    let prev_rename = ctx.local_renames.insert(
+      (spec.i_param.sym.clone(), spec.i_param.idx),
+      if start_zero {
+        k_tmp.clone()
+      } else {
+        format!("(({start_js}) + {k_tmp})")
+      },
+    );
+    let elem_js = emit_expr(spec.elem_expr, ctx);
+    if let Some(pr) = prev_rename {
+      ctx.local_renames.insert((spec.i_param.sym.clone(), spec.i_param.idx), pr);
+    } else {
+      ctx.local_renames.remove(&(spec.i_param.sym.clone(), spec.i_param.idx));
+    }
+    let _ = writeln!(
+      out,
+      "{pad}for (let {k_tmp} = 0; {k_tmp} < {cnt_tmp}; {k_tmp}++) {{ {arr_tmp}[{k_tmp}] = {elem_js}; }}"
+    );
+  }
+  if ctx.cow_return_mode && matches!(target, StmtTarget::Return) {
+    let _ = writeln!(out, "{pad}$cowState.own = true;");
+  }
+  emit_leaf_to_target(&arr_tmp, target, indent, out);
+  true
+}
+
+fn classify_unboxed_list_kind(ty: &Arc<CalcitTypeAnnotation>) -> Option<super::UnboxedListKind> {
+  use calcit_core::calcit::{CalcitNumericRefinement as R, CalcitTypeAnnotation as T};
+  let expanded = T::expand_schema_alias(ty);
+  let T::List(elem_ty) = expanded.as_ref() else {
+    return None;
+  };
+  match T::expand_schema_alias(elem_ty).as_ref() {
+    T::Bool => Some(super::UnboxedListKind::BoolU8),
+    T::Number | T::Numeric(R::Float64) => Some(super::UnboxedListKind::Float64),
+    T::Numeric(R::Int32) => Some(super::UnboxedListKind::Int32),
+    T::Numeric(R::UInt8) => Some(super::UnboxedListKind::UInt8),
+    _ => None,
+  }
+}
+
+/// Analyze whether a freshly allocated fixed-length homogeneous scalar `List` bound by `root`
+/// never escapes `body`, never resizes, and is only accessed via closed read/linear-assoc ops.
+/// Returns `(UnboxedListKind, all_family_local_keys)` when safe.
+fn analyze_unboxed_list_family_for_let(
+  root: &TypedParam,
+  body: &[TypedExpr],
+  ctx: &EmitContext<'_>,
+) -> Option<(super::UnboxedListKind, Vec<LocalKey>)> {
+  let kind = classify_unboxed_list_kind(&root.ty)?;
+  let mut family: HashSet<LocalKey> = HashSet::new();
+  family.insert((root.sym.clone(), root.idx));
+
+  fn validate_expr(expr: &TypedExpr, family: &mut HashSet<LocalKey>, in_tail_return: bool) -> bool {
+    // Check if `expr` is a closed read (`count`/`.len`/`.empty?` or `.unwrap-or (.get fam i) fb`).
+    if let Some((xs, idx)) = super::fast_paths::extract_list_get_args(expr)
+      && matches!(&xs.kind, TypedExprKind::Local { sym, idx: lidx } if family.contains(&(sym.clone(), *lidx)))
+    {
+      // Bare `.get` is only allowed inside `.unwrap-or`; handled by parent check below.
+      let _ = idx;
+      return false;
+    }
+    if let Some((opt, fb)) = match &expr.kind {
+      TypedExprKind::CallMethod { receiver, method, args } if method.as_ref() == "unwrap-or" && args.len() == 1 => {
+        Some((receiver.as_ref(), &args[0]))
+      }
+      TypedExprKind::TraitCall {
+        receiver, method, args, ..
+      } if method.ref_str().trim_start_matches('.').trim_start_matches(':') == "unwrap-or" && args.len() == 1 => {
+        Some((receiver.as_ref(), &args[0]))
+      }
+      TypedExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "option:unwrap-or" && args.len() == 2 => Some((&args[0], &args[1])),
+      _ => None,
+    } && let Some((xs, idx)) = super::fast_paths::extract_list_get_args(opt)
+      && matches!(&xs.kind, TypedExprKind::Local { sym, idx: lidx } if family.contains(&(sym.clone(), *lidx)))
+    {
+      return validate_expr(idx, family, false) && validate_expr(fb, family, false);
+    }
+
+    match &expr.kind {
+      TypedExprKind::Local { sym, idx } => {
+        if family.contains(&(sym.clone(), *idx)) {
+          // A family local may only appear bare as a loop-exit value (not function return!).
+          !in_tail_return
+        } else {
+          true
+        }
+      }
+      TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => true,
+      TypedExprKind::CallMethod { receiver, method, args } => {
+        if let TypedExprKind::Local { sym, idx } = &receiver.kind
+          && family.contains(&(sym.clone(), *idx))
+        {
+          let m = method.as_ref();
+          if matches!(m, "len" | "count" | "empty?") && args.is_empty() {
+            return true;
+          }
+          if m == "assoc" && args.len() == 2 {
+            return !in_tail_return && validate_expr(&args[0], family, false) && validate_expr(&args[1], family, false);
+          }
+          return false;
+        }
+        validate_expr(receiver, family, false) && args.iter().all(|a| validate_expr(a, family, false))
+      }
+      TypedExprKind::TraitCall {
+        trait_ref,
+        receiver,
+        method,
+        args,
+        ..
+      } => {
+        if let TypedExprKind::Local { sym, idx } = &receiver.kind
+          && family.contains(&(sym.clone(), *idx))
+        {
+          let m = method.ref_str().trim_start_matches('.').trim_start_matches(':');
+          if matches!(m, "len" | "count" | "empty?") && args.is_empty() {
+            return validate_expr(trait_ref, family, false);
+          }
+          if m == "assoc" && args.len() == 2 {
+            return !in_tail_return
+              && validate_expr(trait_ref, family, false)
+              && validate_expr(&args[0], family, false)
+              && validate_expr(&args[1], family, false);
+          }
+          return false;
+        }
+        validate_expr(trait_ref, family, false)
+          && validate_expr(receiver, family, false)
+          && args.iter().all(|a| validate_expr(a, family, false))
+      }
+      TypedExprKind::CallProc { proc, args } => {
+        if matches!(proc, CalcitProc::NativeListCount | CalcitProc::NativeListEmpty)
+          && args.len() == 1
+          && matches!(&args[0].kind, TypedExprKind::Local { sym, idx } if family.contains(&(sym.clone(), *idx)))
+        {
+          return true;
+        }
+        if *proc == CalcitProc::NativeListAssoc
+          && args.len() == 3
+          && matches!(&args[0].kind, TypedExprKind::Local { sym, idx } if family.contains(&(sym.clone(), *idx)))
+        {
+          return !in_tail_return && validate_expr(&args[1], family, false) && validate_expr(&args[2], family, false);
+        }
+        args.iter().all(|a| validate_expr(a, family, false))
+      }
+      TypedExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } => {
+        if callee_ns.as_ref() == CORE_NS
+          && callee_def.as_ref() == "count"
+          && args.len() == 1
+          && matches!(&args[0].kind, TypedExprKind::Local { sym, idx } if family.contains(&(sym.clone(), *idx)))
+        {
+          return true;
+        }
+        // Any other direct call taking a family local escapes it -> reject.
+        args.iter().all(|a| {
+          !matches!(&a.kind, TypedExprKind::Local { sym, idx } if family.contains(&(sym.clone(), *idx)))
+            && validate_expr(a, family, false)
+        })
+      }
+      TypedExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        validate_expr(cond, family, false)
+          && validate_expr(then_branch, family, in_tail_return)
+          && validate_expr(else_branch, family, in_tail_return)
+      }
+      TypedExprKind::Do(xs) => {
+        let Some((last, prefix)) = xs.split_last() else {
+          return true;
+        };
+        prefix.iter().all(|e| validate_expr(e, family, false)) && validate_expr(last, family, in_tail_return)
+      }
+      TypedExprKind::Let { binding, init, body } => {
+        let init_yields_family = match &init.kind {
+          TypedExprKind::Local { sym, idx } => family.contains(&(sym.clone(), *idx)),
+          _ => {
+            if let Some((loop_fn, loop_args)) = extract_inline_loop_call(init) {
+              loop_args.iter().enumerate().any(|(i, a)| {
+                matches!(&a.kind, TypedExprKind::Local { sym, idx } if family.contains(&(sym.clone(), *idx)))
+                  && loop_fn.params.get(i).is_some_and(|p| {
+                    loop_fn.body.last().is_some_and(|t| {
+                      // Loop exits with `p`
+                      matches!(&t.kind, TypedExprKind::If { then_branch, .. } if super::linear_loop::is_local_param(then_branch, p))
+                    })
+                  })
+              })
+            } else {
+              false
+            }
+          }
+        };
+        if !validate_expr(init, family, false) {
+          return false;
+        }
+        if init_yields_family && binding.sym.as_ref() != "_" {
+          family.insert((binding.sym.clone(), binding.idx));
+        }
+        let Some((last, prefix)) = body.split_last() else {
+          return true;
+        };
+        prefix.iter().all(|e| validate_expr(e, family, false)) && validate_expr(last, family, in_tail_return)
+      }
+      TypedExprKind::Recur(args) => args.iter().all(|a| validate_expr(a, family, false)),
+      TypedExprKind::CallDynamic { callee, args } => {
+        if let Some((loop_fn, loop_args)) = extract_inline_loop_call(expr) {
+          for (i, a) in loop_args.iter().enumerate() {
+            if let TypedExprKind::Local { sym, idx } = &a.kind
+              && family.contains(&(sym.clone(), *idx))
+            {
+              let Some(p) = loop_fn.params.get(i) else {
+                return false;
+              };
+              if p.sym.as_ref() == "_" || exprs_mutate_local(&loop_fn.body, p) {
+                return false;
+              }
+              family.insert((p.sym.clone(), p.idx));
+            } else if !validate_expr(a, family, false) {
+              return false;
+            }
+          }
+          let Some((last, prefix)) = loop_fn.body.split_last() else {
+            return true;
+          };
+          prefix.iter().all(|e| validate_expr(e, family, false)) && validate_expr(last, family, in_tail_return)
+        } else {
+          validate_expr(callee, family, false)
+            && args.iter().all(|a| {
+              !matches!(&a.kind, TypedExprKind::Local { sym, idx } if family.contains(&(sym.clone(), *idx)))
+                && validate_expr(a, family, false)
+            })
+        }
+      }
+      TypedExprKind::Lambda(_)
+      | TypedExprKind::StructConstruct { .. }
+      | TypedExprKind::StructFieldUpdate { .. }
+      | TypedExprKind::EnumConstruct { .. }
+      | TypedExprKind::ListLiteral { .. }
+      | TypedExprKind::TupleLiteral { .. }
+      | TypedExprKind::MapLiteral { .. }
+      | TypedExprKind::SetLiteral { .. }
+      | TypedExprKind::ResetRef { .. }
+      | TypedExprKind::JsHostBoundary(_) => {
+        // Reject if any family local is referenced inside escaping constructs/closures.
+        !family.iter().any(|(sym, idx)| {
+          super::linear_loop::expr_mentions_local(
+            expr,
+            &TypedParam {
+              sym: sym.clone(),
+              idx: *idx,
+              ty: root_dummy_ty(),
+            },
+          )
+        })
+      }
+      _ => true,
+    }
+  }
+
+  fn root_dummy_ty() -> Arc<CalcitTypeAnnotation> {
+    Arc::new(CalcitTypeAnnotation::Never)
+  }
+
+  let _ = ctx;
+  let (last, prefix) = body.split_last()?;
+  let ok = prefix.iter().all(|e| validate_expr(e, &mut family, false)) && validate_expr(last, &mut family, true);
+  if ok { Some((kind, family.into_iter().collect())) } else { None }
 }

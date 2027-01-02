@@ -1,8 +1,71 @@
 // Calcit Typed Core IR — minimal static-core JS runtime preamble
-const $none = Object.freeze({ __enum: "calcit.core/Option", tag: "none", fields: [] });
-const $some = (v) => ({ __enum: "calcit.core/Option", tag: "some", fields: [v] });
-const $ok = (v) => ({ __enum: "calcit.core/Result", tag: "ok", fields: [v] });
-const $err = (e) => ({ __enum: "calcit.core/Result", tag: "err", fields: [e] });
+const $EnumProto = Object.defineProperty({}, "fields", {
+  get() {
+    const n = this._arity ?? 0;
+    if (n === 0) return [];
+    if (n === 1) return [this.$0];
+    if (n === 2) return [this.$0, this.$1];
+    const out = new Array(n);
+    for (let i = 0; i < n; i++) out[i] = this["$" + i];
+    return out;
+  },
+  enumerable: false,
+});
+function $Enum0(e, t) { this.__enum = e; this.tag = t; this._arity = 0; }
+$Enum0.prototype = $EnumProto;
+function $Enum1(e, t, a) { this.__enum = e; this.tag = t; this._arity = 1; this.$0 = a; }
+$Enum1.prototype = $EnumProto;
+function $Enum2(e, t, a, b) { this.__enum = e; this.tag = t; this._arity = 2; this.$0 = a; this.$1 = b; }
+$Enum2.prototype = $EnumProto;
+function $Enum3(e, t, a, b, c) { this.__enum = e; this.tag = t; this._arity = 3; this.$0 = a; this.$1 = b; this.$2 = c; }
+$Enum3.prototype = $EnumProto;
+function $Enum4(e, t, a, b, c, d) { this.__enum = e; this.tag = t; this._arity = 4; this.$0 = a; this.$1 = b; this.$2 = c; this.$3 = d; }
+$Enum4.prototype = $EnumProto;
+function $EnumN(e, t, xs) {
+  this.__enum = e;
+  this.tag = t;
+  const n = xs.length;
+  this._arity = n;
+  for (let i = 0; i < n; i++) this["$" + i] = xs[i];
+}
+$EnumN.prototype = $EnumProto;
+function $enumArity(e) {
+  return e._arity !== undefined ? e._arity : (e.fields ? e.fields.length : 0);
+}
+function $enumAt(e, i) {
+  if (e._arity !== undefined) {
+    if (i === 0) return e.$0;
+    if (i === 1) return e.$1;
+    if (i === 2) return e.$2;
+    if (i === 3) return e.$3;
+    return e["$" + i];
+  }
+  return e.fields[i];
+}
+function $enumFields(e) {
+  if (e._arity === undefined) return e.fields ? e.fields.slice() : [];
+  const n = e._arity;
+  if (n === 0) return [];
+  if (n === 1) return [e.$0];
+  if (n === 2) return [e.$0, e.$1];
+  const out = new Array(n);
+  for (let i = 0; i < n; i++) out[i] = e["$" + i];
+  return out;
+}
+function $makeEnum(e, t, xs) {
+  const n = xs.length;
+  if (n === 0) return new $Enum0(e, t);
+  if (n === 1) return new $Enum1(e, t, xs[0]);
+  if (n === 2) return new $Enum2(e, t, xs[0], xs[1]);
+  if (n === 3) return new $Enum3(e, t, xs[0], xs[1], xs[2]);
+  if (n === 4) return new $Enum4(e, t, xs[0], xs[1], xs[2], xs[3]);
+  return new $EnumN(e, t, xs);
+}
+const $none = Object.freeze(new $Enum0("calcit.core/Option", "none"));
+const $some = (v) => new $Enum1("calcit.core/Option", "some", v);
+const $ok = (v) => new $Enum1("calcit.core/Result", "ok", v);
+const $err = (e) => new $Enum1("calcit.core/Result", "err", e);
+const $cowState = { own: false };
 const $sym = (s) => Object.freeze({ __kind: "symbol", value: String(s) });
 const $CIRRU_QUOTES = (globalThis[Symbol.for("calcit.typed_ir.cirru_quotes")] ??= new WeakSet());
 const $CIRRU_QUOTE_SYM = Symbol.for("calcit.typed_ir.cirru_quote");
@@ -282,7 +345,7 @@ function $callMethod(receiver, method, ...args) {
       case "ok-or": return $optionOkOr(receiver, args[0]);
       case "ok-or-else": return $optionOkOrElse(receiver, args[0]);
       case "fold": return $optionFold(receiver, args[0], args[1]);
-      case "foldl": return receiver.tag === "some" ? args[1](args[0], receiver.fields[0]) : args[0];
+      case "foldl": return receiver.tag === "some" ? args[1](args[0], $enumAt(receiver, 0)) : args[0];
       case "map": return $optionMap(receiver, args[0]);
       case "and-then": return $optionAndThen(receiver, args[0]);
       case "eq?": return $eq(receiver, args[0]);
@@ -296,8 +359,8 @@ function $callMethod(receiver, method, ...args) {
       case "unwrap-err": return $resultUnwrapErr(receiver);
       case "unwrap-or": return $resultUnwrapOr(receiver, args[0]);
       case "unwrap-or-else": return $resultUnwrapOrElse(receiver, args[0]);
-      case "ok": return receiver.tag === "ok" ? $some(receiver.fields[0]) : $none;
-      case "err": return receiver.tag === "err" ? $some(receiver.fields[0]) : $none;
+      case "ok": return receiver.tag === "ok" ? $some($enumAt(receiver, 0)) : $none;
+      case "err": return receiver.tag === "err" ? $some($enumAt(receiver, 0)) : $none;
       case "map": return $resultMap(receiver, args[0]);
       case "map-err": return $resultMapErr(receiver, args[0]);
       case "and-then": return $resultAndThen(receiver, args[0]);
@@ -765,7 +828,10 @@ function $display(v) {
   if ($isEnum(v)) {
     const full = v.__enum;
     const short = full === "AnonymousEnum" ? "_" : "'" + (full.includes("/") ? full.slice(full.indexOf("/") + 1) : full);
-    return `(%:: ${short} :${v.tag}` + v.fields.map((x) => " " + $display(x)).join("") + ")";
+    const n = $enumArity(v);
+    let out = `(%:: ${short} :${v.tag}`;
+    for (let i = 0; i < n; i++) out += " " + $display($enumAt(v, i));
+    return out + ")";
   }
   if (v && v.__kind === "dyn") {
     const short = v.trait.includes("/") ? v.trait.slice(v.trait.lastIndexOf("/") + 1) : v.trait;
@@ -822,7 +888,7 @@ function $formatToLisp(v) {
   return $display(v);
 }
 function $noneVal() {
-  return Object.freeze({ __enum: "calcit.core/Option", tag: "none", fields: [] });
+  return new $Enum0("calcit.core/Option", "none");
 }
 function $round(x) {
   if (!Number.isFinite(x) || x === 0) return x;
@@ -965,7 +1031,13 @@ function $eq(a, b) {
     const sameTag = ("tagVal" in a || "tagVal" in b)
       ? $eq(a.tagVal !== undefined ? a.tagVal : Symbol.for(":" + a.tag), b.tagVal !== undefined ? b.tagVal : Symbol.for(":" + b.tag))
       : a.tag === b.tag;
-    return sameTag && $eq(a.fields, b.fields);
+    if (!sameTag) return false;
+    const na = $enumArity(a);
+    if (na !== $enumArity(b)) return false;
+    for (let i = 0; i < na; i++) {
+      if (!$eq($enumAt(a, i), $enumAt(b, i))) return false;
+    }
+    return true;
   }
   if ($isCirruQuote(a) || $isCirruQuote(b)) {
     return $isCirruQuote(a) && $isCirruQuote(b) && $eq(a.node, b.node);
@@ -1080,7 +1152,14 @@ function $compare(a, b) {
     case 7: {
       const tc = $cmpUnicode(String(a.tag), String(b.tag));
       if (tc !== 0) return tc;
-      return $compare(a.fields, b.fields);
+      const na = $enumArity(a);
+      const nb = $enumArity(b);
+      const len = Math.min(na, nb);
+      for (let i = 0; i < len; i++) {
+        const c = $compare($enumAt(a, i), $enumAt(b, i));
+        if (c !== 0) return c;
+      }
+      return na < nb ? -1 : (na > nb ? 1 : 0);
     }
     case 8: {
       const len = Math.min(a.length, b.length);
@@ -1874,7 +1953,9 @@ function $anonEnum(tagVal, ...fields) {
   const tag = typeof tagVal === "symbol"
     ? (Symbol.keyFor(tagVal) ?? String(tagVal)).replace(/^:/, "")
     : $toStr(tagVal);
-  return Object.freeze({ __enum: "AnonymousEnum", tag, tagVal, fields });
+  const inst = $makeEnum("AnonymousEnum", tag, fields);
+  inst.tagVal = tagVal;
+  return Object.freeze(inst);
 }
 
 function $tupleNth(v, idx) {
@@ -1887,7 +1968,7 @@ function $tupleNth(v, idx) {
   }
   if ($isEnum(v)) {
     if (idx === 0) return v.tagVal !== undefined ? v.tagVal : Symbol.for(":" + v.tag);
-    if (idx - 1 < v.fields.length) return v.fields[idx - 1];
+    if (idx - 1 < $enumArity(v)) return $enumAt(v, idx - 1);
     throw new RangeError(`&enum:nth index out of range: ${idx}`);
   }
   throw new TypeError(`&tuple:nth expected a tuple or enum, got ${$toStr(v)}`);
@@ -1898,17 +1979,17 @@ function $enumAssoc(e, idx, val) {
   if (!Number.isInteger(idx) || idx < 0) throw new RangeError(`&enum:assoc invalid index ${idx}`);
   if (idx === 0) {
     const tag = typeof val === "symbol" ? (Symbol.keyFor(val) ?? String(val)).replace(/^:/, "") : $toStr(val);
-    return Object.freeze({ __enum: e.__enum, tag, tagVal: val, fields: e.fields.slice() });
+    const inst = $makeEnum(e.__enum, tag, $enumFields(e));
+    inst.tagVal = val;
+    return Object.freeze(inst);
   }
-  if (idx - 1 >= e.fields.length) throw new RangeError(`&enum:assoc index out of range: ${idx}`);
-  const nextFields = e.fields.slice();
+  const arity = $enumArity(e);
+  if (idx - 1 >= arity) throw new RangeError(`&enum:assoc index out of range: ${idx}`);
+  const nextFields = $enumFields(e);
   nextFields[idx - 1] = val;
-  return Object.freeze({
-    __enum: e.__enum,
-    tag: e.tag,
-    ...(e.tagVal !== undefined ? { tagVal: e.tagVal } : {}),
-    fields: nextFields,
-  });
+  const inst = $makeEnum(e.__enum, e.tag, nextFields);
+  if (e.tagVal !== undefined) inst.tagVal = e.tagVal;
+  return Object.freeze(inst);
 }
 
 function $nth(v, idx) {
@@ -1918,7 +1999,7 @@ function $nth(v, idx) {
   if (typeof v === "string") return $strNth(v, idx);
   if ($isEnum(v)) {
     if (idx === 0) return $some(v.tagVal !== undefined ? v.tagVal : Symbol.for(":" + v.tag));
-    return idx - 1 < v.fields.length ? $some(v.fields[idx - 1]) : $none;
+    return idx - 1 < $enumArity(v) ? $some($enumAt(v, idx - 1)) : $none;
   }
   return $none;
 }
@@ -2181,26 +2262,26 @@ function $mapFoldKv(m, init, f) {
 
 function $mapDestruct(m) {
   const iter = m.entries().next();
-  if (iter.done) return Object.freeze({ __enum: "calcit.core/MapDestruct", tag: "none", fields: [] });
+  if (iter.done) return Object.freeze(new $Enum0("calcit.core/MapDestruct", "none"));
   const [k, v] = iter.value;
   const rest = new Map(m);
   rest.delete(k);
-  return Object.freeze({ __enum: "calcit.core/MapDestruct", tag: "some", fields: [k, v, rest] });
+  return Object.freeze(new $Enum3("calcit.core/MapDestruct", "some", k, v, rest));
 }
 
 function $setDestruct(s) {
   const iter = s.values().next();
-  if (iter.done) return Object.freeze({ __enum: "calcit.core/SetDestruct", tag: "none", fields: [] });
+  if (iter.done) return Object.freeze(new $Enum0("calcit.core/SetDestruct", "none"));
   const elem = iter.value;
   const rest = new Set(s);
   rest.delete(elem);
-  return Object.freeze({ __enum: "calcit.core/SetDestruct", tag: "some", fields: [elem, rest] });
+  return Object.freeze(new $Enum2("calcit.core/SetDestruct", "some", elem, rest));
 }
 
 function $destructStr(s) {
   const chars = Array.from(s);
-  if (chars.length === 0) return Object.freeze({ __enum: "calcit.core/StringDestruct", tag: "none", fields: [] });
-  return Object.freeze({ __enum: "calcit.core/StringDestruct", tag: "some", fields: [chars[0], chars.slice(1).join("")] });
+  if (chars.length === 0) return Object.freeze(new $Enum0("calcit.core/StringDestruct", "none"));
+  return Object.freeze(new $Enum2("calcit.core/StringDestruct", "some", chars[0], chars.slice(1).join("")));
 }
 
 function $structToMap(s) {
@@ -2328,7 +2409,8 @@ function $matchesCmpKeyType(v, ty) {
       const hit = variants.find((entry) => Array.isArray(entry) && entry[0] === v.tag);
       if (!hit || !Array.isArray(hit[1])) return false;
       const payloadTys = hit[1];
-      if (!Array.isArray(v.fields) || v.fields.length !== payloadTys.length) return false;
+      const arity = $enumArity(v);
+      if (arity !== payloadTys.length) return false;
       let bindings = null;
       if (generics.length > 0) {
         bindings = Object.create(null);
@@ -2336,7 +2418,7 @@ function $matchesCmpKeyType(v, ty) {
       }
       for (let i = 0; i < payloadTys.length; i++) {
         const pt = bindings ? $substCmpKey(payloadTys[i], bindings) : payloadTys[i];
-        if (!$matchesCmpKeyType(v.fields[i], pt)) return false;
+        if (!$matchesCmpKeyType($enumAt(v, i), pt)) return false;
       }
       return true;
     }
@@ -2480,41 +2562,41 @@ function $every(xs, f) {
 }
 
 function $optionUnwrap(opt) {
-  if (opt && opt.tag === "some") return opt.fields[0];
+  if (opt && opt.tag === "some") return $enumAt(opt, 0);
   throw new Error("option:unwrap called on Option :none");
 }
 
 function $optionUnwrapOr(opt, fallback) {
-  return opt && opt.tag === "some" ? opt.fields[0] : fallback;
+  return opt && opt.tag === "some" ? $enumAt(opt, 0) : fallback;
 }
 
 function $optionMap(opt, f) {
-  return opt && opt.tag === "some" ? $some(f(opt.fields[0])) : $none;
+  return opt && opt.tag === "some" ? $some(f($enumAt(opt, 0))) : $none;
 }
 
 function $optionAndThen(opt, f) {
-  return opt && opt.tag === "some" ? f(opt.fields[0]) : $none;
+  return opt && opt.tag === "some" ? f($enumAt(opt, 0)) : $none;
 }
 
 function $resultUnwrap(res) {
-  if (res && res.tag === "ok") return res.fields[0];
-  throw new Error(`result:unwrap-received-err: ${$toStr(res?.fields?.[0])}`);
+  if (res && res.tag === "ok") return $enumAt(res, 0);
+  throw new Error(`result:unwrap-received-err: ${$toStr(res ? $enumAt(res, 0) : undefined)}`);
 }
 
 function $resultUnwrapOr(res, fallback) {
-  return res && res.tag === "ok" ? res.fields[0] : fallback;
+  return res && res.tag === "ok" ? $enumAt(res, 0) : fallback;
 }
 
 function $resultMap(res, f) {
-  return res && res.tag === "ok" ? $ok(f(res.fields[0])) : res;
+  return res && res.tag === "ok" ? $ok(f($enumAt(res, 0))) : res;
 }
 
 function $resultMapErr(res, f) {
-  return res && res.tag === "err" ? $err(f(res.fields[0])) : res;
+  return res && res.tag === "err" ? $err(f($enumAt(res, 0))) : res;
 }
 
 function $resultAndThen(res, f) {
-  return res && res.tag === "ok" ? f(res.fields[0]) : res;
+  return res && res.tag === "ok" ? f($enumAt(res, 0)) : res;
 }
 
 function $ltChain(...xs) {
@@ -4346,7 +4428,8 @@ function $hash(v) {
   if ($isEnum(v)) {
     const tv = v.tagVal !== undefined ? v.tagVal : Symbol.for(":" + v.tag);
     let h = $mixHash(0x30000005, $hash(tv));
-    for (const f of v.fields) h = $mixHash(h, $hash(f));
+    const n = $enumArity(v);
+    for (let i = 0; i < n; i++) h = $mixHash(h, $hash($enumAt(v, i)));
     return h;
   }
   if (v !== null && typeof v === "object" && v.__kind === "any") {
@@ -4806,7 +4889,7 @@ function $unionCandidates(members, nodes, val, mapToStruct) {
 }
 
 function $decodePlainToEdnValue(val, nodeIdx, nodes, path, fromWire, depth, failed, errBox = null) {
-  const mk = (tag, ...fields) => Object.freeze({ __enum: "calcit.core/EdnValue", tag, fields });
+  const mk = (tag, ...fields) => Object.freeze($makeEnum("calcit.core/EdnValue", tag, fields));
   if (val === null) return mk("nil");
   if (typeof val === "boolean") return mk("bool", val);
   if (typeof val === "number") {
@@ -5286,7 +5369,7 @@ function $decodeWithNodeUncached(rawVal, nodeIdx, nodes, path, fromWire, depth, 
           && decodedPayloads.every((d, i) => Object.is(d, rawPayloads[i]))) {
         return val;
       }
-      return Object.freeze({ __enum: node.id, tag: spec[0], fields: decodedPayloads });
+      return Object.freeze($makeEnum(node.id, spec[0], decodedPayloads));
     }
     case "union": {
       let candidates;
@@ -5436,7 +5519,7 @@ function $encodeWithNode(val, nodeIdx, nodes) {
         const tv = val.tagVal !== undefined ? val.tagVal : Symbol.for(":" + val.tag);
         return $anonEnum(tv, ...encodedPayloads);
       }
-      return Object.freeze({ __enum: val.__enum, tag: val.tag, fields: encodedPayloads });
+      return Object.freeze($makeEnum(val.__enum, val.tag, encodedPayloads));
     }
     case "union": {
       const selectCandidates = $unionCandidates(node.members, nodes, val, false);
@@ -5629,7 +5712,7 @@ function $decodeJsonWithNode(rawVal, nodeIdx, nodes, path, depth = 0) {
         if (spec[1].length !== 0) {
           throw new Error(`${path}: enum ${node.id} variant :${rawVal} expects ${spec[1].length} payload(s), got 0`);
         }
-        return Object.freeze({ __enum: node.id, tag: rawVal, fields: [] });
+        return Object.freeze(new $Enum0(node.id, rawVal));
       }
       if (Array.isArray(rawVal)) {
         if (rawVal.length === 0 || typeof rawVal[0] !== "string") {
@@ -6020,9 +6103,9 @@ function $formatJsonAs(val, shapeJson) {
 
 function $destructList(xs) {
   if (xs.length === 0) {
-    return Object.freeze({ __enum: "calcit.core/ListDestruct", tag: "none", fields: [] });
+    return Object.freeze(new $Enum0("calcit.core/ListDestruct", "none"));
   }
-  return Object.freeze({ __enum: "calcit.core/ListDestruct", tag: "some", fields: [xs[0], xs.slice(1)] });
+  return Object.freeze(new $Enum2("calcit.core/ListDestruct", "some", xs[0], xs.slice(1)));
 }
 
 function $emptyColl(v) {
@@ -6496,7 +6579,7 @@ function $httpStreamResponse(writerDef, respDef, bodyDef, status, headers, callb
   for (const c of chunks) totalLen += c.byteLength;
   let body;
   if (totalLen === 0) {
-    body = { __enum: bodyDef.name, tag: "empty", fields: [] };
+    body = new $Enum0(bodyDef.name, "empty");
   } else {
     const out = new Uint8Array(totalLen);
     let off = 0;
@@ -6505,9 +6588,9 @@ function $httpStreamResponse(writerDef, respDef, bodyDef, status, headers, callb
       off += c.byteLength;
     }
     if (textOnly) {
-      body = { __enum: bodyDef.name, tag: "text", fields: [new TextDecoder("utf-8", { fatal: true }).decode(out)] };
+      body = new $Enum1(bodyDef.name, "text", new TextDecoder("utf-8", { fatal: true }).decode(out));
     } else {
-      body = { __enum: bodyDef.name, tag: "bytes", fields: [out] };
+      body = new $Enum1(bodyDef.name, "bytes", out);
     }
   }
   const resp = $withStructDef({ __struct: respDef.name, status, headers, body }, respDef);
@@ -6835,18 +6918,18 @@ function $jsonPretty(x) {
 }
 
 function $fromJsonPlainToJsonValue(x) {
-  if (x === null) return Object.freeze({ __enum: "calcit.core/JsonValue", tag: "null", fields: [] });
-  if (typeof x === "boolean") return Object.freeze({ __enum: "calcit.core/JsonValue", tag: "bool", fields: [x] });
-  if (typeof x === "number") return Object.freeze({ __enum: "calcit.core/JsonValue", tag: "number", fields: [x] });
-  if (typeof x === "string") return Object.freeze({ __enum: "calcit.core/JsonValue", tag: "string", fields: [x] });
+  if (x === null) return Object.freeze(new $Enum0("calcit.core/JsonValue", "null"));
+  if (typeof x === "boolean") return Object.freeze(new $Enum1("calcit.core/JsonValue", "bool", x));
+  if (typeof x === "number") return Object.freeze(new $Enum1("calcit.core/JsonValue", "number", x));
+  if (typeof x === "string") return Object.freeze(new $Enum1("calcit.core/JsonValue", "string", x));
   if (Array.isArray(x)) {
-    return Object.freeze({ __enum: "calcit.core/JsonValue", tag: "array", fields: [x.map($fromJsonPlainToJsonValue)] });
+    return Object.freeze(new $Enum1("calcit.core/JsonValue", "array", x.map($fromJsonPlainToJsonValue)));
   }
   const m = new Map();
   for (const [k, v] of Object.entries(x)) {
     m.set(k, $fromJsonPlainToJsonValue(v));
   }
-  return Object.freeze({ __enum: "calcit.core/JsonValue", tag: "object", fields: [m] });
+  return Object.freeze(new $Enum1("calcit.core/JsonValue", "object", m));
 }
 
 function $jsonParseValue(raw) {
@@ -6882,7 +6965,7 @@ function $parseCirruEdnRaw(raw) {
 }
 
 function $evalEdnValueNode(node) {
-  const mk = (tag, ...fields) => Object.freeze({ __enum: "calcit.core/EdnValue", tag, fields });
+  const mk = (tag, ...fields) => Object.freeze($makeEnum("calcit.core/EdnValue", tag, fields));
   if (!Array.isArray(node)) {
     const tok = $unquoteCirruLeaf(node);
     if (tok === "nil") return mk("nil");
@@ -7566,12 +7649,9 @@ function $compatEnumConstruct(enumDef, rawTag, ...payloads) {
   const t = typeof rawTag === "symbol" ? (Symbol.keyFor(rawTag) ?? String(rawTag)).replace(/^:/, "") : String(rawTag).replace(/^:/, "");
   if (enumDef?.name === "calcit.core/Option") return t === "none" ? $none : $some(payloads[0]);
   if (enumDef?.name === "calcit.core/Result") return t === "ok" ? $ok(payloads[0]) : $err(payloads[0]);
-  return Object.freeze({
-    __enum: enumDef?.name ?? "AnonymousEnum",
-    ...(enumDef ? { __enumDef: enumDef } : {}),
-    tag: t,
-    fields: payloads,
-  });
+  const inst = $makeEnum(enumDef?.name ?? "AnonymousEnum", t, payloads);
+  if (enumDef) inst.__enumDef = enumDef;
+  return Object.freeze(inst);
 }
 function $compatCalcitEnumValue(rawTag, fields = [], enumDef = null) {
   const tagVal = typeof rawTag === "string"
@@ -7581,11 +7661,27 @@ function $compatCalcitEnumValue(rawTag, fields = [], enumDef = null) {
   const arr = Array.isArray(fields) ? fields : Array.from(fields ?? []);
   if (enumDef?.name === "calcit.core/Option") return t === "none" ? $none : $some(arr[0]);
   if (enumDef?.name === "calcit.core/Result") return t === "ok" ? $ok(arr[0]) : $err(arr[0]);
-  return Object.freeze({
-    __enum: enumDef?.name ?? "AnonymousEnum",
-    ...(enumDef ? { __enumDef: enumDef } : {}),
-    tag: t,
-    tagVal,
-    fields: arr,
-  });
+  const inst = $makeEnum(enumDef?.name ?? "AnonymousEnum", t, arr);
+  if (enumDef) inst.__enumDef = enumDef;
+  inst.tagVal = tagVal;
+  return Object.freeze(inst);
 }
+function $debugInspect(v) {
+  if (v === null) return { kind: "nil", display: "nil" };
+  if (v === undefined) return { kind: "unit", display: "&unit" };
+  if ($isEnum(v)) {
+    return { kind: "enum", type: v.__enum, tag: v.tag, arity: $enumArity(v), fields: $enumFields(v), display: $display(v) };
+  }
+  if ($isStruct(v)) {
+    const fields = {};
+    for (const k of Object.keys(v)) {
+      if (k !== "__struct") fields[k] = v[k];
+    }
+    return { kind: "struct", type: v.__struct, fields, display: $display(v) };
+  }
+  if (v instanceof Uint8Array || v instanceof Int32Array || v instanceof Float64Array) {
+    return { kind: v.constructor.name, length: v.length, display: $display(v) };
+  }
+  return { kind: $typeLabel(v), display: $display(v) };
+}
+globalThis[Symbol.for("calcit.typed_ir.inspect")] = $debugInspect;

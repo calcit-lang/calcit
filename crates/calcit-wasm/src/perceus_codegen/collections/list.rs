@@ -367,8 +367,15 @@ impl<'a> FnCodegen<'a> {
     }
 
     let val_tmp = self.alloc_local(elem_val_ty);
-    self.emit_slot_addr(xs_tmp, i_tmp, 3);
-    self.emit_load_slot(16, elem_val_ty);
+    if self.is_packed_bool_expr(xs_expr) {
+      self.emit(Instruction::LocalGet(xs_tmp));
+      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::I32Load8U(mem_u8(12)));
+    } else {
+      self.emit_slot_addr(xs_tmp, i_tmp, 3);
+      self.emit_load_slot(16, elem_val_ty);
+    }
     self.emit(Instruction::LocalSet(val_tmp));
 
     if elem_is_heap {
@@ -467,10 +474,15 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(idx_f64.expect("f64 index local")));
         self.emit(Instruction::I32TruncF64U);
       }
-      self.emit(Instruction::I32Const(3));
-      self.emit(Instruction::I32Shl);
-      self.emit(Instruction::I32Add);
-      self.emit_load_slot(16, elem_val_ty);
+      if self.is_packed_bool_expr(xs_expr) {
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::I32Load8U(mem_u8(12)));
+      } else {
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit_load_slot(16, elem_val_ty);
+      }
       self.emit(Instruction::LocalSet(val_tmp));
 
       if elem_own.is_heap_managed() {
@@ -668,13 +680,23 @@ impl<'a> FnCodegen<'a> {
       None
     };
 
+    fn is_rc_neutral_pure_default(e: &PerceusExpr) -> bool {
+      match &e.kind {
+        PerceusExprKind::Literal(_) => true,
+        PerceusExprKind::StructConstruct { fields, .. } => fields.iter().all(|(_, f)| is_rc_neutral_pure_default(f)),
+        PerceusExprKind::EnumConstruct { payloads, .. } => payloads.iter().all(is_rc_neutral_pure_default),
+        PerceusExprKind::ListLiteral { elements, .. } => elements.is_empty(),
+        _ => false,
+      }
+    }
+
     let lazy_default = match &default_expr.kind {
       PerceusExprKind::Literal(_) => true,
       PerceusExprKind::Local { .. } => !def_is_heap,
       PerceusExprKind::Dup { local, body, .. } => {
         def_is_heap && matches!(&body.kind, PerceusExprKind::Local { sym, idx } if *idx == local.idx && sym == &local.sym)
       }
-      _ => false,
+      _ => is_rc_neutral_pure_default(default_expr),
     };
 
     let eager_def_tmp = if lazy_default {
@@ -724,10 +746,15 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(idx_f64.expect("f64 index local")));
         self.emit(Instruction::I32TruncF64U);
       }
-      self.emit(Instruction::I32Const(3));
-      self.emit(Instruction::I32Shl);
-      self.emit(Instruction::I32Add);
-      self.emit_load_slot(16, val_ty);
+      if self.is_packed_bool_expr(xs_expr) {
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::I32Load8U(mem_u8(12)));
+      } else {
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit_load_slot(16, val_ty);
+      }
       self.emit(Instruction::LocalSet(val_tmp));
 
       if val_is_heap {
@@ -828,10 +855,15 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(idx_f64.expect("f64 index local")));
         self.emit(Instruction::I32TruncF64U);
       }
-      self.emit(Instruction::I32Const(3));
-      self.emit(Instruction::I32Shl);
-      self.emit(Instruction::I32Add);
-      self.emit_load_slot(16, val_ty);
+      if self.is_packed_bool_expr(xs_expr) {
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::I32Load8U(mem_u8(12)));
+      } else {
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit_load_slot(16, val_ty);
+      }
       self.emit(Instruction::LocalSet(val_tmp));
 
       if val_is_heap {
@@ -1122,6 +1154,26 @@ impl<'a> FnCodegen<'a> {
     let elem_is_heap = classify_ownership(elem_ty.as_ref()).is_heap_managed() && elem_val_ty == ValType::I32;
     let desc_id = if elem_is_heap { DESC_LIST_HEAP } else { DESC_LIST_SCALAR };
 
+    let flat_struct_val = match &val_expr.kind {
+      PerceusExprKind::StructConstruct { struct_def, fields } => Some((None, struct_def.as_ref(), fields.as_slice())),
+      PerceusExprKind::ReuseAlloc {
+        token,
+        kind: calcit_core::perceus_rc::ReuseAllocKind::StructConstruct { struct_def, fields },
+        ..
+      } => Some((Some(*token), struct_def.as_ref(), fields.as_slice())),
+      _ => None,
+    };
+    if elem_is_heap
+      && let Some((reuse_token, struct_def, fields)) = flat_struct_val
+      && let Ok(s_layout) = self.resolve_struct_layout(struct_def, val_eff.as_ref(), None)
+      && !s_layout.has_heap_fields()
+      && fields.len() == s_layout.fields.len()
+      && let Ok(elem_layout) = self.resolve_struct_layout(None, elem_ty.as_ref(), None)
+      && elem_layout.struct_def_id == s_layout.struct_def_id
+    {
+      return self.emit_list_assoc_flat_struct_in_place(xs_expr, &xs_eff, idx_expr, fields, s_layout, reuse_token);
+    }
+
     self.emit_expr(xs_expr)?;
     let xs_tmp = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(xs_tmp));
@@ -1164,6 +1216,7 @@ impl<'a> FnCodegen<'a> {
       self.emit_checked_list_index(idx_f64.expect("f64 index local"), len_tmp)
     };
 
+    let packed_bool = self.is_packed_bool_expr(xs_expr);
     self.emit(Instruction::LocalGet(xs_tmp));
     self.emit(Instruction::I32Load(mem_i32(0)));
     self.emit(Instruction::I32Const(1));
@@ -1171,16 +1224,24 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::If(BlockType::Result(ValType::I32)));
     self.block_depth += 1;
     {
-      if elem_is_heap {
-        let old_elem = self.alloc_local(ValType::I32);
+      if packed_bool {
+        self.emit(Instruction::LocalGet(xs_tmp));
+        self.emit(Instruction::LocalGet(idx_tmp));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(val_tmp));
+        self.emit(Instruction::I32Store8(mem_u8(12)));
+      } else {
+        if elem_is_heap {
+          let old_elem = self.alloc_local(ValType::I32);
+          self.emit_slot_addr(xs_tmp, idx_tmp, 3);
+          self.emit(Instruction::I32Load(mem_i32(16)));
+          self.emit(Instruction::LocalSet(old_elem));
+          self.emit_drop_ptr_typed(old_elem, elem_ty.as_ref());
+        }
         self.emit_slot_addr(xs_tmp, idx_tmp, 3);
-        self.emit(Instruction::I32Load(mem_i32(16)));
-        self.emit(Instruction::LocalSet(old_elem));
-        self.emit_drop_ptr_typed(old_elem, elem_ty.as_ref());
+        self.emit(Instruction::LocalGet(val_tmp));
+        self.emit_store_slot(16, elem_val_ty);
       }
-      self.emit_slot_addr(xs_tmp, idx_tmp, 3);
-      self.emit(Instruction::LocalGet(val_tmp));
-      self.emit_store_slot(16, elem_val_ty);
 
       self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
       self.emit(Instruction::I32Const(1));
@@ -1191,7 +1252,220 @@ impl<'a> FnCodegen<'a> {
     }
     self.emit(Instruction::Else);
     {
-      let dst = self.emit_alloc_list_of_len(len_tmp, desc_id);
+      if packed_bool {
+        let dst = self.emit_alloc_bytes_of_len(len_tmp, DESC_BUFFER);
+        self.emit(Instruction::LocalGet(dst));
+        self.emit(Instruction::I32Const(12));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(xs_tmp));
+        self.emit(Instruction::I32Const(12));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+
+        self.emit(Instruction::LocalGet(dst));
+        self.emit(Instruction::LocalGet(idx_tmp));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(val_tmp));
+        self.emit(Instruction::I32Store8(mem_u8(12)));
+
+        self.emit_drop_ptr_typed(xs_tmp, xs_eff.as_ref());
+        self.emit(Instruction::LocalGet(dst));
+      } else {
+        let dst = self.emit_alloc_list_of_len(len_tmp, desc_id);
+        self.emit(Instruction::LocalGet(dst));
+        self.emit(Instruction::I32Const(16));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(xs_tmp));
+        self.emit(Instruction::I32Const(16));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+
+        if elem_is_heap {
+          let i_tmp = self.alloc_local(ValType::I32);
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::LocalSet(i_tmp));
+          self.emit(Instruction::Block(BlockType::Empty));
+          self.emit(Instruction::Loop(BlockType::Empty));
+          self.block_depth += 2;
+          {
+            self.emit(Instruction::LocalGet(i_tmp));
+            self.emit(Instruction::LocalGet(len_tmp));
+            self.emit(Instruction::I32GeU);
+            self.emit(Instruction::BrIf(1));
+
+            self.emit(Instruction::LocalGet(i_tmp));
+            self.emit(Instruction::LocalGet(idx_tmp));
+            self.emit(Instruction::I32Ne);
+            self.emit(Instruction::If(BlockType::Empty));
+            self.block_depth += 1;
+            self.emit_slot_addr(xs_tmp, i_tmp, 3);
+            self.emit(Instruction::I32Load(mem_i32(16)));
+            self.emit(Instruction::Call(FN_RC_DUP));
+            self.emit(Instruction::End);
+            self.block_depth -= 1;
+
+            self.emit_inc_i32(i_tmp);
+            self.emit(Instruction::Br(0));
+          }
+          self.emit(Instruction::End);
+          self.emit(Instruction::End);
+          self.block_depth -= 2;
+        }
+
+        self.emit_slot_addr(dst, idx_tmp, 3);
+        self.emit(Instruction::LocalGet(val_tmp));
+        self.emit_store_slot(16, elem_val_ty);
+
+        self.emit_drop_ptr_typed(xs_tmp, xs_eff.as_ref());
+        self.emit(Instruction::LocalGet(dst));
+      }
+    }
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    Ok(())
+  }
+
+  /// Zero-allocation in-place slot struct overwrite for `(.assoc xs idx (FlatStruct ...))`:
+  /// when `xs.rc == 1` AND `xs[idx].rc == 1`, overwrites scalar fields directly in `xs[idx]`
+  /// without allocating a new struct or freeing the old one. Falls back cleanly when either
+  /// the list or the element struct is shared (`rc > 1`, e.g. `[b0, b0]`).
+  fn emit_list_assoc_flat_struct_in_place(
+    &mut self,
+    xs_expr: &PerceusExpr,
+    xs_eff: &CalcitTypeAnnotation,
+    idx_expr: &PerceusExpr,
+    fields: &[(EdnTag, PerceusExpr)],
+    s_layout: &StructLayout,
+    reuse_token: Option<calcit_core::perceus_rc::ReuseToken>,
+  ) -> Result<(), PerceusCodegenError> {
+    let reuse_ptr_local = reuse_token.and_then(|tok| self.reuse_slots.get(&tok).map(|s| s.reuse_ptr_local));
+    self.emit_expr(xs_expr)?;
+    let xs_tmp = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalSet(xs_tmp));
+
+    let native_idx = self.try_emit_native_int_index(idx_expr)?;
+    let idx_f64 = if native_idx.is_none() {
+      self.emit_expr(idx_expr)?;
+      let tmp = self.alloc_local(ValType::F64);
+      self.emit(Instruction::LocalSet(tmp));
+      Some(tmp)
+    } else {
+      None
+    };
+
+    let mut evaluated: Vec<(usize, u32, ValType)> = Vec::with_capacity(fields.len());
+    for (tag, val_expr) in fields {
+      let field_idx = s_layout
+        .resolve_field_index(tag, None)
+        .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("unknown struct field `:{tag}` in flat list assoc")))?;
+      let f_ty = s_layout.fields[field_idx].val_type;
+      self.emit_expr(val_expr)?;
+      let tmp = self.alloc_local(f_ty);
+      self.emit(Instruction::LocalSet(tmp));
+      evaluated.push((field_idx, tmp, f_ty));
+    }
+
+    if let Some(r_ptr) = reuse_ptr_local {
+      self.emit(Instruction::LocalGet(r_ptr));
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::LocalGet(r_ptr));
+      self.emit(Instruction::Call(FN_RC_DROP));
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+    }
+
+    let len_tmp = self.emit_load_collection_len(xs_tmp);
+    let idx_tmp = if let Some(idx_i64) = native_idx {
+      self.emit(Instruction::LocalGet(idx_i64));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I64ExtendI32U);
+      self.emit(Instruction::I64LtU);
+      self.emit(Instruction::I32Eqz);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      self.emit(Instruction::Call(FN_LIST_BOUNDS_TRAP));
+      self.emit(Instruction::Unreachable);
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      let tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalGet(idx_i64));
+      self.emit(Instruction::I32WrapI64);
+      self.emit(Instruction::LocalSet(tmp));
+      tmp
+    } else {
+      self.emit_checked_list_index(idx_f64.expect("f64 index local"), len_tmp)
+    };
+
+    self.emit(Instruction::LocalGet(xs_tmp));
+    self.emit(Instruction::I32Load(mem_i32(0)));
+    self.emit(Instruction::I32Const(1));
+    self.emit(Instruction::I32Eq);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    {
+      let old_elem = self.alloc_local(ValType::I32);
+      self.emit_slot_addr(xs_tmp, idx_tmp, 3);
+      self.emit(Instruction::I32Load(mem_i32(16)));
+      self.emit(Instruction::LocalTee(old_elem));
+      self.emit(Instruction::I32Load(mem_i32(0)));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Eq);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      {
+        // Both list and element struct are uniquely owned: overwrite fields in place!
+        for &(field_idx, f_tmp, f_ty) in &evaluated {
+          self.emit(Instruction::LocalGet(old_elem));
+          self.emit(Instruction::LocalGet(f_tmp));
+          self.emit_store_slot(s_layout.field_offset(field_idx), f_ty);
+        }
+      }
+      self.emit(Instruction::Else);
+      {
+        // Element struct is shared (`rc > 1`): decrement old rc, allocate fresh struct, store in slot.
+        self.emit(Instruction::LocalGet(old_elem));
+        self.emit(Instruction::LocalGet(old_elem));
+        self.emit(Instruction::I32Load(mem_i32(0)));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Sub);
+        self.emit(Instruction::I32Store(mem_i32(0)));
+
+        let new_ptr = emit_alloc_const_header(self, s_layout.total_bytes, s_layout.kind_and_size);
+        for &(field_idx, f_tmp, f_ty) in &evaluated {
+          self.emit(Instruction::LocalGet(new_ptr));
+          self.emit(Instruction::LocalGet(f_tmp));
+          self.emit_store_slot(s_layout.field_offset(field_idx), f_ty);
+        }
+        self.emit_slot_addr(xs_tmp, idx_tmp, 3);
+        self.emit(Instruction::LocalGet(new_ptr));
+        self.emit_store_slot(16, ValType::I32);
+      }
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::GlobalSet(GLOBAL_REUSE_HITS));
+
+      self.emit(Instruction::LocalGet(xs_tmp));
+    }
+    self.emit(Instruction::Else);
+    {
+      let new_ptr = emit_alloc_const_header(self, s_layout.total_bytes, s_layout.kind_and_size);
+      for &(field_idx, f_tmp, f_ty) in &evaluated {
+        self.emit(Instruction::LocalGet(new_ptr));
+        self.emit(Instruction::LocalGet(f_tmp));
+        self.emit_store_slot(s_layout.field_offset(field_idx), f_ty);
+      }
+
+      let dst = self.emit_alloc_list_of_len(len_tmp, DESC_LIST_HEAP);
       self.emit(Instruction::LocalGet(dst));
       self.emit(Instruction::I32Const(16));
       self.emit(Instruction::I32Add);
@@ -1203,43 +1477,41 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::I32Shl);
       self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
 
-      if elem_is_heap {
-        let i_tmp = self.alloc_local(ValType::I32);
-        self.emit(Instruction::I32Const(0));
-        self.emit(Instruction::LocalSet(i_tmp));
-        self.emit(Instruction::Block(BlockType::Empty));
-        self.emit(Instruction::Loop(BlockType::Empty));
-        self.block_depth += 2;
-        {
-          self.emit(Instruction::LocalGet(i_tmp));
-          self.emit(Instruction::LocalGet(len_tmp));
-          self.emit(Instruction::I32GeU);
-          self.emit(Instruction::BrIf(1));
+      let i_tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(i_tmp));
+      self.emit(Instruction::Block(BlockType::Empty));
+      self.emit(Instruction::Loop(BlockType::Empty));
+      self.block_depth += 2;
+      {
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32GeU);
+        self.emit(Instruction::BrIf(1));
 
-          self.emit(Instruction::LocalGet(i_tmp));
-          self.emit(Instruction::LocalGet(idx_tmp));
-          self.emit(Instruction::I32Ne);
-          self.emit(Instruction::If(BlockType::Empty));
-          self.block_depth += 1;
-          self.emit_slot_addr(xs_tmp, i_tmp, 3);
-          self.emit(Instruction::I32Load(mem_i32(16)));
-          self.emit(Instruction::Call(FN_RC_DUP));
-          self.emit(Instruction::End);
-          self.block_depth -= 1;
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::LocalGet(idx_tmp));
+        self.emit(Instruction::I32Ne);
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        self.emit_slot_addr(xs_tmp, i_tmp, 3);
+        self.emit(Instruction::I32Load(mem_i32(16)));
+        self.emit(Instruction::Call(FN_RC_DUP));
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
 
-          self.emit_inc_i32(i_tmp);
-          self.emit(Instruction::Br(0));
-        }
-        self.emit(Instruction::End);
-        self.emit(Instruction::End);
-        self.block_depth -= 2;
+        self.emit_inc_i32(i_tmp);
+        self.emit(Instruction::Br(0));
       }
+      self.emit(Instruction::End);
+      self.emit(Instruction::End);
+      self.block_depth -= 2;
 
       self.emit_slot_addr(dst, idx_tmp, 3);
-      self.emit(Instruction::LocalGet(val_tmp));
-      self.emit_store_slot(16, elem_val_ty);
+      self.emit(Instruction::LocalGet(new_ptr));
+      self.emit_store_slot(16, ValType::I32);
 
-      self.emit_drop_ptr_typed(xs_tmp, xs_eff.as_ref());
+      self.emit_drop_ptr_typed(xs_tmp, xs_eff);
       self.emit(Instruction::LocalGet(dst));
     }
     self.emit(Instruction::End);
