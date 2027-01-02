@@ -29,11 +29,15 @@ pub(super) struct MapDecodeLocals {
 
 impl MapDecodeLocals {
   pub(super) fn seen_local(&self, k: usize) -> u32 {
-    2 + self.base_i32 + (k as u32) * 2
+    2 + self.base_i32 + (k as u32) * 3
   }
 
   pub(super) fn val_i32_local(&self, k: usize) -> u32 {
-    2 + self.base_i32 + (k as u32) * 2 + 1
+    2 + self.base_i32 + (k as u32) * 3 + 1
+  }
+
+  pub(super) fn str_raw_local(&self, k: usize) -> u32 {
+    2 + self.base_i32 + (k as u32) * 3 + 2
   }
 
   pub(super) fn val_f64_local(&self, k: usize) -> u32 {
@@ -173,7 +177,7 @@ pub(super) fn build_fn_map_decode_node(
   // Params: 0=in_val(in_vt), 1=out_box(i32)
   // Scratch locals: 2=tag, 3=p, 4=len, 5=i, 6=coll, 7=k_ptr, 8=v_ptr, 9=tmp, 10=num_f64
   let base_i32 = 8u32;
-  let extra_i32 = base_i32 + (field_slot_count as u32) * 2;
+  let extra_i32 = base_i32 + (field_slot_count as u32) * 3;
   let extra_f64 = 1u32 + (field_slot_count as u32);
   let locals = MapDecodeLocals {
     base_i32,

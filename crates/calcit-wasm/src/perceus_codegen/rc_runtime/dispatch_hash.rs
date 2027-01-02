@@ -554,6 +554,57 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_hash_borrow(
   cg.emit(Instruction::End);
   cg.block_depth -= 1;
 
+  // Boxed trait objects (`DESC_DYN_TRAIT`)
+  if env.registry.uses_dyn_box {
+    cg.emit(Instruction::LocalGet(desc));
+    cg.emit(Instruction::I32Const(DESC_DYN_TRAIT));
+    cg.emit(Instruction::I32Eq);
+    cg.emit(Instruction::If(BlockType::Empty));
+    cg.block_depth += 1;
+    {
+      let vt_id = cg.alloc_local(ValType::I32);
+      cg.emit(Instruction::LocalGet(ptr));
+      cg.emit(Instruction::I32Load(mem_i32(8)));
+      cg.emit(Instruction::LocalSet(vt_id));
+      for info in env.registry.dyn_traits.values() {
+        let trait_seed = fnv1a_hash_str(&info.trait_key);
+        for (local_idx, vt_entry) in info.vtables.iter().enumerate() {
+          let gid = (info.vtable_base + (local_idx as u32)) as i32;
+          let concrete_ty = vt_entry.concrete_ty.as_ref();
+          let v_ty = wasm_val_type(concrete_ty);
+          cg.emit(Instruction::LocalGet(vt_id));
+          cg.emit(Instruction::I32Const(gid));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::If(BlockType::Empty));
+          cg.block_depth += 1;
+          if classify_ownership(concrete_ty).is_heap_managed() && v_ty == ValType::I32 {
+            cg.emit(Instruction::LocalGet(ptr));
+            cg.emit(Instruction::I32Load(mem_i32(16)));
+            cg.emit(Instruction::Call(FN_DISPATCH_HASH_BORROW));
+          } else {
+            let pv = cg.alloc_local(v_ty);
+            cg.emit(Instruction::LocalGet(ptr));
+            cg.emit_load_slot(16, v_ty);
+            cg.emit(Instruction::LocalSet(pv));
+            cg.emit_borrowed_hash(concrete_ty, pv, 0)?;
+          }
+          let mix = trait_seed ^ ((gid.wrapping_add(1)).wrapping_mul(0x9E37_79B9u32 as i32));
+          cg.emit(Instruction::I32Const(0x0100_0193));
+          cg.emit(Instruction::I32Mul);
+          cg.emit(Instruction::I32Const(mix));
+          cg.emit(Instruction::I32Xor);
+          cg.emit(Instruction::Return);
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+        }
+      }
+      cg.emit(Instruction::LocalGet(vt_id));
+      cg.emit(Instruction::Return);
+    }
+    cg.emit(Instruction::End);
+    cg.block_depth -= 1;
+  }
+
   cg.emit(Instruction::LocalGet(ptr));
   Ok(cg.finish())
 }

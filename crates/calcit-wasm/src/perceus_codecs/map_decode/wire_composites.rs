@@ -29,6 +29,7 @@ pub(super) fn emit_wire_composite_node(
   let io = env.import_offset;
   let seen_local = |k: usize| locals.seen_local(k);
   let val_i32_local = |k: usize| locals.val_i32_local(k);
+  let str_raw_local = |k: usize| locals.str_raw_local(k);
   let val_f64_local = |k: usize| locals.val_f64_local(k);
   let num_f64 = locals.num_f64;
   let matched_field = locals.matched_field;
@@ -80,6 +81,10 @@ pub(super) fn emit_wire_composite_node(
       for fi in 0..fields.len() {
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::LocalSet(seen_local(fi)));
+        if !is_jv {
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::LocalSet(str_raw_local(fi)));
+        }
       }
 
       f.instruction(&Instruction::LocalGet(3));
@@ -151,15 +156,11 @@ pub(super) fn emit_wire_composite_node(
             emit_bytes_eq_const(f, 9, 7, fname.as_bytes());
             f.instruction(&Instruction::If(BlockType::Empty));
             {
-              // For EdnValue maps, if this field was already populated by a `:tag` key (`seen == 2`),
-              // a `:string` key (`local 2 == 0`) must not overwrite it.
-              let needs_tag_precedence = !is_jv;
-              if needs_tag_precedence {
-                f.instruction(&Instruction::LocalGet(seen_local(fi)));
-                f.instruction(&Instruction::I32Const(2));
-                f.instruction(&Instruction::I32Ne);
+              // For EdnValue maps, `:tag` keys always take precedence over `:string` fallback keys
+              // regardless of HAMT hash iteration order: decode `:tag` values immediately, and buffer
+              // `:string` raw `EdnValue` value pointers to decode after the loop only when `seen == 0`.
+              if !is_jv {
                 f.instruction(&Instruction::LocalGet(2));
-                f.instruction(&Instruction::I32Or);
                 f.instruction(&Instruction::If(BlockType::Empty));
               }
               {
@@ -200,17 +201,13 @@ pub(super) fn emit_wire_composite_node(
                     f.instruction(&Instruction::LocalSet(val_i32_local(fi)));
                   }
                 }
-                if needs_tag_precedence {
-                  f.instruction(&Instruction::LocalGet(2));
-                  f.instruction(&Instruction::I32Const(1));
-                  f.instruction(&Instruction::I32Add);
-                  f.instruction(&Instruction::LocalSet(seen_local(fi)));
-                } else {
-                  f.instruction(&Instruction::I32Const(1));
-                  f.instruction(&Instruction::LocalSet(seen_local(fi)));
-                }
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::LocalSet(seen_local(fi)));
               }
-              if needs_tag_precedence {
+              if !is_jv {
+                f.instruction(&Instruction::Else);
+                f.instruction(&Instruction::LocalGet(8));
+                f.instruction(&Instruction::LocalSet(str_raw_local(fi)));
                 f.instruction(&Instruction::End);
               }
               f.instruction(&Instruction::I32Const(1));
@@ -240,6 +237,46 @@ pub(super) fn emit_wire_composite_node(
 
       f.instruction(&Instruction::LocalGet(5));
       f.instruction(&Instruction::Call(io + FN_FREE));
+
+      if !is_jv {
+        for (fi, (_, fnode)) in fields.iter().enumerate() {
+          let fvt = wasm_val_type(spec.node_types[*fnode].as_ref());
+          f.instruction(&Instruction::LocalGet(seen_local(fi)));
+          f.instruction(&Instruction::I32Eqz);
+          f.instruction(&Instruction::LocalGet(str_raw_local(fi)));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::I32Ne);
+          f.instruction(&Instruction::I32And);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          {
+            f.instruction(&Instruction::LocalGet(str_raw_local(fi)));
+            f.instruction(&Instruction::LocalGet(1));
+            f.instruction(&Instruction::Call(spec.node_fn_indices[*fnode]));
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            emit_cleanup_seen(f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::Return);
+            f.instruction(&Instruction::End);
+
+            match fvt {
+              ValType::F64 => {
+                f.instruction(&Instruction::LocalGet(1));
+                f.instruction(&Instruction::F64Load(mem_f64(8)));
+                f.instruction(&Instruction::LocalSet(val_f64_local(fi)));
+              }
+              _ => {
+                f.instruction(&Instruction::LocalGet(1));
+                f.instruction(&Instruction::I32Load(mem_i32(8)));
+                f.instruction(&Instruction::LocalSet(val_i32_local(fi)));
+              }
+            }
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::LocalSet(seen_local(fi)));
+          }
+          f.instruction(&Instruction::End);
+        }
+      }
 
       for (fi, (_, fnode)) in fields.iter().enumerate() {
         let fty = &spec.node_types[*fnode];

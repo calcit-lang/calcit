@@ -358,6 +358,8 @@ pub(in crate::perceus_codegen) fn build_rt_hamt_val_eq(registry: &TypeRegistry) 
   let s_mode = fb.alloc_i32();
   let h_ptr = fb.alloc_i32();
   let any_tid = fb.alloc_i32();
+  let pa = fb.alloc_i32();
+  let pb = fb.alloc_i32();
 
   // Both heap-managed (`mode >= HAMT_MODE_STR`)
   fb.op(Instruction::LocalGet(mode_a));
@@ -380,8 +382,42 @@ pub(in crate::perceus_codegen) fn build_rt_hamt_val_eq(registry: &TypeRegistry) 
     {
       fb.op(Instruction::LocalGet(a_bits));
       fb.op(Instruction::I32WrapI64);
+      fb.op(Instruction::LocalTee(pa));
       fb.op(Instruction::LocalGet(b_bits));
       fb.op(Instruction::I32WrapI64);
+      fb.op(Instruction::LocalTee(pb));
+      fb.op(Instruction::I32Eq);
+      fb.op(Instruction::If(BlockType::Empty));
+      fb.op(Instruction::I32Const(1));
+      fb.op(Instruction::Return);
+      fb.op(Instruction::End);
+
+      fb.op(Instruction::LocalGet(pa));
+      fb.op(Instruction::I32Eqz);
+      fb.op(Instruction::LocalGet(pb));
+      fb.op(Instruction::I32Eqz);
+      fb.op(Instruction::I32Or);
+      fb.op(Instruction::If(BlockType::Empty));
+      fb.op(Instruction::I32Const(0));
+      fb.op(Instruction::Return);
+      fb.op(Instruction::End);
+
+      fb.op(Instruction::LocalGet(pa));
+      fb.op(Instruction::I32Load(mem_i32(4)));
+      fb.op(Instruction::I32Const(0xFFFF));
+      fb.op(Instruction::I32And);
+      fb.op(Instruction::LocalGet(pb));
+      fb.op(Instruction::I32Load(mem_i32(4)));
+      fb.op(Instruction::I32Const(0xFFFF));
+      fb.op(Instruction::I32And);
+      fb.op(Instruction::I32Ne);
+      fb.op(Instruction::If(BlockType::Empty));
+      fb.op(Instruction::I32Const(0));
+      fb.op(Instruction::Return);
+      fb.op(Instruction::End);
+
+      fb.op(Instruction::LocalGet(pa));
+      fb.op(Instruction::LocalGet(pb));
       fb.op(Instruction::Call(FN_STR_EQ_BORROW));
       fb.op(Instruction::Return);
     }

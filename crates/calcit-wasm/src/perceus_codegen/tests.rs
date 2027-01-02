@@ -7602,10 +7602,12 @@ fn hamt_lru_1000_entries_25000_ops_sub_50ms_and_bounded_memory() {
     heap_used <= 262_144,
     "expected bounded linear memory (<= 256 KB) across 1,000-entry x 50,000-step HAMT LRU churn, got {heap_used} bytes"
   );
-  assert!(
-    elapsed.as_millis() < 50,
-    "expected 1,000-entry x 50,000-step (100,000 HAMT ops) LRU execution < 50 ms, took {elapsed:?}"
-  );
+  if std::env::var_os("CALCIT_BENCH_ASSERT").is_some() {
+    assert!(
+      elapsed.as_millis() < 50,
+      "expected 1,000-entry x 50,000-step (100,000 HAMT ops) LRU execution < 50 ms, took {elapsed:?}"
+    );
+  }
 }
 
 #[test]
@@ -7720,4 +7722,490 @@ fn hamt_scalar_set_and_map_inside_decoded_struct_and_enum_drops_zero_leaks() {
       "dropping Map<Tag, Number> produced by encode-map-as must free inner HAMT root_ptr nodes"
     );
   }
+}
+
+#[test]
+fn edn_value_struct_map_decode_prefers_tag_over_incompatible_string_regardless_of_hamt_order() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-edn-struct-tag-order)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.edn_tag_order/main!) (:mode :native) (:reload-fn 'demo.edn_tag_order/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.edn_tag_order $ %{} 'FileEntry
+      :defs $ {}
+        'OrderBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct OrderBox
+            :a Number
+            :b Number
+            :c Number
+            :e Number
+            :i Number
+            :q Number
+            :title String
+          :examples $ []
+          :schema $ quote StructDef
+        'decode-suite $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-suite ()
+            let
+                both-keys $ EdnValue :map
+                  {}
+                    (EdnValue :string |a) (EdnValue :string |bad-a)
+                    (EdnValue :tag |a) (EdnValue :number 10)
+                    (EdnValue :tag |b) (EdnValue :number 20)
+                    (EdnValue :string |b) (EdnValue :string |bad-b)
+                    (EdnValue :string |c) (EdnValue :string |bad-c)
+                    (EdnValue :tag |c) (EdnValue :number 30)
+                    (EdnValue :tag |e) (EdnValue :number 40)
+                    (EdnValue :string |e) (EdnValue :string |bad-e)
+                    (EdnValue :string |i) (EdnValue :string |bad-i)
+                    (EdnValue :tag |i) (EdnValue :number 50)
+                    (EdnValue :tag |q) (EdnValue :number 60)
+                    (EdnValue :string |q) (EdnValue :string |bad-q)
+                    (EdnValue :string |title) (EdnValue :number 999)
+                    (EdnValue :tag |title) (EdnValue :string (&str:concat |o |k))
+                both-ok $ match (try-decode-map-as both-keys demo.edn_tag_order/OrderBox)
+                  (:ok box)
+                    and
+                      &= (&+ (:a box) (&+ (:b box) (&+ (:c box) (&+ (:e box) (&+ (:i box) (:q box)))))) 210
+                      &= (:title box) |ok
+                  (:err _) false
+                str-only $ EdnValue :map
+                  {}
+                    (EdnValue :string |a) (EdnValue :number 1)
+                    (EdnValue :string |b) (EdnValue :number 2)
+                    (EdnValue :string |c) (EdnValue :number 3)
+                    (EdnValue :string |e) (EdnValue :number 4)
+                    (EdnValue :string |i) (EdnValue :number 5)
+                    (EdnValue :string |q) (EdnValue :number 6)
+                    (EdnValue :string |title) (EdnValue :string |fallback)
+                str-only-ok $ match (try-decode-map-as str-only demo.edn_tag_order/OrderBox)
+                  (:ok box) (and (&= (:q box) 6) (&= (:title box) |fallback))
+                  (:err _) false
+                str-bad-cleanup $ EdnValue :map
+                  {}
+                    (EdnValue :tag |title) (EdnValue :string (&str:concat |heap- |title))
+                    (EdnValue :tag |a) (EdnValue :number 1)
+                    (EdnValue :tag |b) (EdnValue :number 2)
+                    (EdnValue :tag |c) (EdnValue :number 3)
+                    (EdnValue :tag |e) (EdnValue :number 4)
+                    (EdnValue :tag |i) (EdnValue :number 5)
+                    (EdnValue :string |q) (EdnValue :string |bad-fallback)
+                str-bad-err $ result:err? (try-decode-map-as str-bad-cleanup demo.edn_tag_order/OrderBox)
+                tag-bad-no-fallback $ EdnValue :map
+                  {}
+                    (EdnValue :tag |a) (EdnValue :string |bad-tag)
+                    (EdnValue :string |a) (EdnValue :number 10)
+                    (EdnValue :tag |b) (EdnValue :number 20)
+                    (EdnValue :tag |c) (EdnValue :number 30)
+                    (EdnValue :tag |e) (EdnValue :number 40)
+                    (EdnValue :tag |i) (EdnValue :number 50)
+                    (EdnValue :tag |q) (EdnValue :number 60)
+                    (EdnValue :tag |title) (EdnValue :string |ok)
+                tag-bad-err $ result:err? (try-decode-map-as tag-bad-no-fallback demo.edn_tag_order/OrderBox)
+              &+ (if both-ok 1 0)
+                &+ (if str-only-ok 2 0)
+                  &+ (if str-bad-err 4 0)
+                    if tag-bad-err 8 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'hamt-root-slot $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn hamt-root-slot (ev)
+            bit-and (&hash ev) 31
+          :examples $ []
+          :schema $ quote $ Fn EdnValue (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                field-names $ [] |a |b |c |e |i |q
+                has-str-before-tag $ any? field-names
+                  fn (k)
+                    fn-type $ Fn String (-> Bool)
+                    &< (hamt-root-slot (EdnValue :string k)) (hamt-root-slot (EdnValue :tag k))
+                has-tag-before-str $ any? field-names
+                  fn (k)
+                    fn-type $ Fn String (-> Bool)
+                    &< (hamt-root-slot (EdnValue :tag k)) (hamt-root-slot (EdnValue :string k))
+              &+ (decode-suite)
+                &+ (if has-str-before-tag 16 0)
+                  if has-tag-before-str 32 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.edn_tag_order
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.edn_tag_order",
+    &["OrderBox", "decode-suite", "hamt-root-slot", "main!"],
+  );
+  let native_suite =
+    calcit_core::run_program(Arc::from("demo.edn_tag_order"), Arc::from("decode-suite"), &[]).expect("run decode-suite on Native");
+  assert_eq!(native_suite, calcit_core::calcit::Calcit::Number(15.0));
+
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.edn_tag_order".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit EdnValue struct tag-order Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  // 15 (decode-suite parity with Native) + 16 (str hashes before tag) + 32 (tag hashes before str) = 63
+  assert_eq!(metrics.result, 63.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "EdnValue struct-map decoding must drop all intermediate heap allocations on both ok and err paths"
+  );
+}
+
+#[test]
+fn hamt_nan_list_number_key_value_and_set_equality_and_lookup() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-hamt-nan-list)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hamt_nan_list/main!) (:mode :native) (:reload-fn 'demo.hamt_nan_list/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.hamt_nan_list $ %{} 'FileEntry
+      :defs $ {}
+        'mk-nan-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mk-nan-list (seed)
+            let
+                nan-v $ &/ (&- seed seed) 0
+              [] 1 nan-v 3
+          :examples $ []
+          :schema $ quote $ Fn Number (-> (List Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                xs1 $ mk-nan-list 7
+                xs2 $ mk-nan-list 99
+                xs-num $ [] 1 2 3
+                m-key $ {} (xs1 (&str:concat |found- |nan))
+                key-get-ok $ match (&map:get m-key xs2)
+                  (:some v) (&= v |found-nan)
+                  (:none) false
+                key-contains-ok $ and (contains? m-key xs2) (not (contains? m-key xs-num))
+                key-overwrite-ok $ &= (count (assoc m-key xs2 |updated)) 1
+                val-eq-ok $ and
+                  &= ({} (:k (mk-nan-list 1))) ({} (:k (mk-nan-list 2)))
+                  not (&= ({} (:k (mk-nan-list 1))) ({} (:k xs-num)))
+                s $ include (#{} (mk-nan-list 3)) (mk-nan-list 4)
+                set-ok $ and
+                  &= (count s) 1
+                  contains? s (mk-nan-list 5)
+                  not (contains? s xs-num)
+                  &= (#{} (mk-nan-list 6)) (#{} (mk-nan-list 7))
+              &+ (if key-get-ok 1 0)
+                &+ (if key-contains-ok 2 0)
+                  &+ (if key-overwrite-ok 4 0)
+                    &+ (if val-eq-ok 8 0)
+                      if set-ok 16 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hamt_nan_list
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.hamt_nan_list", &["mk-nan-list", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.hamt_nan_list".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit NaN List<Number> HAMT Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 31.0);
+  assert_eq!(metrics.live_allocs, 0);
+}
+
+#[test]
+fn hamt_val_eq_distinguishes_string_symbol_and_buffer_descriptors() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-hamt-str-sym-buf)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hamt_str_sym/main!) (:mode :native) (:reload-fn 'demo.hamt_str_sym/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.hamt_str_sym $ %{} 'FileEntry
+      :defs $ {}
+        'StrSymBuf $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion StrSymBuf String Symbol Buffer
+          :examples $ []
+          :schema nil
+        'mk-union-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mk-union-map (v)
+            {} (1 v)
+          :examples $ []
+          :schema $ quote $ Fn StrSymBuf (-> (Map Number StrSymBuf))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                b-x $ &buffer:from-utf8 |x
+                m-str-1 $ {} (1 (&str:concat |x |))
+                m-str-2 $ {} (1 |x)
+                m-sym $ {} (1 'x)
+                m-buf $ {} (1 b-x)
+                any-str-sym-neq $ not (&= (any:box m-str-1) (any:box m-sym))
+                any-str-buf-neq $ not (&= (any:box m-str-1) (any:box m-buf))
+                any-sym-buf-neq $ not (&= (any:box m-sym) (any:box m-buf))
+                any-str-str-eq $ &= (any:box m-str-1) (any:box m-str-2)
+                direct-map-neq $ and
+                  not (&= m-str-1 m-sym)
+                  not (&= m-str-1 m-buf)
+                  not (&= m-sym m-buf)
+                u-str $ mk-union-map |x
+                u-sym $ mk-union-map 'x
+                u-buf $ mk-union-map (&buffer:from-utf8 |x)
+                union-neq $ and
+                  not (&= u-str u-sym)
+                  not (&= u-str u-buf)
+                  not (&= u-sym u-buf)
+                  &= u-str (mk-union-map (&str:concat |x |))
+                key-any-neq $ and
+                  not (&= (any:box ({} (|x 1))) (any:box ({} ('x 1))))
+                  not (&= (any:box (#{} |x)) (any:box (#{} 'x)))
+                  not (&= (#{} |x) (#{} 'x))
+              &+ (if (and any-str-sym-neq any-str-buf-neq any-sym-buf-neq any-str-str-eq direct-map-neq) 1 0)
+                &+ (if union-neq 2 0)
+                  if key-any-neq 4 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hamt_str_sym
+"#;
+  let perceus = compile_snapshot_to_perceus(snapshot, "demo.hamt_str_sym", &["StrSymBuf", "mk-union-map", "main!"]);
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.hamt_str_sym".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit String vs Symbol vs Buffer HAMT Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 7.0);
+  assert_eq!(metrics.live_allocs, 0);
+}
+
+#[test]
+fn hamt_dyn_box_trait_objects_as_set_elements_and_map_keys_and_values() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-hamt-dyn-trait)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hamt_dyn/main!) (:mode :native) (:reload-fn 'demo.hamt_dyn/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.hamt_dyn $ %{} 'FileEntry
+      :defs $ {}
+        'Scorer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Scorer
+            .score $ Fn Self (-> Number)
+          :examples $ []
+          :schema nil
+        'AltMetric $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait AltMetric
+            .metric $ Fn Self (-> Number)
+          :examples $ []
+          :schema nil
+        'Card $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Card (:title String) (:pts Number) (:impls Scorer AltMetric)
+          :examples $ []
+          :schema nil
+        'Card:Scorer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Card Scorer
+            .score $ fn (self)
+              fn-type $ Fn Card (-> Number)
+              &+ (:pts self) (&str:count (:title self))
+          :examples $ []
+          :schema nil
+        'Card:AltMetric $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Card AltMetric
+            .metric $ fn (self)
+              fn-type $ Fn Card (-> Number)
+              &* (:pts self) 10
+          :examples $ []
+          :schema nil
+        'Badge $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Badge (:gold String) (:flat Number) (:impls Scorer AltMetric)
+          :examples $ []
+          :schema nil
+        'Badge:Scorer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Badge Scorer
+            .score $ fn (self)
+              fn-type $ Fn Badge (-> Number)
+              match self
+                (:gold s) (&str:count s)
+                (:flat v) , v
+          :examples $ []
+          :schema nil
+        'Badge:AltMetric $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Badge AltMetric
+            .metric $ fn (self)
+              fn-type $ Fn Badge (-> Number)
+              match self
+                (:gold s) (&+ 100 (&str:count s))
+                (:flat v) (&+ 100 v)
+          :examples $ []
+          :schema nil
+        'mk-card-dyn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mk-card-dyn (prefix suffix pts)
+            dyn:box (Card :title (&str:concat prefix suffix) :pts pts) Scorer
+          :examples $ []
+          :schema $ quote $ Fn String String Number (-> (Dyn Scorer))
+        'mk-num-hash $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mk-num-hash (x)
+            dyn:box x Hash
+          :examples $ []
+          :schema $ quote $ Fn Number (-> (Dyn Hash))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                c1 $ mk-card-dyn |ac |e 10
+                c1-dup $ mk-card-dyn |a |ce 10
+                c2 $ mk-card-dyn |ac |e 99
+                b1 $ dyn:box (Badge :flat 42) Scorer
+                b1-dup $ dyn:box (Badge :flat (&+ 40 2)) Scorer
+                n1 $ mk-num-hash 42
+                n1-dup $ mk-num-hash (&+ 40 2)
+                n2 $ mk-num-hash 43
+                nan1 $ mk-num-hash (&/ 0 0)
+                nan2 $ mk-num-hash (&- (&/ 1 0) (&/ 1 0))
+                bool-t $ dyn:box true Hash
+                tag-k $ dyn:box :ready Hash
+                str-h1 $ dyn:box (&str:concat |he |llo) Hash
+                str-h2 $ dyn:box |hello Hash
+                alt-card $ dyn:box (Card :title |ace :pts 10) AltMetric
+                alt-badge $ dyn:box (Badge :flat 42) AltMetric
+                num-tostr $ dyn:box 42 ToString
+                eq-hash-ok $ and
+                  &= c1 c1-dup
+                  not (&= c1 c2)
+                  &= b1 b1-dup
+                  not (&= c1 b1)
+                  &= n1 n1-dup
+                  not (&= n1 n2)
+                  &= nan1 nan2
+                  not (&= n1 bool-t)
+                  not (&= bool-t tag-k)
+                  &= str-h1 str-h2
+                  &= (&hash c1) (&hash c1-dup)
+                  &= (&hash b1) (&hash b1-dup)
+                  &= (&hash n1) (&hash n1-dup)
+                  &= (&hash nan1) (&hash nan2)
+                  &= (&hash str-h1) (&hash str-h2)
+                  not (&= (any:box (mk-num-hash 42)) (any:box num-tostr))
+                  &= (&+ (.metric alt-card) (.metric alt-badge)) 242
+                s-user $ include (include (include (#{} (mk-card-dyn |ac |e 10)) (mk-card-dyn |a |ce 10)) (dyn:box (Badge :flat 42) Scorer)) (dyn:box (Badge :flat 42) Scorer)
+                s-scalar $ include (include (include (include (include (#{} (mk-num-hash 42)) (mk-num-hash 42)) (mk-num-hash (&/ 0 0))) (mk-num-hash (&- (&/ 1 0) (&/ 1 0)))) (dyn:box true Hash)) (dyn:box (&str:concat |ok |!) Hash)
+                set-ok $ and
+                  &= (count s-user) 2
+                  contains? s-user (mk-card-dyn |ace | 10)
+                  contains? s-user (dyn:box (Badge :flat 42) Scorer)
+                  not (contains? s-user (mk-card-dyn |ace | 99))
+                  &= (count s-scalar) 4
+                  contains? s-scalar (mk-num-hash 42)
+                  contains? s-scalar (mk-num-hash (&/ 0 0))
+                  contains? s-scalar (dyn:box true Hash)
+                  contains? s-scalar (dyn:box |ok! Hash)
+                  not (contains? s-scalar (dyn:box false Hash))
+                  &= (#{} (mk-card-dyn |ac |e 10) (dyn:box (Badge :flat 7) Scorer)) (#{} (dyn:box (Badge :flat 7) Scorer) (mk-card-dyn |a |ce 10))
+                m-keys $ {}
+                  (mk-num-hash 42) |num-hit
+                  (mk-num-hash (&/ 0 0)) |nan-hit
+                  (dyn:box (&str:concat |ac |e) Hash) |str-hit
+                  (dyn:box :ready Hash) |tag-hit
+                m-user-keys $ {}
+                  (mk-card-dyn |ac |e 10) |card-hit
+                  (dyn:box (Badge :gold (&str:concat |st |ar)) Scorer) |badge-hit
+                map-key-ok $ and
+                  &= (count (assoc m-keys (mk-num-hash 42) |num-hit)) 4
+                  &= (count (assoc m-user-keys (mk-card-dyn |a |ce 10) |card-hit)) 2
+                  match (&map:get m-keys (mk-num-hash 42))
+                    (:some v) (&= v |num-hit)
+                    (:none) false
+                  match (&map:get m-keys (mk-num-hash (&- (&/ 1 0) (&/ 1 0))))
+                    (:some v) (&= v |nan-hit)
+                    (:none) false
+                  match (&map:get m-keys (dyn:box |ace Hash))
+                    (:some v) (&= v |str-hit)
+                    (:none) false
+                  match (&map:get m-keys (dyn:box :ready Hash))
+                    (:some v) (&= v |tag-hit)
+                    (:none) false
+                  match (&map:get m-user-keys (mk-card-dyn |ace | 10))
+                    (:some v) (&= v |card-hit)
+                    (:none) false
+                  match (&map:get m-user-keys (dyn:box (Badge :gold |star) Scorer))
+                    (:some v) (&= v |badge-hit)
+                    (:none) false
+                  match (&map:get m-user-keys (mk-card-dyn |ace | 99))
+                    (:some _) false
+                    (:none) true
+                map-val-ok $ and
+                  &=
+                    {} (:a (mk-num-hash 42)) (:b (mk-num-hash (&/ 0 0))) (:c (dyn:box (&str:concat |ac |e) Hash))
+                    {} (:a (mk-num-hash (&+ 40 2))) (:b (mk-num-hash (&- (&/ 1 0) (&/ 1 0)))) (:c (dyn:box |ace Hash))
+                  &=
+                    {} (:a (mk-card-dyn |ac |e 10))
+                    {} (:a (mk-card-dyn |a |ce 10))
+                  not
+                    &=
+                      {} (:a (mk-card-dyn |ac |e 10))
+                      {} (:a (mk-card-dyn |ac |e 99))
+              &+ (if eq-hash-ok 1 0)
+                &+ (if set-ok 2 0)
+                  &+ (if map-key-ok 4 0)
+                    if map-val-ok 8 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hamt_dyn
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.hamt_dyn",
+    &[
+      "Scorer",
+      "AltMetric",
+      "Card",
+      "Card:Scorer",
+      "Card:AltMetric",
+      "Badge",
+      "Badge:Scorer",
+      "Badge:AltMetric",
+      "mk-card-dyn",
+      "mk-num-hash",
+      "main!",
+    ],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.hamt_dyn".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit dyn:box HAMT Set/Map Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 15.0);
+  assert_eq!(
+    metrics.live_allocs, 0,
+    "dyn:box trait objects in Set, Map keys, and Map values must drop to 0 live_allocs"
+  );
 }

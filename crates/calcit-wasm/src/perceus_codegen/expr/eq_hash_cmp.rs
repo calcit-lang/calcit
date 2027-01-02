@@ -178,61 +178,10 @@ impl<'a> FnCodegen<'a> {
       return Ok(());
     }
 
-    if let CalcitTypeAnnotation::DynTrait(trait_def) = ty {
-      let trait_key = self.registry.trait_canonical_key(trait_def);
+    if matches!(ty, CalcitTypeAnnotation::DynTrait(_)) {
       self.emit(Instruction::LocalGet(a_local));
       self.emit(Instruction::LocalGet(b_local));
-      self.emit(Instruction::I32Eq);
-      self.emit(Instruction::If(BlockType::Result(ValType::I32)));
-      self.block_depth += 1;
-      self.emit(Instruction::I32Const(1));
-      self.emit(Instruction::Else);
-      {
-        let vt_a = self.alloc_local(ValType::I32);
-        self.emit(Instruction::LocalGet(a_local));
-        self.emit(Instruction::I32Load(mem_i32(8)));
-        self.emit(Instruction::LocalTee(vt_a));
-        self.emit(Instruction::LocalGet(b_local));
-        self.emit(Instruction::I32Load(mem_i32(8)));
-        self.emit(Instruction::I32Ne);
-        self.emit(Instruction::If(BlockType::Result(ValType::I32)));
-        self.block_depth += 1;
-        self.emit(Instruction::I32Const(0));
-        self.emit(Instruction::Else);
-        {
-          let mut open_ifs = 0usize;
-          if let Some(info) = self.registry.dyn_traits.get(&trait_key) {
-            for (vtable_id, vt_entry) in info.vtables.iter().enumerate() {
-              self.emit(Instruction::LocalGet(vt_a));
-              self.emit(Instruction::I32Const(vtable_id as i32));
-              self.emit(Instruction::I32Eq);
-              self.emit(Instruction::If(BlockType::Result(ValType::I32)));
-              self.block_depth += 1;
-              open_ifs += 1;
-              let v_ty = wasm_val_type(vt_entry.concrete_ty.as_ref());
-              let pa = self.alloc_local(v_ty);
-              self.emit(Instruction::LocalGet(a_local));
-              self.emit_load_slot(16, v_ty);
-              self.emit(Instruction::LocalSet(pa));
-              let pb = self.alloc_local(v_ty);
-              self.emit(Instruction::LocalGet(b_local));
-              self.emit_load_slot(16, v_ty);
-              self.emit(Instruction::LocalSet(pb));
-              self.emit_borrowed_equals(vt_entry.concrete_ty.as_ref(), pa, pb, depth + 1)?;
-              self.emit(Instruction::Else);
-            }
-          }
-          self.emit(Instruction::I32Const(0));
-          for _ in 0..open_ifs {
-            self.emit(Instruction::End);
-            self.block_depth -= 1;
-          }
-        }
-        self.emit(Instruction::End);
-        self.block_depth -= 1;
-      }
-      self.emit(Instruction::End);
-      self.block_depth -= 1;
+      self.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
       return Ok(());
     }
 

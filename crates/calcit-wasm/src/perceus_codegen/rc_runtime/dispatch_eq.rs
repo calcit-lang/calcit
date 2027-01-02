@@ -509,11 +509,15 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
                       cg.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
                     }
                     EnumPayloadEqClass::F64 => {
+                      let fa = cg.alloc_local(ValType::F64);
+                      let fb = cg.alloc_local(ValType::F64);
                       cg.emit(Instruction::LocalGet(a_local));
                       cg.emit(Instruction::F64Load(mem_f64(offset)));
+                      cg.emit(Instruction::LocalSet(fa));
                       cg.emit(Instruction::LocalGet(b_local));
                       cg.emit(Instruction::F64Load(mem_f64(offset)));
-                      cg.emit(Instruction::F64Eq);
+                      cg.emit(Instruction::LocalSet(fb));
+                      cg.emit_f64_eq_locals(fa, fb);
                     }
                     _ => {
                       cg.emit(Instruction::LocalGet(a_local));
@@ -614,11 +618,15 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
                     cg.emit(Instruction::If(BlockType::Empty));
                     cg.block_depth += 1;
                     if is_f64 {
+                      let fa = cg.alloc_local(ValType::F64);
+                      let fb = cg.alloc_local(ValType::F64);
                       cg.emit(Instruction::LocalGet(scalar_loc));
                       cg.emit(Instruction::F64Load(mem_f64(payload_off)));
+                      cg.emit(Instruction::LocalSet(fa));
                       cg.emit(Instruction::LocalGet(box_ptr));
                       cg.emit(Instruction::F64Load(mem_f64(16)));
-                      cg.emit(Instruction::F64Eq);
+                      cg.emit(Instruction::LocalSet(fb));
+                      cg.emit_f64_eq_locals(fa, fb);
                     } else {
                       cg.emit(Instruction::LocalGet(scalar_loc));
                       cg.emit(Instruction::I32Load(mem_i32(payload_off)));
@@ -801,11 +809,15 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
                 cg.emit(Instruction::If(BlockType::Empty));
                 cg.block_depth += 1;
                 if is_f64 {
+                  let fa = cg.alloc_local(ValType::F64);
+                  let fb = cg.alloc_local(ValType::F64);
                   cg.emit(Instruction::LocalGet(ev_loc));
                   cg.emit(Instruction::F64Load(mem_f64(16)));
+                  cg.emit(Instruction::LocalSet(fa));
                   cg.emit(Instruction::LocalGet(other_loc));
                   cg.emit(Instruction::F64Load(mem_f64(16)));
-                  cg.emit(Instruction::F64Eq);
+                  cg.emit(Instruction::LocalSet(fb));
+                  cg.emit_f64_eq_locals(fa, fb);
                 } else {
                   cg.emit(Instruction::LocalGet(ev_loc));
                   cg.emit(Instruction::I32Load(mem_i32(16)));
@@ -1077,11 +1089,15 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
                     cg.emit(Instruction::I32And);
                     cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
                     cg.block_depth += 1;
+                    let fa = cg.alloc_local(ValType::F64);
+                    let fb = cg.alloc_local(ValType::F64);
                     cg.emit(Instruction::LocalGet(e_other));
                     cg.emit(Instruction::F64Load(mem_f64(slot_off)));
+                    cg.emit(Instruction::LocalSet(fa));
                     cg.emit(Instruction::LocalGet(ev_item));
                     cg.emit(Instruction::F64Load(mem_f64(16)));
-                    cg.emit(Instruction::F64Eq);
+                    cg.emit(Instruction::LocalSet(fb));
+                    cg.emit_f64_eq_locals(fa, fb);
                     cg.emit(Instruction::Else);
                     {
                       cg.emit(Instruction::LocalGet(mode_loc));
@@ -1337,6 +1353,67 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
   cg.emit(Instruction::End);
   cg.block_depth -= 1;
 
+  // Boxed trait objects (`DESC_DYN_TRAIT`)
+  if env.registry.uses_dyn_box {
+    cg.emit(Instruction::LocalGet(desc_a));
+    cg.emit(Instruction::I32Const(DESC_DYN_TRAIT));
+    cg.emit(Instruction::I32Eq);
+    cg.emit(Instruction::If(BlockType::Empty));
+    cg.block_depth += 1;
+    {
+      let vt_a = cg.alloc_local(ValType::I32);
+      cg.emit(Instruction::LocalGet(a_local));
+      cg.emit(Instruction::I32Load(mem_i32(8)));
+      cg.emit(Instruction::LocalTee(vt_a));
+      cg.emit(Instruction::LocalGet(b_local));
+      cg.emit(Instruction::I32Load(mem_i32(8)));
+      cg.emit(Instruction::I32Ne);
+      cg.emit(Instruction::If(BlockType::Empty));
+      cg.block_depth += 1;
+      cg.emit(Instruction::I32Const(0));
+      cg.emit(Instruction::Return);
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+
+      for info in env.registry.dyn_traits.values() {
+        for (local_idx, vt_entry) in info.vtables.iter().enumerate() {
+          let gid = (info.vtable_base + (local_idx as u32)) as i32;
+          let concrete_ty = vt_entry.concrete_ty.as_ref();
+          let v_ty = wasm_val_type(concrete_ty);
+          cg.emit(Instruction::LocalGet(vt_a));
+          cg.emit(Instruction::I32Const(gid));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::If(BlockType::Empty));
+          cg.block_depth += 1;
+          if classify_ownership(concrete_ty).is_heap_managed() && v_ty == ValType::I32 {
+            cg.emit(Instruction::LocalGet(a_local));
+            cg.emit(Instruction::I32Load(mem_i32(16)));
+            cg.emit(Instruction::LocalGet(b_local));
+            cg.emit(Instruction::I32Load(mem_i32(16)));
+            cg.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
+          } else {
+            let pa = cg.alloc_local(v_ty);
+            cg.emit(Instruction::LocalGet(a_local));
+            cg.emit_load_slot(16, v_ty);
+            cg.emit(Instruction::LocalSet(pa));
+            let pb = cg.alloc_local(v_ty);
+            cg.emit(Instruction::LocalGet(b_local));
+            cg.emit_load_slot(16, v_ty);
+            cg.emit(Instruction::LocalSet(pb));
+            cg.emit_borrowed_equals(concrete_ty, pa, pb, 0)?;
+          }
+          cg.emit(Instruction::Return);
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+        }
+      }
+      cg.emit(Instruction::I32Const(0));
+      cg.emit(Instruction::Return);
+    }
+    cg.emit(Instruction::End);
+    cg.block_depth -= 1;
+  }
+
   // AnonymousEnum
   if env.registry.uses_anon_enum {
     let number_any_tag = env.registry.any_type_ids.get("number").copied().unwrap_or(-1);
@@ -1426,11 +1503,15 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
           cg.emit(Instruction::I32Eq);
           cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
           cg.block_depth += 1;
+          let fa = cg.alloc_local(ValType::F64);
+          let fb = cg.alloc_local(ValType::F64);
           cg.emit(Instruction::LocalGet(sa));
           cg.emit(Instruction::F64Load(mem_f64(24)));
+          cg.emit(Instruction::LocalSet(fa));
           cg.emit(Instruction::LocalGet(sb));
           cg.emit(Instruction::F64Load(mem_f64(24)));
-          cg.emit(Instruction::F64Eq);
+          cg.emit(Instruction::LocalSet(fb));
+          cg.emit_f64_eq_locals(fa, fb);
           cg.emit(Instruction::Else);
           cg.emit(Instruction::LocalGet(sa));
           cg.emit(Instruction::I32Load(mem_i32(24)));
@@ -1525,15 +1606,19 @@ pub(in crate::perceus_codegen) fn build_rt_dispatch_eq_borrow(
       }
       cg.emit(Instruction::Else);
       {
+        let fa = cg.alloc_local(ValType::F64);
+        let fb = cg.alloc_local(ValType::F64);
         cg.emit(Instruction::LocalGet(a_local));
         cg.emit(Instruction::LocalGet(off));
         cg.emit(Instruction::I32Add);
         cg.emit(Instruction::F64Load(mem_f64(16)));
+        cg.emit(Instruction::LocalSet(fa));
         cg.emit(Instruction::LocalGet(b_local));
         cg.emit(Instruction::LocalGet(off));
         cg.emit(Instruction::I32Add);
         cg.emit(Instruction::F64Load(mem_f64(16)));
-        cg.emit(Instruction::F64Eq);
+        cg.emit(Instruction::LocalSet(fb));
+        cg.emit_f64_eq_locals(fa, fb);
       }
       cg.emit(Instruction::End);
       cg.block_depth -= 1;

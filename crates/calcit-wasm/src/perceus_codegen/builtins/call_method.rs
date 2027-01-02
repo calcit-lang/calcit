@@ -95,11 +95,14 @@ impl<'a> FnCodegen<'a> {
       }
       self.emit(Instruction::LocalGet(dyn_tmp));
       self.emit(Instruction::I32Load(mem_i32(8)));
-      if info.methods.len() > 1 {
-        self.emit(Instruction::I32Const(info.methods.len() as i32));
+      let method_count = info.methods.len() as i32;
+      if method_count > 1 {
+        self.emit(Instruction::I32Const(method_count));
         self.emit(Instruction::I32Mul);
       }
-      let base_plus_slot = (info.table_base as i32) + (slot_idx as i32);
+      let base_plus_slot = (info.table_base as i32)
+        .wrapping_add(slot_idx as i32)
+        .wrapping_sub((info.vtable_base as i32).wrapping_mul(method_count));
       if base_plus_slot != 0 {
         self.emit(Instruction::I32Const(base_plus_slot));
         self.emit(Instruction::I32Add);

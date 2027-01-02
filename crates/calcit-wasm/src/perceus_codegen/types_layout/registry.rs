@@ -65,6 +65,7 @@ pub(in crate::perceus_codegen) struct DynTraitInfo {
   pub(in crate::perceus_codegen) methods: Vec<TraitMethodSlot>,
   pub(in crate::perceus_codegen) vtables: Vec<DynVtableEntry>,
   pub(in crate::perceus_codegen) vtable_by_type: HashMap<String, u32>,
+  pub(in crate::perceus_codegen) vtable_base: u32,
   pub(in crate::perceus_codegen) table_base: u32,
 }
 
@@ -1066,6 +1067,7 @@ impl TypeRegistry {
       methods,
       vtables: Vec::new(),
       vtable_by_type: HashMap::new(),
+      vtable_base: 0,
       table_base: 0,
     });
     if let Some(&vtable_id) = info.vtable_by_type.get(&concrete_key) {
@@ -1090,14 +1092,17 @@ impl TypeRegistry {
     self
       .dyn_traits
       .get(&trait_key)
-      .and_then(|info| info.vtable_by_type.get(&concrete_key).copied())
+      .and_then(|info| info.vtable_by_type.get(&concrete_key).map(|&local_id| info.vtable_base + local_id))
   }
 
   pub(in crate::perceus_codegen) fn finalize_dyn_vtables(&mut self) {
     let mut trampolines = Vec::new();
+    let mut next_vtable_base = 0u32;
     for info in self.dyn_traits.values_mut() {
       let method_count = info.methods.len() as u32;
       let vtable_count = info.vtables.len() as u32;
+      info.vtable_base = next_vtable_base;
+      next_vtable_base += vtable_count;
       info.table_base = self.next_table_idx;
       self.next_table_idx += vtable_count * method_count;
       for (vtable_id, vt_entry) in info.vtables.iter().enumerate() {
