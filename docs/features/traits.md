@@ -48,6 +48,7 @@ let
 
 - `Debug`（`.debug`）：内建标量、集合、`Struct`、`Enum` 默认具备，用于诊断日志。
 - `Show`（`.show`）：仅在显式编写 `defimpl Type Show` 后可用，用于面向用户的格式化展示。
+- `Len`（`.len`）与 `Countable`（`.count`）：`Len` 是 `List` / `Map` / `Set` / `Buffer` 等具体容器查询长度的首选特征（具体集合上的 `.count` 已在 0.31.0 退场）；`Countable` 作为通用可计数兼容特征保留，用于 `:where (T Countable)` 泛型约束、`(Dyn Countable)` 存在类型以及兼容 `String` / `Enum` 等可计数类型。
 - 闭合 `defunion` 当所有成员均满足 `Debug`/`Eq`/`Hash` 时自动满足对应单值约束（如 `CirruNode`）。
 
 ## 2. 定义 Trait、接收者 `Self` 与 `requires` 继承
