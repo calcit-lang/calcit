@@ -375,6 +375,12 @@ pub(in crate::perceus_codegen) fn build_rt_free() -> Function {
   // Local 5: usable (i32)
   let mut f = Function::new([(5, ValType::I32)]);
 
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
   // bucket = ((load_i32(ptr + 4) >>> 16) & 0xFFFF) >>> 3
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(mem_i32(4)));
@@ -595,27 +601,23 @@ pub(in crate::perceus_codegen) fn build_rt_rc_drop_children(
   import_offset: u32,
 ) -> Function {
   let rc_drop_idx = import_offset + FN_RC_DROP;
-  let needs_struct_drop = registry.structs.iter().any(StructLayout::has_heap_fields);
-  let needs_enum_drop = registry.enums.iter().any(EnumLayout::has_heap_payloads);
-  let needs_closure_drop = registry.closures.iter().any(ClosureLayout::has_heap_captures);
-  let needs_list_or_set_drop = registry.uses_heap_list || registry.uses_heap_set;
-  let needs_map_drop = registry.uses_heap_map;
+  let needs_list_drop = registry.uses_heap_list;
+  let needs_hamt_drop = registry.uses_heap_set || registry.uses_heap_map;
   let needs_ref_drop = registry.uses_heap_ref || registry.uses_buf_list;
   let needs_anon_enum_drop = registry.uses_anon_enum;
   let needs_existential_drop = registry.uses_any_box || registry.uses_dyn_box;
   let needs_cirru_quote_drop = registry.uses_cirru_quote;
-  let needs_resource_drop = !resource_drop_hooks.is_empty();
-  if !needs_struct_drop
-    && !needs_enum_drop
-    && !needs_closure_drop
-    && !needs_list_or_set_drop
-    && !needs_map_drop
-    && !needs_ref_drop
-    && !needs_anon_enum_drop
-    && !needs_existential_drop
-    && !needs_cirru_quote_drop
-    && !needs_resource_drop
-  {
+  let has_any_drop = !resource_drop_hooks.is_empty()
+    || needs_ref_drop
+    || needs_anon_enum_drop
+    || needs_existential_drop
+    || needs_list_drop
+    || needs_hamt_drop
+    || needs_cirru_quote_drop
+    || registry.closures.iter().any(|l| l.has_heap_captures())
+    || registry.structs.iter().any(|l| l.has_heap_fields())
+    || registry.enums.iter().any(|l| l.has_heap_payloads());
+  if !has_any_drop {
     let mut f = Function::new([]);
     f.instruction(&Instruction::End);
     return f;
@@ -624,9 +626,11 @@ pub(in crate::perceus_codegen) fn build_rt_rc_drop_children(
   // Param 0: ptr (i32)
   // Local 1: desc_id (i32)
   // Local 2: idx_or_variant (i32)
-  // Local 3: len (i32)
-  // Local 4: entry_addr (i32)
-  let mut f = Function::new([(4, ValType::I32)]);
+  // Local 3: len_or_data_cnt (i32)
+  // Local 4: entry_addr_or_cbase (i32)
+  // Local 5: outer_desc_or_node_cnt (i32)
+  // Local 6: entry_bytes (i32)
+  let mut f = Function::new([(6, ValType::I32)]);
 
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(mem_i32(4)));
@@ -740,14 +744,10 @@ pub(in crate::perceus_codegen) fn build_rt_rc_drop_children(
     f.instruction(&Instruction::End);
   }
 
-  if needs_list_or_set_drop {
+  if needs_list_drop {
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::I32Const(DESC_LIST_HEAP));
     f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
-    f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::I32Or);
     f.instruction(&Instruction::If(BlockType::Empty));
     {
       // len = load_i32(ptr + 8); idx = 0
@@ -783,10 +783,10 @@ pub(in crate::perceus_codegen) fn build_rt_rc_drop_children(
     f.instruction(&Instruction::End);
   }
 
-  if needs_map_drop {
-    // DESC_MAP_SH (7), DESC_MAP_HS (8), DESC_MAP_HH (9)
+  if needs_hamt_drop {
+    // Outer `Set` / `Map` roots (`DESC_SET_SCALAR..=DESC_MAP_HH` = `4..=9`): drop `root_ptr` at `+12`.
     f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::I32Const(DESC_MAP_SH));
+    f.instruction(&Instruction::I32Const(DESC_SET_SCALAR));
     f.instruction(&Instruction::I32GeU);
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::I32Const(DESC_MAP_HH));
@@ -795,54 +795,236 @@ pub(in crate::perceus_codegen) fn build_rt_rc_drop_children(
     f.instruction(&Instruction::If(BlockType::Empty));
     {
       f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Load(mem_i32(12)));
+      f.instruction(&Instruction::Call(rc_drop_idx));
+      f.instruction(&Instruction::Return);
+    }
+    f.instruction(&Instruction::End);
+
+    // HAMT Bitmap Nodes (`DESC_HAMT_SET_SCALAR..=DESC_HAMT_MAP_HH` = `20..=25`):
+    // drop inline heap keys/values (`0..popcnt(data_map)`) and all child sub-node pointers (`0..popcnt(node_map)`).
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Const(DESC_HAMT_SET_SCALAR));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Const(DESC_HAMT_MAP_HH));
+    f.instruction(&Instruction::I32LeU);
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      // outer_desc = desc_id - 16
+      f.instruction(&Instruction::LocalGet(1));
+      f.instruction(&Instruction::I32Const(HAMT_BITMAP_DESC_OFFSET));
+      f.instruction(&Instruction::I32Sub);
+      f.instruction(&Instruction::LocalTee(5));
+      f.instruction(&Instruction::I32Const(DESC_MAP_SS));
+      f.instruction(&Instruction::I32GeU);
+      f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+      f.instruction(&Instruction::I32Const(24));
+      f.instruction(&Instruction::Else);
+      f.instruction(&Instruction::I32Const(16));
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::LocalSet(6)); // entry_bytes
+
+      // data_cnt = popcnt(load_i32(ptr + 8))
+      f.instruction(&Instruction::LocalGet(0));
       f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::I32Popcnt);
       f.instruction(&Instruction::LocalSet(3));
+
+      // Drop inline heap keys/values when outer_desc != DESC_SET_SCALAR && outer_desc != DESC_MAP_SS
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(DESC_SET_SCALAR));
+      f.instruction(&Instruction::I32Ne);
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(DESC_MAP_SS));
+      f.instruction(&Instruction::I32Ne);
+      f.instruction(&Instruction::I32And);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      {
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::LocalSet(2));
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        f.instruction(&Instruction::Loop(BlockType::Empty));
+        {
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::LocalGet(3));
+          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::BrIf(1));
+
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::I32Const(16));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::LocalGet(6));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalSet(4));
+
+          // Key/elem is heap when outer_desc == DESC_SET_HEAP (5) or >= DESC_MAP_HS (8)
+          f.instruction(&Instruction::LocalGet(5));
+          f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::LocalGet(5));
+          f.instruction(&Instruction::I32Const(DESC_MAP_HS));
+          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::I32Or);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::LocalGet(4));
+          f.instruction(&Instruction::I32Load(mem_i32(0)));
+          f.instruction(&Instruction::Call(rc_drop_idx));
+          f.instruction(&Instruction::End);
+
+          // Val is heap when outer_desc == DESC_MAP_SH (7) or DESC_MAP_HH (9)
+          f.instruction(&Instruction::LocalGet(5));
+          f.instruction(&Instruction::I32Const(DESC_MAP_SH));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::LocalGet(5));
+          f.instruction(&Instruction::I32Const(DESC_MAP_HH));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::I32Or);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::LocalGet(4));
+          f.instruction(&Instruction::I32Load(mem_i32(8)));
+          f.instruction(&Instruction::Call(rc_drop_idx));
+          f.instruction(&Instruction::End);
+
+          emit_fn_inc_i32(&mut f, 2);
+          f.instruction(&Instruction::Br(0));
+        }
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
+      }
+      f.instruction(&Instruction::End);
+
+      // cbase = ptr + 16 + data_cnt * entry_bytes; node_cnt = popcnt(load_i32(ptr + 12))
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Const(16));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::LocalGet(6));
+      f.instruction(&Instruction::I32Mul);
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalSet(4));
+
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Load(mem_i32(12)));
+      f.instruction(&Instruction::I32Popcnt);
+      f.instruction(&Instruction::LocalSet(5));
+
       f.instruction(&Instruction::I32Const(0));
       f.instruction(&Instruction::LocalSet(2));
-
       f.instruction(&Instruction::Block(BlockType::Empty));
       f.instruction(&Instruction::Loop(BlockType::Empty));
       {
         f.instruction(&Instruction::LocalGet(2));
-        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::LocalGet(5));
         f.instruction(&Instruction::I32GeU);
         f.instruction(&Instruction::BrIf(1));
 
-        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::LocalGet(4));
         f.instruction(&Instruction::LocalGet(2));
-        f.instruction(&Instruction::I32Const(4));
+        f.instruction(&Instruction::I32Const(2));
         f.instruction(&Instruction::I32Shl);
         f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalSet(4));
-
-        // Drop heap key when desc_id is DESC_MAP_HS (8) or DESC_MAP_HH (9)
-        f.instruction(&Instruction::LocalGet(1));
-        f.instruction(&Instruction::I32Const(DESC_MAP_HS));
-        f.instruction(&Instruction::I32GeU);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::LocalGet(4));
-        f.instruction(&Instruction::I32Load(mem_i32(16)));
+        f.instruction(&Instruction::I32Load(mem_i32(0)));
         f.instruction(&Instruction::Call(rc_drop_idx));
-        f.instruction(&Instruction::End);
-
-        // Drop heap value when desc_id is DESC_MAP_SH (7) or DESC_MAP_HH (9)
-        f.instruction(&Instruction::LocalGet(1));
-        f.instruction(&Instruction::I32Const(DESC_MAP_SH));
-        f.instruction(&Instruction::I32Eq);
-        f.instruction(&Instruction::LocalGet(1));
-        f.instruction(&Instruction::I32Const(DESC_MAP_HH));
-        f.instruction(&Instruction::I32Eq);
-        f.instruction(&Instruction::I32Or);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::LocalGet(4));
-        f.instruction(&Instruction::I32Load(mem_i32(24)));
-        f.instruction(&Instruction::Call(rc_drop_idx));
-        f.instruction(&Instruction::End);
 
         emit_fn_inc_i32(&mut f, 2);
         f.instruction(&Instruction::Br(0));
       }
       f.instruction(&Instruction::End);
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::Return);
+    }
+    f.instruction(&Instruction::End);
+
+    // HAMT Collision Leaf Nodes (`DESC_HAMT_COLL_SET_SCALAR..=DESC_HAMT_COLL_MAP_HH` = `26..=31`):
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Const(DESC_HAMT_COLL_SET_SCALAR));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32Const(DESC_HAMT_COLL_MAP_HH));
+    f.instruction(&Instruction::I32LeU);
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::LocalGet(1));
+      f.instruction(&Instruction::I32Const(HAMT_COLL_DESC_OFFSET));
+      f.instruction(&Instruction::I32Sub);
+      f.instruction(&Instruction::LocalTee(5));
+      f.instruction(&Instruction::I32Const(DESC_MAP_SS));
+      f.instruction(&Instruction::I32GeU);
+      f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+      f.instruction(&Instruction::I32Const(24));
+      f.instruction(&Instruction::Else);
+      f.instruction(&Instruction::I32Const(16));
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::LocalSet(6)); // entry_bytes
+
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(DESC_SET_SCALAR));
+      f.instruction(&Instruction::I32Ne);
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(DESC_MAP_SS));
+      f.instruction(&Instruction::I32Ne);
+      f.instruction(&Instruction::I32And);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      {
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Load(mem_i32(12)));
+        f.instruction(&Instruction::LocalSet(3)); // count
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::LocalSet(2));
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        f.instruction(&Instruction::Loop(BlockType::Empty));
+        {
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::LocalGet(3));
+          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::BrIf(1));
+
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::I32Const(16));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::LocalGet(6));
+          f.instruction(&Instruction::I32Mul);
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalSet(4));
+
+          f.instruction(&Instruction::LocalGet(5));
+          f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::LocalGet(5));
+          f.instruction(&Instruction::I32Const(DESC_MAP_HS));
+          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::I32Or);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::LocalGet(4));
+          f.instruction(&Instruction::I32Load(mem_i32(0)));
+          f.instruction(&Instruction::Call(rc_drop_idx));
+          f.instruction(&Instruction::End);
+
+          f.instruction(&Instruction::LocalGet(5));
+          f.instruction(&Instruction::I32Const(DESC_MAP_SH));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::LocalGet(5));
+          f.instruction(&Instruction::I32Const(DESC_MAP_HH));
+          f.instruction(&Instruction::I32Eq);
+          f.instruction(&Instruction::I32Or);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::LocalGet(4));
+          f.instruction(&Instruction::I32Load(mem_i32(8)));
+          f.instruction(&Instruction::Call(rc_drop_idx));
+          f.instruction(&Instruction::End);
+
+          emit_fn_inc_i32(&mut f, 2);
+          f.instruction(&Instruction::Br(0));
+        }
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
+      }
       f.instruction(&Instruction::End);
       f.instruction(&Instruction::Return);
     }

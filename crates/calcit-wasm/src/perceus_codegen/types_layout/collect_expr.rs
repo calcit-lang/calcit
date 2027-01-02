@@ -293,35 +293,16 @@ impl TypeRegistry {
         }
       }
       PerceusExprKind::SetLiteral { elem_ty, elements } => {
+        self.uses_heap_set = true;
         self.collect_type(elem_ty.as_ref());
-        if elements.iter().any(|e| {
-          let e_eff = resolve_effective_expr_type(e, local_types);
-          effective_ownership(e.ownership, e_eff.as_ref()).is_heap_managed()
-        }) || classify_ownership(elem_ty.as_ref()).is_heap_managed()
-          || extract_set_elem_type(eff_expr_ty.as_ref()).is_some_and(|et| classify_ownership(et.as_ref()).is_heap_managed())
-        {
-          self.uses_heap_set = true;
-        }
         for e in elements {
           self.collect_expr(owner, e, local_types);
         }
       }
       PerceusExprKind::MapLiteral { key_ty, val_ty, entries } => {
+        self.uses_heap_map = true;
         self.collect_type(key_ty.as_ref());
         self.collect_type(val_ty.as_ref());
-        if entries.iter().any(|(k, v)| {
-          let k_eff = resolve_effective_expr_type(k, local_types);
-          let v_eff = resolve_effective_expr_type(v, local_types);
-          effective_ownership(k.ownership, k_eff.as_ref()).is_heap_managed()
-            || effective_ownership(v.ownership, v_eff.as_ref()).is_heap_managed()
-        }) || classify_ownership(key_ty.as_ref()).is_heap_managed()
-          || classify_ownership(val_ty.as_ref()).is_heap_managed()
-          || extract_map_kv_types(eff_expr_ty.as_ref()).is_some_and(|(kt, vt)| {
-            classify_ownership(kt.as_ref()).is_heap_managed() || classify_ownership(vt.as_ref()).is_heap_managed()
-          })
-        {
-          self.uses_heap_map = true;
-        }
         for (k, v) in entries {
           self.collect_expr(owner, k, local_types);
           self.collect_expr(owner, v, local_types);

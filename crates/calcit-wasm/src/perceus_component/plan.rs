@@ -1262,6 +1262,7 @@ fn scan_expr_wasi_usage(
           require_wasi_component_capability(owner, "env-map", options, true)?;
           plan.uses_env = true;
           plan.uses_env_map = true;
+          registry.uses_heap_map = true;
         }
         CalcitProc::NativeStdinTty => {
           require_wasi_wait_capability(owner, "stdin-tty?", options)?;

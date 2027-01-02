@@ -59,14 +59,16 @@ use rc_runtime::*;
 use types_layout::*;
 pub(crate) use types_layout::{
   ANY_KIND_AND_SIZE, BOXED_EXISTENTIAL_BYTES, DESC_ANY, DESC_BUFFER, DESC_CIRRU_QUOTE, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_MAP_HH,
-  DESC_MAP_SS, DESC_REF_HEAP, DESC_REF_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, DESC_STRING, DESC_SYMBOL, DYN_TAG_COUNT_ADDR,
-  DYN_TAG_HEAD_ADDR, EnumLayout, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_F64_TO_STR, FN_FREE, FN_HASHED_COLL_BYTES,
-  FN_HASHED_COLL_INIT_TRAILER, FN_HASHED_COLL_TRAILER, FN_LIST_PREPARE_APPEND, FN_MAP_PREPARE_INSERT, FN_MAP_PREPARE_OVERWRITE,
-  FN_RC_DROP, FN_RC_DUP, FN_STR_EQ_BORROW, FN_STR_FROM_RODATA, FREE_LIST_MAX_BYTES, GLOBAL_LIVE_ALLOCS, HASH_INDEX_COOKIE_XOR,
-  HASH_INDEX_THRESHOLD, HEAP_BASE, LARGE_BLOCK_SIZE_TAG, LocalEffTypeMap, MIN_ALLOC_BYTES, StructLayout, TypeRegistry, UserFnInfo,
-  classify_ownership, collection_hashed_total_bytes, compute_header_size_tag, effective_ownership, extract_applied_type_args,
-  extract_list_elem_type, extract_map_kv_types, extract_set_elem_type, map_desc_id, mem_f64, mem_i32, mem_u8,
-  resolve_effective_expr_type, resolve_enum_variant_payload_type, resolve_union_def, unwrap_schema_alias, wasm_val_type,
+  DESC_MAP_HS, DESC_MAP_SH, DESC_MAP_SS, DESC_REF_HEAP, DESC_REF_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, DESC_STRING, DESC_SYMBOL,
+  DYN_TAG_COUNT_ADDR, DYN_TAG_HEAD_ADDR, EnumLayout, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_DISPATCH_HASH_BORROW, FN_F64_TO_STR, FN_FREE,
+  FN_HAMT_COLLECT_ENTRIES, FN_HAMT_FIRST_ENTRY, FN_HAMT_ITER_INIT, FN_HAMT_ITER_NEXT, FN_HAMT_MAP_ASSOC, FN_HAMT_MAP_DISSOC,
+  FN_HAMT_MAP_EQ, FN_HAMT_MAP_GET, FN_HAMT_MAP_HASH, FN_HAMT_SET_CONTAINS, FN_HAMT_SET_EQ, FN_HAMT_SET_EXCLUDE, FN_HAMT_SET_HASH,
+  FN_HAMT_SET_INCLUDE, FN_HAMT_VAL_HASH, FN_LIST_PREPARE_APPEND, FN_RC_DROP, FN_RC_DUP, FN_STR_EQ_BORROW, FN_STR_FROM_RODATA,
+  FREE_LIST_MAX_BYTES, GLOBAL_LIVE_ALLOCS, HAMT_MODE_HEAP, HAMT_MODE_STR, HAMT_MODE_TAG, HEAP_BASE, LARGE_BLOCK_SIZE_TAG,
+  LocalEffTypeMap, MIN_ALLOC_BYTES, StructLayout, TypeRegistry, UserFnInfo, classify_ownership, compute_header_size_tag,
+  effective_ownership, extract_applied_type_args, extract_list_elem_type, extract_map_kv_types, extract_set_elem_type, hamt_map_flags,
+  hamt_slot_mode, map_desc_id, mem_f64, mem_i32, mem_i64, mem_u8, resolve_effective_expr_type, resolve_enum_variant_payload_type,
+  resolve_union_def, unwrap_schema_alias, wasm_val_type,
 };
 
 // ---------------------------------------------------------------------------
@@ -373,47 +375,102 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   }
   let import_offset: u32 = next_import_idx;
 
-  // Runtime function indices (fixed 0-based slots 0..29, shifted by `import_offset` in WASM):
-  // 0..25: core Perceus allocator, RC, string/list/map/set/pow/wasi/any helpers
-  // 26: $dispatch_eq_borrow(a: i32, b: i32) -> i32
-  // 27: $dispatch_hash_borrow(ptr: i32) -> i32
-  // 28: $sin_f64(x: f64) -> f64
-  // 29: $cos_f64(x: f64) -> f64
+  // Runtime function indices (fixed 0-based slots 0..RUNTIME_FN_COUNT, shifted by `import_offset` in WASM):
   let rt_sigs = [
-    (vec![ValType::I32], vec![ValType::I32]),                                           // $alloc
-    (vec![ValType::I32], vec![]),                                                       // $free
-    (vec![ValType::I32], vec![]),                                                       // $rc_dup
-    (vec![ValType::I32], vec![]),                                                       // $rc_drop_children
-    (vec![ValType::I32], vec![]),                                                       // $rc_drop
-    (vec![ValType::I32], vec![ValType::I32]),                                           // $rc_drop_reuse
-    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $alloc_reuse
-    (vec![], vec![ValType::I32]),                                                       // $__perceus_live_allocs
-    (vec![], vec![ValType::I32]),                                                       // $__perceus_total_allocs
-    (vec![], vec![ValType::I32]),                                                       // $__perceus_reuse_hits
-    (vec![], vec![ValType::I32]),                                                       // $__perceus_heap_ptr
-    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $str_from_rodata
-    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $str_concat
-    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $str_eq_borrow
-    (vec![ValType::I32], vec![ValType::F64]),                                           // $str_char_count
-    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $list_prepare_append
-    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $list_prepare_prepend
-    (vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]),               // $map_prepare_insert
-    (vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]), // $map_prepare_overwrite
-    (vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]),               // $map_remove_at
-    (vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]),               // $set_remove_at
-    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $str_char_to_byte
-    (vec![ValType::F64], vec![ValType::I32]),                                           // $f64_to_str
-    (vec![ValType::F64, ValType::F64], vec![ValType::F64]),                             // $pow_f64
-    (vec![ValType::I32, ValType::I32, ValType::I32], vec![]),                           // $wasi_write_all
-    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $any_eq_borrow
-    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $dispatch_eq_borrow
-    (vec![ValType::I32], vec![ValType::I32]),                                           // $dispatch_hash_borrow
-    (vec![ValType::F64], vec![ValType::F64]),                                           // $sin_f64
-    (vec![ValType::F64], vec![ValType::F64]),                                           // $cos_f64
-    (vec![], vec![]),                                                                   // $list_bounds_trap
-    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $hashed_coll_bytes
-    (vec![ValType::I32, ValType::I32, ValType::I32], vec![]),                           // $hashed_coll_init_trailer
-    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // $hashed_coll_trailer
+    (vec![ValType::I32], vec![ValType::I32]),                                           // 0: $alloc
+    (vec![ValType::I32], vec![]),                                                       // 1: $free
+    (vec![ValType::I32], vec![]),                                                       // 2: $rc_dup
+    (vec![ValType::I32], vec![]),                                                       // 3: $rc_drop_children
+    (vec![ValType::I32], vec![]),                                                       // 4: $rc_drop
+    (vec![ValType::I32], vec![ValType::I32]),                                           // 5: $rc_drop_reuse
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // 6: $alloc_reuse
+    (vec![], vec![ValType::I32]),                                                       // 7: $__perceus_live_allocs
+    (vec![], vec![ValType::I32]),                                                       // 8: $__perceus_total_allocs
+    (vec![], vec![ValType::I32]),                                                       // 9: $__perceus_reuse_hits
+    (vec![], vec![ValType::I32]),                                                       // 10: $__perceus_heap_ptr
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // 11: $str_from_rodata
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // 12: $str_concat
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // 13: $str_eq_borrow
+    (vec![ValType::I32], vec![ValType::F64]),                                           // 14: $str_char_count
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // 15: $list_prepare_append
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // 16: $list_prepare_prepend
+    (vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]),               // 17: $list_remove_at
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // 18: $str_char_to_byte
+    (vec![ValType::F64], vec![ValType::I32]),                                           // 19: $f64_to_str
+    (vec![ValType::F64, ValType::F64], vec![ValType::F64]),                             // 20: $pow_f64
+    (vec![ValType::I32, ValType::I32, ValType::I32], vec![]),                           // 21: $wasi_write_all
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // 22: $any_eq_borrow
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // 23: $dispatch_eq_borrow
+    (vec![ValType::I32], vec![ValType::I32]),                                           // 24: $dispatch_hash_borrow
+    (vec![ValType::F64], vec![ValType::F64]),                                           // 25: $sin_f64
+    (vec![ValType::F64], vec![ValType::F64]),                                           // 26: $cos_f64
+    (vec![], vec![]),                                                                   // 27: $list_bounds_trap
+    (vec![ValType::I64, ValType::I32, ValType::I64, ValType::I32], vec![ValType::I32]), // 28: $hamt_val_eq
+    (vec![ValType::I64, ValType::I32], vec![ValType::I32]),                             // 29: $hamt_val_hash
+    (
+      vec![ValType::I32, ValType::I32, ValType::I64, ValType::I32, ValType::I32],
+      vec![ValType::I32],
+    ), // 30: $hamt_find_entry
+    (vec![ValType::I32, ValType::I64, ValType::I32, ValType::I32], vec![ValType::I32]), // 31: $hamt_map_get
+    (vec![ValType::I32, ValType::I64, ValType::I32, ValType::I32], vec![ValType::I32]), // 32: $hamt_set_contains
+    (
+      vec![
+        ValType::I32,
+        ValType::I32,
+        ValType::I64,
+        ValType::I64,
+        ValType::I32,
+        ValType::I32,
+        ValType::I64,
+        ValType::I64,
+        ValType::I32,
+        ValType::I32,
+      ],
+      vec![ValType::I32],
+    ), // 33: $hamt_put_two
+    (
+      vec![
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        ValType::I64,
+        ValType::I64,
+        ValType::I32,
+        ValType::I32,
+      ],
+      vec![ValType::I32, ValType::I32],
+    ), // 34: $hamt_put_node
+    (
+      vec![
+        ValType::I32,
+        ValType::I32,
+        ValType::I64,
+        ValType::I64,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+      ],
+      vec![ValType::I32],
+    ), // 35: $hamt_map_assoc
+    (
+      vec![ValType::I32, ValType::I32, ValType::I64, ValType::I32, ValType::I32, ValType::I32],
+      vec![ValType::I32],
+    ), // 36: $hamt_set_include
+    (
+      vec![ValType::I32, ValType::I32, ValType::I32, ValType::I64, ValType::I32, ValType::I32],
+      vec![ValType::I32, ValType::I32],
+    ), // 37: $hamt_del_node
+    (vec![ValType::I32, ValType::I64, ValType::I32, ValType::I32], vec![ValType::I32]), // 38: $hamt_map_dissoc
+    (vec![ValType::I32, ValType::I64, ValType::I32, ValType::I32], vec![ValType::I32]), // 39: $hamt_set_exclude
+    (vec![ValType::I32], vec![ValType::I32]),                                           // 40: $hamt_iter_init
+    (vec![ValType::I32], vec![ValType::I32]),                                           // 41: $hamt_iter_next
+    (vec![ValType::I32], vec![ValType::I32]),                                           // 42: $hamt_collect_entries
+    (vec![ValType::I32], vec![ValType::I32]),                                           // 43: $hamt_first_entry
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // 44: $hamt_set_eq
+    (vec![ValType::I32, ValType::I32], vec![ValType::I32]),                             // 45: $hamt_map_eq
+    (vec![ValType::I32], vec![ValType::I32]),                                           // 46: $hamt_set_hash
+    (vec![ValType::I32], vec![ValType::I32]),                                           // 47: $hamt_map_hash
   ];
   for (params, results) in rt_sigs {
     let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, params, results);
@@ -632,7 +689,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     init_globals_func_idx: global_ref_fns_info.map(|(init_idx, _)| init_idx),
   };
 
-  // Emit runtime function bodies (0..29).
+  // Emit runtime function bodies (0..RUNTIME_FN_COUNT).
   emit_rt_fn(&mut code_sec, build_rt_alloc(), import_offset);
   emit_rt_fn(&mut code_sec, build_rt_free(), import_offset);
   emit_rt_fn(&mut code_sec, build_rt_rc_dup(), import_offset);
@@ -650,10 +707,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   emit_rt_fn(&mut code_sec, build_rt_str_char_count(), import_offset);
   emit_rt_fn(&mut code_sec, build_rt_list_prepare_push(false), import_offset);
   emit_rt_fn(&mut code_sec, build_rt_list_prepare_push(true), import_offset);
-  emit_rt_fn(&mut code_sec, build_rt_map_prepare_insert(), import_offset);
-  emit_rt_fn(&mut code_sec, build_rt_map_prepare_overwrite(), import_offset);
-  emit_rt_fn(&mut code_sec, build_rt_map_remove_at(), import_offset);
-  emit_rt_fn(&mut code_sec, build_rt_set_remove_at(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_list_remove_at(), import_offset);
   code_sec.function(&build_rt_str_char_to_byte());
   emit_rt_fn(&mut code_sec, build_rt_f64_to_str(codec_plan.number_format_idx), import_offset);
   code_sec.function(&build_rt_pow_f64());
@@ -672,9 +726,26 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     trap_fn.instruction(&Instruction::End);
     code_sec.function(&trap_fn);
   }
-  code_sec.function(&build_rt_hashed_coll_bytes());
-  code_sec.function(&build_rt_hashed_coll_init_trailer());
-  code_sec.function(&build_rt_hashed_coll_trailer());
+  emit_rt_fn(&mut code_sec, build_rt_hamt_val_eq(&registry), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_val_hash(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_find_entry(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_map_get(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_set_contains(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_put_two(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_put_node(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_map_assoc(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_set_include(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_del_node(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_map_dissoc(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_set_exclude(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_iter_init(), import_offset);
+  code_sec.function(&build_rt_hamt_iter_next());
+  emit_rt_fn(&mut code_sec, build_rt_hamt_collect_entries(), import_offset);
+  code_sec.function(&build_rt_hamt_first_entry());
+  emit_rt_fn(&mut code_sec, build_rt_hamt_set_eq(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_map_eq(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_set_hash(), import_offset);
+  emit_rt_fn(&mut code_sec, build_rt_hamt_map_hash(), import_offset);
 
   // Emit user function bodies (including Perceus RC / Canonical ABI wrappers for `defwasm-import`).
   for (ns, def_name, perceus_fn) in &fn_entries {
@@ -934,6 +1005,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     });
     module.section(&elem_sec);
   }
+  let code_sec = prune_unreachable_rt_fns(code_sec, import_offset, func_sec.len(), &elem_funcs);
   module.section(&code_sec);
   if !registry.rodata.is_empty() || !codec_plan.number_format_data.is_empty() {
     let mut data_sec = DataSection::new();
@@ -973,10 +1045,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
       "$str_char_count",
       "$list_prepare_append",
       "$list_prepare_prepend",
-      "$map_prepare_insert",
-      "$map_prepare_overwrite",
-      "$map_remove_at",
-      "$set_remove_at",
+      "$list_remove_at",
       "$str_char_to_byte",
       "$f64_to_str",
       "$pow_f64",
@@ -987,9 +1056,26 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
       "$sin_f64",
       "$cos_f64",
       "&list:nth: index out of bounds",
-      "$hashed_coll_bytes",
-      "$hashed_coll_init_trailer",
-      "$hashed_coll_trailer",
+      "$hamt_val_eq",
+      "$hamt_val_hash",
+      "$hamt_find_entry",
+      "$hamt_map_get",
+      "$hamt_set_contains",
+      "$hamt_put_two",
+      "$hamt_put_node",
+      "$hamt_map_assoc",
+      "$hamt_set_include",
+      "$hamt_del_node",
+      "$hamt_map_dissoc",
+      "$hamt_set_exclude",
+      "$hamt_iter_init",
+      "$hamt_iter_next",
+      "$hamt_collect_entries",
+      "$hamt_first_entry",
+      "$hamt_set_eq",
+      "$hamt_map_eq",
+      "$hamt_set_hash",
+      "$hamt_map_hash",
     ];
     debug_assert_eq!(RT_FN_NAMES[FN_LIST_BOUNDS_TRAP as usize], "&list:nth: index out of bounds");
 

@@ -6,7 +6,10 @@ use calcit_core::calcit::CalcitTypeAnnotation;
 use cirru_edn::EdnTag;
 use wasm_encoder::{BlockType, Function, Instruction, ValType};
 
-use crate::perceus_codegen::{CompileEnv, FN_STR_EQ_BORROW, PerceusCodegenError, mem_f64, mem_i32};
+use crate::perceus_codegen::{
+  CompileEnv, FN_FREE, FN_HAMT_ITER_INIT, FN_HAMT_ITER_NEXT, FN_HAMT_MAP_EQ, FN_HAMT_MAP_GET, FN_HAMT_SET_EQ, FN_STR_EQ_BORROW,
+  HAMT_MODE_STR, PerceusCodegenError, mem_f64, mem_i32, mem_i64,
+};
 
 pub(super) fn build_fn_json_eq(env: &CompileEnv<'_>) -> Result<Function, PerceusCodegenError> {
   let io = env.import_offset;
@@ -154,7 +157,7 @@ pub(super) fn build_fn_json_eq(env: &CompileEnv<'_>) -> Result<Function, Perceus
   }
   f.instruction(&Instruction::End);
 
-  // v_obj: Map<String, JsonValue>
+  // v_obj: Map<String, JsonValue> (HAMT DESC_MAP_HH)
   let _ = v_obj;
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(mem_i32(16)));
@@ -171,91 +174,55 @@ pub(super) fn build_fn_json_eq(env: &CompileEnv<'_>) -> Result<Function, Perceus
   f.instruction(&Instruction::Return);
   f.instruction(&Instruction::End);
 
-  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::Call(io + FN_HAMT_ITER_INIT));
   f.instruction(&Instruction::LocalSet(6));
   f.instruction(&Instruction::Block(BlockType::Empty));
   f.instruction(&Instruction::Loop(BlockType::Empty));
   {
     f.instruction(&Instruction::LocalGet(6));
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::Call(io + FN_HAMT_ITER_NEXT));
+    f.instruction(&Instruction::LocalTee(7));
+    f.instruction(&Instruction::I32Eqz);
     f.instruction(&Instruction::BrIf(1));
 
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::LocalGet(6));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Add);
+    // Probe `pb` (`local 4`) for `ea.key` (`ea + 0`, `hash` at `ea + 16`).
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::I64Load(mem_i64(0)));
+    f.instruction(&Instruction::LocalGet(7));
     f.instruction(&Instruction::I32Load(mem_i32(16)));
-    f.instruction(&Instruction::LocalSet(8));
-
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::LocalSet(9));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::LocalSet(7));
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(7));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32GeU);
-      f.instruction(&Instruction::BrIf(1));
-
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::LocalGet(4));
-      f.instruction(&Instruction::LocalGet(7));
-      f.instruction(&Instruction::I32Const(4));
-      f.instruction(&Instruction::I32Shl);
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::I32Load(mem_i32(16)));
-      f.instruction(&Instruction::Call(io + FN_STR_EQ_BORROW));
-      f.instruction(&Instruction::If(BlockType::Empty));
-      {
-        f.instruction(&Instruction::LocalGet(3));
-        f.instruction(&Instruction::LocalGet(6));
-        f.instruction(&Instruction::I32Const(4));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::I32Load(mem_i32(24)));
-
-        f.instruction(&Instruction::LocalGet(4));
-        f.instruction(&Instruction::LocalGet(7));
-        f.instruction(&Instruction::I32Const(4));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::I32Load(mem_i32(24)));
-
-        f.instruction(&Instruction::Call(fn_self));
-        f.instruction(&Instruction::LocalSet(9));
-        f.instruction(&Instruction::Br(2));
-      }
-      f.instruction(&Instruction::End);
-
-      f.instruction(&Instruction::LocalGet(7));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(7));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(9));
+    f.instruction(&Instruction::I32Const(HAMT_MODE_STR));
+    f.instruction(&Instruction::Call(io + FN_HAMT_MAP_GET));
+    f.instruction(&Instruction::LocalTee(8));
     f.instruction(&Instruction::I32Eqz);
     f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(6));
+    f.instruction(&Instruction::Call(io + FN_FREE));
     f.instruction(&Instruction::I32Const(0));
     f.instruction(&Instruction::Return);
     f.instruction(&Instruction::End);
 
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::I32Load(mem_i32(8)));
+    f.instruction(&Instruction::LocalGet(8));
+    f.instruction(&Instruction::I32Load(mem_i32(8)));
+    f.instruction(&Instruction::Call(fn_self));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::If(BlockType::Empty));
     f.instruction(&Instruction::LocalGet(6));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalSet(6));
+    f.instruction(&Instruction::Call(io + FN_FREE));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+
     f.instruction(&Instruction::Br(0));
   }
   f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
 
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::Call(io + FN_FREE));
   f.instruction(&Instruction::I32Const(1));
   f.instruction(&Instruction::End);
   Ok(f)
@@ -410,6 +377,7 @@ pub(super) fn build_fn_edn_eq(env: &CompileEnv<'_>) -> Result<Function, PerceusC
   }
   f.instruction(&Instruction::End);
 
+  // :set Set<EdnValue> (HAMT DESC_SET_HEAP)
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::I32Const(v_set));
   f.instruction(&Instruction::I32Eq);
@@ -417,194 +385,19 @@ pub(super) fn build_fn_edn_eq(env: &CompileEnv<'_>) -> Result<Function, PerceusC
   {
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::I32Load(mem_i32(16)));
-    f.instruction(&Instruction::LocalTee(3));
-    f.instruction(&Instruction::I32Load(mem_i32(8)));
-    f.instruction(&Instruction::LocalTee(5));
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::I32Load(mem_i32(16)));
-    f.instruction(&Instruction::LocalTee(4));
-    f.instruction(&Instruction::I32Load(mem_i32(8)));
-    f.instruction(&Instruction::I32Ne);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::LocalSet(6));
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(6));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32GeU);
-      f.instruction(&Instruction::BrIf(1));
-
-      f.instruction(&Instruction::LocalGet(3));
-      f.instruction(&Instruction::LocalGet(6));
-      f.instruction(&Instruction::I32Const(3));
-      f.instruction(&Instruction::I32Shl);
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::I32Load(mem_i32(16)));
-      f.instruction(&Instruction::LocalSet(8));
-
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalSet(9));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalSet(7));
-      f.instruction(&Instruction::Block(BlockType::Empty));
-      f.instruction(&Instruction::Loop(BlockType::Empty));
-      {
-        f.instruction(&Instruction::LocalGet(7));
-        f.instruction(&Instruction::LocalGet(5));
-        f.instruction(&Instruction::I32GeU);
-        f.instruction(&Instruction::BrIf(1));
-
-        f.instruction(&Instruction::LocalGet(8));
-        f.instruction(&Instruction::LocalGet(4));
-        f.instruction(&Instruction::LocalGet(7));
-        f.instruction(&Instruction::I32Const(3));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::I32Load(mem_i32(16)));
-        f.instruction(&Instruction::Call(fn_self));
-        f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::LocalSet(9));
-        f.instruction(&Instruction::Br(2));
-        f.instruction(&Instruction::End);
-
-        f.instruction(&Instruction::LocalGet(7));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalSet(7));
-        f.instruction(&Instruction::Br(0));
-      }
-      f.instruction(&Instruction::End);
-      f.instruction(&Instruction::End);
-
-      f.instruction(&Instruction::LocalGet(9));
-      f.instruction(&Instruction::I32Eqz);
-      f.instruction(&Instruction::If(BlockType::Empty));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::Return);
-      f.instruction(&Instruction::End);
-
-      f.instruction(&Instruction::LocalGet(6));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(6));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::Call(io + FN_HAMT_SET_EQ));
     f.instruction(&Instruction::Return);
   }
   f.instruction(&Instruction::End);
 
-  // :map Map<EdnValue, EdnValue>
+  // :map Map<EdnValue, EdnValue> (HAMT DESC_MAP_HH)
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(mem_i32(16)));
-  f.instruction(&Instruction::LocalTee(3));
-  f.instruction(&Instruction::I32Load(mem_i32(8)));
-  f.instruction(&Instruction::LocalTee(5));
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Load(mem_i32(16)));
-  f.instruction(&Instruction::LocalTee(4));
-  f.instruction(&Instruction::I32Load(mem_i32(8)));
-  f.instruction(&Instruction::I32Ne);
-  f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::Return);
-  f.instruction(&Instruction::End);
-
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::LocalSet(6));
-  f.instruction(&Instruction::Block(BlockType::Empty));
-  f.instruction(&Instruction::Loop(BlockType::Empty));
-  {
-    f.instruction(&Instruction::LocalGet(6));
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32GeU);
-    f.instruction(&Instruction::BrIf(1));
-
-    f.instruction(&Instruction::LocalGet(3));
-    f.instruction(&Instruction::LocalGet(6));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::I32Load(mem_i32(16)));
-    f.instruction(&Instruction::LocalSet(8));
-
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::LocalSet(9));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::LocalSet(7));
-    f.instruction(&Instruction::Block(BlockType::Empty));
-    f.instruction(&Instruction::Loop(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(7));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32GeU);
-      f.instruction(&Instruction::BrIf(1));
-
-      f.instruction(&Instruction::LocalGet(8));
-      f.instruction(&Instruction::LocalGet(4));
-      f.instruction(&Instruction::LocalGet(7));
-      f.instruction(&Instruction::I32Const(4));
-      f.instruction(&Instruction::I32Shl);
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::I32Load(mem_i32(16)));
-      f.instruction(&Instruction::Call(fn_self));
-      f.instruction(&Instruction::If(BlockType::Empty));
-      {
-        f.instruction(&Instruction::LocalGet(3));
-        f.instruction(&Instruction::LocalGet(6));
-        f.instruction(&Instruction::I32Const(4));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::I32Load(mem_i32(24)));
-
-        f.instruction(&Instruction::LocalGet(4));
-        f.instruction(&Instruction::LocalGet(7));
-        f.instruction(&Instruction::I32Const(4));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::I32Load(mem_i32(24)));
-
-        f.instruction(&Instruction::Call(fn_self));
-        f.instruction(&Instruction::LocalSet(9));
-        f.instruction(&Instruction::Br(2));
-      }
-      f.instruction(&Instruction::End);
-
-      f.instruction(&Instruction::LocalGet(7));
-      f.instruction(&Instruction::I32Const(1));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalSet(7));
-      f.instruction(&Instruction::Br(0));
-    }
-    f.instruction(&Instruction::End);
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(9));
-    f.instruction(&Instruction::I32Eqz);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
-    f.instruction(&Instruction::End);
-
-    f.instruction(&Instruction::LocalGet(6));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalSet(6));
-    f.instruction(&Instruction::Br(0));
-  }
-  f.instruction(&Instruction::End);
-  f.instruction(&Instruction::End);
-
-  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::Call(io + FN_HAMT_MAP_EQ));
   f.instruction(&Instruction::End);
   Ok(f)
 }

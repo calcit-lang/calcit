@@ -1544,7 +1544,7 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalGet(xs_tmp));
     self.emit(Instruction::LocalGet(idx_tmp));
     self.emit(Instruction::I32Const(desc_id));
-    self.emit(Instruction::Call(FN_SET_REMOVE_AT));
+    self.emit(Instruction::Call(FN_LIST_REMOVE_AT));
     Ok(())
   }
 
@@ -2015,7 +2015,7 @@ impl<'a> FnCodegen<'a> {
     let elem_tmp = self.alloc_local(elem_val_ty);
     self.emit(Instruction::LocalSet(elem_tmp));
 
-    self.emit_set_find_index_with_depth(xs_tmp, elem_tmp, merged_elem.as_ref(), 0)?;
+    self.emit_list_find_index(xs_tmp, elem_tmp, merged_elem.as_ref())?;
     self.emit(Instruction::I32Const(0));
     self.emit(Instruction::I32GeS);
     let res_tmp = self.alloc_local(ValType::I32);

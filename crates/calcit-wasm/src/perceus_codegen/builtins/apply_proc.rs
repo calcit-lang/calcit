@@ -319,8 +319,9 @@ impl<'a> FnCodegen<'a> {
         let fixed_keys = &args[2..args.len() - 1];
         let tail_expr = &args[args.len() - 1];
         let map_eff = self.effective_type(map_expr);
-        let (mut k_acc, v_acc) = extract_map_kv_types(map_eff.as_ref())
-          .unwrap_or_else(|| (Arc::new(CalcitTypeAnnotation::Never), Arc::new(CalcitTypeAnnotation::Never)));
+        let mut k_acc = extract_map_kv_types(map_eff.as_ref())
+          .map(|(k, _)| k)
+          .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
         for k_expr in fixed_keys {
           let k_eff = self.effective_type(k_expr);
           k_acc = merge_type_evidence(&k_acc, &k_eff);
@@ -330,11 +331,9 @@ impl<'a> FnCodegen<'a> {
         }
         let k_val_ty = wasm_val_type(k_acc.as_ref());
         let k_is_heap = classify_ownership(k_acc.as_ref()).is_heap_managed() && k_val_ty == ValType::I32;
-        let v_is_heap = classify_ownership(v_acc.as_ref()).is_heap_managed();
-        let desc_id = map_desc_id(k_is_heap, v_is_heap);
 
         self.emit_expr(map_expr)?;
-        let map_tmp = self.alloc_local(ValType::I32);
+        let mut map_tmp = self.alloc_local(ValType::I32);
         self.emit(Instruction::LocalSet(map_tmp));
 
         let mut k_tmps = Vec::with_capacity(fixed_keys.len());
@@ -349,25 +348,11 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalSet(tail_ptr));
 
         for k_tmp in k_tmps {
-          let idx_tmp = self.alloc_local(ValType::I32);
-          self.emit_map_find_index_with_depth(map_tmp, k_tmp, k_acc.as_ref(), 0)?;
-          self.emit(Instruction::LocalSet(idx_tmp));
+          map_tmp = self.emit_map_dissoc_one(map_tmp, k_tmp, k_acc.as_ref())?;
           if k_is_heap {
             self.emit(Instruction::LocalGet(k_tmp));
             self.emit(Instruction::Call(FN_RC_DROP));
           }
-          self.emit(Instruction::LocalGet(idx_tmp));
-          self.emit(Instruction::I32Const(0));
-          self.emit(Instruction::I32GeS);
-          self.emit(Instruction::If(BlockType::Empty));
-          self.block_depth += 1;
-          self.emit(Instruction::LocalGet(map_tmp));
-          self.emit(Instruction::LocalGet(idx_tmp));
-          self.emit(Instruction::I32Const(desc_id));
-          self.emit(Instruction::Call(FN_MAP_REMOVE_AT));
-          self.emit(Instruction::LocalSet(map_tmp));
-          self.emit(Instruction::End);
-          self.block_depth -= 1;
         }
 
         let tail_len = self.alloc_local(ValType::I32);
@@ -390,7 +375,6 @@ impl<'a> FnCodegen<'a> {
         }
         let j = self.alloc_local(ValType::I32);
         let k_elem = self.alloc_local(k_val_ty);
-        let idx_tmp = self.alloc_local(ValType::I32);
         self.emit(Instruction::I32Const(0));
         self.emit(Instruction::LocalSet(j));
         self.emit(Instruction::Block(BlockType::Empty));
@@ -408,20 +392,9 @@ impl<'a> FnCodegen<'a> {
           self.emit(Instruction::I32Add);
           self.emit_load_slot(16, k_val_ty);
           self.emit(Instruction::LocalSet(k_elem));
-          self.emit_map_find_index_with_depth(map_tmp, k_elem, k_acc.as_ref(), 0)?;
-          self.emit(Instruction::LocalSet(idx_tmp));
-          self.emit(Instruction::LocalGet(idx_tmp));
-          self.emit(Instruction::I32Const(0));
-          self.emit(Instruction::I32GeS);
-          self.emit(Instruction::If(BlockType::Empty));
-          self.block_depth += 1;
-          self.emit(Instruction::LocalGet(map_tmp));
-          self.emit(Instruction::LocalGet(idx_tmp));
-          self.emit(Instruction::I32Const(desc_id));
-          self.emit(Instruction::Call(FN_MAP_REMOVE_AT));
+          let next_map = self.emit_map_dissoc_one(map_tmp, k_elem, k_acc.as_ref())?;
+          self.emit(Instruction::LocalGet(next_map));
           self.emit(Instruction::LocalSet(map_tmp));
-          self.emit(Instruction::End);
-          self.block_depth -= 1;
           self.emit(Instruction::LocalGet(j));
           self.emit(Instruction::I32Const(1));
           self.emit(Instruction::I32Add);
@@ -483,36 +456,28 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalSet(tail_ptr));
 
         let merge_one_map = |cg: &mut Self, src_map: u32, acc_map: u32| -> Result<(), PerceusCodegenError> {
-          let m_len = cg.alloc_local(ValType::I32);
-          cg.emit(Instruction::LocalGet(src_map));
-          cg.emit(Instruction::I32Load(mem_i32(8)));
-          cg.emit(Instruction::LocalSet(m_len));
-          let idx = cg.alloc_local(ValType::I32);
+          let m_desc = map_desc_id(k_heap, v_heap);
+          let cursor = cg.alloc_local(ValType::I32);
+          let ep = cg.alloc_local(ValType::I32);
           let kv_k = cg.alloc_local(k_vt);
           let kv_v = cg.alloc_local(v_vt);
-          cg.emit(Instruction::I32Const(0));
-          cg.emit(Instruction::LocalSet(idx));
+          cg.emit(Instruction::LocalGet(src_map));
+          cg.emit(Instruction::Call(FN_HAMT_ITER_INIT));
+          cg.emit(Instruction::LocalSet(cursor));
           cg.emit(Instruction::Block(BlockType::Empty));
           cg.emit(Instruction::Loop(BlockType::Empty));
           cg.block_depth += 2;
           {
-            cg.emit(Instruction::LocalGet(idx));
-            cg.emit(Instruction::LocalGet(m_len));
-            cg.emit(Instruction::I32GeU);
+            cg.emit(Instruction::LocalGet(cursor));
+            cg.emit(Instruction::Call(FN_HAMT_ITER_NEXT));
+            cg.emit(Instruction::LocalTee(ep));
+            cg.emit(Instruction::I32Eqz);
             cg.emit(Instruction::BrIf(1));
-            cg.emit(Instruction::LocalGet(src_map));
-            cg.emit(Instruction::LocalGet(idx));
-            cg.emit(Instruction::I32Const(4));
-            cg.emit(Instruction::I32Shl);
-            cg.emit(Instruction::I32Add);
-            cg.emit_load_slot(16, k_vt);
+            cg.emit(Instruction::LocalGet(ep));
+            cg.emit_load_slot(0, k_vt);
             cg.emit(Instruction::LocalSet(kv_k));
-            cg.emit(Instruction::LocalGet(src_map));
-            cg.emit(Instruction::LocalGet(idx));
-            cg.emit(Instruction::I32Const(4));
-            cg.emit(Instruction::I32Shl);
-            cg.emit(Instruction::I32Add);
-            cg.emit_load_slot(24, v_vt);
+            cg.emit(Instruction::LocalGet(ep));
+            cg.emit_load_slot(8, v_vt);
             cg.emit(Instruction::LocalSet(kv_v));
             if k_heap {
               cg.emit(Instruction::LocalGet(kv_k));
@@ -522,18 +487,24 @@ impl<'a> FnCodegen<'a> {
               cg.emit(Instruction::LocalGet(kv_v));
               cg.emit(Instruction::Call(FN_RC_DUP));
             }
-            let next_acc = cg.emit_map_put_kv(acc_map, kv_k, kv_v, k_ty.as_ref(), v_ty.as_ref(), true)?;
-            cg.emit(Instruction::LocalGet(next_acc));
-            cg.emit(Instruction::LocalSet(acc_map));
-            cg.emit(Instruction::LocalGet(idx));
+            cg.emit(Instruction::LocalGet(acc_map));
+            cg.emit(Instruction::I32Const(m_desc));
+            cg.emit_push_slot_i64(kv_k, k_vt);
+            cg.emit_push_slot_i64(kv_v, v_vt);
+            cg.emit(Instruction::LocalGet(ep));
+            cg.emit(Instruction::I32Load(mem_i32(16)));
+            cg.emit(Instruction::LocalGet(ep));
+            cg.emit(Instruction::I32Load(mem_i32(20)));
             cg.emit(Instruction::I32Const(1));
-            cg.emit(Instruction::I32Add);
-            cg.emit(Instruction::LocalSet(idx));
+            cg.emit(Instruction::Call(FN_HAMT_MAP_ASSOC));
+            cg.emit(Instruction::LocalSet(acc_map));
             cg.emit(Instruction::Br(0));
           }
           cg.emit(Instruction::End);
           cg.emit(Instruction::End);
           cg.block_depth -= 2;
+          cg.emit(Instruction::LocalGet(cursor));
+          cg.emit(Instruction::Call(FN_FREE));
           Ok(())
         };
 

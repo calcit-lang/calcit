@@ -65,6 +65,7 @@ pub(in crate::perceus_codegen) struct DynTraitInfo {
   pub(in crate::perceus_codegen) methods: Vec<TraitMethodSlot>,
   pub(in crate::perceus_codegen) vtables: Vec<DynVtableEntry>,
   pub(in crate::perceus_codegen) vtable_by_type: HashMap<String, u32>,
+  pub(in crate::perceus_codegen) vtable_base: u32,
   pub(in crate::perceus_codegen) table_base: u32,
 }
 
@@ -556,6 +557,7 @@ impl TypeRegistry {
     let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
     let idx = self.structs.len();
+    let field_types: Vec<Arc<CalcitTypeAnnotation>> = fields.iter().map(|f| f.ty.clone()).collect();
     self.structs.push(StructLayout {
       desc_id,
       base_key,
@@ -567,6 +569,11 @@ impl TypeRegistry {
       kind_and_size,
     });
     self.struct_keys.insert(key, idx);
+    for ft in field_types {
+      if !matches!(ft.as_ref(), CalcitTypeAnnotation::TypeVar(_)) {
+        self.collect_type(ft.as_ref());
+      }
+    }
     Some(idx)
   }
 
@@ -587,6 +594,7 @@ impl TypeRegistry {
     let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
     let idx = self.enums.len();
+    let payload_types: Vec<Arc<CalcitTypeAnnotation>> = variants.iter().flat_map(|v| v.payload_types.iter().cloned()).collect();
     self.enums.push(EnumLayout {
       desc_id,
       enum_def_id,
@@ -596,6 +604,11 @@ impl TypeRegistry {
       kind_and_size,
     });
     self.enum_keys.insert(key, idx);
+    for pt in payload_types {
+      if !matches!(pt.as_ref(), CalcitTypeAnnotation::TypeVar(_)) {
+        self.collect_type(pt.as_ref());
+      }
+    }
     Some(idx)
   }
 
@@ -1034,26 +1047,63 @@ impl TypeRegistry {
     trait_def
   }
 
+  fn normalize_dyn_concrete_ty(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+    if let Some(expanded) = unwrap_schema_alias(ty.as_ref()) {
+      return Self::normalize_dyn_concrete_ty(&expanded);
+    }
+    match ty.as_ref() {
+      CalcitTypeAnnotation::Numeric(_) => Arc::new(CalcitTypeAnnotation::Number),
+      CalcitTypeAnnotation::List(elem) => Arc::new(CalcitTypeAnnotation::List(Self::normalize_dyn_concrete_ty(elem))),
+      CalcitTypeAnnotation::Set(elem) => Arc::new(CalcitTypeAnnotation::Set(Self::normalize_dyn_concrete_ty(elem))),
+      CalcitTypeAnnotation::BufList(elem) => Arc::new(CalcitTypeAnnotation::BufList(Self::normalize_dyn_concrete_ty(elem))),
+      CalcitTypeAnnotation::Nullable(elem) => Arc::new(CalcitTypeAnnotation::Nullable(Self::normalize_dyn_concrete_ty(elem))),
+      CalcitTypeAnnotation::Variadic(elem) => Arc::new(CalcitTypeAnnotation::Variadic(Self::normalize_dyn_concrete_ty(elem))),
+      CalcitTypeAnnotation::Ref(elem, note) => Arc::new(CalcitTypeAnnotation::Ref(Self::normalize_dyn_concrete_ty(elem), *note)),
+      CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
+        Self::normalize_dyn_concrete_ty(k),
+        Self::normalize_dyn_concrete_ty(v),
+      )),
+      CalcitTypeAnnotation::Tuple(items) => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(
+        items.iter().map(Self::normalize_dyn_concrete_ty).collect(),
+      ))),
+      CalcitTypeAnnotation::Struct(def, args) if !args.is_empty() => Arc::new(CalcitTypeAnnotation::Struct(
+        def.clone(),
+        Arc::new(args.iter().map(Self::normalize_dyn_concrete_ty).collect()),
+      )),
+      CalcitTypeAnnotation::Enum(def, args) if !args.is_empty() => Arc::new(CalcitTypeAnnotation::Enum(
+        def.clone(),
+        Arc::new(args.iter().map(Self::normalize_dyn_concrete_ty).collect()),
+      )),
+      CalcitTypeAnnotation::TypeRef(name, args) if !args.is_empty() => Arc::new(CalcitTypeAnnotation::TypeRef(
+        name.clone(),
+        Arc::new(args.iter().map(Self::normalize_dyn_concrete_ty).collect()),
+      )),
+      _ => ty.clone(),
+    }
+  }
+
   pub(in crate::perceus_codegen) fn register_dyn_box(
     &mut self,
     trait_def: &Arc<CalcitTrait>,
     concrete_ty: &Arc<CalcitTypeAnnotation>,
   ) -> Option<u32> {
+    let norm_ty = Self::normalize_dyn_concrete_ty(concrete_ty);
     let dyn_display = format!("(&dyn {})", trait_def.name);
     self.intern_string(dyn_display.as_bytes());
     let trait_key = self.trait_canonical_key(trait_def);
-    if let CalcitTypeAnnotation::DynTrait(inner_trait) = concrete_ty.as_ref()
+    if let CalcitTypeAnnotation::DynTrait(inner_trait) = norm_ty.as_ref()
       && self.trait_canonical_key(inner_trait) == trait_key
     {
       return None;
     }
-    let concrete_key = self.monomorphized_type_key(concrete_ty.as_ref(), 0)?;
+    let concrete_key = self.monomorphized_type_key(norm_ty.as_ref(), 0)?;
     let methods = self.trait_method_slots(trait_def);
     let info = self.dyn_traits.entry(trait_key.clone()).or_insert_with(|| DynTraitInfo {
       trait_key,
       methods,
       vtables: Vec::new(),
       vtable_by_type: HashMap::new(),
+      vtable_base: 0,
       table_base: 0,
     });
     if let Some(&vtable_id) = info.vtable_by_type.get(&concrete_key) {
@@ -1062,7 +1112,7 @@ impl TypeRegistry {
     let vtable_id = info.vtables.len() as u32;
     info.vtables.push(DynVtableEntry {
       concrete_key: concrete_key.clone(),
-      concrete_ty: concrete_ty.clone(),
+      concrete_ty: norm_ty,
     });
     info.vtable_by_type.insert(concrete_key, vtable_id);
     Some(vtable_id)
@@ -1074,18 +1124,22 @@ impl TypeRegistry {
     concrete_ty: &CalcitTypeAnnotation,
   ) -> Option<u32> {
     let trait_key = self.trait_canonical_key(trait_def);
-    let concrete_key = self.monomorphized_type_key(concrete_ty, 0)?;
+    let norm_ty = Self::normalize_dyn_concrete_ty(&Arc::new(concrete_ty.clone()));
+    let concrete_key = self.monomorphized_type_key(norm_ty.as_ref(), 0)?;
     self
       .dyn_traits
       .get(&trait_key)
-      .and_then(|info| info.vtable_by_type.get(&concrete_key).copied())
+      .and_then(|info| info.vtable_by_type.get(&concrete_key).map(|&local_id| info.vtable_base + local_id))
   }
 
   pub(in crate::perceus_codegen) fn finalize_dyn_vtables(&mut self) {
     let mut trampolines = Vec::new();
+    let mut next_vtable_base = 0u32;
     for info in self.dyn_traits.values_mut() {
       let method_count = info.methods.len() as u32;
       let vtable_count = info.vtables.len() as u32;
+      info.vtable_base = next_vtable_base;
+      next_vtable_base += vtable_count;
       info.table_base = self.next_table_idx;
       self.next_table_idx += vtable_count * method_count;
       for (vtable_id, vt_entry) in info.vtables.iter().enumerate() {

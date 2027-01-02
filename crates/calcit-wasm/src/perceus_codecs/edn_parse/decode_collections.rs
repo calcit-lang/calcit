@@ -3,12 +3,12 @@
 use wasm_encoder::{BlockType, Function, Instruction, ValType};
 
 use crate::perceus_codegen::{
-  DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_LIST_PREPARE_APPEND,
-  FN_MAP_PREPARE_INSERT, FN_RC_DROP, MIN_ALLOC_BYTES, PerceusCodegenError, classify_ownership, compute_header_size_tag, map_desc_id,
-  mem_f64, mem_i32, wasm_val_type,
+  DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, FN_ALLOC, FN_HAMT_MAP_ASSOC, FN_HAMT_SET_CONTAINS,
+  FN_HAMT_SET_INCLUDE, FN_HAMT_VAL_HASH, FN_LIST_PREPARE_APPEND, FN_RC_DROP, MIN_ALLOC_BYTES, PerceusCodegenError, classify_ownership,
+  compute_header_size_tag, hamt_map_flags, hamt_slot_mode, map_desc_id, mem_f64, mem_i32, mem_i64, wasm_val_type,
 };
 
-use super::super::cirru_parse::{emit_cirru_child_address, emit_cirru_load_leaf_ptr_len};
+use super::super::cirru_parse::emit_cirru_load_leaf_ptr_len;
 use super::super::data_shape::ShapeNode;
 use super::super::emit_bytes_eq_const;
 use super::EdnDecodeNodeCtx;
@@ -159,110 +159,128 @@ pub(super) fn emit_decode_collection(
         f.instruction(&Instruction::Return);
         f.instruction(&Instruction::End);
 
-        f.instruction(&Instruction::LocalGet(11));
-        f.instruction(&Instruction::I32Load(mem_i32(8)));
-        f.instruction(&Instruction::LocalSet(13));
         if is_set {
-          // Plain repeated members are removed by the source EDN set.
-          // Distinct record forms that collide after decoding are shape errors.
-          f.instruction(&Instruction::I32Const(0));
-          f.instruction(&Instruction::LocalSet(12));
-          f.instruction(&Instruction::I32Const(0));
-          f.instruction(&Instruction::LocalSet(15));
-          f.instruction(&Instruction::Block(BlockType::Empty));
-          f.instruction(&Instruction::Loop(BlockType::Empty));
-          f.instruction(&Instruction::LocalGet(12));
-          f.instruction(&Instruction::LocalGet(13));
-          f.instruction(&Instruction::I32GeU);
-          f.instruction(&Instruction::BrIf(1));
+          let inner_mode = hamt_slot_mode(inner_ty.as_ref());
+          let push_out_bits = |f: &mut Function| match inner_vt {
+            ValType::F64 => {
+              f.instruction(&Instruction::LocalGet(2));
+              f.instruction(&Instruction::I64Load(mem_i64(8)));
+            }
+            _ => {
+              f.instruction(&Instruction::LocalGet(2));
+              f.instruction(&Instruction::I32Load(mem_i32(8)));
+              f.instruction(&Instruction::I64ExtendI32U);
+            }
+          };
+
+          push_out_bits(f);
+          f.instruction(&Instruction::I32Const(inner_mode));
+          f.instruction(&Instruction::Call(io + FN_HAMT_VAL_HASH));
+          f.instruction(&Instruction::LocalSet(13));
+
+          if nominal_set {
+            // Plain repeated members are removed by the source EDN set.
+            // Distinct record forms that collide after decoding are shape errors.
+            f.instruction(&Instruction::LocalGet(11));
+            push_out_bits(f);
+            f.instruction(&Instruction::LocalGet(13));
+            f.instruction(&Instruction::I32Const(inner_mode));
+            f.instruction(&Instruction::Call(io + FN_HAMT_SET_CONTAINS));
+            f.instruction(&Instruction::If(BlockType::Empty));
+            {
+              if inner_heap {
+                f.instruction(&Instruction::LocalGet(2));
+                f.instruction(&Instruction::I32Load(mem_i32(8)));
+                f.instruction(&Instruction::Call(io + FN_RC_DROP));
+              }
+              // Check whether any previously decoded source member `1..local 9` has identical raw Cirru form.
+              f.instruction(&Instruction::I32Const(1));
+              f.instruction(&Instruction::LocalSet(12));
+              f.instruction(&Instruction::I32Const(0));
+              f.instruction(&Instruction::LocalSet(15));
+              f.instruction(&Instruction::Block(BlockType::Empty));
+              f.instruction(&Instruction::Loop(BlockType::Empty));
+              {
+                f.instruction(&Instruction::LocalGet(12));
+                f.instruction(&Instruction::LocalGet(9));
+                f.instruction(&Instruction::I32GeU);
+                f.instruction(&Instruction::BrIf(1));
+
+                f.instruction(&Instruction::LocalGet(0));
+                f.instruction(&Instruction::LocalGet(0));
+                f.instruction(&Instruction::I32Load(mem_i32(20)));
+                f.instruction(&Instruction::LocalGet(7));
+                f.instruction(&Instruction::LocalGet(12));
+                f.instruction(&Instruction::I32Add);
+                f.instruction(&Instruction::I32Const(2));
+                f.instruction(&Instruction::I32Shl);
+                f.instruction(&Instruction::I32Add);
+                f.instruction(&Instruction::I32Load(mem_i32(8)));
+                f.instruction(&Instruction::LocalGet(10));
+                f.instruction(&Instruction::LocalGet(2));
+                f.instruction(&Instruction::Call(plan.fn_cirru_same_form));
+                f.instruction(&Instruction::LocalTee(15));
+                f.instruction(&Instruction::BrIf(1));
+
+                f.instruction(&Instruction::LocalGet(12));
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Add);
+                f.instruction(&Instruction::LocalSet(12));
+                f.instruction(&Instruction::Br(0));
+              }
+              f.instruction(&Instruction::End);
+              f.instruction(&Instruction::End);
+
+              f.instruction(&Instruction::LocalGet(15));
+              f.instruction(&Instruction::I32Eqz);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              f.instruction(&Instruction::LocalGet(11));
+              f.instruction(&Instruction::Call(io + FN_RC_DROP));
+              f.instruction(&Instruction::I32Const(0));
+              f.instruction(&Instruction::Return);
+              f.instruction(&Instruction::End);
+
+              f.instruction(&Instruction::LocalGet(9));
+              f.instruction(&Instruction::I32Const(1));
+              f.instruction(&Instruction::I32Add);
+              f.instruction(&Instruction::LocalSet(9));
+              f.instruction(&Instruction::Br(1));
+            }
+            f.instruction(&Instruction::End);
+          }
+
           f.instruction(&Instruction::LocalGet(11));
-          f.instruction(&Instruction::LocalGet(12));
+          f.instruction(&Instruction::I32Const(desc_id));
+          push_out_bits(f);
+          f.instruction(&Instruction::LocalGet(13));
+          f.instruction(&Instruction::I32Const(inner_mode));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::Call(io + FN_HAMT_SET_INCLUDE));
+          f.instruction(&Instruction::LocalSet(11));
+        } else {
+          f.instruction(&Instruction::LocalGet(11));
+          f.instruction(&Instruction::I32Load(mem_i32(8)));
+          f.instruction(&Instruction::LocalSet(13));
+          f.instruction(&Instruction::LocalGet(11));
+          f.instruction(&Instruction::I32Const(desc_id));
+          f.instruction(&Instruction::Call(io + FN_LIST_PREPARE_APPEND));
+          f.instruction(&Instruction::LocalTee(11));
+          f.instruction(&Instruction::LocalGet(13));
           f.instruction(&Instruction::I32Const(3));
           f.instruction(&Instruction::I32Shl);
           f.instruction(&Instruction::I32Add);
           match inner_vt {
             ValType::F64 => {
-              f.instruction(&Instruction::F64Load(mem_f64(16)));
               f.instruction(&Instruction::LocalGet(2));
               f.instruction(&Instruction::F64Load(mem_f64(8)));
-              f.instruction(&Instruction::F64Eq);
+              f.instruction(&Instruction::F64Store(mem_f64(16)));
             }
             _ => {
-              f.instruction(&Instruction::I32Load(mem_i32(16)));
               f.instruction(&Instruction::LocalGet(2));
               f.instruction(&Instruction::I32Load(mem_i32(8)));
-              if inner_heap {
-                f.instruction(&Instruction::Call(io + FN_DISPATCH_EQ_BORROW));
-              } else {
-                f.instruction(&Instruction::I32Eq);
-              }
+              f.instruction(&Instruction::I64ExtendI32U);
+              f.instruction(&Instruction::I64Store(mem_f64(16)));
             }
-          }
-          f.instruction(&Instruction::LocalTee(15));
-          f.instruction(&Instruction::BrIf(1));
-          f.instruction(&Instruction::LocalGet(12));
-          f.instruction(&Instruction::I32Const(1));
-          f.instruction(&Instruction::I32Add);
-          f.instruction(&Instruction::LocalSet(12));
-          f.instruction(&Instruction::Br(0));
-          f.instruction(&Instruction::End);
-          f.instruction(&Instruction::End);
-
-          f.instruction(&Instruction::LocalGet(15));
-          f.instruction(&Instruction::If(BlockType::Empty));
-          if inner_heap {
-            f.instruction(&Instruction::LocalGet(2));
-            f.instruction(&Instruction::I32Load(mem_i32(8)));
-            f.instruction(&Instruction::Call(io + FN_RC_DROP));
-          }
-          if nominal_set {
-            f.instruction(&Instruction::LocalGet(0));
-            emit_cirru_child_address(f, 0, 7, 12, true);
-            f.instruction(&Instruction::I32Load(mem_i32(0)));
-            f.instruction(&Instruction::LocalGet(10));
-            f.instruction(&Instruction::LocalGet(2));
-            f.instruction(&Instruction::Call(plan.fn_cirru_same_form));
-            f.instruction(&Instruction::I32Eqz);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            f.instruction(&Instruction::LocalGet(11));
-            f.instruction(&Instruction::Call(io + FN_RC_DROP));
-            f.instruction(&Instruction::I32Const(0));
-            f.instruction(&Instruction::Return);
-            f.instruction(&Instruction::End);
-          }
-          f.instruction(&Instruction::LocalGet(9));
-          f.instruction(&Instruction::I32Const(1));
-          f.instruction(&Instruction::I32Add);
-          f.instruction(&Instruction::LocalSet(9));
-          f.instruction(&Instruction::Br(1));
-          f.instruction(&Instruction::End);
-        }
-        if nominal_set {
-          // Compact already processed source members in place so their AST
-          // indices stay aligned with the decoded set entries.
-          emit_cirru_child_address(f, 0, 7, 13, true);
-          f.instruction(&Instruction::LocalGet(10));
-          f.instruction(&Instruction::I32Store(mem_i32(0)));
-        }
-        f.instruction(&Instruction::LocalGet(11));
-        f.instruction(&Instruction::I32Const(desc_id));
-        f.instruction(&Instruction::Call(io + FN_LIST_PREPARE_APPEND));
-        f.instruction(&Instruction::LocalTee(11));
-        f.instruction(&Instruction::LocalGet(13));
-        f.instruction(&Instruction::I32Const(3));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
-        match inner_vt {
-          ValType::F64 => {
-            f.instruction(&Instruction::LocalGet(2));
-            f.instruction(&Instruction::F64Load(mem_f64(8)));
-            f.instruction(&Instruction::F64Store(mem_f64(16)));
-          }
-          _ => {
-            f.instruction(&Instruction::LocalGet(2));
-            f.instruction(&Instruction::I32Load(mem_i32(8)));
-            f.instruction(&Instruction::I64ExtendI32U);
-            f.instruction(&Instruction::I64Store(mem_f64(16)));
           }
         }
 
@@ -397,7 +415,8 @@ pub(super) fn emit_decode_collection(
           }
           _ => {
             f.instruction(&Instruction::LocalGet(val_i32_local(si)));
-            f.instruction(&Instruction::I32Store(mem_i32(16 + (si as u64) * 8)));
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::I64Store(mem_f64(16 + (si as u64) * 8)));
           }
         }
       }
@@ -414,6 +433,8 @@ pub(super) fn emit_decode_collection(
       let k_heap = classify_ownership(kt.as_ref()).is_heap_managed() && k_vt == ValType::I32;
       let v_heap = classify_ownership(vt.as_ref()).is_heap_managed() && v_vt == ValType::I32;
       let m_desc = map_desc_id(k_heap, v_heap);
+      let k_mode = hamt_slot_mode(kt.as_ref());
+      let m_flags = hamt_map_flags(kt.as_ref(), vt.as_ref());
 
       f.instruction(&Instruction::LocalGet(4));
       f.instruction(&Instruction::If(BlockType::Empty));
@@ -559,7 +580,7 @@ pub(super) fn emit_decode_collection(
         }
 
         let key_local = if k_vt == ValType::F64 { num_f64 } else { 12 };
-        emit_reject_decoded_key_collision(f, io, 11, 13, key_local, k_vt, k_heap);
+        emit_reject_decoded_key_collision(f, io, 11, 13, key_local, k_vt, k_mode, k_heap, None);
 
         // Decode val
         f.instruction(&Instruction::LocalGet(0));
@@ -588,43 +609,33 @@ pub(super) fn emit_decode_collection(
         f.instruction(&Instruction::End);
 
         f.instruction(&Instruction::LocalGet(11));
-        f.instruction(&Instruction::I32Load(mem_i32(8)));
-        f.instruction(&Instruction::LocalSet(13));
-        f.instruction(&Instruction::LocalGet(11));
         f.instruction(&Instruction::I32Const(m_desc));
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::Call(io + FN_MAP_PREPARE_INSERT));
-        f.instruction(&Instruction::LocalTee(11));
-        f.instruction(&Instruction::LocalGet(13));
-        f.instruction(&Instruction::I32Const(4));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalTee(13));
         match k_vt {
           ValType::F64 => {
             f.instruction(&Instruction::LocalGet(num_f64));
-            f.instruction(&Instruction::F64Store(mem_f64(16)));
+            f.instruction(&Instruction::I64ReinterpretF64);
           }
           _ => {
             f.instruction(&Instruction::LocalGet(12));
             f.instruction(&Instruction::I64ExtendI32U);
-            f.instruction(&Instruction::I64Store(mem_f64(16)));
           }
         }
-        f.instruction(&Instruction::LocalGet(13));
         match v_vt {
           ValType::F64 => {
             f.instruction(&Instruction::LocalGet(2));
-            f.instruction(&Instruction::F64Load(mem_f64(8)));
-            f.instruction(&Instruction::F64Store(mem_f64(24)));
+            f.instruction(&Instruction::I64Load(mem_i64(8)));
           }
           _ => {
             f.instruction(&Instruction::LocalGet(2));
             f.instruction(&Instruction::I32Load(mem_i32(8)));
             f.instruction(&Instruction::I64ExtendI32U);
-            f.instruction(&Instruction::I64Store(mem_f64(24)));
           }
         }
+        f.instruction(&Instruction::LocalGet(13));
+        f.instruction(&Instruction::I32Const(m_flags));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(io + FN_HAMT_MAP_ASSOC));
+        f.instruction(&Instruction::LocalSet(11));
 
         f.instruction(&Instruction::LocalGet(9));
         f.instruction(&Instruction::I32Const(1));

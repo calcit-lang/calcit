@@ -94,24 +94,7 @@ impl<'a> FnCodegen<'a> {
     let s_tmp = self.alloc_set(ValType::I32);
 
     let desc_id = map_desc_id(false, out_v_heap);
-    let cap = s_layout.fields.len() as i32;
-    let total_bytes = collection_hashed_total_bytes(cap, 4);
-    let size_tag = compute_header_size_tag(total_bytes);
-    let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
-
-    let mut map_ptr = self.emit_alloc_header(total_bytes, kind_and_size);
-    self.emit(Instruction::LocalGet(map_ptr));
-    self.emit(Instruction::I32Const(0));
-    self.emit(Instruction::I32Store(mem_i32(8)));
-    self.emit(Instruction::LocalGet(map_ptr));
-    self.emit(Instruction::I32Const(cap));
-    self.emit(Instruction::I32Store(mem_i32(12)));
-    if cap > HASH_INDEX_THRESHOLD {
-      self.emit(Instruction::LocalGet(map_ptr));
-      self.emit(Instruction::I32Const(cap));
-      self.emit(Instruction::I32Const(4));
-      self.emit(Instruction::Call(FN_HASHED_COLL_INIT_TRAILER));
-    }
+    let mut map_ptr = self.emit_alloc_empty_hamt(desc_id);
 
     let effective_val_ty = if boxes_to_any {
       CalcitTypeAnnotation::Any
@@ -1154,11 +1137,10 @@ impl<'a> FnCodegen<'a> {
       self.emit_expr(fn_expr)?;
       let fn_tmp = self.alloc_set(ValType::I32);
 
-      let idx = self.alloc_local(ValType::I32);
-      self.emit_map_find_index_with_depth(map_tmp, k_tmp, k_ty.as_ref(), 0)?;
-      self.emit(Instruction::LocalTee(idx));
-      self.emit(Instruction::I32Const(0));
-      self.emit(Instruction::I32LtS);
+      let ep = self.alloc_local(ValType::I32);
+      self.emit_map_find_entry(map_tmp, k_tmp, k_ty.as_ref())?;
+      self.emit(Instruction::LocalTee(ep));
+      self.emit(Instruction::I32Eqz);
       self.emit(Instruction::If(BlockType::Result(ValType::I32)));
       self.block_depth += 1;
       {
@@ -1171,12 +1153,8 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::Else);
       {
         let old_v = self.alloc_local(v_vt);
-        self.emit(Instruction::LocalGet(map_tmp));
-        self.emit(Instruction::LocalGet(idx));
-        self.emit(Instruction::I32Const(4));
-        self.emit(Instruction::I32Shl);
-        self.emit(Instruction::I32Add);
-        self.emit_load_slot(24, v_vt);
+        self.emit(Instruction::LocalGet(ep));
+        self.emit_load_slot(8, v_vt);
         self.emit(Instruction::LocalSet(old_v));
         if v_heap {
           self.emit_dup_ptr(old_v);

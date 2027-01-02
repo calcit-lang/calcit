@@ -9,10 +9,11 @@ use wasm_encoder::{BlockType, Function, Instruction, ValType};
 
 use crate::perceus_codegen::{
   CompileEnv, DESC_ANY, DESC_BUFFER, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_MAP_HH, DESC_MAP_SS, DESC_REF_HEAP, DESC_REF_SCALAR,
-  DESC_SET_HEAP, DESC_SET_SCALAR, DESC_STRING, DESC_SYMBOL, EnumLayout, FN_ALLOC, FN_DISPATCH_EQ_BORROW, FN_LIST_PREPARE_APPEND,
-  FN_MAP_PREPARE_INSERT, FN_RC_DROP, FN_RC_DUP, FN_STR_FROM_RODATA, MIN_ALLOC_BYTES, PerceusCodegenError, TypeRegistry,
-  classify_ownership, compute_header_size_tag, extract_applied_type_args, extract_list_elem_type, extract_map_kv_types,
-  extract_set_elem_type, map_desc_id, mem_f64, mem_i32, unwrap_schema_alias, wasm_val_type,
+  DESC_SET_HEAP, DESC_SET_SCALAR, DESC_STRING, DESC_SYMBOL, EnumLayout, FN_ALLOC, FN_DISPATCH_HASH_BORROW, FN_FREE, FN_HAMT_ITER_INIT,
+  FN_HAMT_ITER_NEXT, FN_HAMT_MAP_ASSOC, FN_HAMT_SET_INCLUDE, FN_HAMT_VAL_HASH, FN_LIST_PREPARE_APPEND, FN_RC_DROP, FN_RC_DUP,
+  FN_STR_FROM_RODATA, HAMT_MODE_HEAP, HAMT_MODE_TAG, MIN_ALLOC_BYTES, PerceusCodegenError, TypeRegistry, classify_ownership,
+  compute_header_size_tag, extract_applied_type_args, extract_list_elem_type, extract_map_kv_types, extract_set_elem_type,
+  hamt_map_flags, hamt_slot_mode, map_desc_id, mem_f64, mem_i32, unwrap_schema_alias, wasm_val_type,
 };
 
 use super::data_shape::ShapeNode;
@@ -226,7 +227,7 @@ fn emit_map_encode_union(
 }
 
 pub(super) fn build_fn_map_encode_node(
-  plan: &CodecModulePlan,
+  _plan: &CodecModulePlan,
   spec: &MapShapeEncoderSpec,
   task_idx: usize,
   env: &CompileEnv<'_>,
@@ -462,110 +463,96 @@ pub(super) fn build_fn_map_encode_node(
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::I32Store(mem_i32(12)));
 
-        f.instruction(&Instruction::LocalGet(0));
-        f.instruction(&Instruction::I32Load(mem_i32(8)));
-        f.instruction(&Instruction::LocalSet(2));
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::LocalSet(3));
-
-        f.instruction(&Instruction::Block(BlockType::Empty));
-        f.instruction(&Instruction::Loop(BlockType::Empty));
-        {
-          f.instruction(&Instruction::LocalGet(3));
-          f.instruction(&Instruction::LocalGet(2));
-          f.instruction(&Instruction::I32GeU);
-          f.instruction(&Instruction::BrIf(1));
-
+        if is_set {
           f.instruction(&Instruction::LocalGet(0));
-          f.instruction(&Instruction::LocalGet(3));
-          f.instruction(&Instruction::I32Const(3));
-          f.instruction(&Instruction::I32Shl);
-          f.instruction(&Instruction::I32Add);
-          match in_elem_vt {
-            ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(16))),
-            _ => f.instruction(&Instruction::I32Load(mem_i32(16))),
-          };
-          f.instruction(&Instruction::Call(c_fn));
-          f.instruction(&Instruction::LocalSet(5));
-
-          if is_set {
-            f.instruction(&Instruction::I32Const(0));
-            f.instruction(&Instruction::LocalSet(8));
-            f.instruction(&Instruction::I32Const(0));
-            f.instruction(&Instruction::LocalSet(7));
-            f.instruction(&Instruction::Block(BlockType::Empty));
-            f.instruction(&Instruction::Loop(BlockType::Empty));
-            {
-              f.instruction(&Instruction::LocalGet(7));
-              f.instruction(&Instruction::LocalGet(1));
-              f.instruction(&Instruction::I32Load(mem_i32(8)));
-              f.instruction(&Instruction::I32GeU);
-              f.instruction(&Instruction::BrIf(1));
-              f.instruction(&Instruction::LocalGet(1));
-              f.instruction(&Instruction::LocalGet(7));
-              f.instruction(&Instruction::I32Const(3));
-              f.instruction(&Instruction::I32Shl);
-              f.instruction(&Instruction::I32Add);
-              f.instruction(&Instruction::I32Load(mem_i32(16)));
-              f.instruction(&Instruction::LocalGet(5));
-              f.instruction(&Instruction::Call(plan.fn_edn_eq));
-              f.instruction(&Instruction::If(BlockType::Empty));
-              f.instruction(&Instruction::I32Const(1));
-              f.instruction(&Instruction::LocalSet(8));
-              f.instruction(&Instruction::Br(2));
-              f.instruction(&Instruction::End);
-              f.instruction(&Instruction::LocalGet(7));
-              f.instruction(&Instruction::I32Const(1));
-              f.instruction(&Instruction::I32Add);
-              f.instruction(&Instruction::LocalSet(7));
-              f.instruction(&Instruction::Br(0));
-            }
-            f.instruction(&Instruction::End);
-            f.instruction(&Instruction::End);
-
-            f.instruction(&Instruction::LocalGet(8));
-            f.instruction(&Instruction::If(BlockType::Empty));
-            f.instruction(&Instruction::LocalGet(5));
-            f.instruction(&Instruction::Call(io + FN_RC_DROP));
-            f.instruction(&Instruction::Else);
-            f.instruction(&Instruction::LocalGet(1));
-            f.instruction(&Instruction::I32Load(mem_i32(8)));
-            f.instruction(&Instruction::LocalSet(7));
-            f.instruction(&Instruction::LocalGet(1));
-            f.instruction(&Instruction::I32Const(desc));
-            f.instruction(&Instruction::Call(io + FN_LIST_PREPARE_APPEND));
-            f.instruction(&Instruction::LocalTee(1));
-            f.instruction(&Instruction::LocalGet(7));
-            f.instruction(&Instruction::I32Const(3));
-            f.instruction(&Instruction::I32Shl);
-            f.instruction(&Instruction::I32Add);
-            f.instruction(&Instruction::LocalGet(5));
-            f.instruction(&Instruction::I32Store(mem_i32(16)));
-            f.instruction(&Instruction::End);
-          } else {
-            f.instruction(&Instruction::LocalGet(1));
-            f.instruction(&Instruction::I32Load(mem_i32(8)));
-            f.instruction(&Instruction::LocalSet(7));
-            f.instruction(&Instruction::LocalGet(1));
-            f.instruction(&Instruction::I32Const(desc));
-            f.instruction(&Instruction::Call(io + FN_LIST_PREPARE_APPEND));
-            f.instruction(&Instruction::LocalTee(1));
-            f.instruction(&Instruction::LocalGet(7));
-            f.instruction(&Instruction::I32Const(3));
-            f.instruction(&Instruction::I32Shl);
-            f.instruction(&Instruction::I32Add);
-            f.instruction(&Instruction::LocalGet(5));
-            f.instruction(&Instruction::I32Store(mem_i32(16)));
-          }
-
-          f.instruction(&Instruction::LocalGet(3));
-          f.instruction(&Instruction::I32Const(1));
-          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::Call(io + FN_HAMT_ITER_INIT));
           f.instruction(&Instruction::LocalSet(3));
-          f.instruction(&Instruction::Br(0));
+          f.instruction(&Instruction::Block(BlockType::Empty));
+          f.instruction(&Instruction::Loop(BlockType::Empty));
+          {
+            f.instruction(&Instruction::LocalGet(3));
+            f.instruction(&Instruction::Call(io + FN_HAMT_ITER_NEXT));
+            f.instruction(&Instruction::LocalTee(7));
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::BrIf(1));
+
+            f.instruction(&Instruction::LocalGet(7));
+            match in_elem_vt {
+              ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(0))),
+              _ => f.instruction(&Instruction::I32Load(mem_i32(0))),
+            };
+            f.instruction(&Instruction::Call(c_fn));
+            f.instruction(&Instruction::LocalTee(5));
+            f.instruction(&Instruction::Call(io + FN_DISPATCH_HASH_BORROW));
+            f.instruction(&Instruction::LocalSet(8));
+
+            f.instruction(&Instruction::LocalGet(1));
+            f.instruction(&Instruction::I32Const(DESC_SET_HEAP));
+            f.instruction(&Instruction::LocalGet(5));
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::LocalGet(8));
+            f.instruction(&Instruction::I32Const(HAMT_MODE_HEAP));
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::Call(io + FN_HAMT_SET_INCLUDE));
+            f.instruction(&Instruction::LocalSet(1));
+
+            f.instruction(&Instruction::Br(0));
+          }
+          f.instruction(&Instruction::End);
+          f.instruction(&Instruction::End);
+
+          f.instruction(&Instruction::LocalGet(3));
+          f.instruction(&Instruction::Call(io + FN_FREE));
+        } else {
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::I32Load(mem_i32(8)));
+          f.instruction(&Instruction::LocalSet(2));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::LocalSet(3));
+
+          f.instruction(&Instruction::Block(BlockType::Empty));
+          f.instruction(&Instruction::Loop(BlockType::Empty));
+          {
+            f.instruction(&Instruction::LocalGet(3));
+            f.instruction(&Instruction::LocalGet(2));
+            f.instruction(&Instruction::I32GeU);
+            f.instruction(&Instruction::BrIf(1));
+
+            f.instruction(&Instruction::LocalGet(0));
+            f.instruction(&Instruction::LocalGet(3));
+            f.instruction(&Instruction::I32Const(3));
+            f.instruction(&Instruction::I32Shl);
+            f.instruction(&Instruction::I32Add);
+            match in_elem_vt {
+              ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(16))),
+              _ => f.instruction(&Instruction::I32Load(mem_i32(16))),
+            };
+            f.instruction(&Instruction::Call(c_fn));
+            f.instruction(&Instruction::LocalSet(5));
+
+            f.instruction(&Instruction::LocalGet(1));
+            f.instruction(&Instruction::I32Load(mem_i32(8)));
+            f.instruction(&Instruction::LocalSet(7));
+            f.instruction(&Instruction::LocalGet(1));
+            f.instruction(&Instruction::I32Const(desc));
+            f.instruction(&Instruction::Call(io + FN_LIST_PREPARE_APPEND));
+            f.instruction(&Instruction::LocalTee(1));
+            f.instruction(&Instruction::LocalGet(7));
+            f.instruction(&Instruction::I32Const(3));
+            f.instruction(&Instruction::I32Shl);
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::LocalGet(5));
+            f.instruction(&Instruction::I32Store(mem_i32(16)));
+
+            f.instruction(&Instruction::LocalGet(3));
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::LocalSet(3));
+            f.instruction(&Instruction::Br(0));
+          }
+          f.instruction(&Instruction::End);
+          f.instruction(&Instruction::End);
         }
-        f.instruction(&Instruction::End);
-        f.instruction(&Instruction::End);
 
         emit_ev_i32(&mut f, if is_set { v_set } else { v_list }, 1);
       }
@@ -628,66 +615,56 @@ pub(super) fn build_fn_map_encode_node(
         f.instruction(&Instruction::I32Store(mem_i32(12)));
 
         f.instruction(&Instruction::LocalGet(0));
-        f.instruction(&Instruction::I32Load(mem_i32(8)));
-        f.instruction(&Instruction::LocalSet(2));
-        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(io + FN_HAMT_ITER_INIT));
         f.instruction(&Instruction::LocalSet(3));
         f.instruction(&Instruction::Block(BlockType::Empty));
         f.instruction(&Instruction::Loop(BlockType::Empty));
         {
           f.instruction(&Instruction::LocalGet(3));
-          f.instruction(&Instruction::LocalGet(2));
-          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::Call(io + FN_HAMT_ITER_NEXT));
+          f.instruction(&Instruction::LocalTee(7));
+          f.instruction(&Instruction::I32Eqz);
           f.instruction(&Instruction::BrIf(1));
 
-          f.instruction(&Instruction::LocalGet(0));
-          f.instruction(&Instruction::LocalGet(3));
-          f.instruction(&Instruction::I32Const(4));
-          f.instruction(&Instruction::I32Shl);
-          f.instruction(&Instruction::I32Add);
-          f.instruction(&Instruction::LocalTee(7));
+          f.instruction(&Instruction::LocalGet(7));
           match wasm_val_type(k_in.as_ref()) {
-            ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(16))),
-            _ => f.instruction(&Instruction::I32Load(mem_i32(16))),
+            ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(0))),
+            _ => f.instruction(&Instruction::I32Load(mem_i32(0))),
           };
           f.instruction(&Instruction::Call(k_fn));
           f.instruction(&Instruction::LocalSet(4));
 
           f.instruction(&Instruction::LocalGet(7));
           match wasm_val_type(v_in.as_ref()) {
-            ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(24))),
-            _ => f.instruction(&Instruction::I32Load(mem_i32(24))),
+            ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(8))),
+            _ => f.instruction(&Instruction::I32Load(mem_i32(8))),
           };
           f.instruction(&Instruction::Call(v_fn));
           f.instruction(&Instruction::LocalSet(5));
 
-          f.instruction(&Instruction::LocalGet(1));
-          f.instruction(&Instruction::I32Load(mem_i32(8)));
-          f.instruction(&Instruction::LocalSet(7));
+          f.instruction(&Instruction::LocalGet(4));
+          f.instruction(&Instruction::Call(io + FN_DISPATCH_HASH_BORROW));
+          f.instruction(&Instruction::LocalSet(8));
+
           f.instruction(&Instruction::LocalGet(1));
           f.instruction(&Instruction::I32Const(m_desc));
-          f.instruction(&Instruction::I32Const(0));
-          f.instruction(&Instruction::Call(io + FN_MAP_PREPARE_INSERT));
-          f.instruction(&Instruction::LocalTee(1));
-          f.instruction(&Instruction::LocalGet(7));
-          f.instruction(&Instruction::I32Const(4));
-          f.instruction(&Instruction::I32Shl);
-          f.instruction(&Instruction::I32Add);
-          f.instruction(&Instruction::LocalTee(7));
           f.instruction(&Instruction::LocalGet(4));
-          f.instruction(&Instruction::I32Store(mem_i32(16)));
-          f.instruction(&Instruction::LocalGet(7));
+          f.instruction(&Instruction::I64ExtendI32U);
           f.instruction(&Instruction::LocalGet(5));
-          f.instruction(&Instruction::I32Store(mem_i32(24)));
+          f.instruction(&Instruction::I64ExtendI32U);
+          f.instruction(&Instruction::LocalGet(8));
+          f.instruction(&Instruction::I32Const(HAMT_MODE_HEAP | (HAMT_MODE_HEAP << 8)));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::Call(io + FN_HAMT_MAP_ASSOC));
+          f.instruction(&Instruction::LocalSet(1));
 
-          f.instruction(&Instruction::LocalGet(3));
-          f.instruction(&Instruction::I32Const(1));
-          f.instruction(&Instruction::I32Add);
-          f.instruction(&Instruction::LocalSet(3));
           f.instruction(&Instruction::Br(0));
         }
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::Call(io + FN_FREE));
         emit_ev_i32(&mut f, v_map, 1);
       }
       ShapeNode::Struct { fields, .. } => {
@@ -753,24 +730,20 @@ pub(super) fn build_fn_map_encode_node(
                 f.instruction(&Instruction::LocalSet(5));
               }
 
-              f.instruction(&Instruction::LocalGet(1));
-              f.instruction(&Instruction::I32Load(mem_i32(8)));
+              f.instruction(&Instruction::LocalGet(4));
+              f.instruction(&Instruction::Call(io + FN_DISPATCH_HASH_BORROW));
               f.instruction(&Instruction::LocalSet(7));
               f.instruction(&Instruction::LocalGet(1));
               f.instruction(&Instruction::I32Const(m_desc));
-              f.instruction(&Instruction::I32Const(0));
-              f.instruction(&Instruction::Call(io + FN_MAP_PREPARE_INSERT));
-              f.instruction(&Instruction::LocalTee(1));
-              f.instruction(&Instruction::LocalGet(7));
-              f.instruction(&Instruction::I32Const(4));
-              f.instruction(&Instruction::I32Shl);
-              f.instruction(&Instruction::I32Add);
-              f.instruction(&Instruction::LocalTee(7));
               f.instruction(&Instruction::LocalGet(4));
-              f.instruction(&Instruction::I32Store(mem_i32(16)));
-              f.instruction(&Instruction::LocalGet(7));
+              f.instruction(&Instruction::I64ExtendI32U);
               f.instruction(&Instruction::LocalGet(5));
-              f.instruction(&Instruction::I32Store(mem_i32(24)));
+              f.instruction(&Instruction::I64ExtendI32U);
+              f.instruction(&Instruction::LocalGet(7));
+              f.instruction(&Instruction::I32Const(HAMT_MODE_HEAP | (HAMT_MODE_HEAP << 8)));
+              f.instruction(&Instruction::I32Const(0));
+              f.instruction(&Instruction::Call(io + FN_HAMT_MAP_ASSOC));
+              f.instruction(&Instruction::LocalSet(1));
             }
             f.instruction(&Instruction::End);
           } else {
@@ -792,24 +765,20 @@ pub(super) fn build_fn_map_encode_node(
             f.instruction(&Instruction::Call(c_fn));
             f.instruction(&Instruction::LocalSet(5));
 
-            f.instruction(&Instruction::LocalGet(1));
-            f.instruction(&Instruction::I32Load(mem_i32(8)));
+            f.instruction(&Instruction::LocalGet(4));
+            f.instruction(&Instruction::Call(io + FN_DISPATCH_HASH_BORROW));
             f.instruction(&Instruction::LocalSet(7));
             f.instruction(&Instruction::LocalGet(1));
             f.instruction(&Instruction::I32Const(m_desc));
-            f.instruction(&Instruction::I32Const(0));
-            f.instruction(&Instruction::Call(io + FN_MAP_PREPARE_INSERT));
-            f.instruction(&Instruction::LocalTee(1));
-            f.instruction(&Instruction::LocalGet(7));
-            f.instruction(&Instruction::I32Const(4));
-            f.instruction(&Instruction::I32Shl);
-            f.instruction(&Instruction::I32Add);
-            f.instruction(&Instruction::LocalTee(7));
             f.instruction(&Instruction::LocalGet(4));
-            f.instruction(&Instruction::I32Store(mem_i32(16)));
-            f.instruction(&Instruction::LocalGet(7));
+            f.instruction(&Instruction::I64ExtendI32U);
             f.instruction(&Instruction::LocalGet(5));
-            f.instruction(&Instruction::I32Store(mem_i32(24)));
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::LocalGet(7));
+            f.instruction(&Instruction::I32Const(HAMT_MODE_HEAP | (HAMT_MODE_HEAP << 8)));
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::Call(io + FN_HAMT_MAP_ASSOC));
+            f.instruction(&Instruction::LocalSet(1));
           }
         }
         emit_ev_i32(&mut f, v_map, 1);
@@ -1083,6 +1052,7 @@ pub(super) fn build_fn_map_encode_node(
       let v_vt = wasm_val_type(out_v.as_ref());
       let v_heap = classify_ownership(out_v.as_ref()).is_heap_managed() && v_vt == ValType::I32;
       let m_desc = map_desc_id(use_str_keys, v_heap);
+      let m_flags = hamt_map_flags(out_k.as_ref(), out_v.as_ref());
       let s_layout = env
         .registry
         .lookup_struct_spec(None, in_ty.as_ref(), None)
@@ -1101,48 +1071,50 @@ pub(super) fn build_fn_map_encode_node(
       f.instruction(&Instruction::I32Store(mem_i32(12)));
 
       let emit_insert_struct_kv = |f: &mut Function, fname: &str| -> Result<(), PerceusCodegenError> {
-        if use_str_keys {
+        let tag_id_opt = if use_str_keys {
           let (k_addr, k_len) = env.registry.lookup_string(fname.as_bytes());
           f.instruction(&Instruction::I32Const(k_addr));
           f.instruction(&Instruction::I32Const(k_len));
           f.instruction(&Instruction::Call(io + FN_STR_FROM_RODATA));
-          f.instruction(&Instruction::LocalSet(4));
-        }
-        f.instruction(&Instruction::LocalGet(1));
-        f.instruction(&Instruction::I32Load(mem_i32(8)));
-        f.instruction(&Instruction::LocalSet(7));
-        f.instruction(&Instruction::LocalGet(1));
-        f.instruction(&Instruction::I32Const(m_desc));
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::Call(io + FN_MAP_PREPARE_INSERT));
-        f.instruction(&Instruction::LocalTee(1));
-        f.instruction(&Instruction::LocalGet(7));
-        f.instruction(&Instruction::I32Const(4));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalTee(7));
-        if use_str_keys {
-          f.instruction(&Instruction::LocalGet(4));
+          f.instruction(&Instruction::LocalTee(4));
+          f.instruction(&Instruction::Call(io + FN_DISPATCH_HASH_BORROW));
+          f.instruction(&Instruction::LocalSet(7));
+          None
         } else {
           let tag_id = *env
             .registry
             .tag_ids
             .get(fname)
             .ok_or_else(|| PerceusCodegenError::new("$map_enc", format!("missing tag id `:{fname}`")))?;
-          f.instruction(&Instruction::I32Const(tag_id));
+          f.instruction(&Instruction::I64Const(i64::from(tag_id as u32)));
+          f.instruction(&Instruction::I32Const(HAMT_MODE_TAG));
+          f.instruction(&Instruction::Call(io + FN_HAMT_VAL_HASH));
+          f.instruction(&Instruction::LocalSet(7));
+          Some(tag_id)
+        };
+        f.instruction(&Instruction::LocalGet(1));
+        f.instruction(&Instruction::I32Const(m_desc));
+        if let Some(tag_id) = tag_id_opt {
+          f.instruction(&Instruction::I64Const(i64::from(tag_id as u32)));
+        } else {
+          f.instruction(&Instruction::LocalGet(4));
+          f.instruction(&Instruction::I64ExtendI32U);
         }
-        f.instruction(&Instruction::I32Store(mem_i32(16)));
-        f.instruction(&Instruction::LocalGet(7));
         match v_vt {
           ValType::F64 => {
             f.instruction(&Instruction::LocalGet(v_f64));
-            f.instruction(&Instruction::F64Store(mem_f64(24)));
+            f.instruction(&Instruction::I64ReinterpretF64);
           }
           _ => {
             f.instruction(&Instruction::LocalGet(5));
-            f.instruction(&Instruction::I32Store(mem_i32(24)));
+            f.instruction(&Instruction::I64ExtendI32U);
           }
         }
+        f.instruction(&Instruction::LocalGet(7));
+        f.instruction(&Instruction::I32Const(m_flags));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(io + FN_HAMT_MAP_ASSOC));
+        f.instruction(&Instruction::LocalSet(1));
         Ok(())
       };
 
@@ -1209,13 +1181,15 @@ pub(super) fn build_fn_map_encode_node(
       f.instruction(&Instruction::LocalGet(1));
     }
     ShapeNode::List(inner) | ShapeNode::Set(inner) => {
-      let is_set = matches!(node, ShapeNode::Set(_));
+      let in_is_set = matches!(node, ShapeNode::Set(_));
+      let out_is_set = extract_list_elem_type(out_ty.as_ref()).is_none() && extract_set_elem_type(out_ty.as_ref()).is_some();
       let out_elem = extract_list_elem_type(out_ty.as_ref())
         .or_else(|| extract_set_elem_type(out_ty.as_ref()))
         .ok_or_else(|| PerceusCodegenError::new("$map_enc", "expected List/Set output"))?;
       let out_vt = wasm_val_type(out_elem.as_ref());
       let out_heap = classify_ownership(out_elem.as_ref()).is_heap_managed() && out_vt == ValType::I32;
-      let desc = match (is_set, out_heap) {
+      let out_mode = hamt_slot_mode(out_elem.as_ref());
+      let desc = match (out_is_set, out_heap) {
         (false, false) => DESC_LIST_SCALAR,
         (false, true) => DESC_LIST_HEAP,
         (true, false) => DESC_SET_SCALAR,
@@ -1237,35 +1211,79 @@ pub(super) fn build_fn_map_encode_node(
       f.instruction(&Instruction::I32Const(0));
       f.instruction(&Instruction::I32Store(mem_i32(12)));
 
-      f.instruction(&Instruction::LocalGet(0));
-      f.instruction(&Instruction::I32Load(mem_i32(8)));
-      f.instruction(&Instruction::LocalSet(2));
-      f.instruction(&Instruction::I32Const(0));
-      f.instruction(&Instruction::LocalSet(3));
+      if in_is_set {
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::Call(io + FN_HAMT_ITER_INIT));
+        f.instruction(&Instruction::LocalSet(3));
+      } else {
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Load(mem_i32(8)));
+        f.instruction(&Instruction::LocalSet(2));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::LocalSet(3));
+      }
       f.instruction(&Instruction::Block(BlockType::Empty));
       f.instruction(&Instruction::Loop(BlockType::Empty));
       {
-        f.instruction(&Instruction::LocalGet(3));
-        f.instruction(&Instruction::LocalGet(2));
-        f.instruction(&Instruction::I32GeU);
-        f.instruction(&Instruction::BrIf(1));
+        if in_is_set {
+          f.instruction(&Instruction::LocalGet(3));
+          f.instruction(&Instruction::Call(io + FN_HAMT_ITER_NEXT));
+          f.instruction(&Instruction::LocalTee(7));
+          f.instruction(&Instruction::I32Eqz);
+          f.instruction(&Instruction::BrIf(1));
 
-        f.instruction(&Instruction::LocalGet(0));
-        f.instruction(&Instruction::LocalGet(3));
-        f.instruction(&Instruction::I32Const(3));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
-        match in_vt {
-          ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(16))),
-          _ => f.instruction(&Instruction::I32Load(mem_i32(16))),
-        };
+          f.instruction(&Instruction::LocalGet(7));
+          match in_vt {
+            ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(0))),
+            _ => f.instruction(&Instruction::I32Load(mem_i32(0))),
+          };
+        } else {
+          f.instruction(&Instruction::LocalGet(3));
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::BrIf(1));
+
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::LocalGet(3));
+          f.instruction(&Instruction::I32Const(3));
+          f.instruction(&Instruction::I32Shl);
+          f.instruction(&Instruction::I32Add);
+          match in_vt {
+            ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(16))),
+            _ => f.instruction(&Instruction::I32Load(mem_i32(16))),
+          };
+        }
         f.instruction(&Instruction::Call(c_fn));
         match out_vt {
           ValType::F64 => f.instruction(&Instruction::LocalSet(v_f64)),
           _ => f.instruction(&Instruction::LocalSet(5)),
         };
 
-        let emit_append = |f: &mut Function| {
+        if out_is_set {
+          let push_out_bits = |f: &mut Function| match out_vt {
+            ValType::F64 => {
+              f.instruction(&Instruction::LocalGet(v_f64));
+              f.instruction(&Instruction::I64ReinterpretF64);
+            }
+            _ => {
+              f.instruction(&Instruction::LocalGet(5));
+              f.instruction(&Instruction::I64ExtendI32U);
+            }
+          };
+          push_out_bits(&mut f);
+          f.instruction(&Instruction::I32Const(out_mode));
+          f.instruction(&Instruction::Call(io + FN_HAMT_VAL_HASH));
+          f.instruction(&Instruction::LocalSet(8));
+
+          f.instruction(&Instruction::LocalGet(1));
+          f.instruction(&Instruction::I32Const(desc));
+          push_out_bits(&mut f);
+          f.instruction(&Instruction::LocalGet(8));
+          f.instruction(&Instruction::I32Const(out_mode));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::Call(io + FN_HAMT_SET_INCLUDE));
+          f.instruction(&Instruction::LocalSet(1));
+        } else {
           f.instruction(&Instruction::LocalGet(1));
           f.instruction(&Instruction::I32Load(mem_i32(8)));
           f.instruction(&Instruction::LocalSet(7));
@@ -1284,83 +1302,27 @@ pub(super) fn build_fn_map_encode_node(
             }
             _ => {
               f.instruction(&Instruction::LocalGet(5));
-              f.instruction(&Instruction::I32Store(mem_i32(16)));
+              f.instruction(&Instruction::I64ExtendI32U);
+              f.instruction(&Instruction::I64Store(mem_f64(16)));
             }
           }
-        };
-
-        if is_set {
-          f.instruction(&Instruction::I32Const(0));
-          f.instruction(&Instruction::LocalSet(8));
-          f.instruction(&Instruction::I32Const(0));
-          f.instruction(&Instruction::LocalSet(7));
-          f.instruction(&Instruction::Block(BlockType::Empty));
-          f.instruction(&Instruction::Loop(BlockType::Empty));
-          {
-            f.instruction(&Instruction::LocalGet(7));
-            f.instruction(&Instruction::LocalGet(1));
-            f.instruction(&Instruction::I32Load(mem_i32(8)));
-            f.instruction(&Instruction::I32GeU);
-            f.instruction(&Instruction::BrIf(1));
-
-            f.instruction(&Instruction::LocalGet(1));
-            f.instruction(&Instruction::LocalGet(7));
-            f.instruction(&Instruction::I32Const(3));
-            f.instruction(&Instruction::I32Shl);
-            f.instruction(&Instruction::I32Add);
-            match out_vt {
-              ValType::F64 => {
-                f.instruction(&Instruction::F64Load(mem_f64(16)));
-                f.instruction(&Instruction::LocalGet(v_f64));
-                f.instruction(&Instruction::F64Eq);
-              }
-              _ if out_heap => {
-                f.instruction(&Instruction::I32Load(mem_i32(16)));
-                f.instruction(&Instruction::LocalGet(5));
-                f.instruction(&Instruction::Call(io + FN_DISPATCH_EQ_BORROW));
-              }
-              _ => {
-                f.instruction(&Instruction::I32Load(mem_i32(16)));
-                f.instruction(&Instruction::LocalGet(5));
-                f.instruction(&Instruction::I32Eq);
-              }
-            }
-            f.instruction(&Instruction::If(BlockType::Empty));
-            f.instruction(&Instruction::I32Const(1));
-            f.instruction(&Instruction::LocalSet(8));
-            f.instruction(&Instruction::Br(2));
-            f.instruction(&Instruction::End);
-
-            f.instruction(&Instruction::LocalGet(7));
-            f.instruction(&Instruction::I32Const(1));
-            f.instruction(&Instruction::I32Add);
-            f.instruction(&Instruction::LocalSet(7));
-            f.instruction(&Instruction::Br(0));
-          }
-          f.instruction(&Instruction::End);
-          f.instruction(&Instruction::End);
-
-          f.instruction(&Instruction::LocalGet(8));
-          f.instruction(&Instruction::If(BlockType::Empty));
-          if out_heap {
-            f.instruction(&Instruction::LocalGet(5));
-            f.instruction(&Instruction::Call(io + FN_RC_DROP));
-          }
-          f.instruction(&Instruction::Else);
-          emit_append(&mut f);
-          f.instruction(&Instruction::End);
-        } else {
-          emit_append(&mut f);
         }
 
-        f.instruction(&Instruction::LocalGet(3));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalSet(3));
+        if !in_is_set {
+          f.instruction(&Instruction::LocalGet(3));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalSet(3));
+        }
         f.instruction(&Instruction::Br(0));
       }
       f.instruction(&Instruction::End);
       f.instruction(&Instruction::End);
+
+      if in_is_set {
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::Call(io + FN_FREE));
+      }
       f.instruction(&Instruction::LocalGet(1));
     }
     ShapeNode::Map { key, value } => {
@@ -1371,6 +1333,8 @@ pub(super) fn build_fn_map_encode_node(
       let k_heap = classify_ownership(out_k.as_ref()).is_heap_managed() && k_vt == ValType::I32;
       let v_heap = classify_ownership(out_v.as_ref()).is_heap_managed() && v_vt == ValType::I32;
       let m_desc = map_desc_id(k_heap, v_heap);
+      let k_mode = hamt_slot_mode(out_k.as_ref());
+      let m_flags = hamt_map_flags(out_k.as_ref(), out_v.as_ref());
       let k_in = unwrap_schema_alias(spec.node_in_types[*key].as_ref()).unwrap_or_else(|| spec.node_in_types[*key].clone());
       let v_in = unwrap_schema_alias(spec.node_in_types[*value].as_ref()).unwrap_or_else(|| spec.node_in_types[*value].clone());
       let k_fn = lookup_map_encode_child_fn(spec, *key, out_k.as_ref(), env.registry)?;
@@ -1389,27 +1353,21 @@ pub(super) fn build_fn_map_encode_node(
       f.instruction(&Instruction::I32Store(mem_i32(12)));
 
       f.instruction(&Instruction::LocalGet(0));
-      f.instruction(&Instruction::I32Load(mem_i32(8)));
-      f.instruction(&Instruction::LocalSet(2));
-      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::Call(io + FN_HAMT_ITER_INIT));
       f.instruction(&Instruction::LocalSet(3));
       f.instruction(&Instruction::Block(BlockType::Empty));
       f.instruction(&Instruction::Loop(BlockType::Empty));
       {
         f.instruction(&Instruction::LocalGet(3));
-        f.instruction(&Instruction::LocalGet(2));
-        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::Call(io + FN_HAMT_ITER_NEXT));
+        f.instruction(&Instruction::LocalTee(7));
+        f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::BrIf(1));
 
-        f.instruction(&Instruction::LocalGet(0));
-        f.instruction(&Instruction::LocalGet(3));
-        f.instruction(&Instruction::I32Const(4));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalTee(7));
+        f.instruction(&Instruction::LocalGet(7));
         match wasm_val_type(k_in.as_ref()) {
-          ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(16))),
-          _ => f.instruction(&Instruction::I32Load(mem_i32(16))),
+          ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(0))),
+          _ => f.instruction(&Instruction::I32Load(mem_i32(0))),
         };
         f.instruction(&Instruction::Call(k_fn));
         match k_vt {
@@ -1419,8 +1377,8 @@ pub(super) fn build_fn_map_encode_node(
 
         f.instruction(&Instruction::LocalGet(7));
         match wasm_val_type(v_in.as_ref()) {
-          ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(24))),
-          _ => f.instruction(&Instruction::I32Load(mem_i32(24))),
+          ValType::F64 => f.instruction(&Instruction::F64Load(mem_f64(8))),
+          _ => f.instruction(&Instruction::I32Load(mem_i32(8))),
         };
         f.instruction(&Instruction::Call(v_fn));
         match v_vt {
@@ -1428,49 +1386,47 @@ pub(super) fn build_fn_map_encode_node(
           _ => f.instruction(&Instruction::LocalSet(5)),
         };
 
-        f.instruction(&Instruction::LocalGet(1));
-        f.instruction(&Instruction::I32Load(mem_i32(8)));
-        f.instruction(&Instruction::LocalSet(7));
-        f.instruction(&Instruction::LocalGet(1));
-        f.instruction(&Instruction::I32Const(m_desc));
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::Call(io + FN_MAP_PREPARE_INSERT));
-        f.instruction(&Instruction::LocalTee(1));
-        f.instruction(&Instruction::LocalGet(7));
-        f.instruction(&Instruction::I32Const(4));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalTee(7));
-        match k_vt {
+        let push_k_bits = |f: &mut Function| match k_vt {
           ValType::F64 => {
             f.instruction(&Instruction::LocalGet(k_f64));
-            f.instruction(&Instruction::F64Store(mem_f64(16)));
+            f.instruction(&Instruction::I64ReinterpretF64);
           }
           _ => {
             f.instruction(&Instruction::LocalGet(4));
-            f.instruction(&Instruction::I32Store(mem_i32(16)));
+            f.instruction(&Instruction::I64ExtendI32U);
           }
-        }
-        f.instruction(&Instruction::LocalGet(7));
+        };
+        push_k_bits(&mut f);
+        f.instruction(&Instruction::I32Const(k_mode));
+        f.instruction(&Instruction::Call(io + FN_HAMT_VAL_HASH));
+        f.instruction(&Instruction::LocalSet(8));
+
+        f.instruction(&Instruction::LocalGet(1));
+        f.instruction(&Instruction::I32Const(m_desc));
+        push_k_bits(&mut f);
         match v_vt {
           ValType::F64 => {
             f.instruction(&Instruction::LocalGet(v_f64));
-            f.instruction(&Instruction::F64Store(mem_f64(24)));
+            f.instruction(&Instruction::I64ReinterpretF64);
           }
           _ => {
             f.instruction(&Instruction::LocalGet(5));
-            f.instruction(&Instruction::I32Store(mem_i32(24)));
+            f.instruction(&Instruction::I64ExtendI32U);
           }
         }
+        f.instruction(&Instruction::LocalGet(8));
+        f.instruction(&Instruction::I32Const(m_flags));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Call(io + FN_HAMT_MAP_ASSOC));
+        f.instruction(&Instruction::LocalSet(1));
 
-        f.instruction(&Instruction::LocalGet(3));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalSet(3));
         f.instruction(&Instruction::Br(0));
       }
       f.instruction(&Instruction::End);
       f.instruction(&Instruction::End);
+
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::Call(io + FN_FREE));
       f.instruction(&Instruction::LocalGet(1));
     }
     ShapeNode::Tuple(slots) => {
@@ -1520,7 +1476,8 @@ pub(super) fn build_fn_map_encode_node(
           }
           _ => {
             f.instruction(&Instruction::LocalGet(slot_i32_loc(si)));
-            f.instruction(&Instruction::I32Store(mem_i32(16 + (si as u64) * 8)));
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::I64Store(mem_f64(16 + (si as u64) * 8)));
           }
         }
       }

@@ -7,8 +7,8 @@ use cirru_edn::EdnTag;
 use wasm_encoder::{BlockType, Function, Ieee64, Instruction, ValType};
 
 use crate::perceus_codegen::{
-  CompileEnv, DESC_LIST_HEAP, FN_ALLOC, FN_FREE, FN_LIST_PREPARE_APPEND, FN_MAP_PREPARE_INSERT, FN_MAP_PREPARE_OVERWRITE, FN_RC_DROP,
-  FN_STR_EQ_BORROW, FN_STR_FROM_RODATA, PerceusCodegenError, map_desc_id, mem_f64, mem_i32, mem_u8,
+  CompileEnv, DESC_LIST_HEAP, FN_ALLOC, FN_DISPATCH_HASH_BORROW, FN_FREE, FN_HAMT_MAP_ASSOC, FN_LIST_PREPARE_APPEND, FN_RC_DROP,
+  FN_STR_FROM_RODATA, HAMT_MODE_HEAP, HAMT_MODE_STR, PerceusCodegenError, map_desc_id, mem_f64, mem_i32, mem_u8,
 };
 
 use super::{CodecModulePlan, result_str_err_type};
@@ -1298,86 +1298,22 @@ pub(super) fn build_fn_json_parse_val(plan: &CodecModulePlan, env: &CompileEnv<'
         f.instruction(&Instruction::I32Load(mem_i32(12)));
         f.instruction(&Instruction::LocalSet(8));
 
-        // Insert or overwrite `(key_str=9, val=8)` in `map=7`
-        f.instruction(&Instruction::LocalGet(7));
-        f.instruction(&Instruction::I32Load(mem_i32(8)));
-        f.instruction(&Instruction::LocalSet(11));
-        f.instruction(&Instruction::I32Const(-1));
-        f.instruction(&Instruction::LocalSet(12));
-        f.instruction(&Instruction::I32Const(0));
+        // Insert or overwrite `(key_str=9, val=8)` in HAMT `map=7` (consumes 7, 9, 8).
+        f.instruction(&Instruction::LocalGet(9));
+        f.instruction(&Instruction::Call(io + FN_DISPATCH_HASH_BORROW));
         f.instruction(&Instruction::LocalSet(10));
-        f.instruction(&Instruction::Block(BlockType::Empty));
-        f.instruction(&Instruction::Loop(BlockType::Empty));
-        {
-          f.instruction(&Instruction::LocalGet(10));
-          f.instruction(&Instruction::LocalGet(11));
-          f.instruction(&Instruction::I32GeU);
-          f.instruction(&Instruction::BrIf(1));
 
-          f.instruction(&Instruction::LocalGet(7));
-          f.instruction(&Instruction::LocalGet(10));
-          f.instruction(&Instruction::I32Const(4));
-          f.instruction(&Instruction::I32Shl);
-          f.instruction(&Instruction::I32Add);
-          f.instruction(&Instruction::I32Load(mem_i32(16)));
-          f.instruction(&Instruction::LocalGet(9));
-          f.instruction(&Instruction::Call(io + FN_STR_EQ_BORROW));
-          f.instruction(&Instruction::If(BlockType::Empty));
-          f.instruction(&Instruction::LocalGet(10));
-          f.instruction(&Instruction::LocalSet(12));
-          f.instruction(&Instruction::Br(2));
-          f.instruction(&Instruction::End);
-
-          f.instruction(&Instruction::LocalGet(10));
-          f.instruction(&Instruction::I32Const(1));
-          f.instruction(&Instruction::I32Add);
-          f.instruction(&Instruction::LocalSet(10));
-          f.instruction(&Instruction::Br(0));
-        }
-        f.instruction(&Instruction::End);
-        f.instruction(&Instruction::End);
-
-        f.instruction(&Instruction::LocalGet(12));
+        f.instruction(&Instruction::LocalGet(7));
+        f.instruction(&Instruction::I32Const(m_desc));
+        f.instruction(&Instruction::LocalGet(9));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalGet(8));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalGet(10));
+        f.instruction(&Instruction::I32Const(HAMT_MODE_STR | (HAMT_MODE_HEAP << 8)));
         f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32GeS);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        {
-          f.instruction(&Instruction::LocalGet(7));
-          f.instruction(&Instruction::LocalGet(12));
-          f.instruction(&Instruction::I32Const(m_desc));
-          f.instruction(&Instruction::I32Const(0));
-          f.instruction(&Instruction::Call(io + FN_MAP_PREPARE_OVERWRITE));
-          f.instruction(&Instruction::LocalTee(7));
-          f.instruction(&Instruction::LocalGet(12));
-          f.instruction(&Instruction::I32Const(4));
-          f.instruction(&Instruction::I32Shl);
-          f.instruction(&Instruction::I32Add);
-          f.instruction(&Instruction::LocalTee(10));
-          f.instruction(&Instruction::LocalGet(9));
-          f.instruction(&Instruction::I32Store(mem_i32(16)));
-          f.instruction(&Instruction::LocalGet(10));
-          f.instruction(&Instruction::LocalGet(8));
-          f.instruction(&Instruction::I32Store(mem_i32(24)));
-        }
-        f.instruction(&Instruction::Else);
-        {
-          f.instruction(&Instruction::LocalGet(7));
-          f.instruction(&Instruction::I32Const(m_desc));
-          f.instruction(&Instruction::I32Const(0));
-          f.instruction(&Instruction::Call(io + FN_MAP_PREPARE_INSERT));
-          f.instruction(&Instruction::LocalTee(7));
-          f.instruction(&Instruction::LocalGet(11));
-          f.instruction(&Instruction::I32Const(4));
-          f.instruction(&Instruction::I32Shl);
-          f.instruction(&Instruction::I32Add);
-          f.instruction(&Instruction::LocalTee(10));
-          f.instruction(&Instruction::LocalGet(9));
-          f.instruction(&Instruction::I32Store(mem_i32(16)));
-          f.instruction(&Instruction::LocalGet(10));
-          f.instruction(&Instruction::LocalGet(8));
-          f.instruction(&Instruction::I32Store(mem_i32(24)));
-        }
-        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::Call(io + FN_HAMT_MAP_ASSOC));
+        f.instruction(&Instruction::LocalSet(7));
 
         f.instruction(&Instruction::LocalGet(0));
         f.instruction(&Instruction::LocalGet(1));

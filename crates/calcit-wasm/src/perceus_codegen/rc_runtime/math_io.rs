@@ -74,6 +74,108 @@ pub(in crate::perceus_codegen) fn emit_rt_fn(code_sec: &mut CodeSection, f: Func
   unreachable!("temporary CodeSection always contains 1 function");
 }
 
+/// Replaces unreachable internal runtime helper bodies (`12..RUNTIME_FN_COUNT`, including
+/// unused `$hamt_*`, math, and dispatch helpers) with minimal 2-op `unreachable; end` stubs
+/// while preserving exact function indices across `TypeSection`, `FunctionSection`, and `NameSection`.
+pub(in crate::perceus_codegen) fn prune_unreachable_rt_fns(
+  code_sec: CodeSection,
+  import_offset: u32,
+  defined_fn_count: u32,
+  elem_funcs: &[u32],
+) -> CodeSection {
+  let rt_count = RUNTIME_FN_COUNT as usize;
+  if (defined_fn_count as usize) < rt_count {
+    return code_sec;
+  }
+  let mut tmp_mod = Module::new();
+  let mut tmp_ty = TypeSection::new();
+  tmp_ty.ty().function([], []);
+  let mut tmp_fn = FunctionSection::new();
+  for _ in 0..defined_fn_count {
+    tmp_fn.function(0);
+  }
+  tmp_mod.section(&tmp_ty);
+  tmp_mod.section(&tmp_fn);
+  tmp_mod.section(&code_sec);
+  let bytes = tmp_mod.finish();
+
+  let mut bodies = Vec::with_capacity(defined_fn_count as usize);
+  for payload in wasmparser::Parser::new(0).parse_all(&bytes) {
+    if let wasmparser::Payload::CodeSectionEntry(body) = payload.expect("valid emitted WASM CodeSection entry") {
+      bodies.push(body);
+    }
+  }
+  debug_assert_eq!(bodies.len(), defined_fn_count as usize);
+
+  let always_keep_end = ((FN_STR_FROM_RODATA as usize) + 1).min(rt_count);
+  let mut rt_edges: Vec<Vec<usize>> = vec![Vec::new(); rt_count];
+  let mut reachable = vec![false; rt_count];
+  let mut queue = std::collections::VecDeque::with_capacity(rt_count);
+
+  for (slot, flag) in reachable.iter_mut().enumerate().take(always_keep_end) {
+    *flag = true;
+    queue.push_back(slot);
+  }
+  for &func_idx in elem_funcs {
+    if let Some(slot) = func_idx.checked_sub(import_offset)
+      && (slot as usize) < rt_count
+      && !reachable[slot as usize]
+    {
+      reachable[slot as usize] = true;
+      queue.push_back(slot as usize);
+    }
+  }
+
+  for (def_slot, body) in bodies.iter().enumerate() {
+    let mut ops = body.get_operators_reader().expect("valid WASM operators reader");
+    while !ops.eof() {
+      let target_idx = match ops.read().expect("valid WASM operator") {
+        wasmparser::Operator::Call { function_index }
+        | wasmparser::Operator::ReturnCall { function_index }
+        | wasmparser::Operator::RefFunc { function_index } => Some(function_index),
+        _ => None,
+      };
+      if let Some(func_idx) = target_idx
+        && let Some(slot_u32) = func_idx.checked_sub(import_offset)
+        && (slot_u32 as usize) < rt_count
+      {
+        let target = slot_u32 as usize;
+        if def_slot < rt_count {
+          rt_edges[def_slot].push(target);
+        } else if !reachable[target] {
+          reachable[target] = true;
+          queue.push_back(target);
+        }
+      }
+    }
+  }
+
+  while let Some(cur) = queue.pop_front() {
+    for &next in &rt_edges[cur] {
+      if !reachable[next] {
+        reachable[next] = true;
+        queue.push_back(next);
+      }
+    }
+  }
+
+  let mut stub_fn = Function::new([]);
+  stub_fn.instruction(&Instruction::Unreachable);
+  stub_fn.instruction(&Instruction::End);
+
+  let mut out = CodeSection::new();
+  for (def_slot, body) in bodies.into_iter().enumerate() {
+    if def_slot < rt_count && !reachable[def_slot] {
+      out.function(&stub_fn);
+    } else {
+      let mut passthrough = wasm_encoder::reencode::RoundtripReencoder;
+      wasm_encoder::reencode::Reencode::parse_function_body(&mut passthrough, &mut out, body)
+        .expect("reencode reachable WASM function body");
+    }
+  }
+  out
+}
+
 pub(in crate::perceus_codegen) fn emit_scratch_literal_return(f: &mut Function, text: &[u8]) {
   for (i, &b) in text.iter().enumerate() {
     f.instruction(&Instruction::I32Const(F64_FMT_SCRATCH_BASE + (i as i32)));
