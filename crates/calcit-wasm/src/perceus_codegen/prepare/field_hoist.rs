@@ -10,11 +10,6 @@
 
 use super::*;
 
-// Disjoint from `inline.rs` (40_000..53_500), `core_intrinsics.rs` (54_000..55_900),
-// `loop_sroa.rs` (56_000..57_xxx), `monomorphize.rs` (59_500..59_600), and `variadic.rs` (60_000+).
-const FIELD_HOIST_SYNTH_IDX_START: u16 = 58_000;
-const FIELD_HOIST_SYNTH_IDX_LIMIT: u16 = 59_499;
-
 type LocalKey = (u16, Arc<str>);
 type StructLocalEntry = Option<(Arc<CalcitTypeAnnotation>, CalcitStructDef)>;
 type StructLocalEnv = BTreeMap<LocalKey, Vec<StructLocalEntry>>;
@@ -22,7 +17,7 @@ type StructLocalEnv = BTreeMap<LocalKey, Vec<StructLocalEntry>>;
 pub(super) fn hoist_struct_field_projections_in_program(program: &mut TypedProgram) {
   for module in program.modules.values_mut() {
     for def in module.defs.values_mut() {
-      let mut synth_idx = FIELD_HOIST_SYNTH_IDX_START;
+      let mut synth_idx = calcit_core::typed_ir::FreshLocalAlloc::for_def(def);
       let mut struct_env = StructLocalEnv::new();
       match &mut def.kind {
         TypedDefKind::Function(tf) => {
@@ -638,7 +633,7 @@ fn rewrite_field_gets_in_expr(expr: &mut TypedExpr, target: &LocalKey, replaceme
 fn try_hoist_candidates_in_slice(
   slice: &mut [TypedExpr],
   struct_env: &StructLocalEnv,
-  synth_idx: &mut u16,
+  synth_idx: &mut calcit_core::typed_ir::FreshLocalAlloc,
 ) -> Vec<(TypedParam, TypedExpr)> {
   let mut hoisted_bindings: Vec<(TypedParam, TypedExpr)> = Vec::new();
   let candidates = live_struct_locals(struct_env);
@@ -662,14 +657,13 @@ fn try_hoist_candidates_in_slice(
     let mut fields: Vec<ProjectedField> = scan.fields.into_values().collect();
     fields.sort_by_key(|f| (f.resolved_index, f.first_seen));
 
-    if usize::from(*synth_idx) + fields.len() > usize::from(FIELD_HOIST_SYNTH_IDX_LIMIT) {
+    if !synth_idx.has_capacity(fields.len()) {
       continue;
     }
 
     let mut replacements: HashMap<EdnTag, LocalKey> = HashMap::with_capacity(fields.len());
     for proj in fields {
-      let idx = *synth_idx;
-      *synth_idx += 1;
+      let idx = synth_idx.alloc().expect("pre-checked field hoist fresh local capacity");
       let clean_field = proj.field.ref_str().trim_start_matches(':');
       let sym: Arc<str> = Arc::from(format!("__proj{idx}_{clean_field}"));
       let fresh = TypedParam {
@@ -703,7 +697,7 @@ fn try_hoist_candidates_in_slice(
   hoisted_bindings
 }
 
-fn hoist_in_block(block: &mut Vec<TypedExpr>, struct_env: &mut StructLocalEnv, synth_idx: &mut u16) {
+fn hoist_in_block(block: &mut Vec<TypedExpr>, struct_env: &mut StructLocalEnv, synth_idx: &mut calcit_core::typed_ir::FreshLocalAlloc) {
   if block.is_empty() {
     return;
   }
@@ -742,7 +736,7 @@ fn hoist_in_block(block: &mut Vec<TypedExpr>, struct_env: &mut StructLocalEnv, s
   }
 }
 
-fn hoist_in_scope_expr(expr: &mut TypedExpr, struct_env: &mut StructLocalEnv, synth_idx: &mut u16) {
+fn hoist_in_scope_expr(expr: &mut TypedExpr, struct_env: &mut StructLocalEnv, synth_idx: &mut calcit_core::typed_ir::FreshLocalAlloc) {
   let hoisted_bindings = try_hoist_candidates_in_slice(std::slice::from_mut(expr), struct_env, synth_idx);
 
   for (param, _) in &hoisted_bindings {
@@ -779,7 +773,11 @@ fn hoist_in_scope_expr(expr: &mut TypedExpr, struct_env: &mut StructLocalEnv, sy
   }
 }
 
-fn hoist_in_expr_children(expr: &mut TypedExpr, struct_env: &mut StructLocalEnv, synth_idx: &mut u16) {
+fn hoist_in_expr_children(
+  expr: &mut TypedExpr,
+  struct_env: &mut StructLocalEnv,
+  synth_idx: &mut calcit_core::typed_ir::FreshLocalAlloc,
+) {
   match &mut expr.kind {
     TypedExprKind::Literal(_)
     | TypedExprKind::Local { .. }

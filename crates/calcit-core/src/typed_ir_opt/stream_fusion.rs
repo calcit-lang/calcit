@@ -28,6 +28,7 @@ use cirru_edn::EdnTag;
 use crate::calcit::{CORE_NS, CalcitFnTypeAnnotation, CalcitProc, CalcitTypeAnnotation, NodeLocation};
 use crate::typed_ir::{
   TypedDef, TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedMatchPattern, TypedParam,
+  max_local_idx_in_def,
 };
 
 use super::{OptPurityContext, TypedIrOptStats, is_pure_expr_with_impure_consts};
@@ -74,140 +75,6 @@ pub(super) fn fuse_collection_pipelines_in_def(def: &mut TypedDef, ctx: &OptPuri
       }
     }
     TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
-  }
-}
-
-fn record_max_idx(max: &mut Option<u16>, idx: u16) {
-  *max = Some(match *max {
-    Some(cur) => cur.max(idx),
-    None => idx,
-  });
-}
-
-pub(super) fn max_local_idx_in_def(def: &TypedDef) -> Option<u16> {
-  let mut max = None;
-  match &def.kind {
-    TypedDefKind::Function(tf) => max_local_idx_in_fn(tf, &mut max),
-    TypedDefKind::GlobalRef { init, .. } => max_local_idx_in_expr(init, &mut max),
-    TypedDefKind::Const(init) => max_local_idx_in_expr(init, &mut max),
-    TypedDefKind::ImplDef(impl_def) => {
-      for (_, m_expr) in &impl_def.methods {
-        max_local_idx_in_expr(m_expr, &mut max);
-      }
-    }
-    TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
-  }
-  max
-}
-
-fn max_local_idx_in_fn(func: &TypedFn, max: &mut Option<u16>) {
-  for p in &func.params {
-    record_max_idx(max, p.idx);
-  }
-  if let Some(rest) = &func.rest_param {
-    record_max_idx(max, rest.idx);
-  }
-  for e in &func.body {
-    max_local_idx_in_expr(e, max);
-  }
-}
-
-fn max_local_idx_in_expr(expr: &TypedExpr, max: &mut Option<u16>) {
-  match &expr.kind {
-    TypedExprKind::Local { idx, .. } => record_max_idx(max, *idx),
-    TypedExprKind::Let { binding, init, body } => {
-      record_max_idx(max, binding.idx);
-      max_local_idx_in_expr(init, max);
-      for e in body {
-        max_local_idx_in_expr(e, max);
-      }
-    }
-    TypedExprKind::If {
-      cond,
-      then_branch,
-      else_branch,
-    } => {
-      max_local_idx_in_expr(cond, max);
-      max_local_idx_in_expr(then_branch, max);
-      max_local_idx_in_expr(else_branch, max);
-    }
-    TypedExprKind::Do(xs)
-    | TypedExprKind::Recur(xs)
-    | TypedExprKind::CallProc { args: xs, .. }
-    | TypedExprKind::CallDirect { args: xs, .. }
-    | TypedExprKind::ListLiteral { elements: xs, .. }
-    | TypedExprKind::SetLiteral { elements: xs, .. }
-    | TypedExprKind::TupleLiteral { elements: xs }
-    | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
-      for x in xs {
-        max_local_idx_in_expr(x, max);
-      }
-    }
-    TypedExprKind::CallDynamic { callee, args } => {
-      max_local_idx_in_expr(callee, max);
-      for a in args {
-        max_local_idx_in_expr(a, max);
-      }
-    }
-    TypedExprKind::CallMethod { receiver, args, .. } => {
-      max_local_idx_in_expr(receiver, max);
-      for a in args {
-        max_local_idx_in_expr(a, max);
-      }
-    }
-    TypedExprKind::TraitCall {
-      trait_ref, receiver, args, ..
-    } => {
-      max_local_idx_in_expr(trait_ref, max);
-      max_local_idx_in_expr(receiver, max);
-      for a in args {
-        max_local_idx_in_expr(a, max);
-      }
-    }
-    TypedExprKind::StructConstruct { fields, .. } => {
-      for (_, v) in fields {
-        max_local_idx_in_expr(v, max);
-      }
-    }
-    TypedExprKind::StructFieldGet { target, .. }
-    | TypedExprKind::TupleNth { tuple: target, .. }
-    | TypedExprKind::DynBox { value: target, .. }
-    | TypedExprKind::AnyBox { value: target, .. }
-    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
-      max_local_idx_in_expr(target, max);
-    }
-    TypedExprKind::StructFieldUpdate { target, updates } => {
-      max_local_idx_in_expr(target, max);
-      for u in updates {
-        max_local_idx_in_expr(&u.value, max);
-      }
-    }
-    TypedExprKind::MapLiteral { entries, .. } => {
-      for (k, v) in entries {
-        max_local_idx_in_expr(k, max);
-        max_local_idx_in_expr(v, max);
-      }
-    }
-    TypedExprKind::Match { scrutinee, arms, .. } => {
-      max_local_idx_in_expr(scrutinee, max);
-      for arm in arms {
-        if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
-          for b in bindings {
-            record_max_idx(max, b.idx);
-          }
-        }
-        max_local_idx_in_expr(&arm.body, max);
-      }
-    }
-    TypedExprKind::Lambda(func) => max_local_idx_in_fn(func, max),
-    TypedExprKind::ResetRef { target, value } => {
-      max_local_idx_in_expr(target, max);
-      max_local_idx_in_expr(value, max);
-    }
-    TypedExprKind::JsHostBoundary(op) => {
-      op.for_each_child(|c| max_local_idx_in_expr(c, max));
-    }
-    TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
   }
 }
 

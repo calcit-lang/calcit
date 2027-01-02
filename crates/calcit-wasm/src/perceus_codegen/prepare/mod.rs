@@ -11,7 +11,6 @@ mod loop_lift;
 mod loop_sroa;
 mod mono_helpers;
 mod monomorphize;
-mod stream_fusion;
 mod variadic;
 
 pub(super) use core_intrinsics::*;
@@ -22,7 +21,6 @@ use loop_lift::lift_immediate_loop_lambdas_in_program;
 use loop_sroa::scalarize_loop_struct_accumulators_in_program;
 pub(super) use mono_helpers::*;
 pub(super) use monomorphize::*;
-use stream_fusion::fuse_collection_pipelines_in_program;
 pub(super) use variadic::*;
 
 /// Pops the top entry for `key` from a lexical-scope stack map, if present.
@@ -197,26 +195,24 @@ pub(super) fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Resul
 
   for (ns, module) in &mut out.modules {
     for (def_name, def) in &mut module.defs {
+      let mut alloc = calcit_core::typed_ir::FreshLocalAlloc::for_def(def);
       match &mut def.kind {
         TypedDefKind::Function(tf) => {
           let self_var = ctx.variadic_fns.get(&(ns.clone(), def_name.clone()));
-          rewrite_variadic_calls_in_fn(tf, self_var, &ctx);
+          rewrite_variadic_calls_in_fn(tf, self_var, &ctx, &mut alloc);
         }
         TypedDefKind::GlobalRef { init, .. } => {
-          let mut synth = 60_000u16;
           let mut local_env = TypedLocalEnv::new();
-          rewrite_variadic_calls_in_expr(init, None, &ctx, &mut local_env, &mut synth);
+          rewrite_variadic_calls_in_expr(init, None, &ctx, &mut local_env, &mut alloc);
         }
         TypedDefKind::Const(e) => {
-          let mut synth = 60_000u16;
           let mut local_env = TypedLocalEnv::new();
-          rewrite_variadic_calls_in_expr(e, None, &ctx, &mut local_env, &mut synth);
+          rewrite_variadic_calls_in_expr(e, None, &ctx, &mut local_env, &mut alloc);
         }
         TypedDefKind::ImplDef(impl_def) => {
-          let mut synth = 60_000u16;
           for (_, m_expr) in &mut impl_def.methods {
             let mut local_env = TypedLocalEnv::new();
-            rewrite_variadic_calls_in_expr(m_expr, None, &ctx, &mut local_env, &mut synth);
+            rewrite_variadic_calls_in_expr(m_expr, None, &ctx, &mut local_env, &mut alloc);
           }
         }
         _ => {}
@@ -287,6 +283,14 @@ pub(super) fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Resul
     local_generic_lambdas: HashMap::new(),
     local_core_aliases: HashMap::new(),
     local_lambda_depth: 0,
+    alloc: calcit_core::typed_ir::FreshLocalAlloc::for_fn(&TypedFn {
+      params: Vec::new(),
+      rest_param: None,
+      return_ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+      body: Vec::new(),
+      is_async: false,
+      export_kind: TypedExportKind::Normal,
+    }),
     overflow_error: None,
   };
 
@@ -295,6 +299,7 @@ pub(super) fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Resul
       if templates.contains_key(&(ns.clone(), def_name.clone())) {
         continue;
       }
+      mono.alloc = calcit_core::typed_ir::FreshLocalAlloc::for_def(def);
       match &mut def.kind {
         TypedDefKind::Function(tf) => {
           let mut local_env: HashMap<(u16, Arc<str>), Vec<Arc<CalcitTypeAnnotation>>> = HashMap::new();
@@ -346,7 +351,7 @@ pub(super) fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Resul
   // Re-run Core IR desugaring on any synthetic `calcit.core` calls introduced by
   // eta-expansion, monomorphization, or HOF specialization before Perceus RC lowering.
   calcit_core::typed_ir::desugar_typed_program(&mut out);
-  fuse_collection_pipelines_in_program(&mut out);
+  let _ = calcit_core::typed_ir_opt::fuse_collection_pipelines_in_program(&mut out);
   inline_small_helpers_in_program(&mut out);
   hoist_struct_field_projections_in_program(&mut out);
   sink_flat_struct_let_into_assoc_in_program(&mut out);
@@ -360,11 +365,11 @@ pub(super) fn prepare_typed_program_for_perceus(program: &TypedProgram) -> Resul
 /// evaluation order and aliasing (`i == j`) are 100% preserved. This exposes the
 /// `StructConstruct` directly to `emit_list_assoc` for zero-allocation in-place slot overwrite.
 fn sink_flat_struct_let_into_assoc_in_program(program: &mut TypedProgram) {
-  let mut next_idx: u16 = 52_000;
   for module in program.modules.values_mut() {
     for def in module.defs.values_mut() {
+      let mut alloc = calcit_core::typed_ir::FreshLocalAlloc::for_def(def);
       if let TypedDefKind::Function(tf) = &mut def.kind {
-        sink_flat_struct_lets_in_block(&mut tf.body, &mut next_idx);
+        sink_flat_struct_lets_in_block(&mut tf.body, &mut alloc);
       }
     }
   }
@@ -617,17 +622,17 @@ fn replace_assoc_val_local_typed(expr: &mut TypedExpr, sym: &Arc<str>, idx: u16,
   }
 }
 
-fn sink_flat_struct_lets_in_block(block: &mut [TypedExpr], next_idx: &mut u16) {
+fn sink_flat_struct_lets_in_block(block: &mut [TypedExpr], alloc: &mut calcit_core::typed_ir::FreshLocalAlloc) {
   for e in block {
-    sink_flat_struct_lets_in_expr(e, next_idx);
+    sink_flat_struct_lets_in_expr(e, alloc);
   }
 }
 
-fn sink_flat_struct_lets_in_expr(expr: &mut TypedExpr, next_idx: &mut u16) {
+fn sink_flat_struct_lets_in_expr(expr: &mut TypedExpr, alloc: &mut calcit_core::typed_ir::FreshLocalAlloc) {
   match &mut expr.kind {
     TypedExprKind::Let { binding, init, body } => {
-      sink_flat_struct_lets_in_expr(init, next_idx);
-      sink_flat_struct_lets_in_block(body, next_idx);
+      sink_flat_struct_lets_in_expr(init, alloc);
+      sink_flat_struct_lets_in_block(body, alloc);
       if binding.sym.as_ref() != "_" && is_scalar_field_struct_construct(init) {
         let (total_refs, assoc_refs) = body.iter().fold((0, 0), |(t, a), e| {
           let (te, ae) = count_local_refs_typed(e, &binding.sym, binding.idx);
@@ -637,14 +642,20 @@ fn sink_flat_struct_lets_in_expr(expr: &mut TypedExpr, next_idx: &mut u16) {
           let TypedExprKind::StructConstruct { struct_def, fields } = &init.kind else {
             unreachable!();
           };
+          let needed = fields
+            .iter()
+            .filter(|(_, f_expr)| !matches!(f_expr.kind, TypedExprKind::Literal(_) | TypedExprKind::Local { .. }))
+            .count();
+          if !alloc.has_capacity(needed) {
+            return;
+          }
           let mut hoisted_bindings: Vec<(TypedParam, TypedExpr)> = Vec::with_capacity(fields.len());
           let mut new_fields: Vec<(EdnTag, TypedExpr)> = Vec::with_capacity(fields.len());
           for (tag, f_expr) in fields {
             if matches!(f_expr.kind, TypedExprKind::Literal(_) | TypedExprKind::Local { .. }) {
               new_fields.push((tag.clone(), f_expr.clone()));
             } else {
-              let f_idx = *next_idx;
-              *next_idx = next_idx.wrapping_add(1).max(52_000);
+              let f_idx = alloc.alloc().expect("pre-checked fresh local capacity");
               let f_sym: Arc<str> = Arc::from(format!("&sf_{f_idx}"));
               let f_param = TypedParam {
                 sym: f_sym.clone(),
@@ -699,9 +710,9 @@ fn sink_flat_struct_lets_in_expr(expr: &mut TypedExpr, next_idx: &mut u16) {
       then_branch,
       else_branch,
     } => {
-      sink_flat_struct_lets_in_expr(cond, next_idx);
-      sink_flat_struct_lets_in_expr(then_branch, next_idx);
-      sink_flat_struct_lets_in_expr(else_branch, next_idx);
+      sink_flat_struct_lets_in_expr(cond, alloc);
+      sink_flat_struct_lets_in_expr(then_branch, alloc);
+      sink_flat_struct_lets_in_expr(else_branch, alloc);
     }
     TypedExprKind::Do(xs)
     | TypedExprKind::Recur(xs)
@@ -710,29 +721,165 @@ fn sink_flat_struct_lets_in_expr(expr: &mut TypedExpr, next_idx: &mut u16) {
     | TypedExprKind::ListLiteral { elements: xs, .. }
     | TypedExprKind::TupleLiteral { elements: xs }
     | TypedExprKind::SetLiteral { elements: xs, .. }
-    | TypedExprKind::EnumConstruct { payloads: xs, .. } => sink_flat_struct_lets_in_block(xs, next_idx),
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => sink_flat_struct_lets_in_block(xs, alloc),
     TypedExprKind::CallDynamic { callee, args } => {
-      sink_flat_struct_lets_in_expr(callee, next_idx);
-      sink_flat_struct_lets_in_block(args, next_idx);
+      sink_flat_struct_lets_in_expr(callee, alloc);
+      sink_flat_struct_lets_in_block(args, alloc);
     }
     TypedExprKind::CallMethod { receiver, args, .. } => {
-      sink_flat_struct_lets_in_expr(receiver, next_idx);
-      sink_flat_struct_lets_in_block(args, next_idx);
+      sink_flat_struct_lets_in_expr(receiver, alloc);
+      sink_flat_struct_lets_in_block(args, alloc);
     }
     TypedExprKind::TraitCall {
       trait_ref, receiver, args, ..
     } => {
-      sink_flat_struct_lets_in_expr(trait_ref, next_idx);
-      sink_flat_struct_lets_in_expr(receiver, next_idx);
-      sink_flat_struct_lets_in_block(args, next_idx);
+      sink_flat_struct_lets_in_expr(trait_ref, alloc);
+      sink_flat_struct_lets_in_expr(receiver, alloc);
+      sink_flat_struct_lets_in_block(args, alloc);
     }
-    TypedExprKind::Lambda(f) => sink_flat_struct_lets_in_block(&mut f.body, next_idx),
+    TypedExprKind::Lambda(f) => sink_flat_struct_lets_in_block(&mut f.body, alloc),
     TypedExprKind::Match { scrutinee, arms, .. } => {
-      sink_flat_struct_lets_in_expr(scrutinee, next_idx);
+      sink_flat_struct_lets_in_expr(scrutinee, alloc);
       for arm in arms {
-        sink_flat_struct_lets_in_expr(&mut arm.body, next_idx);
+        sink_flat_struct_lets_in_expr(&mut arm.body, alloc);
       }
     }
     _ => {}
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn sink_flat_struct_let_uses_per_def_fresh_local_alloc_without_52000_collision() {
+    let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+    let list_ty = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Dynamic)));
+    let struct_def = Arc::new(calcit_core::calcit::CalcitStructDef {
+      name: EdnTag::new("Pt"),
+      fields: Arc::new(vec![EdnTag::new("x")]),
+      declaration_fields: Some(Arc::new(vec![EdnTag::new("x")])),
+      field_types: Arc::new(vec![num_ty.clone()]),
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      definition_ref: Some(Arc::from("app.main/Pt")),
+      impls: vec![],
+      field_defaults: Arc::new(vec![None]),
+    });
+    let pt_ty = Arc::new(CalcitTypeAnnotation::Struct(struct_def.clone(), Arc::new(vec![])));
+
+    // Existing param already occupies slot 52_000 (the old hardcoded counter start).
+    let def = TypedDef {
+      ns: Arc::from("app.main"),
+      name: Arc::from("f"),
+      schema: list_ty.clone(),
+      effects: calcit_core::typed_ir::TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![
+          TypedParam {
+            sym: Arc::from("xs"),
+            idx: 52_000,
+            ty: list_ty.clone(),
+          },
+          TypedParam {
+            sym: Arc::from("n"),
+            idx: 52_001,
+            ty: num_ty.clone(),
+          },
+        ],
+        rest_param: None,
+        return_ty: list_ty.clone(),
+        body: vec![TypedExpr::new(
+          list_ty.clone(),
+          TypedExprKind::Let {
+            binding: TypedParam {
+              sym: Arc::from("pt"),
+              idx: 52_002,
+              ty: pt_ty.clone(),
+            },
+            init: Box::new(TypedExpr::new(
+              pt_ty.clone(),
+              TypedExprKind::StructConstruct {
+                struct_def: Some(struct_def),
+                fields: vec![(
+                  EdnTag::new("x"),
+                  TypedExpr::new(
+                    num_ty.clone(),
+                    TypedExprKind::CallProc {
+                      proc: CalcitProc::NativeAdd,
+                      args: vec![
+                        TypedExpr::new(
+                          num_ty.clone(),
+                          TypedExprKind::Local {
+                            sym: Arc::from("n"),
+                            idx: 52_001,
+                          },
+                        ),
+                        TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(1.0))),
+                      ],
+                    },
+                  ),
+                )],
+              },
+            )),
+            body: vec![TypedExpr::new(
+              list_ty,
+              TypedExprKind::CallProc {
+                proc: CalcitProc::NativeListAssoc,
+                args: vec![
+                  TypedExpr::new(
+                    Arc::new(CalcitTypeAnnotation::List(pt_ty.clone())),
+                    TypedExprKind::Local {
+                      sym: Arc::from("xs"),
+                      idx: 52_000,
+                    },
+                  ),
+                  TypedExpr::new(num_ty, TypedExprKind::Literal(TypedLiteral::Number(0.0))),
+                  TypedExpr::new(
+                    pt_ty,
+                    TypedExprKind::Local {
+                      sym: Arc::from("pt"),
+                      idx: 52_002,
+                    },
+                  ),
+                ],
+              },
+            )],
+          },
+        )],
+        is_async: false,
+        export_kind: TypedExportKind::Normal,
+      }),
+    };
+
+    let mut defs = BTreeMap::new();
+    defs.insert(Arc::from("f"), def);
+    let mut modules = BTreeMap::new();
+    modules.insert(
+      Arc::from("app.main"),
+      calcit_core::typed_ir::TypedModule {
+        namespace: Arc::from("app.main"),
+        defs,
+      },
+    );
+    let mut prog = TypedProgram {
+      modules,
+      ..Default::default()
+    };
+
+    sink_flat_struct_let_into_assoc_in_program(&mut prog);
+
+    let TypedDefKind::Function(tf) = &prog.modules["app.main"].defs["f"].kind else {
+      panic!("expected function");
+    };
+    let TypedExprKind::Let { binding, .. } = &tf.body[0].kind else {
+      panic!("expected hoisted field let, got {:?}", tf.body[0].kind);
+    };
+    assert!(
+      binding.idx > 52_002,
+      "hoisted field local must allocate strictly above existing max idx 52_002, got {}",
+      binding.idx
+    );
   }
 }

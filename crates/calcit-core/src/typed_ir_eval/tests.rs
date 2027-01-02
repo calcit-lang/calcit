@@ -2632,3 +2632,176 @@ fn last_use_move_immutability_and_fused_map_list_unwrap_or() {
     ])
   );
 }
+
+#[test]
+fn lazy_closure_fallback_defers_lowering_until_legacy_escape_and_proc_eta_uses_prefix() {
+  use crate::calcit::CalcitProc;
+  use crate::typed_ir::{
+    TypedDef, TypedDefKind, TypedEffects, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedLiteral, TypedModule, TypedParam,
+    TypedProgram,
+  };
+  use std::collections::BTreeMap;
+
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let ns: Arc<str> = Arc::from("demo.lazy");
+
+  // 1. Verify unwrap_proc_eta_lambda recognizes `__proc_arg_*` with arbitrary FreshLocalAlloc indices (not just 60_000+i).
+  let proc_eta = TypedFn {
+    params: vec![
+      TypedParam {
+        sym: Arc::from("__proc_arg_0"),
+        idx: 7,
+        ty: num_ty.clone(),
+      },
+      TypedParam {
+        sym: Arc::from("__proc_arg_1"),
+        idx: 8,
+        ty: num_ty.clone(),
+      },
+    ],
+    rest_param: None,
+    return_ty: num_ty.clone(),
+    body: vec![TypedExpr::new(
+      num_ty.clone(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeAdd,
+        args: vec![
+          TypedExpr::new(
+            num_ty.clone(),
+            TypedExprKind::Local {
+              sym: Arc::from("__proc_arg_0"),
+              idx: 7,
+            },
+          ),
+          TypedExpr::new(
+            num_ty.clone(),
+            TypedExprKind::Local {
+              sym: Arc::from("__proc_arg_1"),
+              idx: 8,
+            },
+          ),
+        ],
+      },
+    )],
+    is_async: false,
+    export_kind: TypedExportKind::Normal,
+  };
+  assert_eq!(super::evaluator::unwrap_proc_eta_lambda(&proc_eta), Some(CalcitProc::NativeAdd));
+
+  // 2. Build a closure-producing function `make-adder(base) -> fn(x) { base + x }` and verify:
+  //    - Calling it and invoking the returned closure inside `TypedIrEvaluator` works;
+  //    - Returning the closure from `eval_entry` materializes its fallback body lazily so
+  //      legacy `runner::run_fn` executes it accurately.
+  let inner_lambda = TypedFn {
+    params: vec![TypedParam {
+      sym: Arc::from("x"),
+      idx: 1,
+      ty: num_ty.clone(),
+    }],
+    rest_param: None,
+    return_ty: num_ty.clone(),
+    body: vec![TypedExpr::new(
+      num_ty.clone(),
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeAdd,
+        args: vec![
+          TypedExpr::new(
+            num_ty.clone(),
+            TypedExprKind::Local {
+              sym: Arc::from("base"),
+              idx: 0,
+            },
+          ),
+          TypedExpr::new(
+            num_ty.clone(),
+            TypedExprKind::Local {
+              sym: Arc::from("x"),
+              idx: 1,
+            },
+          ),
+        ],
+      },
+    )],
+    is_async: false,
+    export_kind: TypedExportKind::Normal,
+  };
+  let make_adder_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("make-adder"),
+    schema: Arc::new(CalcitTypeAnnotation::Dynamic),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Function(TypedFn {
+      params: vec![TypedParam {
+        sym: Arc::from("base"),
+        idx: 0,
+        ty: num_ty.clone(),
+      }],
+      rest_param: None,
+      return_ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+      body: vec![TypedExpr::new(
+        Arc::new(CalcitTypeAnnotation::Dynamic),
+        TypedExprKind::Lambda(inner_lambda),
+      )],
+      is_async: false,
+      export_kind: TypedExportKind::Normal,
+    }),
+  };
+  let call_inside_def = TypedDef {
+    ns: ns.clone(),
+    name: Arc::from("call-inside"),
+    schema: num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Function(TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: num_ty.clone(),
+      body: vec![TypedExpr::new(
+        num_ty.clone(),
+        TypedExprKind::CallDynamic {
+          callee: Box::new(TypedExpr::new(
+            Arc::new(CalcitTypeAnnotation::Dynamic),
+            TypedExprKind::CallDirect {
+              callee_ns: ns.clone(),
+              callee_def: Arc::from("make-adder"),
+              args: vec![TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(10.0)))],
+            },
+          )),
+          args: vec![TypedExpr::new(num_ty, TypedExprKind::Literal(TypedLiteral::Number(32.0)))],
+        },
+      )],
+      is_async: false,
+      export_kind: TypedExportKind::Normal,
+    }),
+  };
+
+  let mut defs = BTreeMap::new();
+  defs.insert(Arc::from("make-adder"), make_adder_def);
+  defs.insert(Arc::from("call-inside"), call_inside_def);
+  let mut modules = BTreeMap::new();
+  modules.insert(ns.clone(), TypedModule { namespace: ns, defs });
+  let program = TypedProgram {
+    modules,
+    ..Default::default()
+  };
+
+  let stack = CallStackList::default();
+  let mut evaluator = TypedIrEvaluator::new(&program);
+
+  // Purely internal invocation succeeds without escaping.
+  let inside_res = evaluator.eval_entry("demo.lazy", "call-inside", &[], &stack).expect("call-inside");
+  assert_eq!(inside_res, Calcit::Number(42.0));
+
+  // Escaped closure is lazily materialized and works directly in legacy `runner::run_fn`.
+  let escaped = evaluator
+    .eval_entry("demo.lazy", "make-adder", &[Calcit::Number(100.0)], &stack)
+    .expect("make-adder");
+  let Calcit::Fn { info, .. } = escaped else {
+    panic!("expected Calcit::Fn from make-adder, got: {escaped}");
+  };
+  assert!(
+    !info.body.is_empty(),
+    "escaped closure must lazily synthesize fallback body for legacy runner::run_fn"
+  );
+  let legacy_res = crate::runner::run_fn(&[Calcit::Number(23.0)], &info, &stack).expect("runner::run_fn");
+  assert_eq!(legacy_res, Calcit::Number(123.0));
+}

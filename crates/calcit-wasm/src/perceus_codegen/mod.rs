@@ -130,12 +130,44 @@ pub fn emit_perceus_wasm_module(program: &TypedProgram, options: &PerceusWasmOpt
     prune_unreachable_http_functions(&mut scoped, options);
   }
   let prepared = prepare_typed_program_for_perceus(&scoped)?;
+  if cfg!(debug_assertions) || std::env::var("CALCIT_LINT_CORE").is_ok_and(|v| v == "1") {
+    verify_prepared_typed_program(&prepared)?;
+  }
   let perceus = lower_perceus_program(&prepared);
   if let Err(errors) = verify_perceus_program(&perceus) {
     let summary = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
     return Err(PerceusCodegenError::new("perceus-verify", summary));
   }
   emit_perceus_program_to_wasm(&perceus, options)
+}
+
+fn is_expected_perceus_post_prepare_lint_exception(err: &calcit_core::typed_ir_lint::CoreLintError) -> bool {
+  use calcit_core::typed_ir_lint::CoreLintErrorKind;
+  match err.kind {
+    // `prepare::variadic::canonicalize_variadic_fn_types_in_program` lowers `AnyDowncast.target_ty`
+    // from `fn<(...T)->R>` to `fn<(list<T>)->R>` while intentionally preserving the surface `type_key`
+    // so runtime `any:box` / `any:downcast` type-hash matching stays consistent.
+    CoreLintErrorKind::InvalidAnyOp => {
+      err.message.contains("`any:downcast` type_key") && err.message.contains("disagrees with target canonical key")
+    }
+    // `encode-map-as` synthesizes `map<:tag,:encoded-data>` which Perceus represents identically
+    // to `map<:tag,'calcit.core/EdnValue>`.
+    CoreLintErrorKind::TypeMismatch => err.message.contains(":encoded-data") && err.message.contains("EdnValue"),
+    _ => false,
+  }
+}
+
+fn verify_prepared_typed_program(prepared: &TypedProgram) -> Result<(), PerceusCodegenError> {
+  let (_, errors) = calcit_core::typed_ir_lint::lint_typed_program(prepared);
+  let unexpected: Vec<_> = errors
+    .into_iter()
+    .filter(|err| !is_expected_perceus_post_prepare_lint_exception(err))
+    .collect();
+  if !unexpected.is_empty() {
+    let summary = unexpected.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+    return Err(PerceusCodegenError::new("post-prepare-core-lint", summary));
+  }
+  Ok(())
 }
 
 pub(crate) fn intern_wasm_sig(

@@ -4061,3 +4061,232 @@ fn bidirectional_inline_fn_lowers_concrete_types_in_typed_ir() {
     "JS target CoreLint must accept bidirectional inline callbacks, got: {js_errs:?}"
   );
 }
+
+#[test]
+fn desugars_list_foldable_trait_call_and_direct_foldl_to_native_list_foldl() {
+  use crate::calcit::{CORE_NS, CalcitProc};
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let list_num_ty = Arc::new(CalcitTypeAnnotation::List(num_ty.clone()));
+  let set_num_ty = Arc::new(CalcitTypeAnnotation::Set(num_ty.clone()));
+  let fn_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    arg_types: vec![num_ty.clone(), num_ty.clone()],
+    rest_type: None,
+    return_type: num_ty.clone(),
+    fn_kind: crate::calcit::SchemaKind::Fn,
+    features: Arc::new(HashSet::new()),
+    runtime_arity: None,
+    open_reason: Default::default(),
+    guard: None,
+    cases: Arc::new(vec![]),
+  })));
+  let make_cb = || {
+    TypedExpr::new(
+      fn_ty.clone(),
+      TypedExprKind::Lambda(TypedFn {
+        params: vec![
+          TypedParam {
+            sym: Arc::from("acc"),
+            idx: 1,
+            ty: num_ty.clone(),
+          },
+          TypedParam {
+            sym: Arc::from("x"),
+            idx: 2,
+            ty: num_ty.clone(),
+          },
+        ],
+        rest_param: None,
+        return_ty: num_ty.clone(),
+        body: vec![TypedExpr::new(
+          num_ty.clone(),
+          TypedExprKind::CallProc {
+            proc: CalcitProc::NativeAdd,
+            args: vec![
+              TypedExpr::new(
+                num_ty.clone(),
+                TypedExprKind::Local {
+                  sym: Arc::from("acc"),
+                  idx: 1,
+                },
+              ),
+              TypedExpr::new(
+                num_ty.clone(),
+                TypedExprKind::Local {
+                  sym: Arc::from("x"),
+                  idx: 2,
+                },
+              ),
+            ],
+          },
+        )],
+        is_async: false,
+        export_kind: TypedExportKind::Normal,
+      }),
+    )
+  };
+  let xs_list = TypedExpr::new(
+    list_num_ty,
+    TypedExprKind::Local {
+      sym: Arc::from("xs"),
+      idx: 0,
+    },
+  );
+  let xs_set = TypedExpr::new(
+    set_num_ty,
+    TypedExprKind::Local {
+      sym: Arc::from("s"),
+      idx: 0,
+    },
+  );
+  let zero = TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(0.0)));
+  let trait_ref = TypedExpr::new(
+    Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Foldable"), Arc::new(vec![]))),
+    TypedExprKind::GlobalRef {
+      ns: Arc::from(CORE_NS),
+      def: Arc::from("Foldable"),
+      def_id: None,
+    },
+  );
+
+  // 1. TraitCall(.foldl) and TraitCall(.fold) on List<Number> lower to NativeListFoldl.
+  for method in ["foldl", "fold"] {
+    let mut expr = TypedExpr::new(
+      num_ty.clone(),
+      TypedExprKind::TraitCall {
+        trait_ref: Box::new(trait_ref.clone()),
+        trait_def: None,
+        method: EdnTag::new(method),
+        receiver: Box::new(xs_list.clone()),
+        args: vec![zero.clone(), make_cb()],
+      },
+    );
+    desugar::desugar_typed_expr(&mut expr);
+    assert!(
+      matches!(
+        &expr.kind,
+        TypedExprKind::CallProc {
+          proc: CalcitProc::NativeListFoldl,
+          args,
+        } if args.len() == 3
+      ),
+      "TraitCall(.{method}) on List<T> must lower to NativeListFoldl, got: {:?}",
+      expr.kind
+    );
+  }
+
+  // 2. CallDirect("calcit.core", "foldl" | "fold", 3) on List<Number> lowers to NativeListFoldl.
+  for def_name in ["foldl", "fold"] {
+    let mut expr = TypedExpr::new(
+      num_ty.clone(),
+      TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from(def_name),
+        args: vec![xs_list.clone(), zero.clone(), make_cb()],
+      },
+    );
+    desugar::desugar_typed_expr(&mut expr);
+    assert!(
+      matches!(
+        &expr.kind,
+        TypedExprKind::CallProc {
+          proc: CalcitProc::NativeListFoldl,
+          args,
+        } if args.len() == 3
+      ),
+      "CallDirect(calcit.core/{def_name}) on List<T> must lower to NativeListFoldl, got: {:?}",
+      expr.kind
+    );
+  }
+
+  // 3. Non-List receivers (Set<Number>) must NOT be lowered to NativeListFoldl.
+  let mut set_trait_call = TypedExpr::new(
+    num_ty.clone(),
+    TypedExprKind::TraitCall {
+      trait_ref: Box::new(trait_ref),
+      trait_def: None,
+      method: EdnTag::new("foldl"),
+      receiver: Box::new(xs_set.clone()),
+      args: vec![zero.clone(), make_cb()],
+    },
+  );
+  desugar::desugar_typed_expr(&mut set_trait_call);
+  assert!(
+    matches!(set_trait_call.kind, TypedExprKind::TraitCall { .. }),
+    "TraitCall(.foldl) on Set<T> must remain TraitCall"
+  );
+
+  let mut set_direct_call = TypedExpr::new(
+    num_ty.clone(),
+    TypedExprKind::CallDirect {
+      callee_ns: Arc::from(CORE_NS),
+      callee_def: Arc::from("fold"),
+      args: vec![xs_set, zero, make_cb()],
+    },
+  );
+  desugar::desugar_typed_expr(&mut set_direct_call);
+  assert!(
+    matches!(set_direct_call.kind, TypedExprKind::CallDirect { .. }),
+    "CallDirect(calcit.core/fold) on Set<T> must remain CallDirect, got: {:?}",
+    set_direct_call.kind
+  );
+}
+
+#[test]
+fn fresh_local_alloc_starts_above_max_and_never_wraps() {
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let def = TypedDef {
+    ns: Arc::from("demo"),
+    name: Arc::from("f"),
+    schema: num_ty.clone(),
+    effects: TypedEffects::default(),
+    kind: TypedDefKind::Function(TypedFn {
+      params: vec![TypedParam {
+        sym: Arc::from("a"),
+        idx: 52_000,
+        ty: num_ty.clone(),
+      }],
+      rest_param: None,
+      return_ty: num_ty.clone(),
+      body: vec![TypedExpr::new(
+        num_ty.clone(),
+        TypedExprKind::Let {
+          binding: TypedParam {
+            sym: Arc::from("b"),
+            idx: 52_010,
+            ty: num_ty.clone(),
+          },
+          init: Box::new(TypedExpr::new(num_ty.clone(), TypedExprKind::Literal(TypedLiteral::Number(1.0)))),
+          body: vec![TypedExpr::new(
+            num_ty.clone(),
+            TypedExprKind::Local {
+              sym: Arc::from("b"),
+              idx: 52_010,
+            },
+          )],
+        },
+      )],
+      is_async: false,
+      export_kind: TypedExportKind::Normal,
+    }),
+  };
+
+  let mut alloc = FreshLocalAlloc::for_def(&def);
+  assert!(alloc.has_capacity(10));
+  assert_eq!(alloc.alloc(), Some(52_011));
+  assert_eq!(alloc.alloc(), Some(52_012));
+
+  // Verify checked overflow at u16::MAX (never wraps to 0).
+  let max_expr = TypedExpr::new(
+    num_ty,
+    TypedExprKind::Local {
+      sym: Arc::from("hi"),
+      idx: u16::MAX,
+    },
+  );
+  let mut exhausted = FreshLocalAlloc::for_expr(&max_expr);
+  assert!(!exhausted.has_capacity(1));
+  assert!(exhausted.has_capacity(0));
+  assert_eq!(exhausted.alloc(), None);
+}

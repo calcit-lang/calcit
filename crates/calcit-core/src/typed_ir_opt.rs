@@ -24,8 +24,10 @@
 //!    `filter`, and `foldl` stages with inline `Lambda` callbacks bottom-up to
 //!    a fixpoint so JS, Native, and WASM backends share single-pass loops.
 
-mod inline;
+pub mod inline;
 mod stream_fusion;
+
+pub use inline::{InlineConfig, InlineHooks, inline_helpers_with_config, inline_helpers_with_hooks};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -65,10 +67,7 @@ pub(super) struct OptPurityContext {
   pub(super) impure_consts: HashSet<(Arc<str>, Arc<str>)>,
 }
 
-/// Run effect-aware constant folding & propagation, dead-branch elimination,
-/// redundant `let` elimination, conservative small pure helper inlining, and
-/// collection pipeline stream fusion across every definition in `program`.
-pub fn optimize_typed_program(program: &mut TypedProgram) -> TypedIrOptStats {
+pub(super) fn build_opt_purity_context(program: &TypedProgram) -> OptPurityContext {
   let pure_fns = compute_provably_pure_defs(program);
   let mut impure_consts: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
   for (ns, module) in &program.modules {
@@ -78,7 +77,27 @@ pub fn optimize_typed_program(program: &mut TypedProgram) -> TypedIrOptStats {
       }
     }
   }
-  let ctx = OptPurityContext { pure_fns, impure_consts };
+  OptPurityContext { pure_fns, impure_consts }
+}
+
+/// Fuse adjacent `List<T>` collection pipelines (`map`, `filter`, `foldl`/`fold`)
+/// across every definition in `program`.
+pub fn fuse_collection_pipelines_in_program(program: &mut TypedProgram) -> TypedIrOptStats {
+  let ctx = build_opt_purity_context(program);
+  let mut stats = TypedIrOptStats::default();
+  for module in program.modules.values_mut() {
+    for def in module.defs.values_mut() {
+      stream_fusion::fuse_collection_pipelines_in_def(def, &ctx, &mut stats);
+    }
+  }
+  stats
+}
+
+/// Run effect-aware constant folding & propagation, dead-branch elimination,
+/// redundant `let` elimination, conservative small pure helper inlining, and
+/// collection pipeline stream fusion across every definition in `program`.
+pub fn optimize_typed_program(program: &mut TypedProgram) -> TypedIrOptStats {
+  let ctx = build_opt_purity_context(program);
   let mut stats = TypedIrOptStats::default();
 
   // Pass 1: local constant folding, propagation, dead-branch elimination, and redundant `let` DCE.

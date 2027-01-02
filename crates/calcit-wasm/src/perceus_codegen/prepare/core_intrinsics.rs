@@ -108,15 +108,12 @@ pub(in crate::perceus_codegen) fn collect_direct_def_refs_in_typed_expr(expr: &T
   }
 }
 
-const FOLD_SYNTH_IDX_START: u16 = 54_000;
-const FOLD_SYNTH_IDX_LIMIT: u16 = 55_900;
-
-fn alloc_fold_param(prefix: &str, ty: Arc<CalcitTypeAnnotation>, next_synth_idx: &mut u16) -> Option<TypedParam> {
-  if *next_synth_idx >= FOLD_SYNTH_IDX_LIMIT {
-    return None;
-  }
-  let idx = *next_synth_idx;
-  *next_synth_idx += 1;
+fn alloc_fold_param(
+  prefix: &str,
+  ty: Arc<CalcitTypeAnnotation>,
+  alloc: &mut calcit_core::typed_ir::FreshLocalAlloc,
+) -> Option<TypedParam> {
+  let idx = alloc.alloc()?;
   Some(TypedParam {
     sym: Arc::from(format!("__fold_{prefix}_{idx}")),
     idx,
@@ -204,7 +201,7 @@ fn fold_let_body_with_known(
   init: &TypedExpr,
   body: &mut [TypedExpr],
   known_unit_variants: &mut HashMap<(Arc<str>, u16), EdnTag>,
-  next_synth_idx: &mut u16,
+  next_synth_idx: &mut calcit_core::typed_ir::FreshLocalAlloc,
 ) {
   let key = (binding.sym.clone(), binding.idx);
   let prev = if let TypedExprKind::EnumConstruct { variant, payloads, .. } = &init.kind
@@ -280,7 +277,7 @@ fn build_fused_option_unwrap_or(
 pub(in crate::perceus_codegen) fn fold_static_enum_matches_in_expr(
   expr: &mut TypedExpr,
   known_unit_variants: &mut HashMap<(Arc<str>, u16), EdnTag>,
-  next_synth_idx: &mut u16,
+  next_synth_idx: &mut calcit_core::typed_ir::FreshLocalAlloc,
 ) {
   match &mut expr.kind {
     TypedExprKind::Let { binding, init, body } => {
@@ -763,7 +760,7 @@ pub(in crate::perceus_codegen) fn fold_static_enum_matches_in_typed_program(prog
   for module in program.modules.values_mut() {
     for def in module.defs.values_mut() {
       let mut known = HashMap::new();
-      let mut next_synth_idx = FOLD_SYNTH_IDX_START;
+      let mut next_synth_idx = calcit_core::typed_ir::FreshLocalAlloc::for_def(def);
       match &mut def.kind {
         TypedDefKind::Function(tf) => {
           for e in &mut tf.body {
@@ -1442,7 +1439,7 @@ mod tests {
 
   fn run_fold(expr: &mut TypedExpr) {
     let mut known = HashMap::new();
-    let mut next_synth_idx = FOLD_SYNTH_IDX_START;
+    let mut next_synth_idx = calcit_core::typed_ir::FreshLocalAlloc::for_expr(expr);
     fold_static_enum_matches_in_expr(expr, &mut known, &mut next_synth_idx);
   }
 

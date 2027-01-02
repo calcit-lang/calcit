@@ -147,13 +147,35 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
     return;
   }
 
-  // Desugar statically-typed `List<T>` `.fold` / `.foldl` method calls directly to `NativeListFoldl`.
+  // Desugar statically-typed `List<T>` `.fold` / `.foldl` method and trait calls directly to `NativeListFoldl`.
   if let TypedExprKind::CallMethod { receiver, method, args } = &expr.kind
     && matches!(receiver.ty.as_ref(), CalcitTypeAnnotation::List(_))
     && args.len() == 2
     && matches!(method.trim_start_matches('.').trim_start_matches(':'), "fold" | "foldl")
   {
     let TypedExprKind::CallMethod { receiver, mut args, .. } =
+      std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit))
+    else {
+      unreachable!();
+    };
+    let mut proc_args = Vec::with_capacity(3);
+    proc_args.push(*receiver);
+    proc_args.append(&mut args);
+    expr.kind = TypedExprKind::CallProc {
+      proc: CalcitProc::NativeListFoldl,
+      args: proc_args,
+    };
+    return;
+  }
+
+  if let TypedExprKind::TraitCall {
+    receiver, method, args, ..
+  } = &expr.kind
+    && matches!(receiver.ty.as_ref(), CalcitTypeAnnotation::List(_))
+    && args.len() == 2
+    && matches!(method.ref_str().trim_start_matches('.').trim_start_matches(':'), "fold" | "foldl")
+  {
+    let TypedExprKind::TraitCall { receiver, mut args, .. } =
       std::mem::replace(&mut expr.kind, TypedExprKind::Literal(TypedLiteral::Unit))
     else {
       unreachable!();
@@ -214,7 +236,7 @@ pub fn desugar_typed_expr(expr: &mut TypedExpr) {
 
   // 1. Structural Core IR desugarings.
   match (def_name, argc) {
-    ("fold", 3) if matches!(args[0].ty.as_ref(), CalcitTypeAnnotation::List(_)) => {
+    ("fold" | "foldl", 3) if matches!(args[0].ty.as_ref(), CalcitTypeAnnotation::List(_)) => {
       let drained = std::mem::take(args);
       expr.kind = TypedExprKind::CallProc {
         proc: CalcitProc::NativeListFoldl,
