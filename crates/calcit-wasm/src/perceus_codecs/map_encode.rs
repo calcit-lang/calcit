@@ -1302,7 +1302,8 @@ pub(super) fn build_fn_map_encode_node(
             }
             _ => {
               f.instruction(&Instruction::LocalGet(5));
-              f.instruction(&Instruction::I32Store(mem_i32(16)));
+              f.instruction(&Instruction::I64ExtendI32U);
+              f.instruction(&Instruction::I64Store(mem_f64(16)));
             }
           }
         }
@@ -1475,7 +1476,8 @@ pub(super) fn build_fn_map_encode_node(
           }
           _ => {
             f.instruction(&Instruction::LocalGet(slot_i32_loc(si)));
-            f.instruction(&Instruction::I32Store(mem_i32(16 + (si as u64) * 8)));
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::I64Store(mem_f64(16 + (si as u64) * 8)));
           }
         }
       }

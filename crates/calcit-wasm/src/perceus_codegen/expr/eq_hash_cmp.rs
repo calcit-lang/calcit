@@ -287,10 +287,12 @@ impl<'a> FnCodegen<'a> {
     }
     if let Some(elem_ty) = extract_list_elem_type(ty) {
       let elem_val_ty = wasm_val_type(elem_ty.as_ref());
+      let elem_is_heap = classify_ownership(elem_ty.as_ref()).is_heap_managed() && elem_val_ty == ValType::I32;
       let len = self.alloc_local(ValType::I32);
       let idx = self.alloc_local(ValType::I32);
       let acc = self.alloc_local(ValType::I32);
-      let elem = self.alloc_local(elem_val_ty);
+      let slot_vt = if elem_is_heap { ValType::I32 } else { ValType::F64 };
+      let elem = self.alloc_local(slot_vt);
       self.emit(Instruction::LocalGet(val_local));
       self.emit(Instruction::I32Load(mem_i32(8)));
       self.emit(Instruction::LocalTee(len));
@@ -313,10 +315,18 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::I32Const(3));
         self.emit(Instruction::I32Shl);
         self.emit(Instruction::I32Add);
-        self.emit_load_slot(16, elem_val_ty);
-        self.emit(Instruction::LocalSet(elem));
-
-        self.emit_borrowed_hash(elem_ty.as_ref(), elem, depth + 1)?;
+        if elem_is_heap {
+          self.emit(Instruction::I32Load(mem_i32(16)));
+          self.emit(Instruction::LocalSet(elem));
+          self.emit_borrowed_hash(elem_ty.as_ref(), elem, depth + 1)?;
+        } else {
+          // `DESC_LIST_SCALAR` does not tag scalar element sub-kinds (`Number` vs `Bool` vs `Tag`),
+          // and `$dispatch_hash_borrow` hashes all 8 bytes of every `DESC_LIST_SCALAR` slot as `f64`.
+          // Hashing all 8 bytes here keeps typed lookup & codec-inserted HAMT hashes identical.
+          self.emit(Instruction::F64Load(mem_f64(16)));
+          self.emit(Instruction::LocalSet(elem));
+          self.emit_hash_f64_local(elem);
+        }
         self.emit(Instruction::LocalGet(acc));
         self.emit(Instruction::I32Const(31));
         self.emit(Instruction::I32Mul);

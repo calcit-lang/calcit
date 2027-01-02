@@ -51,10 +51,7 @@ impl<'a> FnCodegen<'a> {
       }
       self.emit_slot_addr(list_ptr, idx, 3);
       self.emit(Instruction::LocalGet(item_loc));
-      match elem_vt {
-        ValType::F64 => self.emit(Instruction::F64Store(mem_f64(16))),
-        _ => self.emit(Instruction::I32Store(mem_i32(16))),
-      }
+      self.emit_store_slot(16, elem_vt);
 
       self.emit_inc_i32(idx);
       self.emit(Instruction::Br(0));

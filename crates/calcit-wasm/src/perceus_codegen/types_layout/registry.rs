@@ -1047,20 +1047,56 @@ impl TypeRegistry {
     trait_def
   }
 
+  fn normalize_dyn_concrete_ty(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+    if let Some(expanded) = unwrap_schema_alias(ty.as_ref()) {
+      return Self::normalize_dyn_concrete_ty(&expanded);
+    }
+    match ty.as_ref() {
+      CalcitTypeAnnotation::Numeric(_) => Arc::new(CalcitTypeAnnotation::Number),
+      CalcitTypeAnnotation::List(elem) => Arc::new(CalcitTypeAnnotation::List(Self::normalize_dyn_concrete_ty(elem))),
+      CalcitTypeAnnotation::Set(elem) => Arc::new(CalcitTypeAnnotation::Set(Self::normalize_dyn_concrete_ty(elem))),
+      CalcitTypeAnnotation::BufList(elem) => Arc::new(CalcitTypeAnnotation::BufList(Self::normalize_dyn_concrete_ty(elem))),
+      CalcitTypeAnnotation::Nullable(elem) => Arc::new(CalcitTypeAnnotation::Nullable(Self::normalize_dyn_concrete_ty(elem))),
+      CalcitTypeAnnotation::Variadic(elem) => Arc::new(CalcitTypeAnnotation::Variadic(Self::normalize_dyn_concrete_ty(elem))),
+      CalcitTypeAnnotation::Ref(elem, note) => Arc::new(CalcitTypeAnnotation::Ref(Self::normalize_dyn_concrete_ty(elem), *note)),
+      CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
+        Self::normalize_dyn_concrete_ty(k),
+        Self::normalize_dyn_concrete_ty(v),
+      )),
+      CalcitTypeAnnotation::Tuple(items) => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(
+        items.iter().map(Self::normalize_dyn_concrete_ty).collect(),
+      ))),
+      CalcitTypeAnnotation::Struct(def, args) if !args.is_empty() => Arc::new(CalcitTypeAnnotation::Struct(
+        def.clone(),
+        Arc::new(args.iter().map(Self::normalize_dyn_concrete_ty).collect()),
+      )),
+      CalcitTypeAnnotation::Enum(def, args) if !args.is_empty() => Arc::new(CalcitTypeAnnotation::Enum(
+        def.clone(),
+        Arc::new(args.iter().map(Self::normalize_dyn_concrete_ty).collect()),
+      )),
+      CalcitTypeAnnotation::TypeRef(name, args) if !args.is_empty() => Arc::new(CalcitTypeAnnotation::TypeRef(
+        name.clone(),
+        Arc::new(args.iter().map(Self::normalize_dyn_concrete_ty).collect()),
+      )),
+      _ => ty.clone(),
+    }
+  }
+
   pub(in crate::perceus_codegen) fn register_dyn_box(
     &mut self,
     trait_def: &Arc<CalcitTrait>,
     concrete_ty: &Arc<CalcitTypeAnnotation>,
   ) -> Option<u32> {
+    let norm_ty = Self::normalize_dyn_concrete_ty(concrete_ty);
     let dyn_display = format!("(&dyn {})", trait_def.name);
     self.intern_string(dyn_display.as_bytes());
     let trait_key = self.trait_canonical_key(trait_def);
-    if let CalcitTypeAnnotation::DynTrait(inner_trait) = concrete_ty.as_ref()
+    if let CalcitTypeAnnotation::DynTrait(inner_trait) = norm_ty.as_ref()
       && self.trait_canonical_key(inner_trait) == trait_key
     {
       return None;
     }
-    let concrete_key = self.monomorphized_type_key(concrete_ty.as_ref(), 0)?;
+    let concrete_key = self.monomorphized_type_key(norm_ty.as_ref(), 0)?;
     let methods = self.trait_method_slots(trait_def);
     let info = self.dyn_traits.entry(trait_key.clone()).or_insert_with(|| DynTraitInfo {
       trait_key,
@@ -1076,7 +1112,7 @@ impl TypeRegistry {
     let vtable_id = info.vtables.len() as u32;
     info.vtables.push(DynVtableEntry {
       concrete_key: concrete_key.clone(),
-      concrete_ty: concrete_ty.clone(),
+      concrete_ty: norm_ty,
     });
     info.vtable_by_type.insert(concrete_key, vtable_id);
     Some(vtable_id)
@@ -1088,7 +1124,8 @@ impl TypeRegistry {
     concrete_ty: &CalcitTypeAnnotation,
   ) -> Option<u32> {
     let trait_key = self.trait_canonical_key(trait_def);
-    let concrete_key = self.monomorphized_type_key(concrete_ty, 0)?;
+    let norm_ty = Self::normalize_dyn_concrete_ty(&Arc::new(concrete_ty.clone()));
+    let concrete_key = self.monomorphized_type_key(norm_ty.as_ref(), 0)?;
     self
       .dyn_traits
       .get(&trait_key)

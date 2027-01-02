@@ -8209,3 +8209,96 @@ fn hamt_dyn_box_trait_objects_as_set_elements_and_map_keys_and_values() {
     "dyn:box trait objects in Set, Map keys, and Map values must drop to 0 live_allocs"
   );
 }
+
+#[test]
+fn hamt_decoded_bool_and_tag_list_and_tuple_keys_match_typed_lookup_and_repeat() {
+  let _guard = program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-perceus-hamt-scalar-list-hash)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.scalar_list_hash/main!) (:mode :native) (:reload-fn 'demo.scalar_list_hash/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |demo.scalar_list_hash $ %{} 'FileEntry
+      :defs $ {}
+        'BoolListMapHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct BoolListMapHolder
+            :bools $ Map (List Bool) Number
+            :tags $ Map (List Tag) Number
+            :bset $ Set (List Bool)
+            :tset $ Set (Tuple Bool Tag)
+          :examples $ []
+          :schema $ quote StructDef
+        'dirty-freelist! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn dirty-freelist! ()
+            let
+                _a $ [] 3.141592653589793
+                _b $ [] 2.718281828459045 1.4142135623730951
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _d1 $ dirty-freelist!
+                raw "|%{} :BoolListMapHolder (:bools ({} (([] false) 10) (([] true false) 20))) (:tags ({} (([] :alpha) 30) (([] :beta :alpha) 40))) (:bset (#{} ([] false))) (:tset (#{} ([] false :alpha)))"
+                codec-ok $ match (try-parse-cirru-edn-as raw demo.scalar_list_hash/BoolListMapHolder)
+                  (:ok h)
+                    let
+                        _d2 $ dirty-freelist!
+                        rep-false $ repeat false 1
+                        lit-false $ [] false
+                        lit-tf $ [] true false
+                        rep-alpha $ repeat :alpha 1
+                        lit-ba $ [] :beta :alpha
+                        tup-fa $ assert-type ([] false :alpha) (Tuple Bool Tag)
+                      and
+                        &= (&hash rep-false) (&hash lit-false)
+                        &= (&hash rep-alpha) (&hash ([] :alpha))
+                        match (&map:get (:bools h) lit-false)
+                          (:some v) (&= v 10)
+                          (:none) false
+                        match (&map:get (:bools h) rep-false)
+                          (:some v) (&= v 10)
+                          (:none) false
+                        match (&map:get (:bools h) lit-tf)
+                          (:some v) (&= v 20)
+                          (:none) false
+                        match (&map:get (:tags h) rep-alpha)
+                          (:some v) (&= v 30)
+                          (:none) false
+                        match (&map:get (:tags h) lit-ba)
+                          (:some v) (&= v 40)
+                          (:none) false
+                        contains? (:bset h) rep-false
+                        contains? (:tset h) tup-fa
+                        &= (:bset h) (#{} rep-false)
+                  (:err _) false
+                refined-dyn-ok $ and
+                  &= (dyn:box 1 ToString) (dyn:box (assert-type 1 Int32) ToString)
+                  &= (&hash (dyn:box 1 ToString)) (&hash (dyn:box (assert-type 1 Int32) ToString))
+              &+ (if codec-ok 1 0) (if refined-dyn-ok 2 0)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.scalar_list_hash
+"#;
+  let perceus = compile_snapshot_to_perceus(
+    snapshot,
+    "demo.scalar_list_hash",
+    &["BoolListMapHolder", "dirty-freelist!", "main!"],
+  );
+  let wasm = emit_perceus_program_to_wasm(
+    &perceus,
+    &PerceusWasmOptions {
+      entry: Some(("demo.scalar_list_hash".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit List<Bool|Tag> codec vs typed HAMT lookup Perceus wasm");
+
+  let metrics = run_wasm_main_f64(&wasm);
+  assert_eq!(metrics.result, 3.0);
+  assert_eq!(metrics.live_allocs, 0);
+}
